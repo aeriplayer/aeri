@@ -59,6 +59,7 @@ The split below the engine was drawn before any audio flowed and is provisional:
 
 - `aeri-core` has **no** dependencies on other workspace crates.
 - `aeri-script` depends only on `aeri-core`. It does no I/O.
+- `aeri-library` depends only on `aeri-core` among workspace crates.
 - Only `aeri-engine` depends on `aeri-audio`, `aeri-decode`, and `aeri-dsp`.
 - Only `aeri-player` depends on `aeri-engine` and `aeri-library`.
 - Frontends (`aeri-gui`, `aeri-cli`, `aeri-platform`) depend on `aeri-player`, `aeri-script`, and `aeri-core`, and on nothing beneath.
@@ -329,3 +330,4 @@ Resolve each before the crate that depends on it is written.
 | Engine tests | The engine opens tracks through an opener; tests use an in-memory decoder | [ADR 0029](adr/0029-the-engine-opens-tracks-through-an-opener.md) |
 | Changing user files | Never unasked; every write is explicit, previewed, and can be a dry run | [ADR 0030](adr/0030-aeri-changes-nothing-it-was-not-told-to.md) |
 | Track metadata | One name per field; the file's own key is kept in the database so the mapping can be overridden | [ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) |
+| Library storage | `aeri-library`: one writer thread owns the SQLite connection and publishes snapshots on a watch channel | [ADR 0032](adr/0032-aeri-library-owns-the-database-on-one-writer-thread.md) |

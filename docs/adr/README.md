@@ -84,3 +84,4 @@ verified. Include the condition under which this should be revisited.
 | [0029](0029-the-engine-opens-tracks-through-an-opener.md) | The engine opens tracks through an opener, so its tests need no audio files |
 | [0030](0030-aeri-changes-nothing-it-was-not-told-to.md) | aeri changes nothing the user did not ask it to change |
 | [0031](0031-track-metadata-shape-names-and-schema.md) | Tags are normalised to one name per field; the library schema keeps the file's own key |
+| [0032](0032-aeri-library-owns-the-database-on-one-writer-thread.md) | `aeri-library` owns the database on one writer thread and publishes snapshots |
