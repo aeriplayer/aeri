@@ -40,13 +40,7 @@ async fn main() -> Result<()> {
 }
 
 fn track(path: PathBuf) -> Arc<Track> {
-    Arc::new(Track {
-        source: Source::File(path),
-        duration: None,
-        title: None,
-        artist: None,
-        album: None,
-    })
+    Arc::new(Track::new(Source::File(path)))
 }
 
 /// Playback is over when the engine is stopped and the player has nothing current. The engine

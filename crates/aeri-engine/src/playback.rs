@@ -580,13 +580,7 @@ mod tests {
     }
 
     fn track() -> Arc<Track> {
-        Arc::new(Track {
-            source: Source::File("a.flac".into()),
-            duration: None,
-            title: None,
-            artist: None,
-            album: None,
-        })
+        Arc::new(Track::new(Source::File("a.flac".into())))
     }
 
     fn active(track: &Arc<Track>, transport: Transport, millis: u64) -> PlaybackState {

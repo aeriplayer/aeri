@@ -161,13 +161,7 @@ mod tests {
     use super::*;
 
     fn song(path: &str) -> Arc<Track> {
-        Arc::new(Track {
-            source: Source::File(PathBuf::from(path)),
-            duration: None,
-            title: None,
-            artist: None,
-            album: None,
-        })
+        Arc::new(Track::new(Source::File(PathBuf::from(path))))
     }
 
     fn active(transport: Transport, seconds: u64) -> PlaybackState {

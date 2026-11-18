@@ -116,18 +116,15 @@ impl Playlist {
 
 #[cfg(test)]
 mod tests {
-    use aeri_core::Source;
+    use aeri_core::{FieldName, Source, Tags};
 
     use super::*;
     use crate::ids::Ids;
 
     fn track(title: &str) -> Arc<Track> {
         Arc::new(Track {
-            source: Source::File(format!("{title}.flac").into()),
-            duration: None,
-            title: Some(title.to_owned()),
-            artist: None,
-            album: None,
+            tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(title.to_owned()))]),
+            ..Track::new(Source::File(format!("{title}.flac").into()))
         })
     }
 
@@ -238,7 +235,7 @@ mod tests {
         assert_eq!(
             playlist
                 .get(ids[1])
-                .and_then(|entry| entry.track.title.as_deref()),
+                .and_then(|entry| entry.track.tags.title()),
             Some("b")
         );
         assert_eq!(playlist.position(ids[1]), Some(1));

@@ -9,7 +9,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use aeri_core::{PlaybackState, ReplayGainMode, Source, Track, Transport, Volume};
+    use aeri_core::{
+        FieldName, PlaybackState, ReplayGainMode, Source, Tags, Track, Transport, Volume,
+    };
     use aeri_engine::{FakeSink, FakeSinkObserver, SinkCall};
     use aeri_player::{
         EntryId, PlaybackOrder, Player, PlayerError, PlayerState, PlaylistId, Position, Seek,
@@ -26,11 +28,8 @@ mod tests {
     fn track(file: &str, title: &str) -> Arc<Track> {
         let path = PathBuf::from(file);
         Arc::new(Track {
-            source: Source::File(path),
-            duration: None,
-            title: Some(title.to_owned()),
-            artist: None,
-            album: None,
+            tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(title.to_owned()))]),
+            ..Track::new(Source::File(path))
         })
     }
 

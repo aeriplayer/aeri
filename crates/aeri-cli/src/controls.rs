@@ -218,13 +218,7 @@ mod tests {
 
         fn song(name: &str) -> Arc<Track> {
             let path = PathBuf::from(name);
-            Arc::new(Track {
-                source: Source::File(path),
-                duration: None,
-                title: None,
-                artist: None,
-                album: None,
-            })
+            Arc::new(Track::new(Source::File(path)))
         }
 
         async fn rig(count: usize) -> Rig {

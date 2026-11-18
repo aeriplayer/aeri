@@ -1,17 +1,14 @@
 use std::collections::HashSet;
 
-use aeri_core::Source;
+use aeri_core::{FieldName, Source, Tags};
 use proptest::prelude::*;
 
 use super::*;
 
 fn track(title: &str) -> Arc<Track> {
     Arc::new(Track {
-        source: Source::File(format!("{title}.flac").into()),
-        duration: None,
-        title: Some(title.to_owned()),
-        artist: None,
-        album: None,
+        tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(title.to_owned()))]),
+        ..Track::new(Source::File(format!("{title}.flac").into()))
     })
 }
 
@@ -43,8 +40,9 @@ fn title(sequence: &Sequence, position: Option<Position>) -> Option<String> {
         .playlist(position.playlist)?
         .get(position.entry)?
         .track
-        .title
-        .clone()
+        .tags
+        .title()
+        .map(str::to_owned)
 }
 
 /// What `advance` yields `count` times, as titles.

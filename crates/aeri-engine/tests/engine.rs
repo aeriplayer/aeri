@@ -10,8 +10,8 @@ mod tests {
 
     use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
     use aeri_core::{
-        Channels, PlaybackState, ReplayGainMode, SampleRate, Source, StreamSpec, Track, Transport,
-        Volume,
+        Channels, FieldName, PlaybackState, ReplayGainMode, SampleRate, Source, StreamSpec, Tags,
+        Track, Transport, Volume,
     };
     use aeri_engine::{Engine, EngineError, EngineEvent};
     use tokio::sync::{mpsc, watch};
@@ -32,11 +32,8 @@ mod tests {
     fn track(file: &str, title: &str) -> Arc<Track> {
         let path = PathBuf::from(file);
         Arc::new(Track {
-            source: Source::File(path),
-            duration: None,
-            title: Some(title.to_owned()),
-            artist: None,
-            album: None,
+            tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(title.to_owned()))]),
+            ..Track::new(Source::File(path))
         })
     }
 
@@ -84,7 +81,7 @@ mod tests {
 
     fn title(state: &PlaybackState) -> Option<&str> {
         match state {
-            PlaybackState::Active { track, .. } => track.title.as_deref(),
+            PlaybackState::Active { track, .. } => track.tags.title(),
             _ => None,
         }
     }
@@ -401,7 +398,7 @@ mod tests {
     }
 
     fn label(event: &EngineEvent) -> String {
-        let name = |track: &Arc<Track>| track.title.clone().unwrap_or_default();
+        let name = |track: &Arc<Track>| track.tags.title().unwrap_or_default().to_owned();
         match event {
             EngineEvent::TookNext(track) => format!("took {}", name(track)),
             EngineEvent::NowPlaying(track) => format!("now {}", name(track)),
@@ -777,11 +774,8 @@ mod tests {
         .iter()
         .collect();
         Arc::new(Track {
-            source: Source::File(path),
-            duration: None,
-            title: Some(file.to_owned()),
-            artist: None,
-            album: None,
+            tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(file.to_owned()))]),
+            ..Track::new(Source::File(path))
         })
     }
 
