@@ -191,7 +191,7 @@ FLAC and MP3 ([ADR 0007](adr/0007-symphonia-flac-mp3-first.md)). Further formats
 
 - **Persistence** is SQLite in WAL mode, on `rusqlite` with bundled SQLite. One connection on one dedicated thread owns every write.
 - **Queries run in memory.** The library holds every track in an immutable snapshot shared by `Arc`. A scan or tag edit publishes a new snapshot on a watch channel. Filters, sorts, groupings, and searches are scripts evaluated over the snapshot.
-- **Metadata** is an open, multi-value tag map with typed technical properties ([ADR 0009](adr/0009-open-tag-metadata.md)). Its full shape and the SQLite schema are designed together at the start of the library phase.
+- **Metadata** is an open, multi-value tag map with typed technical properties ([ADR 0009](adr/0009-open-tag-metadata.md)). Its shape, field names, and SQLite schema are in [ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md).
 
 **Required PRAGMAs**, applied when the connection opens:
 
@@ -285,7 +285,6 @@ Out of scope permanently: Windows, Intel macOS, PulseAudio, raw ALSA, JACK.
 
 Resolve each before the crate that depends on it is written.
 
-- **Metadata schema.** The exact `Track` type, tag-name normalisation, and SQLite schema. Start of the library phase (ADR 0009).
 - **Script compatibility.** Which foobar2000 functions and query operators are supported, and where aeri deliberately differs. Start of the scripting phase.
 - **GPUI verification.** Large tables, a deserialised splitter tree, accessibility, Linux requirements. Start of the GUI phase (ADR 0011).
 - **Layout file format.** Start of the GUI phase.
@@ -328,3 +327,4 @@ Resolve each before the crate that depends on it is written.
 | Repository checks | Logic lives in `xtask`; a hook entry is one command | [ADR 0028](adr/0028-repository-logic-lives-in-xtask.md) |
 | Engine tests | The engine opens tracks through an opener; tests use an in-memory decoder | [ADR 0029](adr/0029-the-engine-opens-tracks-through-an-opener.md) |
 | Changing user files | Never unasked; every write is explicit, previewed, and can be a dry run | [ADR 0030](adr/0030-aeri-changes-nothing-it-was-not-told-to.md) |
+| Track metadata | One name per field; the file's own key is kept in the database so the mapping can be overridden | [ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) |

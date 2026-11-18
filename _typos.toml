@@ -2,3 +2,7 @@
 [default.extend-identifiers]
 # pipewire::buffer::Buffer::datas_mut (ADR 0019).
 datas_mut = "datas_mut"
+# ID3v2 frame identifiers (ADR 0031): TPE1 and TPE2 are the artist and album artist frames, TPOS the disc number.
+TPE1 = "TPE1"
+TPE2 = "TPE2"
+TPOS = "TPOS"
