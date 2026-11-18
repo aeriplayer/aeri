@@ -34,6 +34,31 @@ pub enum Codec {
     Mp3,
 }
 
+impl Codec {
+    /// Every codec aeri decodes.
+    pub const ALL: [Self; 2] = [Self::Flac, Self::Mp3];
+
+    /// The file extensions this codec is stored under: lowercase, without the dot.
+    #[must_use]
+    pub const fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Flac => &["flac"],
+            Self::Mp3 => &["mp3"],
+        }
+    }
+
+    /// The codec stored under `extension`, matched ignoring ASCII case, with no leading dot.
+    #[must_use]
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|codec| {
+            codec
+                .extensions()
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
+    }
+}
+
 /// What the stream says about itself, independent of tags. Any of it may be unknown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -84,6 +109,31 @@ mod tests {
         let source = Source::File(PathBuf::from("music/song.flac"));
 
         assert_eq!(source.to_string(), "music/song.flac");
+    }
+
+    #[test]
+    fn every_extension_is_lowercase_undotted_and_maps_back_to_its_codec() {
+        for codec in Codec::ALL {
+            assert!(!codec.extensions().is_empty(), "{codec:?}");
+            for extension in codec.extensions() {
+                assert_eq!(*extension, extension.to_ascii_lowercase());
+                assert!(!extension.starts_with('.'));
+                assert_eq!(Codec::from_extension(extension), Some(codec));
+            }
+        }
+    }
+
+    #[test]
+    fn an_extension_is_matched_ignoring_case() {
+        assert_eq!(Codec::from_extension("FLAC"), Some(Codec::Flac));
+        assert_eq!(Codec::from_extension("Mp3"), Some(Codec::Mp3));
+    }
+
+    #[test]
+    fn anything_else_is_no_codec() {
+        for extension in ["", "ogg", ".flac", "flac ", "mp3x"] {
+            assert_eq!(Codec::from_extension(extension), None, "{extension:?}");
+        }
     }
 
     #[test]

@@ -19,7 +19,6 @@ mod sequence;
 mod shuffle;
 mod state;
 
-pub use aeri_engine::EXTENSIONS;
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
 pub use error::{PlayerError, SequenceError};

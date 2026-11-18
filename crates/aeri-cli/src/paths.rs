@@ -3,8 +3,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use aeri_core::Source;
-use aeri_player::{EXTENSIONS, parse_m3u};
+use aeri_core::{Codec, Source};
+use aeri_player::parse_m3u;
 use anyhow::{Context as _, Result, bail};
 
 const PLAYLISTS: &[&str] = &["m3u", "m3u8"];
@@ -47,6 +47,12 @@ pub(crate) fn expand(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+fn is_playable(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| Codec::from_extension(extension).is_some())
+}
+
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
@@ -69,12 +75,10 @@ fn search(directory: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
         if kind.is_dir() {
             search(&path, found)?;
         } else if kind.is_symlink() {
-            if fs_err::metadata(&path).is_ok_and(|target| target.is_file())
-                && has_extension(&path, EXTENSIONS)
-            {
+            if fs_err::metadata(&path).is_ok_and(|target| target.is_file()) && is_playable(&path) {
                 found.push(path);
             }
-        } else if kind.is_file() && has_extension(&path, EXTENSIONS) {
+        } else if kind.is_file() && is_playable(&path) {
             found.push(path);
         }
     }

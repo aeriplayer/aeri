@@ -1,0 +1,23 @@
+[package]
+name                   = "aeri-library"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+rust-version.workspace = true
+publish.workspace      = true
+description            = "The music library: SQLite persistence and the in-memory snapshot"
+
+[lints]
+workspace = true
+
+[dependencies]
+aeri-core.workspace = true
+rusqlite.workspace  = true
+thiserror.workspace = true
+tokio.workspace     = true
+tracing.workspace   = true
+
+[dev-dependencies]
+fs-err.workspace = true

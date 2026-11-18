@@ -1,6 +1,6 @@
 # ADR 0022 — The decoder reports ReplayGain, and lists the extensions it opens
 
-- **Status:** Accepted
+- **Status:** Accepted; its list of file extensions is superseded by [ADR 0032](0032-aeri-library-owns-the-database-on-one-writer-thread.md)
 - **Date:** 2026-11-16
 
 ## Context

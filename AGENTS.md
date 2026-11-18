@@ -47,6 +47,7 @@ crates/
   aeri-decode   FLAC and MP3 decoding over symphonia
   aeri-dsp      the DspNode trait, the chain, and the node registry
   aeri-engine   the playback actor: decode, DSP, then sink; a current track and a next slot
+  aeri-library  the library: a SQLite database on one writer thread, and the snapshot of its tracks
   aeri-player   the `Player` handle: playlists, the queue, playback order; owns the engine
   aeri-cli      the `aeri` binary
 xtask/          cargo xtask: install-hooks, install-tools, check-deps, crate-cooldown,
@@ -55,7 +56,7 @@ fuzz/           cargo-fuzz targets for the decoder, in their own workspace (ADR 
 docs/assets/    the logo, and the scripts that generate it
 ```
 
-The crate graph is enforced by `deny.toml`: only `aeri-engine` depends on `aeri-audio`, `aeri-decode`, and `aeri-dsp`, and only `aeri-player` depends on `aeri-engine`, so frontends such as `aeri-cli` reach playback through `Player` (ADR 0006). Planned crates are created in the phase that first needs them, never scaffolded early; the full graph is in [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#crate-graph).
+The crate graph is enforced by `deny.toml`: only `aeri-engine` depends on `aeri-audio`, `aeri-decode`, and `aeri-dsp`, and only `aeri-player` depends on `aeri-engine` and `aeri-library`, so frontends such as `aeri-cli` reach playback through `Player` (ADR 0006). Planned crates are created in the phase that first needs them, never scaffolded early; the full graph is in [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#crate-graph).
 
 ## 3. Golden rules
 

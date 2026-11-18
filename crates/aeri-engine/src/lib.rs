@@ -24,7 +24,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 #[cfg(feature = "test-util")]
 pub use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
-pub use aeri_decode::EXTENSIONS;
 #[cfg(feature = "test-util")]
 pub use aeri_decode::{FakeDecoder, fake_open};
 

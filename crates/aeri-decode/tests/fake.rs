@@ -4,7 +4,7 @@
 mod tests {
     use std::path::PathBuf;
 
-    use aeri_core::Source;
+    use aeri_core::{Codec, Source};
     use aeri_decode::{DecodeError, fake_open, open};
 
     fn fixture(name: &str) -> Source {
@@ -71,7 +71,7 @@ mod tests {
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(str::to_owned);
-            if extension.is_some_and(|e| aeri_decode::EXTENSIONS.contains(&e.as_str())) {
+            if extension.is_some_and(|e| Codec::from_extension(&e).is_some()) {
                 let known = matches!(
                     fake_open(&fixture(&name)),
                     Ok(_) | Err(DecodeError::Unsupported(_))

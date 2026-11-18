@@ -78,8 +78,8 @@ Specified step by step in [`design/phase-4-playback.md`](design/phase-4-playback
 
 Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.md), with the decisions it rests on.
 
-- [ ] Metadata design: the `Track` type, tag-name normalisation, SQLite schema ([ADR 0009](adr/0009-open-tag-metadata.md))
-- [ ] Create `aeri-library`: `rusqlite`, one writer thread, PRAGMAs ([ADR 0008](adr/0008-library-sqlite-and-in-memory-store.md))
+- [x] Metadata design: the `Track` type, tag-name normalisation, SQLite schema ([ADR 0009](adr/0009-open-tag-metadata.md))
+- [x] Create `aeri-library`: `rusqlite`, one writer thread, PRAGMAs ([ADR 0008](adr/0008-library-sqlite-and-in-memory-store.md))
 - [ ] Scan pipeline: `jwalk` walk → extension filter → `lofty` read → batched upsert
 - [ ] In-memory snapshot, published on a watch channel; string interning
 - [ ] Measure at 100,000 generated tracks: memory, start-up load, full scan

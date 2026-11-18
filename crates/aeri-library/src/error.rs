@@ -1,0 +1,53 @@
+//! What can go wrong in the library.
+
+use std::io;
+use std::path::PathBuf;
+
+/// Why the library could not be opened.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum LibraryError {
+    /// The database was written by a newer aeri, which this one will not downgrade.
+    #[error(
+        "the database at {} has schema version {found}; this aeri understands up to {supported}",
+        path.display()
+    )]
+    NewerSchema {
+        /// The database file.
+        path: PathBuf,
+        /// The version the file records.
+        found: u32,
+        /// The newest version this aeri can read.
+        supported: u32,
+    },
+
+    /// SQLite refused to open, configure, migrate, or read the database.
+    #[error("cannot use the library database at {}", path.display())]
+    Database {
+        /// The database file.
+        path: PathBuf,
+        /// What SQLite reported.
+        #[source]
+        source: DatabaseError,
+    },
+
+    /// The writer thread could not be started.
+    #[error("failed to start the library writer thread")]
+    Spawn(#[source] io::Error),
+}
+
+/// A failure reported by the database engine.
+///
+/// Opaque on purpose: the engine's own error type is an implementation detail.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct DatabaseError(rusqlite::Error);
+
+impl LibraryError {
+    pub(crate) fn database(path: &std::path::Path, source: rusqlite::Error) -> Self {
+        Self::Database {
+            path: path.to_owned(),
+            source: DatabaseError(source),
+        }
+    }
+}
