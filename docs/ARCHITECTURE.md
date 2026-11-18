@@ -26,6 +26,7 @@ These are load-bearing constraints. Violating them makes the architecture incohe
 5. **Configuration is data.** Playlist columns, groupings, filters, and searches are scripts ([ADR 0010](adr/0010-one-script-language.md)). The interface is a serialised layout tree ([ADR 0011](adr/0011-gpui-and-layout-as-data.md)). A feature that can be a script or a widget is not hard-coded.
 6. **aeri changes nothing it was not told to.** Scanning and playing never write to the user's files; every write is an explicit, previewed action ([ADR 0030](adr/0030-aeri-changes-nothing-it-was-not-told-to.md)).
 7. **Defensible dependencies.** Every crate addition is justified. Prefer tokio-rs, dtolnay, rust-lang, and established ecosystem authors. No bleeding-edge bets without written rationale.
+8. **foobar2000 is the starting point, not the specification.** Where its conventions are awkward, aeri takes the cleaner design and records the cost: one name per concept, one sensible default for each, every default overridable ([ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) is the first example). Compatibility with foobar2000 is a deliberate choice, never an inheritance.
 
 ---
 
