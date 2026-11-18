@@ -331,3 +331,4 @@ Resolve each before the crate that depends on it is written.
 | Changing user files | Never unasked; every write is explicit, previewed, and can be a dry run | [ADR 0030](adr/0030-aeri-changes-nothing-it-was-not-told-to.md) |
 | Track metadata | One name per field; the file's own key is kept in the database so the mapping can be overridden | [ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) |
 | Library storage | `aeri-library`: one writer thread owns the SQLite connection and publishes snapshots on a watch channel | [ADR 0032](adr/0032-aeri-library-owns-the-database-on-one-writer-thread.md) |
+| Tag reading | symphonia reads tags and stream properties; bitrate is computed from the file; no ID3v1 | [ADR 0033](adr/0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md) |

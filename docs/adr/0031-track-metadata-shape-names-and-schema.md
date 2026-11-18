@@ -1,6 +1,6 @@
 # ADR 0031 — Tags are normalised to one name per field; the library schema keeps the file's own key
 
-- **Status:** Accepted
+- **Status:** Accepted; its ID3v1 rule and its choice of `lofty` as the tag parser are superseded by [ADR 0033](0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md)
 - **Date:** 2026-11-17
 
 ## Context
