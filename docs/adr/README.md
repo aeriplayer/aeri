@@ -87,7 +87,7 @@ verified. Include the condition under which this should be revisited.
 | [0032](0032-aeri-library-owns-the-database-on-one-writer-thread.md) | `aeri-library` owns the database on one writer thread and publishes snapshots |
 | [0033](0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md) | Tags are read with symphonia, and bitrate is computed from the file |
 | [0034](0034-build-scripts-are-trusted-by-the-bytes-we-read.md) | A build script is trusted by the bytes we read, not by its crate's name |
-| [0035](0035-use-the-ecosystems-tool-where-one-exists.md) | Use the ecosystem's tool where one exists; hand-roll only what no tool does |
+| [0035](0035-the-allocation-guard-is-nice-assert-no-alloc.md) | The allocation guard is `nice-assert-no-alloc` |
 | [0036](0036-the-licence-allowlist-holds-the-permissive-licences.md) | The licence allowlist holds the permissive licences |
 | [0037](0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md) | The scan reads on its own threads, and the writer applies what it finds in batches |
 | [0038](0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) | The writer keeps a catalogue, and publishing copies one pointer per track |

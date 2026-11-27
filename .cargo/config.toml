@@ -2,7 +2,7 @@
 xtask = "run --package xtask --"
 
 # Cargo leaves out any crate version published less than seven days ago when it resolves, so
-# `cargo add` and `cargo update` hold a young release back (ADR 0035).
+# `cargo add` and `cargo update` hold a young release back (docs/TOOLING.md).
 [registry]
 global-min-publish-age = "7 days"
 

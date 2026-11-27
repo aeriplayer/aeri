@@ -1,4 +1,4 @@
-//! Build-time code that `deny.toml`'s checksums of `build.rs` cannot pin (ADR 0034, ADR 0035).
+//! Build-time code that `deny.toml`'s checksums of `build.rs` cannot pin (ADR 0034).
 //!
 //! - A build script that reads other files (`include!`, `#[path]`, `mod name;`) has each of them
 //!   pinned by SHA-256. The compiler says which files those are: rustc's dep-info for the script.

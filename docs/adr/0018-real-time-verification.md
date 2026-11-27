@@ -1,6 +1,6 @@
 # ADR 0018 — The callback is verified by an in-house allocation guard and a loom model
 
-- **Status:** Accepted; the allocation guard's location is superseded by [ADR 0021](0021-shared-allocation-guard-crate.md), and the guard itself by [ADR 0035](0035-use-the-ecosystems-tool-where-one-exists.md)
+- **Status:** Accepted; its allocation guard is superseded by [ADR 0035](0035-the-allocation-guard-is-nice-assert-no-alloc.md)
 - **Date:** 2026-11-16
 
 ## Context

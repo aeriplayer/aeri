@@ -1,6 +1,6 @@
 # ADR 0021 — The allocation guard lives in a shared, test-only crate
 
-- **Status:** Superseded by [ADR 0035](0035-use-the-ecosystems-tool-where-one-exists.md): the guard is the `nice-assert-no-alloc` crate, and `aeri-alloc-guard` no longer exists
+- **Status:** Superseded by [ADR 0035](0035-the-allocation-guard-is-nice-assert-no-alloc.md)
 - **Date:** 2026-11-16
 
 ## Context

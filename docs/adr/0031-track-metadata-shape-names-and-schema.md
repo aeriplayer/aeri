@@ -1,6 +1,6 @@
 # ADR 0031 — Tags are normalised to one name per field; the library schema keeps the file's own key
 
-- **Status:** Accepted; its ID3v1 rule and its choice of `lofty` as the tag parser are superseded by [ADR 0033](0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md), and its "no migration crate" by [ADR 0035](0035-use-the-ecosystems-tool-where-one-exists.md)
+- **Status:** Accepted
 - **Date:** 2026-11-17
 
 ## Context
@@ -14,11 +14,11 @@ foobar2000 is the starting point, not the specification. aeri is for curating a 
 
 ### Sources checked
 
-- **`lofty` 0.25.5**, read from its source: the key tables `VORBIS_MAP` and `ID3V2_MAP` in `src/tag/item.rs`; `Probe::open` in `src/probe.rs`, which opens a file with `.read(true)` only (only `save_to_path` opens read/write); `VorbisComments::items()` in `src/ogg/tag.rs`; the ID3v2 `TXXX` handling and the NUL multi-value separator in `src/id3/v2/tag.rs`.
+- **`lofty` 0.25.5**, read from its source for which keys each format uses: the key tables `VORBIS_MAP` and `ID3V2_MAP` in `src/tag/item.rs`. It is not a dependency.
 - **fooyin** (GPL-3.0), `src/core/engine/tagdefs.h` and `taglibparser.cpp`, read for which key spellings real files carry. Only key names were taken; none of its code was copied or translated.
 - **Not checked:** foobar2000's own documentation. The Hydrogenaudio wiki returned 403 to automated requests, and no other copy was read. Nothing below claims to match foobar2000's documented names; where a name follows foobar2000, that is from memory and the claim is unverified.
 
-What `lofty` showed that shapes the design: its format-independent `ItemKey` enum is closed, with no variant for an arbitrary key, so reading through the generic `Tag` would drop a user's `MOOD`-like custom field. The format-specific tags (`VorbisComments`, `Id3v2Tag`) expose every key, so they are what `aeri-library` reads.
+`symphonia` presents every raw tag with the key as the file spelled it ([ADR 0033](0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md)), so a user's `MOOD`-like custom field is kept and the library holds the keys the files use.
 
 ## Decision
 
@@ -35,7 +35,7 @@ What `lofty` showed that shapes the design: its format-independent `ItemKey` enu
 - **A key with no mapping keeps its native name**, upper-cased, so `%mood%` works on a field aeri has never heard of.
 - **Where a field is derived, it is not stored.** There is no `YEAR` field: the year is a function of `DATE`, for the script language to provide. A file's own `YEAR` key stays an ordinary, unmapped field.
 - **A number and its total are two fields**: `TRACKNUMBER` and `TOTALTRACKS`, `DISCNUMBER` and `TOTALDISCS`. An ID3 `TRCK` or `TPOS` value of `3/12` is split on reading. The slash form is never stored.
-- **ID3v1 is read only when a file has no ID3v2 tag.** When both exist, ID3v2 wins and ID3v1 is ignored.
+- **ID3v1 is not read** (ADR 0033).
 
 This departs from the brief's D2 in one place, agreed with the owner on 2026-11-17: the album artist is **`ALBUMARTIST`**, one word, not a spaced name. That is what Vorbis comments, MusicBrainz Picard, and most taggers write, and it needs no quoting in the script language. The cost is that a foobar2000 user's `%album artist%` does not carry over; if foobar2000 script compatibility is wanted later, it belongs in the script language's import, not in the stored name.
 
@@ -49,7 +49,7 @@ Reader table, in precedence order within a cell. Vorbis comment keys match case-
 | `ARTIST` | `ARTIST` | `TPE1` |
 | `ALBUM` | `ALBUM` | `TALB` |
 | `ALBUMARTIST` | `ALBUMARTIST`, `ALBUM ARTIST` | `TPE2`, `TXXX:ALBUMARTIST`, `TXXX:ALBUM ARTIST` |
-| `DATE` | `DATE` | `TDRC` (ID3v2.3 `TYER`/`TDAT` after `lofty`'s upgrade; not read in source yet) |
+| `DATE` | `DATE` | `TDRC`, or `TYER` when it is absent |
 | `GENRE` | `GENRE` | `TCON` |
 | `TRACKNUMBER` | `TRACKNUMBER` | `TRCK`, the part before `/` |
 | `TOTALTRACKS` | `TOTALTRACKS`, `TRACKTOTAL` | `TRCK`, the part after `/` |
@@ -57,17 +57,17 @@ Reader table, in precedence order within a cell. Vorbis comment keys match case-
 | `TOTALDISCS` | `TOTALDISCS`, `DISCTOTAL` | `TPOS`, the part after `/` |
 | `DISCSUBTITLE` | `DISCSUBTITLE` | `TSST` |
 | `COMPOSER` | `COMPOSER` | `TCOM` |
-| `PERFORMER` | `PERFORMER` | none in `lofty`'s table; not mapped |
+| `PERFORMER` | `PERFORMER` | not mapped |
 | `COMMENT` | `COMMENT` | `COMM` |
 | `REPLAYGAIN_TRACK_GAIN`, `REPLAYGAIN_TRACK_PEAK`, `REPLAYGAIN_ALBUM_GAIN`, `REPLAYGAIN_ALBUM_PEAK` | the same names | `TXXX` with the same descriptions |
 
-- `COMMENT` and Vorbis `DESCRIPTION` stay separate fields, as `lofty` keeps them.
+- `COMMENT` and Vorbis `DESCRIPTION` stay separate fields, as the files keep them.
 - fooyin also accepts `TRACK`, `DISC`, and underscore-less ReplayGain spellings such as `REPLAYGAIN_TRACKGAIN`. They are not mapped; they stay ordinary fields. Playback takes ReplayGain from the decoder in this phase (ADR 0022), so nothing audible depends on them.
 - Step 4 settles, against the fixtures, how several `COMM` frames (they carry a language and a description) become values of `COMMENT`.
 
 ### Multiple values
 
-One field holds one or more values in file order. Repeated Vorbis comments become several values. An ID3v2 text frame's NUL-separated values become several values; `lofty`'s accessors join them with `/`, so the library reads the frames, not the accessors.
+One field holds one or more values in file order. Repeated Vorbis comments become several values. An ID3v2.4 text frame's NUL-separated values become several values.
 
 ### The schema and its versioning (D3)
 
@@ -85,7 +85,7 @@ CREATE TABLE tag (
 ```
 
 - **`source_key` is what makes the mapping overridable.** The snapshot holds only canonical names. If the mapping changes, the library rebuilds the snapshot from the database; no file is read again.
-- **The schema is versioned with `PRAGMA user_version`** and a list of migration functions applied in order at open, each inside one transaction. No migration crate. A database from a newer aeri is an error, never a downgrade.
+- **The schema is versioned with `PRAGMA user_version`** and a list of migrations applied in order at open, each inside one transaction, by `rusqlite_migration` (which keeps its version in the same pragma). A database from a newer aeri is an error, never a downgrade.
 - **Paths are stored as raw bytes**, because a Linux path need not be UTF-8.
 
 ### A track's identity (D4)
@@ -101,10 +101,10 @@ A track is its **path**. A file is unchanged when its size and modification time
 
 - Scripts address every field by one name. A user's files are never rewritten to achieve that (ADR 0030).
 - **A foobar2000 user's existing scripts are not portable by default**, because of `ALBUMARTIST` and the dropped `YEAR`. That is accepted.
-- **Reading through the format-specific tags is more code** than the generic `Tag` and means maintaining our own key table per format. In return, no field is lost.
+- **Our own key table per format** is more code than a format-independent mapping would be. In return, no field is lost.
 - `source_key` adds a string to every tag row. aeri interns strings, so equal keys share one allocation on load, and the database cost is one repeated short text per row.
 - An ID3 `TRCK` split into two fields cannot be undone from the database, so an override cannot change how the split works. Accepted.
-- `ID3v1` is ignored when ID3v2 exists, so a file whose v1 tag is the only correct one loses it. Accepted as the simpler rule.
+- A file whose only tags are `ID3v1` shows none. Accepted as the simpler rule.
 - Modification times on some filesystems (FAT and exFAT keep two-second resolution) can differ after a copy, which makes every file look changed and re-reads it. That is slow but never wrong.
-- **Not verified:** that `lofty` reads each fixture as the table says (Step 4 does), how `TYER`/`TDAT` upgrade, foobar2000's own field names, and that SQLite's bundled version supports `STRICT` (checked when `rusqlite` is added).
+- **Not verified:** foobar2000's own field names.
 - Revisit if a real library shows a field the table gets wrong, or if the 100,000-track measurement (Step 6) shows the tag table's size is a problem.

@@ -1,4 +1,4 @@
-# Read by `cargo about generate` (`cargo xtask notices`, ADR 0036). What the notices cover is the
+# Read by `cargo about generate` (`cargo xtask notices`, docs/TOOLING.md). What the notices cover is the
 # graph of the shipped binary, `aeri-cli`, for the targets aeri is released for.
 accepted = [
     "0BSD",

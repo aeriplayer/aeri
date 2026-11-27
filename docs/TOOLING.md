@@ -26,7 +26,7 @@ Hooks run in ascending priority; hooks sharing a priority run concurrently. Anyt
 
 ### Pinning and cooldown
 
-Hooks and actions are pinned to commit SHAs, because a tag can be moved and a SHA cannot. Nothing published in the last seven days is adopted, so a compromised release has time to be noticed. Renovate applies that cooldown to the updates it proposes. Cargo applies it to everything else: `[registry] global-min-publish-age = "7 days"` in `.cargo/config.toml` makes the resolver leave out any version younger than that, for the workspace and for `fuzz/` ([ADR 0035](adr/0035-use-the-ecosystems-tool-where-one-exists.md)). `cargo add` and `cargo update` therefore pick the newest version that is old enough, transitive crates included, and say which newer one they skipped.
+Hooks and actions are pinned to commit SHAs, because a tag can be moved and a SHA cannot. Nothing published in the last seven days is adopted, so a compromised release has time to be noticed. Renovate applies that cooldown to the updates it proposes. Cargo applies it to everything else: `[registry] global-min-publish-age = "7 days"` in `.cargo/config.toml` makes the resolver leave out any version younger than that, for the workspace and for `fuzz/`. `cargo add` and `cargo update` therefore pick the newest version that is old enough, transitive crates included, and say which newer one they skipped.
 
 To take a release sooner, for a security fix, run that one command with `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` and give the reason in the commit message. Cargo does not audit a lockfile that already holds a young version, so a hand-edited `Cargo.lock` is caught by review, not by a check.
 
@@ -146,6 +146,16 @@ The minimum macOS version is `MACOSX_DEPLOYMENT_TARGET` in `.cargo/config.toml`,
 | `HOMEBREW_TAP_TOKEN` | GitHub PAT with `repo` scope on the tap repository |
 
 The Sigstore / build-provenance step, when added, needs `id-token: write` and `attestations: write` on the build job and nowhere else.
+
+### Third-party notices
+
+The licences in the allowlist ask that their notice travel with the code, so every release archive carries `THIRD-PARTY-NOTICES.md`. `cargo-about` reads the dependency graph of `aeri-cli`, the shipped binary, for the three release targets (build- and dev-dependencies ignored; `about.toml`) and renders `about.hbs` into it: one section per distinct licence text, with the crates under it.
+
+- **`cargo xtask notices`** writes the file; `--check` fails when the committed file is stale. It runs `cargo fetch --locked` first and generates with `--frozen`, so the result does not depend on the network (online and offline output were identical, and two runs were byte-identical). A pre-push hook and the CI `checks` job run the check, so a dependency change that changes the notices fails until the file is regenerated.
+- **`dist-workspace.toml` lists it under `include`;** `dist plan` shows it in all three archives, and does not check that the file exists.
+- **The file is excluded from every hook** (as `LICENSE-*` is) and stored byte for byte (`.gitattributes`: `-text`): the licence texts carry trailing whitespace and CRLF line endings that formatters and Git would change, which would make the freshness check fail on another machine.
+- `aeri-cli` does not yet depend on `aeri-library`, so `rusqlite` and SQLite are not in the file; adding them makes the check fail until the file is regenerated.
+- **Not verified:** `dist build`, which would show whether the archive step copies the file; a run on Linux.
 
 ## Scheduled audit
 

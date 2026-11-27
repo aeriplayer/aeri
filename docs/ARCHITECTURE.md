@@ -26,7 +26,7 @@ These are load-bearing constraints. Violating them makes the architecture incohe
 5. **Configuration is data.** Playlist columns, groupings, filters, and searches are scripts ([ADR 0010](adr/0010-one-script-language.md)). The interface is a serialised layout tree ([ADR 0011](adr/0011-gpui-and-layout-as-data.md)). A feature that can be a script or a widget is not hard-coded.
 6. **aeri changes nothing it was not told to.** Scanning and playing never write to the user's files; every write is an explicit, previewed action ([ADR 0030](adr/0030-aeri-changes-nothing-it-was-not-told-to.md)).
 7. **Defensible dependencies.** Every crate addition is justified. Prefer tokio-rs, dtolnay, rust-lang, and established ecosystem authors. No bleeding-edge bets without written rationale.
-8. **foobar2000 is the starting point, not the specification.** Where its conventions are awkward, aeri takes the cleaner design and records the cost: one name per concept, one sensible default for each, every default overridable ([ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) is the first example). Compatibility with foobar2000 is a deliberate choice, never an inheritance.
+8. **foobar2000 is the starting point, not the specification.** Where its conventions are awkward, aeri takes the cleaner design and records the cost: one name per concept, one sensible default for each, every default overridable ([ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) is the first example). Compatibility with foobar2000 is a deliberate choice, never an inheritance. The same goes for the ecosystem: where a maintained crate or tool already does the job, aeri uses it, and it hand-rolls only what none does.
 
 ---
 
@@ -332,3 +332,8 @@ Resolve each before the crate that depends on it is written.
 | Track metadata | One name per field; the file's own key is kept in the database so the mapping can be overridden | [ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) |
 | Library storage | `aeri-library`: one writer thread owns the SQLite connection and publishes snapshots on a watch channel | [ADR 0032](adr/0032-aeri-library-owns-the-database-on-one-writer-thread.md) |
 | Tag reading | symphonia reads tags and stream properties; bitrate is computed from the file; no ID3v1 | [ADR 0033](adr/0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md) |
+| Build scripts | Allowed by the SHA-256 of their bytes, with the files they read and the proc-macros and build-dependencies pinned | [ADR 0034](adr/0034-build-scripts-are-trusted-by-the-bytes-we-read.md) |
+| Allocation guard in tests | `nice-assert-no-alloc`, counting violations | [ADR 0035](adr/0035-the-allocation-guard-is-nice-assert-no-alloc.md) |
+| Licences | The permissive ones are allowed; MPL-2.0 is a per-crate exception | [ADR 0036](adr/0036-the-licence-allowlist-holds-the-permissive-licences.md) |
+| Library scan | A scanner thread reads; the writer applies batches and watches its queue | [ADR 0037](adr/0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md) |
+| Library snapshot | The writer keeps a catalogue and publishes one pointer per track after each batch | [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) |

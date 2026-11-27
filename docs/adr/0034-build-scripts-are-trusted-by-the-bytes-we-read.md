@@ -1,77 +1,36 @@
 # ADR 0034 — A build script is trusted by the bytes we read, not by its crate's name
 
-- **Status:** Accepted; it replaces the by-name `allow-build-scripts` list that ADRs 0012, 0013, 0016, 0019 and 0032 each added a crate to. Their readings stand as history; the list they extended no longer exists
+- **Status:** Accepted
 - **Date:** 2026-11-27
 
 ## Context
 
-A build script runs arbitrary code on the developer's machine during compilation, so `deny.toml` limited which crates may have one. The limit was a list of crate names, and each name was added after someone read the script (ADRs 0012, 0013, 0016, 0019). Three weaknesses showed up when the scan step wanted `jwalk` and `rayon`, which bring four more crates with build scripts:
+A build script runs arbitrary code on the developer's machine during compilation, so `deny.toml` limits which crates may have one. A list of crate names trusts every future version of a named crate, treats a script that prints one `cfg` line like one that compiles C, and leaves no record of what was read. The rule should make a safe script cheap and keep a dangerous one expensive, and a changed script should be noticed.
 
-- **A name trusts every future version.** `libc` is on the list, so a `libc` release with a different build script passes unnoticed. The reading protects only the version that was read.
-- **Every entry costs the same.** A script that prints one `cfg` line and one that compiles C are the same one line in the list, and neither records what it does.
-- **Nothing in the repository says what was read.** The claim lives in an ADR's prose, if anywhere.
+### Checked on 2026-11-27
 
-The effect was to steer a performance decision (whether to use `jwalk` and `rayon`) by the cost of the ritual instead of by measurement. The rule should make a cheap, safe script cheap and keep a dangerous one expensive.
-
-### What was checked (2026-11-27)
-
-- **All 27 build scripts in the lockfile's graph, read at the locked versions**, with the four new ones: `crossbeam-deque` 0.8.8, `crossbeam-epoch` 0.9.21, `crossbeam-utils` 0.8.23 and `rayon-core` 1.13.0. `rayon` 1.12.0 and `jwalk` 0.9.0 themselves have none (`build = false`). Every script falls into one of three shapes, below.
-- **`cargo-deny` 0.22.1, by running it**, not from its documentation page, which is incomplete and inconsistent about this section:
-  - With `allow-build-scripts = []`, a `[[bans.build.bypass]]` entry whose `build-script` equals the script's SHA-256 lets that crate through.
-  - With the same entry and a different checksum, the run fails with `build-script-not-allowed` (and prints the new checksum). It also prints a `checksum-mismatch` warning, which is not what fails the run.
-  - The checksum is the SHA-256 of `build.rs` alone (`shasum -a 256` matched `cargo-deny`'s value for two crates).
-  - `allow-build-scripts` also accepts `name@version`; a different version fails.
-  - `crossbeam-deque` and `crossbeam-epoch` have byte-identical scripts, so two entries share one checksum.
+- **All 27 build scripts in the graph, read at the locked versions**, and the four that `jwalk` and `rayon` bring (`crossbeam-deque`, `crossbeam-epoch`, `crossbeam-utils`, `rayon-core`). Every script falls into one of three shapes, below.
+- **`cargo-deny` 0.22.1, by running it:** with `allow-build-scripts = []`, a `[[bans.build.bypass]]` entry whose `build-script` equals the SHA-256 of the crate's `build.rs` lets it through; with any other checksum the run fails with `build-script-not-allowed` and prints the new checksum. `required-features` turns a bypass off when one of those features is enabled. The checksum covers `build.rs` alone: `bypass.allow = [{ path, checksum }]` did not verify an ordinary included file (a wrong checksum passed).
+- **`rustc --emit=dep-info`** on a build script lists exactly the files it reads (`include!`, `#[path]`, `mod name;`), before rustc stops at anything the script does with its build-dependencies or `env!` variables. A stand-in crate per build-dependency is needed for `extern crate` to expand. It was probed on `target-lexicon`, `clang-sys`, `crossbeam-utils`, `libsqlite3-sys` and `rustversion`.
 
 ## Decision
 
 **A crate's build script is allowed when its SHA-256 is recorded in `deny.toml`, and for no other reason.**
 
-- `allow-build-scripts` is `[]`. An entry in `[[bans.build.bypass]]` carries `crate` and `build-script`, and nothing is allowed by name. `cargo xtask check-deps` fails if `allow-build-scripts` is not empty, and fails on a `bypass` entry whose crate has no build script in the graph, so the list cannot hold stale permissions.
-- **The checksum is the trust.** A new release whose script has the same bytes passes with no edit. A release whose script changed fails until someone reads the new bytes and records the new checksum.
-- **Every entry has a comment naming its tier and what the script does.** The tiers describe what a reviewer must read:
-  - **probe**: reads environment variables and prints `cargo:` directives; it may write a file under `OUT_DIR`. No process, no other filesystem access.
-  - **compiler**: a probe that also runs the compiler (`RUSTC`, its wrappers, or through a build-dependency such as `autocfg`) on a snippet and reads the answer. It writes only under `OUT_DIR`.
-  - **native**: anything else: it compiles or links C, runs other programs, searches the system for libraries, or generates bindings. A native entry also says why aeri needs it and cites the ADR that accepted the dependency.
-- **An entry that is only correct under a feature says so.** `required-features` makes the bypass stop applying when that feature is enabled, which turns the check back on for the new behaviour. It was probed on `signal-hook`: naming a feature that is enabled made its bypass stop applying and the run failed with `build-script-not-allowed`; naming `extended-siginfo-raw`, which is not enabled, passes.
-- **Tiers are a convention in comments, not machine-checked.** The checksum is the boundary; the tier only tells the reader how much to read.
+- `allow-build-scripts` is `[]`; each allowed script has a `[[bans.build.bypass]]` entry with its checksum. The checksum is the trust: a new release with the same bytes passes with no edit, and one whose script changed fails until the new script is read.
+- **Every entry's comment names its tier and what the script does.** *Probe*: reads environment variables and prints `cargo:` directives, perhaps writing one file under `OUT_DIR`. *Compiler*: also runs the compiler on a snippet. *Native*: compiles or links C, runs other programs, searches the system, or generates bindings, and says why aeri needs it. Tiers are a convention for the reader; the checksum is the boundary.
+- **`required-features`** on an entry whose script has code behind a feature that was not read, so enabling the feature turns the bypass off (`libsqlite3-sys`, `signal-hook`).
+- **Files a script reads are pinned too.** `cargo xtask check-deps` runs `rustc --emit=dep-info` on each build script, with its crate's edition and enabled features, reads the result with `rustc-dep-info`, and requires every file other than the script to be listed in `.config/build-time-code.toml` with its SHA-256 (computed with `sha2`). A file the compiler reads but the list lacks, a listed file it no longer reads, a changed file, and an entry for a crate with no script all fail.
+- **Procedural macros and build-dependencies run code at compile time without a build script.** They are listed in the same file as `name@version`; a new crate or a new version fails the check until the change is read and the entry updated. The 15 in the graph were reviewed on 2026-11-27 for what they can do at compile time (processes, network, file writes, environment, `unsafe`, by scanning the source and reading every site): none touches the network, and the processes are the ones their names say. It was not a line-by-line audit; `bindgen`'s parser and code generator were not read.
+- **Adding a target** to `deny.toml`'s `[graph]` pulls in other paths through the scripts (`libc` runs `freebsd-version` and `emcc` for FreeBSD and Emscripten only): the scripts are read first.
 
-The rule loosens nothing: the old list allowed any version of a named crate, and this one allows exactly one script per entry.
-
-### Entries
-
-All 27 existing crates move to the new form, and the four new ones are added when the dependency that brings them is added (Step 5 of the library phase), so a stale-entry check never sees a crate that is not yet in the graph.
+`cargo-vet` was tried and not adopted: its imported audits covered 39 of the 165 third-party package versions, the rest would be exemptions (a by-version "not looked at"), and every bump of an exempt crate would fail until re-exempted.
 
 ## Consequences
 
-- **Updating a dependency whose script changed fails CI** until the script is read and its checksum recorded. That is the intended friction; scripts rarely change.
-- **A script that did not change costs nothing.** The common case, a patch bump of `libc` or `serde`, needs no edit to `deny.toml`.
-- **One reading, in one place.** The comment on each entry replaces prose scattered across ADRs.
-- **Dependabot-style or Renovate PRs that change a script show the new checksum in the failing check.**
-
-### Closing the gaps `deny.toml` leaves
-
-`cargo-deny` pins `build.rs` and nothing else the build runs. Three things sit outside it, and `cargo xtask check-deps` covers them from `.config/build-time-code.toml`:
-
-- **Files a script includes.** `target-lexicon` includes three of its own source files, and `clang-sys` loads four from `build/`; `crossbeam-utils` (when added) includes two. A script that reads other files (`include!`, `#[path]`, `mod name;`) must have an `[[included]]` entry listing every one of them, each with its SHA-256. Which files those are comes from the compiler, not from a scan or a hand-written closure: `rustc --emit=dep-info` on the script ([ADR 0035](0035-use-the-ecosystems-tool-where-one-exists.md)). A file the compiler reads but the entry lacks, a file the entry pins but the compiler no longer reads, an entry for a script that reads nothing else, and an entry for a crate with no script all fail.
-- **Procedural macros and build-dependencies.** They run code at compile time without a build script. The two lists in the file are known crates, not reviewed ones: a new proc-macro crate or build-dependency fails the check until it is read and listed, and a bump of a listed one does not. This is a tripwire for new arrivals, not an audit.
-- **Features that switch on code that was not read.** `libsqlite3-sys`'s bypass has `required-features = ["loadable_extension"]`, because the generator behind that feature was skimmed and not read. Enabling the feature turns the bypass off.
-
-Targets matter as well: `libc` runs `freebsd-version` and `emcc` only for FreeBSD and Emscripten, which aeri does not build. `deny.toml` carries a note at `[graph] targets` that adding a target means reading the scripts it brings in.
-
-### The hashing dependency
-
-`sha2` 0.11.1 with default features off is a new dependency of `xtask`, which ships nowhere. The owner chose it on 2026-11-27 over keeping audited copies of the files and comparing bytes, and over calling `shasum`/`sha256sum`, because a library is the ordinary Rust way to hash and the same code runs on macOS and Linux. Its tree is `cfg-if`, `cpufeatures` (which uses `libc`), `digest`, `block-buffer`, `crypto-common`, `hybrid-array` and `typenum`, all `MIT OR Apache-2.0`; the only build script among them is `libc`'s, already pinned. 0.11.2 was 51 hours old and the seven-day cooldown refused it, so the lock holds 0.11.1.
-
-### Alternatives considered
-
-- **`cargo-vet` 0.10.3**, run in a scratch copy with the nine public audit sources imported: 39 of 165 third-party package versions were covered, 126 stayed exempt, and of the build-script crates 7 of 30 were. For several popular crates only a small delta was missing (`anyhow` 10 lines, `serde` 36), but most had no base to diff from (`fs-err` 3,145 lines, `serde_json` 24,522, `libc` 135,905). An exemption is a by-version "not looked at", so the tool would repeat the weakness this ADR removes across 165 crates, and every bump of an exempt crate would fail until re-exempted. Not adopted. `cargo vet diff` and `cargo vet inspect` remain useful for reading a changed script; that was not tried against this repository.
-- **`bypass.allow = [{ path, checksum }]`** in `cargo-deny`, to pin the included files natively: probed, and a wrong checksum on an included `.rs` file passed. The documented checksum check applies to executables it flags, not to ordinary files.
-- **Sandboxing build-time code** (Cackle, from memory a Linux-only tool) was not tried.
-
-### What this rule does not cover
-
-- **Reviewing the listed proc-macros and build-dependencies.** Their entries mean "known". None was read in this change.
-- **Parts of the scripts not read.** `libc`'s FreeBSD and Emscripten paths, as above. `valuable`, `generator` and `rustversion` have scripts but are not in the graph for the targets in `deny.toml`; `rustversion` and `valuable` also trip the include scan, so they need entries if they ever join it.
-- **Not verified:** a build on Linux (the checksums come from `cargo-deny` over the three targets in `deny.toml`, but only the macOS one was compiled here), and that `cargo-deny` computes the checksum the same way on every platform (the two values compared were both from macOS).
+- **Updating a dependency whose script changed fails CI** until the script is read and its checksum recorded. A script that did not change costs nothing.
+- Each entry's comment replaces prose about what was read.
+- `check-deps` runs `rustc` once per script and takes about five seconds warm.
+- **Not covered:** a closure that lists files the compiler cannot see (a script that computes a path); a script that is changed in a way that keeps its checksum, which a hash rules out; and any build script in a graph for a target `deny.toml` does not list. `rustversion`, `valuable` and `generator` have scripts but are not in this graph.
+- **Not verified:** a build on Linux (the checksums come from `cargo-deny` over the three targets in `deny.toml`, but only the macOS one was compiled here), and that `cargo-deny` computes the checksum the same way on every platform.
 - Revisit if scripts change often enough that the friction outweighs the protection.

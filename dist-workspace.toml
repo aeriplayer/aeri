@@ -12,5 +12,5 @@ targets = [
     "aarch64-unknown-linux-gnu",
 ]
 ci = ["github"]
-# What goes into every archive besides the binary and its README and licences (ADR 0036).
+# What goes into every archive besides the binary and its README and licences (docs/TOOLING.md).
 include = ["THIRD-PARTY-NOTICES.md"]

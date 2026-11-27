@@ -44,7 +44,7 @@ build-dependencies = [
 ]
 
 # A build script that reads other files. `deny.toml` pins `build.rs` only, so each file the compiler
-# reads for it (`rustc --emit=dep-info`, ADR 0035) is pinned here by SHA-256, paths relative to
+# reads for it (`rustc --emit=dep-info`, ADR 0034) is pinned here by SHA-256, paths relative to
 # the crate root. `check-deps` compares this list with the compiler's, so it cannot be short or
 # long. Read on 2026-11-27.
 

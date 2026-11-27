@@ -71,7 +71,7 @@ The one place where ordinary good Rust is not enough. Inside the callback: no al
 
 ## 7. `unsafe`
 
-- Only in `aeri-audio`. Anywhere else, the design is wrong. The allocation guard the tests use is a dependency ([ADR 0035](adr/0035-use-the-ecosystems-tool-where-one-exists.md)), so no test code needs `unsafe` either.
+- Only in `aeri-audio`. Anywhere else, the design is wrong. The allocation guard the tests use is a dependency ([ADR 0035](adr/0035-the-allocation-guard-is-nice-assert-no-alloc.md)), so no test code needs `unsafe` either.
 - Each `unsafe` block holds one operation and carries a `// SAFETY:` comment stating the invariant that makes it sound and who upholds it (lint-enforced).
 - Wrap each FFI interaction in a small safe type whose constructor establishes the invariant and whose `Drop` releases the resource. The rest of the crate uses the safe type; `unsafe` does not leak into signatures.
 
