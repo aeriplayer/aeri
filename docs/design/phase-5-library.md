@@ -40,12 +40,12 @@ Agreed with the owner on 2026-11-17. The steps below build on them. Where a step
 | D2 | Field-name normalisation (ADR 0009's compatibility surface) | **foobar2000's field names, stored as ASCII upper case.** Each format's keys (ID3v2 frames, Vorbis comments) map to one name through `lofty`'s format-independent keys, plus a table of our own for what it does not cover. A key aeri has no mapping for keeps its native name, upper-cased, so `%mood%` works on a field aeri has never heard of. Non-ASCII letters in a name are left as they are. | Steps 1, 4 |
 | D3 | The SQLite schema and how it changes | **The schema in Step 1, versioned with `PRAGMA user_version`** and a list of migration functions applied in order at open. No migration crate: the list is a dozen lines and the version is one integer SQLite already stores. Paths are stored as raw bytes, because a Linux path need not be UTF-8. | Steps 1, 3 |
 | D4 | What a track's identity is | **Its path.** A file is unchanged when its size and modification time match the stored ones, and is not re-read. A file that disappears is marked missing, never deleted: playlists keep their entries, and a file that comes back (a disk remounted) is found again. Moves are a missing file plus a new one; recognising a move by content is curation work for later. | Steps 1, 5 |
-| D5 | New dependencies | `rusqlite` with `bundled` (ADR 0008), `lofty` without its default `id3v2_compression_support` unless a fixture needs it, `jwalk` and `rayon` for the walk and the reads, `notify` for watching (D6). **No** interning crate: an interner is a `HashSet<Arc<str>>` the scanner owns, a dozen lines. **No** debouncer crate: the watcher coalesces events itself (Step 7). **No** platform-directories crate (D7). Each is checked against `deny.toml`, the seven-day cooldown, and its build script when it is added. | Steps 3–7 |
-| D6 | `notify` is `CC0-1.0`, and on Linux it pulls `inotify` and `inotify-sys`, which are `ISC` | **Grant three per-crate licence exceptions, recorded in an ADR**, the way ADR 0014 did for symphonia. Neither licence is in the allowlist; both are permissive. The alternatives are worse: watching without `notify` means FSEvents and inotify FFI, which is `unsafe` outside `aeri-audio`; leaving watching out of the phase leaves the library stale until the next manual scan. This relaxes a `deny.toml` rule; the owner agreed to these three exceptions and no others. | Step 7 |
+| D5 | New dependencies | `rusqlite` with `bundled` (ADR 0008) and `rusqlite_migration`, `symphonia` for tags (ADR 0033; `lofty` was dropped), `jwalk` and `rayon` for the walk and the reads, `notify` for watching (D6), `tempfile` in tests. **No** interning crate: an interner is a `HashSet<Arc<str>>` the scanner owns, a dozen lines. A debouncer crate (`notify-debouncer-full` or `-mini`) is evaluated before any hand-written debounce (Step 7, ADR 0035). **No** platform-directories crate (D7). Each is checked against `deny.toml`, Cargo's seven-day cooldown, and its build script when it is added (ADR 0034). | Steps 3–7 |
+| D6 | `notify` is `CC0-1.0`, and on Linux it pulls `inotify` and `inotify-sys`, which are `ISC` | **No licence exception is needed any more:** `CC0-1.0` and `ISC` are on the allowlist (ADR 0036). Both are permissive. The alternatives are worse: watching without `notify` means FSEvents and inotify FFI, which is `unsafe` outside `aeri-audio`; leaving watching out of the phase leaves the library stale until the next manual scan. | Step 7 |
 | D7 | Where the database lives | **The binary decides; the library takes a path.** `aeri-cli` resolves `~/Library/Application Support/aeri/library.db` on macOS and `$XDG_DATA_HOME/aeri/library.db` (falling back to `~/.local/share`) on Linux from environment variables, a dozen lines, and `--database <path>` overrides it. Tests pass a temporary path. The database is aeri's own derived data, never the user's files (ADR 0030). | Steps 3, 10 |
 | D8 | `Player::with_default_output()` takes no arguments, and a player with a library needs a database path | **Replace it with `Player::open(PlayerConfig)`**, where the config names the database and the output. This changes an existing method of the `Player` handle (AGENTS.md rule 8), as does Step 8's change to `append`; the owner agreed to both. The alternative, keeping `with_default_output` and adding a second constructor, leaves a player with no library that every frontend must know not to use. | Step 8 |
 | D9 | What is persisted, and when | **Playlists, the queue, the active playlist, the current entry and its position, the order, the volume, and the ReplayGain mode.** Edits are written as they happen, as jobs to the library's writer. Position is written on pause, stop, track change, seek, and shutdown, not on every tick: a crash loses at most the position within the current track. Volume, order, and ReplayGain mode are stored as player state in the same table; the settings-storage decision in `ARCHITECTURE.md` stays open for real settings. | Step 8 |
-| D10 | ReplayGain now has two readers: the decoder (ADR 0022) and `lofty` | **Playback keeps the decoder's values this phase.** The library stores the ReplayGain tags as ordinary fields, for display and queries. Moving playback onto the library's values would change the `Decoder` trait again for no gain a user can hear. The cost is two parsers that can disagree on a malformed tag; a fixture pins what each does with the Phase 4 malformed file. | Step 4 |
+| D10 | ReplayGain now has two readers: the decoder (ADR 0022) and the library's tag reader (`symphonia`, ADR 0033) | **Playback keeps the decoder's values this phase.** The library stores the ReplayGain tags as ordinary fields, for display and queries. Moving playback onto the library's values would change the `Decoder` trait again for no gain a user can hear. The cost is two parsers that can disagree on a malformed tag; a fixture pins what each does with the Phase 4 malformed file. | Step 4 |
 | D11 | The 100,000-track budget (ADR 0008) | **The snapshot under 300 MB resident, start-up load under one second, on the owner's Mac.** A full scan is measured and recorded, not budgeted: it depends on the disk and the page cache. If either budget fails, stop: ADR 0008 says to revisit, and its fallback is a cached binary snapshot. | Step 6 |
 
 ## Step 1 — the metadata ADR
@@ -192,14 +192,14 @@ Done when: tests over a temporary database open, migrate from empty, reopen at t
 
 ## Step 4 — `aeri-library`: reading tags
 
-A pure-ish function from a path to a `Track`, over `lofty`:
+A pure-ish function from a path to a `Track`, over `symphonia` (it began on `lofty`; ADR 0033 says why it moved):
 
 ```rust
 pub(crate) fn read_track(path: &Path, interner: &mut Interner) -> Result<Track, ReadError>;
 ```
 
-- **Read only.** Use `lofty`'s read API and nothing that saves. ADR 0030 says to check, when a tag library is added, that it writes nothing unasked: confirm from `lofty`'s source that reading opens the file read-only, and record it in the Step 3 ADR.
-- **Map keys by D2.** Several values for one field, whether as repeated Vorbis comments or ID3v2.4's separated values, become several values, in file order. Check how `lofty` presents each at the resolved version before writing the mapping.
+- **Read only.** `symphonia` has no writing API; the library opens files read-only (ADR 0030).
+- **Map keys by D2.** Several values for one field, whether as repeated Vorbis comments or ID3v2.4's separated values, become several values, in file order. How `symphonia` presents each is recorded in ADR 0033.
 - **A tag that cannot be decoded is dropped with a `tracing::warn!`**, not an error. A file whose tags are unreadable but whose audio is fine is still a track, with properties and no tags.
 - **ReplayGain** fields are stored as text like any other (D10).
 
@@ -252,9 +252,9 @@ Done when: the numbers are recorded and within D11's budgets, or the owner has b
 
 ## Step 7 — `aeri-library`: watching
 
-ADR first (D6), with the licence exceptions. Then:
+ADR first (D6). Then:
 
-- A named thread owns a `notify` watcher over every root. Events are coalesced per directory for two seconds after the last one, then that directory is rescanned through Step 5. A hand-written trailing debounce, not a crate (D5).
+- A named thread owns a `notify` watcher over every root. Events are coalesced per directory for two seconds after the last one, then that directory is rescanned through Step 5. Use a debouncer crate if one fits (D5); a hand-written trailing debounce only if none does, with what was checked written in the ADR.
 - **Treat events as hints.** Whatever the event says, a rescan decides what changed. FSEvents on macOS may report a directory, not a file, and may merge or drop events; the rescan makes that harmless.
 - If the watcher cannot be started (inotify's watch limit on Linux is the likely cause), log it once and carry on: the library works, it is just not live.
 
@@ -314,14 +314,12 @@ Only the owner can do this. Record the result in the README's Status and the roa
 
 ## What this brief verified
 
-Checked with `cargo info` against crates.io on 2026-11-17. None of these crates is in `Cargo.lock` yet, so nothing below has been read in source.
+Checked with `cargo info` against crates.io on 2026-11-17, before Steps 1–4; the ADRs from 0031 on record what was found since. `lofty` and the licence allowlist items that stood here were replaced by ADR 0033 and ADR 0036.
 
 - `rusqlite` 0.43.0, `MIT`, requires Rust 1.89 (the toolchain is 1.100.0). Its `bundled` feature enables `libsqlite3-sys/bundled`; its defaults are `cache` and `ffi-sqlite-wasm-rs`, both to be left off. `libsqlite3-sys` 0.40.0 is `MIT`.
-- `lofty` 0.25.5, `MIT OR Apache-2.0`, requires Rust 1.89; its one default feature is `id3v2_compression_support` (pulls in a zlib decompressor), and it has an optional `serde` feature.
 - `jwalk` 0.9.0, `MIT`; it depends on `rayon` 1.x and `crossbeam` 0.8 (`MIT OR Apache-2.0`).
 - `rayon` 1.12.0, `MIT OR Apache-2.0`.
 - `notify` 8.2.2 is the latest stable release (9.0.0 is at release candidate 9), `CC0-1.0`, requires Rust 1.88. `inotify` 0.11.5 and `inotify-sys` 0.1.8 are `ISC`; `fsevent-sys` 5.2.0 is `MIT`. That `notify` 8.2.2 depends on exactly these on each platform was **not** checked.
-- `deny.toml`'s licence allowlist is `MIT`, `Apache-2.0`, `Unicode-3.0`, `Zlib`: neither `CC0-1.0` nor `ISC` is in it (D6).
 - `Player::with_default_output` takes no arguments today (`crates/aeri-player/src/player.rs`), and `Track` is constructed in eleven files across `aeri-core`, `aeri-engine`, `aeri-player`, and `aeri-cli`.
 
 Not verified: any crate's API, its publish date against the seven-day cooldown, its full dependency tree and their licences, or which of them have build scripts; that the bundled SQLite supports `STRICT` tables; how `lofty` maps keys and multiple values per format; that `lofty` reads without opening files for writing; how `notify` reports events on either platform; foobar2000's exact field names; and every signature above.
