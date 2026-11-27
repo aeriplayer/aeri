@@ -49,9 +49,10 @@ const COVERAGE_STEPS: [&[&str]; 4] = [
 const MIRI_EXCLUDED: [&str; 4] = ["xtask", "aeri-engine", "aeri-player", "aeri-cli"];
 
 /// Fuzz targets with the directory of seed inputs each starts from, relative to `fuzz/`.
-const FUZZ_TARGETS: [(&str, &str); 2] = [
+const FUZZ_TARGETS: [(&str, &str); 3] = [
     ("decode", "../crates/aeri-decode/tests/fixtures"),
     ("m3u", "../crates/aeri-player/tests/fixtures"),
+    ("tags", "../crates/aeri-library/tests/fixtures"),
 ];
 
 const DEFAULT_MUTANTS_BASE: &str = "origin/main";

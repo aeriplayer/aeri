@@ -232,7 +232,7 @@ repos:
         priority: manual
 
       - id: fuzz
-        name: fuzz the decoder and the playlist parser (cargo fuzz)
+        name: fuzz the decoder, the playlist parser and the tag reader (cargo fuzz)
         language: system
         entry: cargo xtask fuzz
         always_run: true

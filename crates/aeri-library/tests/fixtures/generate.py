@@ -1,0 +1,198 @@
+"""Writes the tag fixtures: audio from two base files, tags from the bytes built here.
+
+Usage: python3 generate.py BASE.flac BASE.mp3 OUTPUT_DIR
+
+Standard library only. The output is byte-identical across runs.
+"""
+
+import struct
+import sys
+from pathlib import Path
+
+
+def syncsafe(n):
+    return bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+
+
+def frame(version, frame_id, payload):
+    size = syncsafe(len(payload)) if version == 4 else struct.pack(">I", len(payload))
+    return frame_id.encode("ascii") + size + b"\x00\x00" + payload
+
+
+def id3v2(version, frames, declared_extra=0):
+    body = b"".join(frames)
+    return b"ID3" + bytes([version, 0, 0]) + syncsafe(len(body) + declared_extra) + body
+
+
+def text(enc, value):
+    if enc == 1:
+        return b"\xff\xfe" + value.encode("utf-16-le")
+    return value.encode({0: "latin-1", 3: "utf-8"}[enc])
+
+
+def terminator(enc):
+    return b"\x00\x00" if enc == 1 else b"\x00"
+
+
+def text_frame(version, frame_id, value, enc=3):
+    return frame(version, frame_id, bytes([enc]) + text(enc, value))
+
+
+def user_text(version, description, value, enc=3):
+    payload = bytes([enc]) + text(enc, description) + terminator(enc) + text(enc, value)
+    return frame(version, "TXXX", payload)
+
+
+def comment(version, value, description="", enc=3):
+    payload = bytes([enc]) + b"eng" + text(enc, description) + terminator(enc) + text(enc, value)
+    return frame(version, "COMM", payload)
+
+
+def id3v1(title, artist, album, year, note, track, genre):
+    def field(value, width):
+        return value.encode("latin-1").ljust(width, b"\x00")
+
+    return (
+        b"TAG"
+        + field(title, 30)
+        + field(artist, 30)
+        + field(album, 30)
+        + field(year, 4)
+        + field(note, 28)
+        + b"\x00"
+        + bytes([track, genre])
+    )
+
+
+def mp3_audio(base):
+    data = base.read_bytes()
+    if data[:3] == b"ID3":
+        size = ((data[6] & 0x7F) << 21) | ((data[7] & 0x7F) << 14) | ((data[8] & 0x7F) << 7) | (data[9] & 0x7F)
+        data = data[10 + size :]
+    return data
+
+
+def vorbis_block(comments, vendor=b"aeri fixtures"):
+    body = struct.pack("<I", len(vendor)) + vendor + struct.pack("<I", len(comments))
+    for entry in comments:
+        entry = entry.encode("utf-8") if isinstance(entry, str) else entry
+        body += struct.pack("<I", len(entry)) + entry
+    return body
+
+
+def flac(base, comments=None):
+    data = base.read_bytes()
+    assert data[:4] == b"fLaC"
+    position = 4
+    blocks = []
+    while True:
+        header = data[position]
+        length = int.from_bytes(data[position + 1 : position + 4], "big")
+        blocks.append((header & 0x7F, data[position + 4 : position + 4 + length]))
+        position += 4 + length
+        if header & 0x80:
+            break
+    kept = [block for block in blocks if block[0] == 0]
+    if comments is not None:
+        kept.append((4, vorbis_block(comments)))
+    out = b"fLaC"
+    for index, (kind, body) in enumerate(kept):
+        last = 0x80 if index == len(kept) - 1 else 0
+        out += bytes([last | kind]) + len(body).to_bytes(3, "big") + body
+    return out + data[position:]
+
+
+def main():
+    base_flac, base_mp3, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+    out.mkdir(parents=True, exist_ok=True)
+    audio = mp3_audio(base_mp3)
+
+    def write(name, data):
+        (out / name).write_bytes(data)
+
+    write("no-tags.mp3", audio)
+    write("no-tags.flac", flac(base_flac))
+
+    write(
+        "id3v1-only.mp3",
+        audio + id3v1("Old Song", "Old Artist", "Old Album", "1999", "old comment", 7, 17),
+    )
+
+    v23 = [
+        text_frame(3, "TIT2", "Café Ünïcode ♪", 1),
+        text_frame(3, "TPE1", "Björk", 1),
+        text_frame(3, "TALB", "Médúlla", 1),
+        text_frame(3, "TPE2", "Björk", 1),
+        text_frame(3, "TYER", "2004", 1),
+        text_frame(3, "TRCK", "3/12", 1),
+        text_frame(3, "TPOS", "1/2", 1),
+        text_frame(3, "TCON", "Electronic", 1),
+        user_text(3, "REPLAYGAIN_TRACK_GAIN", "-4.20 dB", 1),
+    ]
+    write("id3v23-utf16.mp3", id3v2(3, v23) + audio)
+
+    v24 = [
+        text_frame(4, "TPE1", "A\0B\0C"),
+        text_frame(4, "TIT2", "Trio"),
+        text_frame(4, "TALB", "Album"),
+        text_frame(4, "TPE2", "Various Artists"),
+        user_text(4, "ALBUMARTIST", "Other Artists"),
+        text_frame(4, "TDRC", "2020-05-17"),
+        text_frame(4, "TRCK", "5"),
+        user_text(4, "MOOD", "calm"),
+        comment(4, "a plain comment"),
+        comment(4, "-7.1 dB", description="iTunNORM"),
+    ]
+    write("id3v24-multi-artist.mp3", id3v2(4, v24) + audio)
+
+    both = [text_frame(4, "TIT2", "Real Title"), text_frame(4, "TPE1", "Real Artist")]
+    write(
+        "id3-v1-and-v2-disagree.mp3",
+        id3v2(4, both) + audio + id3v1("Wrong Title", "Wrong Artist", "V1 Album", "1980", "", 1, 0),
+    )
+
+    good = text_frame(4, "TIT2", "Survivor")
+    corrupt = b"TPE1" + syncsafe(900) + b"\x00\x00" + b"\x03partial"
+    write("corrupt-frame.mp3", id3v2(4, [good, corrupt]) + audio)
+
+    whole = id3v2(4, [good, text_frame(4, "TPE1", "Cut Off")]) + audio
+    write("truncated-tag.mp3", whole[: len(id3v2(4, [good])) + 12])
+
+    write(
+        "flac-repeated-artist.flac",
+        flac(
+            base_flac,
+            [
+                "Title=Song",
+                "artist=One",
+                "ARTIST=Two",
+                "Artist=Three",
+                "ALBUM ARTIST=Band",
+                "ALBUMARTIST=The Band",
+                "TOTALTRACKS=10",
+                "TRACKTOTAL=11",
+                "TRACKNUMBER=2",
+                "date=2001",
+            ],
+        ),
+    )
+    write(
+        "custom-field.flac",
+        flac(
+            base_flac,
+            [
+                "MOOD=Calm",
+                "MOOD=Peaceful",
+                "Mood Ring=blue",
+                "ReplayGain_Track_Gain=-1.00 dB",
+                "COMMENT=hello",
+            ],
+        ),
+    )
+    write(
+        "invalid-utf8.flac",
+        flac(base_flac, ["TITLE=fine", b"ARTIST=bad\xff\xfename", "ALBUM=also fine"]),
+    )
+
+
+main()

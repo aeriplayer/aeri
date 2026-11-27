@@ -14,10 +14,9 @@ workspace = true
 
 [dependencies]
 aeri-core.workspace = true
+fs-err.workspace    = true
 rusqlite.workspace  = true
+symphonia.workspace = true
 thiserror.workspace = true
 tokio.workspace     = true
 tracing.workspace   = true
-
-[dev-dependencies]
-fs-err.workspace = true

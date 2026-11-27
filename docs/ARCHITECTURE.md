@@ -204,7 +204,7 @@ PRAGMA temp_store   = MEMORY;
 PRAGMA foreign_keys = ON;
 ```
 
-**Scanning** is walk → filter by extension → read tags → upsert, with `jwalk` and `rayon` for traversal, `lofty` for tags, and `notify` for incremental file watching. The writer drains scan results into one transaction per batch.
+**Scanning** is walk → filter by extension → read tags → upsert, with `jwalk` and `rayon` for traversal, `symphonia` for tags, and `notify` for incremental file watching. The writer drains scan results into one transaction per batch.
 
 ---
 
@@ -258,7 +258,7 @@ Versions are chosen when each dependency is first used, not here.
 | Resample | `rubato` | Sinc interpolation |
 | Ring buffer | `rtrb` | Lock-free SPSC; real-time safe |
 | Channels | `tokio::sync` | `mpsc`, `oneshot`, `watch`; no runtime required |
-| Tags | `lofty` | Read and write |
+| Tags | `symphonia` | Read only; writing tags is a later design (ADR 0030, ADR 0033) |
 | Filesystem watch | `notify` | |
 | Parallel scan | `jwalk` + `rayon` | |
 | Database | `rusqlite` | Bundled SQLite; one writer (ADR 0008) |

@@ -5,10 +5,15 @@
 //! every frontend.
 
 mod error;
+mod intern;
 mod library;
+mod read;
 mod schema;
 mod snapshot;
 
 pub use error::{DatabaseError, LibraryError};
 pub use library::Library;
+#[cfg(fuzzing)]
+pub use read::read_bytes;
+pub use read::{ReadError, TagEntry, TrackRead, read_track};
 pub use snapshot::Snapshot;

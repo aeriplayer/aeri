@@ -23,6 +23,17 @@ impl From<&str> for FieldName {
     }
 }
 
+impl From<Arc<str>> for FieldName {
+    /// Reuses `name` when it is already upper case, so interned names stay shared.
+    fn from(name: Arc<str>) -> Self {
+        if name.bytes().any(|byte| byte.is_ascii_lowercase()) {
+            Self::from(&*name)
+        } else {
+            Self(name)
+        }
+    }
+}
+
 impl fmt::Display for FieldName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -132,6 +143,18 @@ mod tests {
         assert_eq!(FieldName::from("Album Artist").as_str(), "ALBUM ARTIST");
         assert_eq!(FieldName::from("Été").as_str(), "ÉTé");
         assert_eq!(FieldName::from("mood").to_string(), "MOOD");
+    }
+
+    #[test]
+    fn an_upper_case_shared_name_is_reused_and_any_other_is_normalised() {
+        let shared: Arc<str> = Arc::from("TITLE");
+
+        let reused = FieldName::from(Arc::clone(&shared));
+        let normalised = FieldName::from(Arc::<str>::from("Title"));
+
+        assert!(Arc::ptr_eq(&reused.0, &shared));
+        assert_eq!(normalised, reused);
+        assert!(!Arc::ptr_eq(&normalised.0, &shared));
     }
 
     #[test]

@@ -11,6 +11,7 @@ exclude_globs = ["xtask/**", "**/build.rs", "crates/aeri-audio/src/coreaudio.rs"
 exclude_re = [
     "open_bytes",
     "SymphoniaDecoder::from_bytes",
+    "replace read_bytes with",
     # Only decides whether a warning is logged; no test reads the log.
     "replace != with == in Playback::start",
     # Only connects to a PipeWire server, which CI lacks; verified by hand (ADR 0019).

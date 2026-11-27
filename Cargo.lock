@@ -86,6 +86,7 @@ dependencies = [
  "aeri-core",
  "fs-err",
  "rusqlite",
+ "symphonia",
  "thiserror",
  "tokio",
  "tracing",
