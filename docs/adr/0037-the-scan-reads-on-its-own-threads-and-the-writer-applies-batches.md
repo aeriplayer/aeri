@@ -44,6 +44,7 @@ The scanner walks with `jwalk`, keeps files whose extension `Codec::from_extensi
 - **Symlinks are not followed and not listed**, so a link cannot take the scan out of the root or into a loop (the brief).
 - **Names that start with a dot are skipped**, files and directories. On exFAT and network volumes macOS writes `._name.flac` companions that carry the real extension and no audio; reading them would count noise as unreadable files. A real file whose name starts with a dot is not scanned. That is a choice, not a fact about music libraries; say so if you want it the other way.
 - **Seen** means present in the walk with a known extension, whether or not it could be read. Only an unseen row is marked missing.
+- **A walk that could not list a directory marks nothing missing.** `jwalk` reports an unreadable directory on the entry that names it, and the files under it would otherwise look gone. The scan still adds and updates what it did see, logs a warning, and leaves the missing flags alone until a complete walk.
 
 ### A scan with nothing to do writes nothing
 

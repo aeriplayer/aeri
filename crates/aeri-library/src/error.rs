@@ -31,6 +31,20 @@ pub enum LibraryError {
         source: DatabaseError,
     },
 
+    /// The directory to scan cannot be resolved.
+    #[error("cannot scan {}", path.display())]
+    Root {
+        /// The directory as it was given.
+        path: PathBuf,
+        /// What the operating system reported.
+        #[source]
+        source: io::Error,
+    },
+
+    /// The library stopped before the scan finished.
+    #[error("the library stopped before the scan finished")]
+    Stopped,
+
     /// The writer thread could not be started.
     #[error("failed to start the library writer thread")]
     Spawn(#[source] io::Error),

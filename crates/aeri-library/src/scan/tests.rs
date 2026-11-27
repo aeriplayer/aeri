@@ -1,0 +1,525 @@
+//! The scan, through the public handle, over a temporary tree of the fixtures (ADR 0037).
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use rusqlite::Connection;
+use tempfile::TempDir;
+use tokio::sync::{mpsc, watch};
+
+use super::*;
+use crate::{Library, LibraryError};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// A library database and a music tree, both removed when it goes out of scope.
+struct World {
+    directory: TempDir,
+    library: Library,
+}
+
+impl World {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().expect("the temporary directory is created");
+        fs_err::create_dir(directory.path().join("music")).expect("the music directory is made");
+        let library = Library::open(&directory.path().join("library.db")).expect("it opens");
+        Self { directory, library }
+    }
+
+    fn music(&self) -> PathBuf {
+        self.directory.path().join("music")
+    }
+
+    fn database(&self) -> Connection {
+        Connection::open(self.directory.path().join("library.db")).expect("the database opens")
+    }
+
+    /// Copies a fixture to `to`, under the music directory.
+    fn put(&self, fixture_name: &str, to: &str) -> PathBuf {
+        let path = self.music().join(to);
+        if let Some(parent) = path.parent() {
+            fs_err::create_dir_all(parent).expect("the parent is made");
+        }
+        fs_err::copy(fixture(fixture_name), &path).expect("the fixture is copied");
+        path
+    }
+
+    async fn scan(&self) -> ScanReport {
+        self.library
+            .scan(self.music())
+            .await
+            .expect("the scan succeeds")
+    }
+
+    fn titles(&self) -> Vec<String> {
+        let snapshot = self.library.snapshot().borrow().clone();
+        let mut titles: Vec<String> = snapshot
+            .tracks()
+            .iter()
+            .map(|track| track.tags.title().unwrap_or("").to_owned())
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    fn present(&self) -> usize {
+        self.library.snapshot().borrow().tracks().len()
+    }
+
+    fn rows(&self) -> i64 {
+        self.database()
+            .query_row("SELECT COUNT(*) FROM track", [], |row| row.get(0))
+            .expect("the rows are counted")
+    }
+
+    fn id_of(&self, path: &Path) -> i64 {
+        let canonical = fs_err::canonicalize(path).expect("the path resolves");
+        self.database()
+            .query_row(
+                "SELECT id FROM track WHERE path = ?1",
+                [canonical.as_os_str().as_encoded_bytes()],
+                |row| row.get(0),
+            )
+            .expect("the track has a row")
+    }
+
+    fn missing_flag(&self, id: i64) -> i64 {
+        self.database()
+            .query_row("SELECT missing FROM track WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .expect("the row exists")
+    }
+}
+
+fn report(added: u64, changed: u64, unchanged: u64, missing: u64, unreadable: u64) -> ScanReport {
+    ScanReport {
+        added,
+        changed,
+        unchanged,
+        missing,
+        unreadable,
+    }
+}
+
+fn data_version(connection: &Connection) -> i64 {
+    connection
+        .pragma_query_value(None, "data_version", |row| row.get(0))
+        .expect("the version is readable")
+}
+
+#[tokio::test]
+async fn a_new_tree_is_added_in_full_and_only_what_the_walk_keeps() {
+    let world = World::new();
+    world.put("custom-field.flac", "a/one.flac");
+    world.put("id3v24-multi-artist.mp3", "b/c/two.mp3");
+    world.put("no-tags.flac", "three.FLAC");
+    world.put("no-tags.flac", "notes.txt");
+    world.put("no-tags.flac", ".hidden.flac");
+    world.put("no-tags.flac", ".hidden-directory/four.flac");
+    let target = world.put("no-tags.flac", "linked-target.flac");
+    fs_err::remove_file(&target).expect("the target is removed again");
+    fs_err::os::unix::fs::symlink(fixture("no-tags.flac"), world.music().join("link.flac"))
+        .expect("the link is made");
+
+    let scanned = world.scan().await;
+
+    assert_eq!(scanned, report(3, 0, 0, 0, 0));
+    assert_eq!(world.present(), 3);
+    assert_eq!(world.rows(), 3);
+    let roots: Vec<Vec<u8>> = world
+        .database()
+        .prepare("SELECT path FROM root")
+        .expect("the query prepares")
+        .query_map([], |row| row.get(0))
+        .expect("the query runs")
+        .map(|row| row.expect("a row"))
+        .collect();
+    let canonical = fs_err::canonicalize(world.music()).expect("the root resolves");
+    assert_eq!(roots, [canonical.as_os_str().as_encoded_bytes().to_vec()]);
+}
+
+#[tokio::test]
+async fn the_tags_and_properties_of_a_file_reach_the_snapshot() {
+    let world = World::new();
+    world.put("id3v24-multi-artist.mp3", "song.mp3");
+
+    world.scan().await;
+
+    let snapshot = world.library.snapshot().borrow().clone();
+    let track = &snapshot.tracks()[0];
+    assert!(track.tags.artist().is_some());
+    assert!(track.properties.duration.is_some());
+    assert_eq!(track.properties.codec, Some(Codec::Mp3));
+}
+
+#[tokio::test]
+async fn a_second_scan_with_nothing_changed_writes_nothing_and_publishes_nothing() {
+    let world = World::new();
+    world.put("custom-field.flac", "one.flac");
+    world.put("no-tags.mp3", "two.mp3");
+    world.scan().await;
+    let observer = world.database();
+    let before = data_version(&observer);
+    let published = world.library.snapshot().borrow().clone();
+
+    let again = world.scan().await;
+
+    assert_eq!(again, report(0, 0, 2, 0, 0));
+    assert_eq!(data_version(&observer), before);
+    assert!(Arc::ptr_eq(
+        &published,
+        &world.library.snapshot().borrow().clone()
+    ));
+}
+
+#[tokio::test]
+async fn an_unchanged_file_is_never_opened() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "one.flac");
+    world.scan().await;
+    fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+        .expect("the file is locked");
+
+    let again = world.scan().await;
+
+    assert_eq!(again, report(0, 0, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_rewritten_file_is_read_again_and_keeps_its_row() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "one.flac");
+    world.scan().await;
+    let id = world.id_of(&path);
+    assert_eq!(world.titles(), [""]);
+
+    fs_err::copy(fixture("custom-field.flac"), &path).expect("the file is replaced");
+    let again = world.scan().await;
+
+    assert_eq!(again, report(0, 1, 0, 0, 0));
+    assert_eq!(world.id_of(&path), id);
+    assert_eq!(world.rows(), 1);
+    let snapshot = world.library.snapshot().borrow().clone();
+    assert!(snapshot.tracks()[0].tags.iter().count() > 0);
+}
+
+#[tokio::test]
+async fn a_file_touched_without_changing_its_size_is_read_again() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "one.flac");
+    world.scan().await;
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    let file = fs_err::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the file opens");
+    file.file().set_modified(later).expect("the time is set");
+    drop(file);
+
+    let again = world.scan().await;
+
+    assert_eq!(again, report(0, 1, 0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_vanished_file_is_marked_missing_and_kept_and_found_again_when_it_returns() {
+    let world = World::new();
+    let kept = world.put("no-tags.flac", "kept.flac");
+    let path = world.put("custom-field.flac", "gone.flac");
+    world.scan().await;
+    let id = world.id_of(&path);
+    let backup = fs_err::read(&path).expect("the bytes are read");
+    let modified = fs_err::metadata(&path)
+        .and_then(|m| m.modified())
+        .expect("it has a time");
+
+    fs_err::remove_file(&path).expect("the file is removed");
+    let after_removal = world.scan().await;
+
+    assert_eq!(after_removal, report(0, 0, 1, 1, 0));
+    assert_eq!(world.present(), 1);
+    assert_eq!(world.rows(), 2);
+    assert_eq!(world.missing_flag(id), 1);
+
+    fs_err::write(&path, &backup).expect("the file is back");
+    fs_err::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the file opens")
+        .file()
+        .set_modified(modified)
+        .expect("the time is set");
+    let after_return = world.scan().await;
+
+    assert_eq!(after_return, report(1, 0, 1, 0, 0));
+    assert_eq!(world.present(), 2);
+    assert_eq!(world.id_of(&path), id);
+    assert_eq!(world.missing_flag(id), 0);
+    assert!(kept.exists());
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_is_counted_and_keeps_the_row_it_had() {
+    let world = World::new();
+    let path = world.put("custom-field.flac", "one.flac");
+    world.scan().await;
+    let id = world.id_of(&path);
+    fs_err::write(&path, b"this is not audio").expect("the file is overwritten");
+    fs_err::write(world.music().join("new.mp3"), b"nor is this").expect("a bad file is made");
+
+    let again = world.scan().await;
+
+    assert_eq!(again, report(0, 0, 0, 0, 2));
+    assert_eq!(world.rows(), 1);
+    assert_eq!(world.missing_flag(id), 0);
+    assert_eq!(world.present(), 1);
+}
+
+#[tokio::test]
+async fn a_scan_that_cannot_read_part_of_the_tree_marks_nothing_missing() {
+    let world = World::new();
+    world.put("no-tags.flac", "open/one.flac");
+    let hidden = world.put("custom-field.flac", "closed/two.flac");
+    world.scan().await;
+    let directory = hidden.parent().expect("it has a parent").to_owned();
+    fs_err::set_permissions(&directory, std::fs::Permissions::from_mode(0o000))
+        .expect("the directory is locked");
+
+    let again = world.scan().await;
+    fs_err::set_permissions(&directory, std::fs::Permissions::from_mode(0o755))
+        .expect("the directory is unlocked");
+
+    assert_eq!(again.missing, 0);
+    assert_eq!(world.present(), 2);
+}
+
+#[tokio::test]
+async fn a_directory_that_does_not_exist_is_an_error_naming_it() {
+    let world = World::new();
+    let nowhere = world.music().join("nowhere");
+
+    let error = world
+        .library
+        .scan(nowhere.clone())
+        .await
+        .expect_err("there is nothing to scan");
+
+    assert!(matches!(error, LibraryError::Root { ref path, .. } if *path == nowhere));
+}
+
+#[tokio::test]
+async fn two_roots_share_one_library() {
+    let world = World::new();
+    world.put("no-tags.flac", "one/a.flac");
+    world.put("custom-field.flac", "two/b.flac");
+
+    let first = world
+        .library
+        .scan(world.music().join("one"))
+        .await
+        .expect("the first scan succeeds");
+    let second = world
+        .library
+        .scan(world.music().join("two"))
+        .await
+        .expect("the second scan succeeds");
+    let again = world
+        .library
+        .scan(world.music().join("one"))
+        .await
+        .expect("the third scan succeeds");
+
+    assert_eq!(first, report(1, 0, 0, 0, 0));
+    assert_eq!(second, report(1, 0, 0, 0, 0));
+    assert_eq!(again, report(0, 0, 1, 0, 0));
+    assert_eq!(world.present(), 2);
+}
+
+#[tokio::test]
+async fn a_root_whose_name_is_a_prefix_of_another_does_not_claim_its_files() {
+    let world = World::new();
+    world.put("no-tags.flac", "album/a.flac");
+    world.put("custom-field.flac", "album-live/b.flac");
+    let album = world.music().join("album");
+    let live = world.music().join("album-live");
+    world.library.scan(album.clone()).await.expect("scans");
+    world.library.scan(live).await.expect("scans");
+
+    let again = world.library.scan(album).await.expect("scans");
+
+    assert_eq!(again, report(0, 0, 1, 0, 0));
+    assert_eq!(world.present(), 2);
+}
+
+#[tokio::test]
+async fn the_values_of_a_repeated_field_keep_their_file_order_in_the_snapshot() {
+    let world = World::new();
+    let flac = world.put("flac-repeated-artist.flac", "repeated.flac");
+    let mp3 = world.put("id3v24-multi-artist.mp3", "multi.mp3");
+
+    world.scan().await;
+
+    let snapshot = world.library.snapshot().borrow().clone();
+    for path in [flac, mp3] {
+        let wanted = crate::read_track(&path).expect("the file reads").track.tags;
+        let stored = snapshot
+            .tracks()
+            .iter()
+            .find(|track| {
+                track.source
+                    == aeri_core::Source::File(fs_err::canonicalize(&path).expect("resolves"))
+            })
+            .expect("the track is in the snapshot");
+        let artists = |tags: &aeri_core::Tags| tags.get("ARTIST").to_vec();
+        assert!(artists(&wanted).len() > 1, "{}", path.display());
+        assert_eq!(
+            artists(&stored.tags),
+            artists(&wanted),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_looked_at_is_counted_unreadable_and_nothing_else() {
+    let mut batch = Batch::default();
+
+    examine(
+        Path::new("/nowhere/at/all.mp3"),
+        &KnownFiles::new(),
+        &mut Interner::default(),
+        &mut batch,
+    );
+
+    assert_eq!(batch.unreadable, 1);
+    assert_eq!(batch.unchanged, 0);
+    assert!(batch.files.is_empty());
+}
+
+#[tokio::test]
+async fn a_root_whose_own_name_starts_with_a_dot_is_scanned() {
+    let world = World::new();
+    let hidden_root = world.directory.path().join(".music");
+    fs_err::create_dir_all(&hidden_root).expect("the root is made");
+    fs_err::copy(fixture("no-tags.flac"), hidden_root.join("one.flac")).expect("copied");
+
+    let scanned = world
+        .library
+        .scan(hidden_root)
+        .await
+        .expect("the scan succeeds");
+
+    assert_eq!(scanned, report(1, 0, 0, 0, 0));
+}
+
+#[test]
+fn what_a_scan_committed_is_published_even_when_the_scan_did_not_finish() {
+    let directory = tempfile::tempdir().expect("the temporary directory is created");
+    let connection = crate::schema::connect(&directory.path().join("library.db")).expect("opens");
+    let (publisher, receiver) = watch::channel(Arc::new(Snapshot::default()));
+    let before = receiver.borrow().clone();
+
+    publish_if_changed(&connection, &publisher, &ScanReport::default()).expect("nothing to do");
+    assert!(Arc::ptr_eq(&before, &receiver.borrow().clone()));
+
+    connection
+        .execute(
+            "INSERT INTO track (path, size, mtime_ns) VALUES (x'2f61', 1, 1)",
+            [],
+        )
+        .expect("a row is inserted");
+    let partial = ScanReport {
+        added: 1,
+        ..ScanReport::default()
+    };
+    publish_if_changed(&connection, &publisher, &partial).expect("the snapshot loads");
+
+    assert_eq!(receiver.borrow().tracks().len(), 1);
+}
+
+mod control {
+    use super::*;
+    use crate::library::{Job, Queue};
+
+    fn queue() -> (mpsc::UnboundedSender<Job>, Queue) {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        (sender, Queue::new(receiver))
+    }
+
+    fn scan_job() -> (Job, oneshot::Receiver<Result<ScanReport, LibraryError>>) {
+        let (reply, receiver) = oneshot::channel();
+        let job = Job::Scan {
+            root: PathBuf::from("/nowhere"),
+            reply,
+        };
+        (job, receiver)
+    }
+
+    #[test]
+    fn nothing_queued_lets_the_scan_go_on() {
+        let (_sender, mut queue) = queue();
+        let (reply, _receiver) = oneshot::channel();
+
+        assert_eq!(queue.look(&reply), Control::Continue);
+    }
+
+    #[test]
+    fn a_shutdown_ends_the_scan_and_the_writer() {
+        let (sender, mut queue) = queue();
+        let (reply, _receiver) = oneshot::channel();
+        sender.send(Job::Shutdown).expect("queued");
+
+        assert_eq!(queue.look(&reply), Control::Stop);
+    }
+
+    #[test]
+    fn a_scan_nobody_awaits_any_more_is_dropped_but_the_writer_goes_on() {
+        let (_sender, mut queue) = queue();
+        let (reply, receiver) = oneshot::channel();
+        drop(receiver);
+
+        assert_eq!(queue.look(&reply), Control::Abandon);
+    }
+
+    #[test]
+    fn other_jobs_wait_their_turn_in_order() {
+        let (sender, mut queue) = queue();
+        let (reply, _receiver) = oneshot::channel();
+        let (first, _first_reply) = scan_job();
+        let (second, _second_reply) = scan_job();
+        sender.send(first).expect("queued");
+        sender.send(second).expect("queued");
+
+        assert_eq!(queue.look(&reply), Control::Continue);
+        drop(sender);
+        assert!(matches!(queue.next(), Some(Job::Scan { .. })));
+        assert!(matches!(queue.next(), Some(Job::Scan { .. })));
+        assert!(queue.next().is_none());
+    }
+
+    #[test]
+    fn a_shutdown_behind_other_jobs_still_stops_the_scan() {
+        let (sender, mut queue) = queue();
+        let (reply, _receiver) = oneshot::channel();
+        let (first, _first_reply) = scan_job();
+        sender.send(first).expect("queued");
+        sender.send(Job::Shutdown).expect("queued");
+
+        assert_eq!(queue.look(&reply), Control::Stop);
+    }
+
+    #[test]
+    fn a_closed_queue_has_no_next_job() {
+        let (sender, mut queue) = queue();
+        drop(sender);
+
+        assert!(queue.next().is_none());
+    }
+}

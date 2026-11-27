@@ -1,13 +1,15 @@
 //! The library handle and its writer thread (ADR 0032).
 
-use std::path::Path;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use rusqlite::Connection;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::error::LibraryError;
+use crate::scan::{self, Flow, ScanReport};
 use crate::schema;
 use crate::snapshot::{self, Snapshot};
 
@@ -28,8 +30,9 @@ struct Inner {
 }
 
 #[derive(Debug)]
-enum Job {
+pub(crate) enum Job {
     Shutdown,
+    Scan { root: PathBuf, reply: scan::Reply },
 }
 
 impl Drop for Inner {
@@ -75,6 +78,24 @@ impl Library {
         })
     }
 
+    /// Adds `root` to the library and scans it: new files are read, files whose size or modification
+    /// time changed are read again, files that are gone are marked missing and kept, and files that
+    /// have not changed are not opened. Completes when the scan has been committed (ADR 0037).
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Root`] when `root` is not a directory that can be resolved,
+    /// [`LibraryError::Database`] when SQLite fails, and [`LibraryError::Stopped`] when the
+    /// library shuts down first. A file that cannot be read is counted in the report, not an error.
+    pub async fn scan(&self, root: PathBuf) -> Result<ScanReport, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Job::Scan { root, reply })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
     /// The newest snapshot, and a way to wait for the next one.
     #[must_use]
     pub fn snapshot(&self) -> watch::Receiver<Arc<Snapshot>> {
@@ -82,13 +103,62 @@ impl Library {
     }
 }
 
+/// The writer's inbox: jobs in the order they were sent, with those a running scan has set aside
+/// for later in front.
+#[derive(Debug)]
+pub(crate) struct Queue {
+    jobs: mpsc::UnboundedReceiver<Job>,
+    pending: VecDeque<Job>,
+}
+
+impl Queue {
+    pub(crate) fn new(jobs: mpsc::UnboundedReceiver<Job>) -> Self {
+        Self {
+            jobs,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// The next job, waiting for one; `None` when every sender is gone.
+    pub(crate) fn next(&mut self) -> Option<Job> {
+        self.pending
+            .pop_front()
+            .or_else(|| self.jobs.blocking_recv())
+    }
+
+    /// Looks at what is queued for a running scan: a shutdown ends it, other jobs wait their
+    /// turn, and a scan nobody awaits any more is dropped.
+    pub(crate) fn look(&mut self, reply: &scan::Reply) -> scan::Control {
+        while let Ok(job) = self.jobs.try_recv() {
+            match job {
+                Job::Shutdown => return scan::Control::Stop,
+                other @ Job::Scan { .. } => self.pending.push_back(other),
+            }
+        }
+        if reply.is_closed() {
+            scan::Control::Abandon
+        } else {
+            scan::Control::Continue
+        }
+    }
+}
+
 fn write(
     connection: Connection,
-    mut jobs: mpsc::UnboundedReceiver<Job>,
+    jobs: mpsc::UnboundedReceiver<Job>,
     publisher: watch::Sender<Arc<Snapshot>>,
 ) {
-    match jobs.blocking_recv() {
-        Some(Job::Shutdown) | None => {}
+    let mut connection = connection;
+    let mut queue = Queue::new(jobs);
+    while let Some(job) = queue.next() {
+        match job {
+            Job::Shutdown => break,
+            Job::Scan { root, reply } => {
+                if scan::run(&mut connection, &root, reply, &mut queue, &publisher) == Flow::Stop {
+                    break;
+                }
+            }
+        }
     }
     if let Err((_, error)) = connection.close() {
         tracing::error!(%error, "the library database did not close cleanly");

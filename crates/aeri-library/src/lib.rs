@@ -8,6 +8,7 @@ mod error;
 mod intern;
 mod library;
 mod read;
+mod scan;
 mod schema;
 mod snapshot;
 
@@ -16,4 +17,5 @@ pub use library::Library;
 #[cfg(fuzzing)]
 pub use read::read_bytes;
 pub use read::{ReadError, TagEntry, TrackRead, read_track};
+pub use scan::ScanReport;
 pub use snapshot::Snapshot;
