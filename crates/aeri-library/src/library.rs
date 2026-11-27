@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::error::LibraryError;
 use crate::scan::{self, Flow, ScanReport};
 use crate::schema;
-use crate::snapshot::{self, Snapshot};
+use crate::snapshot::Snapshot;
+use crate::store::Store;
 
 /// A cheap, cloneable handle to the library.
 ///
@@ -61,13 +61,12 @@ impl Library {
     /// [`LibraryError::Spawn`] when the operating system refuses the writer thread.
     pub fn open(path: &Path) -> Result<Self, LibraryError> {
         let connection = schema::connect(path)?;
-        let initial =
-            snapshot::load(&connection).map_err(|source| LibraryError::database(path, source))?;
-        let (publisher, snapshot) = watch::channel(Arc::new(initial));
+        let (store, snapshot) =
+            Store::open(connection).map_err(|source| LibraryError::database(path, source))?;
         let (jobs, receiver) = mpsc::unbounded_channel();
         let thread = thread::Builder::new()
             .name("aeri-library-writer".into())
-            .spawn(move || write(connection, receiver, publisher))
+            .spawn(move || write(store, receiver))
             .map_err(LibraryError::Spawn)?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -143,27 +142,18 @@ impl Queue {
     }
 }
 
-fn write(
-    connection: Connection,
-    jobs: mpsc::UnboundedReceiver<Job>,
-    publisher: watch::Sender<Arc<Snapshot>>,
-) {
-    let mut connection = connection;
+fn write(mut store: Store, jobs: mpsc::UnboundedReceiver<Job>) {
     let mut queue = Queue::new(jobs);
     while let Some(job) = queue.next() {
         match job {
             Job::Shutdown => break,
             Job::Scan { root, reply } => {
-                if scan::run(&mut connection, &root, reply, &mut queue, &publisher) == Flow::Stop {
+                if scan::run(&mut store, &root, reply, &mut queue) == Flow::Stop {
                     break;
                 }
             }
         }
     }
-    if let Err((_, error)) = connection.close() {
-        tracing::error!(%error, "the library database did not close cleanly");
-    }
-    drop(publisher);
 }
 
 #[cfg(test)]

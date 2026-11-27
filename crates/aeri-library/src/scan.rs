@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU8, NonZeroU32};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
@@ -13,13 +12,13 @@ use std::time::{Duration, UNIX_EPOCH};
 use aeri_core::Codec;
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
 use rusqlite::{Connection, Statement, Transaction, params};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::library::Queue;
 use crate::read::{self, TrackRead};
-use crate::snapshot::{self, Snapshot};
+use crate::store::Store;
 
 /// What a scan found, counted per file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -118,14 +117,8 @@ pub(crate) enum Flow {
 }
 
 /// Scans `root` and answers `reply`; the writer's side of a scan.
-pub(crate) fn run(
-    connection: &mut Connection,
-    root: &Path,
-    reply: Reply,
-    queue: &mut Queue,
-    publisher: &watch::Sender<Arc<Snapshot>>,
-) -> Flow {
-    let (result, flow) = scan(connection, root, &reply, queue, publisher);
+pub(crate) fn run(store: &mut Store, root: &Path, reply: Reply, queue: &mut Queue) -> Flow {
+    let (result, flow) = scan(store, root, &reply, queue);
     if let Some(result) = result
         && reply.send(result).is_err()
     {
@@ -135,17 +128,16 @@ pub(crate) fn run(
 }
 
 fn scan(
-    connection: &mut Connection,
+    store: &mut Store,
     root: &Path,
     reply: &Reply,
     queue: &mut Queue,
-    publisher: &watch::Sender<Arc<Snapshot>>,
 ) -> (Option<Result<ScanReport, LibraryError>>, Flow) {
     let canonical = match resolve(root) {
         Ok(path) => path,
         Err(error) => return (Some(Err(error)), Flow::Continue),
     };
-    let known = match prepare(connection, &canonical) {
+    let known = match prepare(&store.connection, &canonical) {
         Ok(known) => known,
         Err(source) => {
             return (
@@ -181,12 +173,12 @@ fn scan(
         }
         match receiver.recv_timeout(LOOK_UP_EVERY) {
             Ok(Message::Batch(batch)) => {
-                if let Err(source) = apply(connection, &batch, &mut report) {
+                if let Err(source) = apply(store, &batch, &mut report) {
                     break Some(Err(LibraryError::database(&canonical, source)));
                 }
             }
             Ok(Message::Finished(finished)) => {
-                break Some(finish(connection, &canonical, &finished, &mut report));
+                break Some(finish(store, &canonical, &finished, &mut report));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break Some(Err(LibraryError::Stopped)),
@@ -196,21 +188,9 @@ fn scan(
     if scanner.join().is_err() {
         tracing::error!("the library scan thread panicked");
     }
-    // Whatever batches were committed are in the database, however the scan ended, so the
-    // snapshot must show them.
-    let refreshed = publish_if_changed(connection, publisher, &report);
-    let outcome = match (outcome, refreshed) {
-        (Some(Ok(_)), Err(source)) => Some(Err(LibraryError::database(&canonical, source))),
-        (Some(Ok(_)), Ok(())) => {
-            tracing::info!(?report, root = %canonical.display(), "scan finished");
-            Some(Ok(report))
-        }
-        (other, Err(source)) => {
-            tracing::warn!(%source, "the snapshot could not be refreshed after the scan");
-            other
-        }
-        (other, Ok(())) => other,
-    };
+    if let Some(Ok(done)) = &outcome {
+        tracing::info!(report = ?done, root = %canonical.display(), "scan finished");
+    }
     (outcome, flow)
 }
 
@@ -371,21 +351,23 @@ fn stat(path: &Path) -> Option<(i64, i64)> {
     Some((size, i64::try_from(since_epoch.as_nanos()).ok()?))
 }
 
-/// Writes one batch in one transaction, then counts it.
-fn apply(
-    connection: &mut Connection,
-    batch: &Batch,
-    report: &mut ScanReport,
-) -> rusqlite::Result<()> {
+/// Writes one batch in one transaction, shows it in the catalogue, publishes, and counts it.
+fn apply(store: &mut Store, batch: &Batch, report: &mut ScanReport) -> rusqlite::Result<()> {
     if !batch.files.is_empty() {
-        let transaction = connection.transaction()?;
+        let transaction = store.connection.transaction()?;
+        let mut ids = Vec::with_capacity(batch.files.len());
         {
             let mut statements = Statements::prepare(&transaction)?;
             for found in &batch.files {
-                statements.store(found)?;
+                ids.push(statements.store(found)?);
             }
         }
         transaction.commit()?;
+        if let Err(error) = remember(store, &batch.files, &ids) {
+            store.distrust();
+            return Err(error);
+        }
+        store.publish()?;
     }
     for found in &batch.files {
         match found {
@@ -399,6 +381,17 @@ fn apply(
     }
     report.unchanged += batch.unchanged;
     report.unreadable += batch.unreadable;
+    Ok(())
+}
+
+/// Shows what a committed batch wrote in the catalogue; `ids` are its rows, in order.
+fn remember(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result<()> {
+    for (found, id) in files.iter().zip(ids) {
+        match found {
+            Found::New { read, .. } | Found::Rewritten { read, .. } => store.written(*id, read),
+            Found::Returned { .. } => store.returned(*id)?,
+        }
+    }
     Ok(())
 }
 
@@ -433,10 +426,12 @@ impl<'t> Statements<'t> {
         })
     }
 
-    fn store(&mut self, found: &Found) -> rusqlite::Result<()> {
+    /// Writes one file and gives the id of its row.
+    fn store(&mut self, found: &Found) -> rusqlite::Result<i64> {
         match found {
             Found::Returned { id } => {
                 self.returned.execute([id])?;
+                Ok(*id)
             }
             Found::New {
                 path,
@@ -457,6 +452,7 @@ impl<'t> Statements<'t> {
                     properties.codec,
                 ])?;
                 self.store_tags(id, read)?;
+                Ok(id)
             }
             Found::Rewritten {
                 id,
@@ -479,9 +475,9 @@ impl<'t> Statements<'t> {
                 ])?;
                 self.delete_tags.execute([id])?;
                 self.store_tags(*id, read)?;
+                Ok(*id)
             }
         }
-        Ok(())
     }
 
     fn store_tags(&mut self, id: i64, read: &TrackRead) -> rusqlite::Result<()> {
@@ -531,35 +527,27 @@ impl Columns {
 
 /// Marks the rows the walk did not see, and counts them.
 fn finish(
-    connection: &mut Connection,
+    store: &mut Store,
     root: &Path,
     finished: &Finished,
     report: &mut ScanReport,
 ) -> Result<ScanReport, LibraryError> {
     let database = |source| LibraryError::database(root, source);
     if finished.complete && !finished.vanished.is_empty() {
-        let transaction = connection.transaction().map_err(database)?;
+        let transaction = store.connection.transaction().map_err(database)?;
         for id in &finished.vanished {
             transaction
                 .execute("UPDATE track SET missing = 1 WHERE id = ?1", [id])
                 .map_err(database)?;
         }
         transaction.commit().map_err(database)?;
+        for id in &finished.vanished {
+            store.gone(*id);
+        }
+        store.publish().map_err(database)?;
         report.missing = u64::try_from(finished.vanished.len()).unwrap_or(u64::MAX);
     }
     Ok(*report)
-}
-
-/// Reloads and publishes the snapshot when `report` says the database changed.
-fn publish_if_changed(
-    connection: &Connection,
-    publisher: &watch::Sender<Arc<Snapshot>>,
-    report: &ScanReport,
-) -> rusqlite::Result<()> {
-    if report.added + report.changed + report.missing > 0 {
-        publisher.send_replace(Arc::new(snapshot::load(connection)?));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

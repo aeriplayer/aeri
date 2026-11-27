@@ -81,8 +81,8 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 - [x] Metadata design: the `Track` type, tag-name normalisation, SQLite schema ([ADR 0009](adr/0009-open-tag-metadata.md))
 - [x] Create `aeri-library`: `rusqlite`, one writer thread, PRAGMAs ([ADR 0008](adr/0008-library-sqlite-and-in-memory-store.md))
 - [x] Scan pipeline: `jwalk` walk → extension filter → `symphonia` tag read → batched upsert ([ADR 0037](adr/0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md))
-- [ ] In-memory snapshot, published on a watch channel; string interning
-- [ ] Measure at 100,000 generated tracks: memory, start-up load, full scan
+- [x] In-memory snapshot, published on a watch channel; string interning ([ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md))
+- [x] Measure at 100,000 generated tracks: memory, start-up load, full scan (122 MB, 462 ms, 3.4 s)
 - [ ] `notify` watcher for incremental rescans
 - [ ] Playlists, the queue, and playback position persisted across restarts
 - [ ] M3U / M3U8 import and export

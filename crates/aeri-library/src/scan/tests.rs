@@ -2,11 +2,12 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use rusqlite::Connection;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 use super::*;
 use crate::{Library, LibraryError};
@@ -65,6 +66,19 @@ impl World {
             .collect();
         titles.sort();
         titles
+    }
+
+    /// What a library opened afresh on the same database shows: the answer the catalogue the
+    /// writer updates batch by batch must always agree with.
+    fn reloaded(&self) -> Vec<Arc<aeri_core::Track>> {
+        let again = Library::open(&self.directory.path().join("library.db")).expect("reopens");
+        let snapshot = again.snapshot().borrow().clone();
+        snapshot.tracks().to_vec()
+    }
+
+    fn agrees_with_the_database(&self) {
+        let shown = self.library.snapshot().borrow().tracks().to_vec();
+        assert_eq!(shown, self.reloaded());
     }
 
     fn present(&self) -> usize {
@@ -130,6 +144,7 @@ async fn a_new_tree_is_added_in_full_and_only_what_the_walk_keeps() {
     let scanned = world.scan().await;
 
     assert_eq!(scanned, report(3, 0, 0, 0, 0));
+    world.agrees_with_the_database();
     assert_eq!(world.present(), 3);
     assert_eq!(world.rows(), 3);
     let roots: Vec<Vec<u8>> = world
@@ -203,6 +218,7 @@ async fn a_rewritten_file_is_read_again_and_keeps_its_row() {
     let again = world.scan().await;
 
     assert_eq!(again, report(0, 1, 0, 0, 0));
+    world.agrees_with_the_database();
     assert_eq!(world.id_of(&path), id);
     assert_eq!(world.rows(), 1);
     let snapshot = world.library.snapshot().borrow().clone();
@@ -243,6 +259,7 @@ async fn a_vanished_file_is_marked_missing_and_kept_and_found_again_when_it_retu
     let after_removal = world.scan().await;
 
     assert_eq!(after_removal, report(0, 0, 1, 1, 0));
+    world.agrees_with_the_database();
     assert_eq!(world.present(), 1);
     assert_eq!(world.rows(), 2);
     assert_eq!(world.missing_flag(id), 1);
@@ -258,6 +275,7 @@ async fn a_vanished_file_is_marked_missing_and_kept_and_found_again_when_it_retu
     let after_return = world.scan().await;
 
     assert_eq!(after_return, report(1, 0, 1, 0, 0));
+    world.agrees_with_the_database();
     assert_eq!(world.present(), 2);
     assert_eq!(world.id_of(&path), id);
     assert_eq!(world.missing_flag(id), 0);
@@ -404,6 +422,27 @@ fn a_file_that_cannot_be_looked_at_is_counted_unreadable_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn equal_strings_are_one_allocation_whether_scanned_or_loaded() {
+    let world = World::new();
+    world.put("id3v24-multi-artist.mp3", "one.mp3");
+    world.put("id3v24-multi-artist.mp3", "two.mp3");
+    world.scan().await;
+
+    let shared = |tracks: &[Arc<aeri_core::Track>]| {
+        let artists: Vec<&Arc<str>> = tracks
+            .iter()
+            .map(|track| track.tags.get("ARTIST").first().expect("it has an artist"))
+            .collect();
+        assert_eq!(artists.len(), 2);
+        Arc::ptr_eq(artists[0], artists[1])
+    };
+
+    let scanned = world.library.snapshot().borrow().tracks().to_vec();
+    assert!(shared(&scanned), "after a scan");
+    assert!(shared(&world.reloaded()), "after a load");
+}
+
+#[tokio::test]
 async fn a_root_whose_own_name_starts_with_a_dot_is_scanned() {
     let world = World::new();
     let hidden_root = world.directory.path().join(".music");
@@ -417,31 +456,6 @@ async fn a_root_whose_own_name_starts_with_a_dot_is_scanned() {
         .expect("the scan succeeds");
 
     assert_eq!(scanned, report(1, 0, 0, 0, 0));
-}
-
-#[test]
-fn what_a_scan_committed_is_published_even_when_the_scan_did_not_finish() {
-    let directory = tempfile::tempdir().expect("the temporary directory is created");
-    let connection = crate::schema::connect(&directory.path().join("library.db")).expect("opens");
-    let (publisher, receiver) = watch::channel(Arc::new(Snapshot::default()));
-    let before = receiver.borrow().clone();
-
-    publish_if_changed(&connection, &publisher, &ScanReport::default()).expect("nothing to do");
-    assert!(Arc::ptr_eq(&before, &receiver.borrow().clone()));
-
-    connection
-        .execute(
-            "INSERT INTO track (path, size, mtime_ns) VALUES (x'2f61', 1, 1)",
-            [],
-        )
-        .expect("a row is inserted");
-    let partial = ScanReport {
-        added: 1,
-        ..ScanReport::default()
-    };
-    publish_if_changed(&connection, &publisher, &partial).expect("the snapshot loads");
-
-    assert_eq!(receiver.borrow().tracks().len(), 1);
 }
 
 mod control {

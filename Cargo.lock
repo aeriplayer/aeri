@@ -82,6 +82,7 @@ name = "aeri-library"
 version = "0.1.0"
 dependencies = [
  "aeri-core",
+ "codspeed-divan-compat",
  "fs-err",
  "jwalk",
  "rayon",

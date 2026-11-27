@@ -1,0 +1,176 @@
+//! What the writer thread owns: the connection, the shared strings, and what the snapshot is
+//! built from (ADR 0038).
+
+use std::sync::Arc;
+
+use rusqlite::Connection;
+use tokio::sync::watch;
+
+use crate::intern::Interner;
+use crate::read::TrackRead;
+use crate::snapshot::{self, Catalogue, Snapshot};
+
+#[derive(Debug)]
+pub(crate) struct Store {
+    pub(crate) connection: Connection,
+    /// Equal strings, from a scan and from a load alike, are one allocation for the life of the
+    /// library.
+    interner: Interner,
+    catalogue: Catalogue,
+    publisher: watch::Sender<Arc<Snapshot>>,
+    /// The catalogue may differ from the database, so the next publish rebuilds it.
+    stale: bool,
+}
+
+impl Store {
+    /// Loads the catalogue and makes the first snapshot.
+    pub(crate) fn open(
+        connection: Connection,
+    ) -> rusqlite::Result<(Self, watch::Receiver<Arc<Snapshot>>)> {
+        let mut interner = Interner::default();
+        let catalogue = snapshot::load(&connection, &mut interner)?;
+        let (publisher, receiver) = watch::channel(Arc::new(catalogue.snapshot()));
+        let store = Self {
+            connection,
+            interner,
+            catalogue,
+            publisher,
+            stale: false,
+        };
+        Ok((store, receiver))
+    }
+
+    /// Records a track that a committed batch wrote or rewrote.
+    pub(crate) fn written(&mut self, id: i64, read: &TrackRead) {
+        let track = snapshot::built(read, &mut self.interner);
+        self.catalogue.insert(id, track);
+    }
+
+    /// Records that a file is back, from the row the database holds for it.
+    pub(crate) fn returned(&mut self, id: i64) -> rusqlite::Result<()> {
+        if let Some(track) = snapshot::load_one(&self.connection, &mut self.interner, id)? {
+            self.catalogue.insert(id, track);
+        }
+        Ok(())
+    }
+
+    /// Records that a file is gone.
+    pub(crate) fn gone(&mut self, id: i64) {
+        self.catalogue.remove(id);
+    }
+
+    /// The catalogue and the database may now differ: rebuild it from the database at the next
+    /// publish.
+    pub(crate) fn distrust(&mut self) {
+        self.stale = true;
+    }
+
+    /// Publishes a snapshot of the catalogue: one pointer per track, no query.
+    pub(crate) fn publish(&mut self) -> rusqlite::Result<()> {
+        if self.stale {
+            self.catalogue = snapshot::load(&self.connection, &mut self.interner)?;
+            self.stale = false;
+        }
+        self.publisher
+            .send_replace(Arc::new(self.catalogue.snapshot()));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use aeri_core::Source;
+
+    use super::*;
+    use crate::read_track;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    fn store() -> (Store, watch::Receiver<Arc<Snapshot>>, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("the temporary directory is created");
+        let connection =
+            crate::schema::connect(&directory.path().join("library.db")).expect("opens");
+        let (store, receiver) = Store::open(connection).expect("the store opens");
+        (store, receiver, directory)
+    }
+
+    fn insert_row(store: &Store, id: i64, path: &str, title: &str) {
+        store
+            .connection
+            .execute(
+                "INSERT INTO track (id, path, size, mtime_ns) VALUES (?1, ?2, 1, 1)",
+                rusqlite::params![id, path.as_bytes()],
+            )
+            .expect("the track is inserted");
+        store
+            .connection
+            .execute(
+                "INSERT INTO tag (track_id, field, ordinal, value, source_key) \
+                 VALUES (?1, 'TITLE', 0, ?2, 'TIT2')",
+                rusqlite::params![id, title],
+            )
+            .expect("the tag is inserted");
+    }
+
+    #[test]
+    fn a_written_track_is_published_as_the_reader_found_it() {
+        let (mut store, receiver, _directory) = store();
+        let read = read_track(&fixture("id3v24-multi-artist.mp3")).expect("the file reads");
+
+        store.written(7, &read);
+        store.publish().expect("publishes");
+
+        let published = receiver.borrow().clone();
+        assert_eq!(published.tracks().len(), 1);
+        assert_eq!(published.tracks()[0].tags, read.track.tags);
+        assert_eq!(published.tracks()[0].properties, read.track.properties);
+    }
+
+    #[test]
+    fn a_track_that_is_gone_is_not_published_and_one_that_is_back_is_loaded_from_its_row() {
+        let (mut store, receiver, _directory) = store();
+        insert_row(&store, 3, "/music/a.flac", "Song");
+
+        store.returned(3).expect("the row loads");
+        store.publish().expect("publishes");
+        assert_eq!(receiver.borrow().tracks()[0].tags.title(), Some("Song"));
+
+        store.gone(3);
+        store.publish().expect("publishes");
+        assert_eq!(receiver.borrow().tracks().len(), 0);
+    }
+
+    #[test]
+    fn a_row_that_is_not_there_returns_nothing() {
+        let (mut store, receiver, _directory) = store();
+
+        store.returned(99).expect("a missing row is not an error");
+        store.publish().expect("publishes");
+
+        assert_eq!(receiver.borrow().tracks().len(), 0);
+    }
+
+    #[test]
+    fn a_distrusted_catalogue_is_rebuilt_from_the_database_when_published() {
+        let (mut store, receiver, _directory) = store();
+        let read = read_track(&fixture("no-tags.flac")).expect("the file reads");
+        store.written(1, &read);
+        insert_row(&store, 2, "/music/b.flac", "From the database");
+
+        store.distrust();
+        store.publish().expect("publishes");
+
+        let published = receiver.borrow().clone();
+        assert_eq!(published.tracks().len(), 1);
+        assert_eq!(
+            published.tracks()[0].source,
+            Source::File(PathBuf::from("/music/b.flac"))
+        );
+    }
+}

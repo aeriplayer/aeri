@@ -1,6 +1,6 @@
 # ADR 0037 — The scan reads on its own threads, and the writer applies what it finds in batches
 
-- **Status:** Accepted
+- **Status:** Accepted; the single publish at the end of a scan is superseded by [ADR 0038](0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md)
 - **Date:** 2026-11-27
 
 ## Context

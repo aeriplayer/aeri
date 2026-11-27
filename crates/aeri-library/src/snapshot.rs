@@ -1,14 +1,18 @@
-//! The in-memory view of the library (ADR 0008, ADR 0032).
+//! The in-memory view of the library (ADR 0008, ADR 0032, ADR 0038).
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use aeri_core::{AudioProperties, Channels, Codec, FieldName, SampleRate, Source, Tags, Track};
 use rusqlite::{Connection, Row};
+
+use crate::intern::Interner;
+use crate::read::TrackRead;
 
 /// Every track whose file is present, immutable and shared by `Arc`.
 ///
@@ -16,6 +20,8 @@ use rusqlite::{Connection, Row};
 #[derive(Debug, Default)]
 pub struct Snapshot {
     tracks: Box<[Arc<Track>]>,
+    /// Indices into `tracks`, ordered by path; built the first time a path is looked up.
+    by_path: OnceLock<Box<[usize]>>,
 }
 
 impl Snapshot {
@@ -24,6 +30,73 @@ impl Snapshot {
     pub fn tracks(&self) -> &[Arc<Track>] {
         &self.tracks
     }
+
+    /// The track for the file at `path`, if the library has it and it is present.
+    ///
+    /// The first lookup on a snapshot orders its tracks by path; every later one is a binary
+    /// search, and a snapshot nobody looks a path up in never pays for the order.
+    #[must_use]
+    pub fn get(&self, path: &Path) -> Option<&Arc<Track>> {
+        let order = self.by_path.get_or_init(|| {
+            let mut order: Vec<usize> = (0..self.tracks.len()).collect();
+            order.sort_unstable_by(|a, b| {
+                path_bytes(&self.tracks[*a]).cmp(path_bytes(&self.tracks[*b]))
+            });
+            order.into_boxed_slice()
+        });
+        let wanted = path.as_os_str().as_bytes();
+        let found = order
+            .binary_search_by(|index| path_bytes(&self.tracks[*index]).cmp(wanted))
+            .ok()?;
+        order.get(found).and_then(|index| self.tracks.get(*index))
+    }
+}
+
+fn path_bytes(track: &Track) -> &[u8] {
+    match &track.source {
+        Source::File(path) => path.as_os_str().as_bytes(),
+        _ => &[],
+    }
+}
+
+/// Every present track by its row id, in id order: what snapshots are built from, and what the
+/// writer updates as batches commit, so that publishing copies pointers and queries nothing.
+#[derive(Debug, Default)]
+pub(crate) struct Catalogue(BTreeMap<i64, Arc<Track>>);
+
+impl Catalogue {
+    /// A snapshot of the catalogue: one pointer per track.
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            tracks: self.0.values().cloned().collect(),
+            by_path: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn insert(&mut self, id: i64, track: Arc<Track>) {
+        self.0.insert(id, track);
+    }
+
+    pub(crate) fn remove(&mut self, id: i64) {
+        self.0.remove(&id);
+    }
+}
+
+/// A track built from what the reader found, with its strings shared through `interner`.
+pub(crate) fn built(read: &TrackRead, interner: &mut Interner) -> Arc<Track> {
+    let mut track = Track::new(read.track.source.clone());
+    track.properties = read.track.properties.clone();
+    track.tags = read
+        .tags
+        .iter()
+        .map(|entry| {
+            (
+                FieldName::from(interner.intern(entry.field.as_str())),
+                interner.intern(&entry.value),
+            )
+        })
+        .collect();
+    Arc::new(track)
 }
 
 const TRACKS: &str = "SELECT id, path, duration_ns, sample_rate, channels, bit_depth, bitrate, codec \
@@ -33,22 +106,29 @@ const TAGS: &str = "SELECT track_id, field, value FROM tag \
                     WHERE track_id IN (SELECT id FROM track WHERE missing = 0) \
                     ORDER BY track_id, field, ordinal";
 
-pub(crate) fn load(connection: &Connection) -> rusqlite::Result<Snapshot> {
+const ONE_TRACK: &str = "SELECT id, path, duration_ns, sample_rate, channels, bit_depth, bitrate, codec \
+                         FROM track WHERE id = ?1 AND missing = 0";
+
+const ONE_TRACKS_TAGS: &str = "SELECT track_id, field, value FROM tag WHERE track_id = ?1 \
+                               ORDER BY field, ordinal";
+
+/// Every present track, from two ordered queries.
+pub(crate) fn load(
+    connection: &Connection,
+    interner: &mut Interner,
+) -> rusqlite::Result<Catalogue> {
     let mut track_statement = connection.prepare(TRACKS)?;
     let mut tag_statement = connection.prepare(TAGS)?;
     let track_rows =
         track_statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, track(row)?)))?;
     let mut tag_rows = tag_statement
         .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                FieldName::from(row.get::<_, String>(1)?.as_str()),
-                Arc::<str>::from(row.get::<_, String>(2)?),
-            ))
+            let (field, value) = tag_pair(row, interner)?;
+            Ok((row.get::<_, i64>(0)?, field, value))
         })?
         .peekable();
 
-    let mut tracks = Vec::new();
+    let mut catalogue = Catalogue::default();
     for row in track_rows {
         let (id, mut track) = row?;
         let mut pairs = Vec::new();
@@ -59,11 +139,41 @@ pub(crate) fn load(connection: &Connection) -> rusqlite::Result<Snapshot> {
             pairs.push((field, value));
         }
         track.tags = pairs.into_iter().collect::<Tags>();
-        tracks.push(Arc::new(track));
+        catalogue.insert(id, Arc::new(track));
     }
-    Ok(Snapshot {
-        tracks: tracks.into_boxed_slice(),
-    })
+    Ok(catalogue)
+}
+
+/// One present track by its row id: for a file that has come back.
+pub(crate) fn load_one(
+    connection: &Connection,
+    interner: &mut Interner,
+    id: i64,
+) -> rusqlite::Result<Option<Arc<Track>>> {
+    let mut statement = connection.prepare(ONE_TRACK)?;
+    let found = statement.query_row([id], track);
+    let mut track = match found {
+        Ok(track) => track,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+
+    let mut tag_statement = connection.prepare(ONE_TRACKS_TAGS)?;
+    let pairs = tag_statement
+        .query_map([id], |row| tag_pair(row, interner))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    track.tags = pairs.into_iter().collect::<Tags>();
+    Ok(Some(Arc::new(track)))
+}
+
+/// A tag row's field and value, borrowed from SQLite and shared through `interner`.
+fn tag_pair(row: &Row<'_>, interner: &mut Interner) -> rusqlite::Result<(FieldName, Arc<str>)> {
+    let field = row.get_ref(1)?.as_str()?;
+    let value = row.get_ref(2)?.as_str()?;
+    Ok((
+        FieldName::from(interner.intern(field)),
+        interner.intern(value),
+    ))
 }
 
 fn track(row: &Row<'_>) -> rusqlite::Result<Track> {
@@ -87,4 +197,53 @@ fn properties(row: &Row<'_>) -> rusqlite::Result<AudioProperties> {
         .get::<_, Option<String>>(7)?
         .and_then(|name| Codec::from_extension(&name));
     Ok(properties)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(path: &str) -> Arc<Track> {
+        Arc::new(Track::new(Source::File(PathBuf::from(path))))
+    }
+
+    fn snapshot_of(paths: &[&str]) -> Snapshot {
+        let mut catalogue = Catalogue::default();
+        for (id, path) in paths.iter().enumerate() {
+            catalogue.insert(i64::try_from(id).expect("small"), track(path));
+        }
+        catalogue.snapshot()
+    }
+
+    #[test]
+    fn a_track_is_found_by_its_path_whatever_order_it_was_added_in() {
+        let snapshot = snapshot_of(&["/m/c.flac", "/m/a.flac", "/m/b.mp3", "/z.flac"]);
+
+        for path in ["/m/c.flac", "/m/a.flac", "/m/b.mp3", "/z.flac"] {
+            let found = snapshot.get(Path::new(path)).expect(path);
+            assert_eq!(found.source, Source::File(PathBuf::from(path)));
+        }
+    }
+
+    #[test]
+    fn a_path_the_library_does_not_have_is_not_found() {
+        let snapshot = snapshot_of(&["/m/a.flac", "/m/c.flac"]);
+
+        assert!(snapshot.get(Path::new("/m/b.flac")).is_none());
+        assert!(snapshot.get(Path::new("/m")).is_none());
+        assert!(snapshot.get(Path::new("/m/a.flac/x")).is_none());
+        assert!(Snapshot::default().get(Path::new("/m/a.flac")).is_none());
+    }
+
+    #[test]
+    fn tracks_stay_in_the_order_they_were_added() {
+        let snapshot = snapshot_of(&["/m/c.flac", "/m/a.flac"]);
+
+        let order: Vec<_> = snapshot
+            .tracks()
+            .iter()
+            .map(|track| track.source.to_string())
+            .collect();
+        assert_eq!(order, ["/m/c.flac", "/m/a.flac"]);
+    }
 }
