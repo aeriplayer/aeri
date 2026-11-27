@@ -44,24 +44,6 @@ mod tests {
         assert!(String::from_utf8_lossy(&output.stderr).contains("Usage"));
     }
 
-    /// A directory under the system's temporary one, removed when it goes out of scope.
-    struct Scratch(std::path::PathBuf);
-
-    impl Scratch {
-        fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("aeri-cli-it-{}-{name}", std::process::id()));
-            fs_err::create_dir_all(&path).expect("the directory is created");
-            Self(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            drop(fs_err::remove_dir_all(&self.0));
-        }
-    }
-
     fn fails_naming(args: &[&str], needle: &str) {
         let output = aeri(args);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -73,9 +55,9 @@ mod tests {
 
     #[test]
     fn a_directory_with_nothing_playable_fails_and_names_it() {
-        let scratch = Scratch::new("empty-dir");
-        fs_err::write(scratch.0.join("readme.txt"), "not audio").expect("the file is written");
-        let dir = scratch.0.display().to_string();
+        let scratch = tempfile::tempdir().expect("the directory is created");
+        fs_err::write(scratch.path().join("readme.txt"), "not audio").expect("the file is written");
+        let dir = scratch.path().display().to_string();
 
         fails_naming(&["play", &dir], "no playable files in");
         fails_naming(&["play", &dir], &dir);
@@ -83,8 +65,8 @@ mod tests {
 
     #[test]
     fn a_playlist_that_lists_nothing_fails_and_names_it() {
-        let scratch = Scratch::new("empty-list");
-        let list = scratch.0.join("none.m3u");
+        let scratch = tempfile::tempdir().expect("the directory is created");
+        let list = scratch.path().join("none.m3u");
         fs_err::write(&list, "#EXTM3U\n# nothing\n").expect("the file is written");
         let list = list.display().to_string();
 
@@ -94,8 +76,8 @@ mod tests {
 
     #[test]
     fn one_missing_path_among_good_ones_fails_before_anything_plays() {
-        let scratch = Scratch::new("mixed");
-        let good = scratch.0.join("a.flac");
+        let scratch = tempfile::tempdir().expect("the directory is created");
+        let good = scratch.path().join("a.flac");
         fs_err::write(&good, "").expect("the file is written");
 
         fails_naming(

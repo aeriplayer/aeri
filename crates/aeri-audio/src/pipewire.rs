@@ -396,7 +396,7 @@ mod tests {
 
     use super::*;
     use crate::bridge::bridge;
-    use aeri_alloc_guard::assert_no_alloc;
+    use crate::no_alloc::assert_no_alloc;
 
     fn spec(channels: u16) -> StreamSpec {
         StreamSpec {

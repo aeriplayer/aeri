@@ -64,21 +64,14 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 }
 
 fn search(directory: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
-    let entries = fs_err::read_dir(directory)
-        .with_context(|| format!("cannot read {}", directory.display()))?;
-    for entry in entries {
+    let walk = jwalk::WalkDir::new(directory).parallelism(jwalk::Parallelism::Serial);
+    for entry in walk {
         let entry = entry.with_context(|| format!("cannot read {}", directory.display()))?;
         let path = entry.path();
-        let kind = entry
-            .file_type()
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        if kind.is_dir() {
-            search(&path, found)?;
-        } else if kind.is_symlink() {
-            if fs_err::metadata(&path).is_ok_and(|target| target.is_file()) && is_playable(&path) {
-                found.push(path);
-            }
-        } else if kind.is_file() && is_playable(&path) {
+        let kind = entry.file_type();
+        let is_file = kind.is_file()
+            || (kind.is_symlink() && fs_err::metadata(&path).is_ok_and(|target| target.is_file()));
+        if is_file && is_playable(&path) {
             found.push(path);
         }
     }
@@ -100,27 +93,18 @@ fn read_playlist(path: &Path) -> Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
 
-    /// A directory under the system's temporary one, removed when it goes out of scope.
-    struct Tree(PathBuf);
+    /// A temporary directory, removed when it goes out of scope.
+    struct Tree(tempfile::TempDir);
 
     impl Tree {
         fn new() -> Self {
-            static COUNT: AtomicUsize = AtomicUsize::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "aeri-cli-test-{}-{}",
-                std::process::id(),
-                COUNT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs_err::create_dir_all(&root).expect("the temporary directory is created");
-            Self(root)
+            Self(tempfile::tempdir().expect("the temporary directory is created"))
         }
 
         fn file(&self, name: &str, contents: &[u8]) -> PathBuf {
-            let path = self.0.join(name);
+            let path = self.at(name);
             if let Some(parent) = path.parent() {
                 fs_err::create_dir_all(parent).expect("the parent is created");
             }
@@ -129,19 +113,13 @@ mod tests {
         }
 
         fn dir(&self, name: &str) -> PathBuf {
-            let path = self.0.join(name);
+            let path = self.at(name);
             fs_err::create_dir_all(&path).expect("the directory is created");
             path
         }
 
         fn at(&self, name: &str) -> PathBuf {
-            self.0.join(name)
-        }
-    }
-
-    impl Drop for Tree {
-        fn drop(&mut self) {
-            drop(fs_err::remove_dir_all(&self.0));
+            self.0.path().join(name)
         }
     }
 
@@ -175,7 +153,10 @@ mod tests {
         tree.file("notes.txt", b"");
         tree.file("list.m3u", b"");
 
-        assert_eq!(expanded(std::slice::from_ref(&tree.0)), [top, a1, a2, deep]);
+        assert_eq!(
+            expanded(&[tree.0.path().to_path_buf()]),
+            [top, a1, a2, deep]
+        );
     }
 
     #[test]

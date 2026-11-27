@@ -13,10 +13,14 @@ description            = "The music library: SQLite persistence and the in-memor
 workspace = true
 
 [dependencies]
-aeri-core.workspace = true
-fs-err.workspace    = true
-rusqlite.workspace  = true
-symphonia.workspace = true
-thiserror.workspace = true
-tokio.workspace     = true
-tracing.workspace   = true
+aeri-core.workspace          = true
+fs-err.workspace             = true
+rusqlite.workspace           = true
+rusqlite_migration.workspace = true
+symphonia.workspace          = true
+thiserror.workspace          = true
+tokio.workspace              = true
+tracing.workspace            = true
+
+[dev-dependencies]
+tempfile.workspace = true

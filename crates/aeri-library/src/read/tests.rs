@@ -85,6 +85,25 @@ fn a_flac_without_tags_has_properties_and_no_tags() {
 }
 
 #[test]
+fn a_flac_bitrate_counts_the_bytes_after_all_of_its_metadata_blocks() {
+    for (name, skipped) in [
+        ("custom-field.flac", 166),
+        ("flac-repeated-artist.flac", 235),
+        ("invalid-utf8.flac", 120),
+    ] {
+        assert_eq!(
+            read(name)
+                .track
+                .properties
+                .bitrate_kbps
+                .map(NonZeroU32::get),
+            Some(kbps_of_audio(name, skipped)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn an_mp3_without_tags_has_properties_and_no_tags() {
     let read = read("no-tags.mp3");
 
@@ -348,9 +367,8 @@ fn values_and_names_are_shared_between_files_read_with_one_interner() {
 
 #[test]
 fn reading_a_file_leaves_its_bytes_and_modification_time_alone() {
-    let directory = std::env::temp_dir().join(format!("aeri-read-test-{}", std::process::id()));
-    fs_err::create_dir_all(&directory).expect("the directory is created");
-    let copy = directory.join("copy.mp3");
+    let directory = tempfile::tempdir().expect("the directory is created");
+    let copy = directory.path().join("copy.mp3");
     fs_err::copy(fixture("id3v24-multi-artist.mp3"), &copy).expect("the copy is made");
     let before = (
         fs_err::read(&copy).expect("readable"),
@@ -367,7 +385,6 @@ fn reading_a_file_leaves_its_bytes_and_modification_time_alone() {
             .and_then(|m| m.modified())
             .expect("has a time"),
     );
-    fs_err::remove_dir_all(&directory).expect("the directory is removed");
     assert_eq!(before, after);
 }
 

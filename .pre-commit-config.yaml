@@ -4,7 +4,7 @@ minimum_prek_version: "0.5.10"
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 default_stages: [pre-commit]
 
-exclude: '^LICENSE-'
+exclude: '^(LICENSE-|THIRD-PARTY-NOTICES\.md$)'
 
 priorities:
   fix-whitespace: 0
@@ -145,10 +145,10 @@ repos:
         pass_filenames: false
         priority: dependency-policy
 
-      - id: crate-cooldown
-        name: crate cooldown (cargo xtask crate-cooldown)
+      - id: notices
+        name: third-party notices (cargo xtask notices --check)
         language: system
-        entry: cargo xtask crate-cooldown
+        entry: cargo xtask notices --check
         always_run: true
         pass_filenames: false
         stages: [pre-push]

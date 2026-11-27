@@ -46,31 +46,16 @@ fn warnings_while(work: impl FnOnce()) -> usize {
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A directory under the system's temporary one, removed when it goes out of scope.
-struct Tree(PathBuf);
+/// A temporary directory, removed when it goes out of scope.
+struct Tree(tempfile::TempDir);
 
 impl Tree {
     fn new() -> Self {
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "aeri-library-test-{}-{}",
-            std::process::id(),
-            COUNT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs_err::create_dir_all(&root).expect("the temporary directory is created");
-        Self(root)
+        Self(tempfile::tempdir().expect("the temporary directory is created"))
     }
 
     fn database(&self) -> PathBuf {
-        self.0.join("library.db")
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        if let Err(error) = fs_err::remove_dir_all(&self.0) {
-            eprintln!("cannot remove the temporary directory: {error}");
-        }
+        self.0.path().join("library.db")
     }
 }
 
@@ -190,7 +175,7 @@ fn a_database_from_a_newer_aeri_is_refused_and_left_alone() {
 #[test]
 fn a_path_that_cannot_be_opened_is_a_database_error_naming_it() {
     let tree = Tree::new();
-    let path = tree.0.join("missing-directory").join("library.db");
+    let path = tree.0.path().join("missing-directory").join("library.db");
 
     let error = Library::open(&path).expect_err("the directory does not exist");
 

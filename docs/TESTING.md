@@ -17,8 +17,8 @@ How aeri earns confidence in its code. Every tool here runs from `.pre-commit-co
 | Fuzzing | atheris | `cargo-fuzz` (libFuzzer) | For anything that parses untrusted bytes |
 | Undefined behaviour | — | Miri | Interprets the program and detects UB in `unsafe` code |
 | Concurrency model check | — | `loom` | Explores thread interleavings exhaustively |
-| Dependency audit | pip-audit | `cargo-deny` | Advisories, licences, banned edges, sources, build-script allowlist |
-| Dependency policy | — | `cargo xtask check-deps` | Explicit features; no stale build-script permissions |
+| Dependency audit | pip-audit | `cargo-deny` | Advisories, licences, banned edges, sources, build-script checksums |
+| Dependency policy | — | `cargo xtask check-deps` | Explicit features; no stale build-script permissions; files build scripts include; known proc-macros and build-dependencies |
 | Unused dependencies | deptry | `cargo-shear` | Also finds misplaced and unused dev-dependencies |
 | Feature matrix | tox | `cargo-hack` | Every combination of cargo features compiles |
 | Spelling | codespell | `typos` | |
@@ -31,7 +31,7 @@ The last three rows of "verification" have no everyday Python counterpart, and t
 | --- | --- | --- |
 | Every commit | format, lint, clippy, typos, unused deps, dependency policy, workflow lint | `prek run --all-files` |
 | Every push | nextest, doctests, rustdoc, feature powerset, `cargo deny` | `prek run --all-files --stage pre-push` |
-| Every pull request (CI) | all of the above on three targets, plus coverage, mutation testing of the changed lines, Miri, the crate cooldown, and `dist plan` when release inputs change; documentation-only changes skip the build jobs | see `.github/workflows/ci.yml` |
+| Every pull request (CI) | all of the above on three targets, plus coverage, mutation testing of the changed lines, Miri, and `dist plan` when release inputs change; documentation-only changes skip the build jobs | see `.github/workflows/ci.yml` |
 | Daily (CI) | `cargo deny` against new advisories | `.github/workflows/audit.yml` |
 | Every pull request touching the decoder, the playlist parser or the tag reader (CI) | 60 seconds of fuzzing each | `prek run fuzz --stage manual --all-files` |
 | Every pull request touching `aeri-audio` (CI) | the `loom` model of the real-time bridge | `prek run loom --stage manual --all-files` |

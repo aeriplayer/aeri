@@ -1,0 +1,73 @@
+# Read by `cargo xtask check-deps` (ADR 0034). Build-time code that `deny.toml`'s checksums of
+# `build.rs` cannot pin on their own.
+
+# Crates that run code at compile time without a build script of their own, as `name@version`, in
+# the graph for the targets in `deny.toml`. A new crate or a new version fails the check until the
+# change is read and the entry updated.
+#
+# Reviewed on 2026-11-27 for what each can do at compile time: the source was scanned for
+# processes, network, file writes, file reads, environment and `unsafe`, and every such site read.
+# That is not a line-by-line audit. Findings, all as expected for the crate:
+#
+# - No network access, in any of them.
+# - No process, no file write and no environment access beyond `CARGO_PKG_*`: `serde_derive`,
+#   `thiserror-impl`, `tokio-macros`, `codspeed-divan-compat-macros`, `divan-macros` (its
+#   `extern "C"` is generated code), `clap_derive` (which also reads the variable named in an
+#   `env = "…"` attribute).
+# - `document-features` reads the `Cargo.toml` of the crate being compiled.
+# - `autocfg` runs `rustc` on probe snippets; `cc` runs the C compiler and archiver and writes
+#   object files; `pkg-config` runs `pkg-config`; `glob` and `system-deps` read files and the
+#   environment; `cfg_aliases` reads cfg variables; `vcpkg` reads a vcpkg tree and copies files
+#   from it. `bindgen` runs `clang` and `rustfmt`, reads headers and writes bindings; its parser
+#   and code generator (the bulk of it) were not read.
+# - `document-features`, `bindgen`, `cfg_aliases`, `pkg-config` and `vcpkg` at these versions are
+#   also covered by audits published by Google, Mozilla and others (checked with `cargo vet`
+#   on 2026-11-27, not adopted: ADR 0034).
+proc-macros = [
+    "clap_derive@4.6.7",
+    "codspeed-divan-compat-macros@6.0.0",
+    "divan-macros@0.1.17",
+    "document-features@0.2.12",
+    "serde_derive@1.0.229",
+    "thiserror-impl@2.0.21",
+    "tokio-macros@2.7.2",
+]
+build-dependencies = [
+    "autocfg@1.5.1",
+    "bindgen@0.72.1",
+    "cc@1.11.1",
+    "cfg_aliases@0.2.2",
+    "glob@0.3.4",
+    "pkg-config@0.3.34",
+    "system-deps@7.0.8",
+    "vcpkg@0.2.15",
+]
+
+# A build script that reads other files. `deny.toml` pins `build.rs` only, so each file the compiler
+# reads for it (`rustc --emit=dep-info`, ADR 0035) is pinned here by SHA-256, paths relative to
+# the crate root. `check-deps` compares this list with the compiler's, so it cannot be short or
+# long. Read on 2026-11-27.
+
+[[included]]
+crate = "clang-sys"
+files = [
+    { path = "build/macros.rs", sha256 = "3d410725aa7ec09aa473020cc6542af94093687be982ecd3f7517f061ca3320d" },
+    { path = "build/common.rs", sha256 = "0f2b27eb4891c3ec693e20af7efcac63ec66315ba476ec8af8be552264123e7f" },
+    { path = "build/dynamic.rs", sha256 = "d1c96b612a3123971702a64460ef6f5f5e9e3660c774a985168e3f0d955897d0" },
+    { path = "build/static.rs", sha256 = "fba2bae3ed443f52e15a4bacd629097bf8fc06148bcda3932920dc80a4bd77e8" },
+]
+
+[[included]]
+crate = "target-lexicon"
+files = [
+    { path = "src/data_model.rs", sha256 = "17d2a169891723972f726c95d03a20c4a1482464c685028685f48ca976482a1c" },
+    { path = "src/triple.rs", sha256 = "76ca408aeb22b5ac334483dba9024975a65c7d470ae71c9bfd0cf7b8bfa1b5ec" },
+    { path = "src/targets.rs", sha256 = "e51c256e555be425b8a912460e7c68c42b2788d3ea611908bc6727f7bb4f678a" },
+]
+
+[[included]]
+crate = "crossbeam-utils"
+files = [
+    { path = "build-common.rs", sha256 = "502cb7494549bed6fa10ac7bea36e880eeb60290dc69b679ac5c92b376469562" },
+    { path = "no_atomic.rs", sha256 = "56db0a11d33cdf136df6f3943ddb554c70aa236d0a5515dab7ffb91fac595ec3" },
+]

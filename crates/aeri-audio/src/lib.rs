@@ -11,6 +11,8 @@ mod bridge;
 mod coreaudio;
 #[cfg(feature = "test-util")]
 mod fake;
+#[cfg(test)]
+mod no_alloc;
 #[cfg(target_os = "linux")]
 mod pipewire;
 mod sink;

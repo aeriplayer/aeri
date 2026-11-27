@@ -1,3 +1,5 @@
+# Adding a target pulls in other paths through the build scripts (`libc` runs other tools for
+# FreeBSD and Emscripten): read them first (ADR 0034).
 [graph]
 targets      = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 all-features = true
@@ -9,8 +11,26 @@ yanked  = "deny"
 [licenses]
 version              = 2
 confidence-threshold = 0.93
-allow                = ["MIT", "Apache-2.0", "Unicode-3.0", "Zlib"]
-# ADR 0014: MPL-2.0 for symphonia only.
+# The list says what is welcome, not what is in use today.
+unused-allowed-license = "allow"
+# Permissive licences whose only obligation is to keep their notice (ADR 0036).
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+# ADR 0014: MPL-2.0, a file-level copyleft, for symphonia only.
 exceptions = [
     { crate = "symphonia", allow = ["MPL-2.0"] },
     { crate = "symphonia-bundle-flac", allow = ["MPL-2.0"] },
@@ -18,10 +38,6 @@ exceptions = [
     { crate = "symphonia-common", allow = ["MPL-2.0"] },
     { crate = "symphonia-core", allow = ["MPL-2.0"] },
     { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
-    # ADR 0019: build-time only, for pipewire's bindings; none is linked into aeri.
-    { crate = "bindgen", allow = ["BSD-3-Clause"] },
-    { crate = "libloading", allow = ["ISC"] },
-    { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
 ]
 
 [bans]
@@ -32,45 +48,185 @@ allow-wildcard-paths = true
 # The crate graph from docs/ARCHITECTURE.md.
 deny = [
     { crate = "aeri-engine", wrappers = ["aeri-player"] },
-    { crate = "aeri-alloc-guard", wrappers = ["aeri-audio", "aeri-dsp"] },
     { crate = "aeri-audio", wrappers = ["aeri-engine"] },
     { crate = "aeri-decode", wrappers = ["aeri-engine"] },
     { crate = "aeri-dsp", wrappers = ["aeri-engine"] },
     { crate = "aeri-library", wrappers = ["aeri-player"] },
 ]
 
-# Crates whose build scripts run arbitrary code at compile time; `cargo xtask check-deps`
-# rejects entries that no longer match a crate.
+# A build script runs arbitrary code at compile time. It is allowed only when its SHA-256 is
+# recorded here (ADR 0034): the same bytes pass in any version, changed bytes fail until read.
+# `cargo xtask check-deps` rejects a non-empty allow list and entries that match no crate.
 [bans.build]
-allow-build-scripts = [
-    "anyhow",
-    "bindgen",
-    "camino",
-    "clang-sys",
-    "codspeed",
-    "codspeed-divan-compat",
-    "fs-err",
-    "getrandom",
-    "libc",
-    "libsqlite3-sys",
-    "libspa",
-    "libspa-sys",
-    "nix",
-    "num-traits",
-    "objc2",
-    "parking_lot_core",
-    "pipewire-sys",
-    "proc-macro2",
-    "quote",
-    "rustix",
-    "serde",
-    "serde_core",
-    "serde_json",
-    "signal-hook",
-    "target-lexicon",
-    "thiserror",
-    "zmij",
-]
+allow-build-scripts = []
+
+# probe: Reads environment variables and prints `cargo:` directives; may write one file under OUT_DIR.
+
+# Prints one `check-cfg` line.
+[[bans.build.bypass]]
+crate        = "codspeed-divan-compat"
+build-script = "c389c9c87396d2966977c9fa5933073e3eba788dfeb3e9dc1e99313d0d9085bf"
+
+# Sets a cfg under MemorySanitizer.
+[[bans.build.bypass]]
+crate        = "getrandom"
+build-script = "662faa06d7b2a9c5bea2c17a127a90e00b9f9b31105b0360da516e47cf816e95"
+
+# Defines cfg aliases for OS families through the build-dependency `cfg_aliases` (not read).
+[[bans.build.bypass]]
+crate        = "nix"
+build-script = "b41a7d4331f46c610c5f2bcb151894b5cf49527677d39174223c634c0d7162ed"
+
+# Sets cfgs from `TARGET` and the target ABI.
+[[bans.build.bypass]]
+crate        = "objc2"
+build-script = "f13d2effabc1cfa07fa5018c78eadc645914d676c034adf78acb24b8b419ce7a"
+
+# Sets a cfg under ThreadSanitizer.
+[[bans.build.bypass]]
+crate        = "parking_lot_core"
+build-script = "3698c936b75f8332d9b6b30a8a6838ea116c1ff0a819a025c9ea9696e4d8ce72"
+
+# Sets a cfg from the target architecture and pointer width.
+[[bans.build.bypass]]
+crate        = "serde_json"
+build-script = "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881"
+
+# Writes `TARGET` to a file under OUT_DIR.
+[[bans.build.bypass]]
+crate        = "bindgen"
+build-script = "f7a10af0a21662e104e0058da7e3471a20be328eef6c7c41988525be90fdfe92"
+
+# Sets a cfg when built under ThreadSanitizer.
+[[bans.build.bypass]]
+crate        = "crossbeam-deque"
+build-script = "c8c35fc536a2e6481549bc13979293cb51244cd9c72d4ed9e35c22a1d70fa9ae"
+
+# Sets a cfg when built under ThreadSanitizer. Same bytes as `crossbeam-deque`.
+[[bans.build.bypass]]
+crate        = "crossbeam-epoch"
+build-script = "c8c35fc536a2e6481549bc13979293cb51244cd9c72d4ed9e35c22a1d70fa9ae"
+
+# Sets a cfg when the target is one of 8 without atomics (the list in `no_atomic.rs`) and under ThreadSanitizer. Includes two files that `.config/build-time-code.toml` pins.
+[[bans.build.bypass]]
+crate        = "crossbeam-utils"
+build-script = "79cc5363313f77ab76e2de4779e384c672a747fbcd4b96647a79286568714807"
+
+# Prints one `rerun-if-changed` line; it exists only because the manifest declares `links = "rayon-core"`, which stops two copies being linked.
+[[bans.build.bypass]]
+crate        = "rayon-core"
+build-script = "fa31cb198b772600d100a7c403ddedccef637d2e6b2da431fa7f02ca41307fc6"
+
+# Reads the crate's own README and writes an excerpt of it under OUT_DIR for the documentation.
+[[bans.build.bypass]]
+crate        = "rusqlite_migration"
+build-script = "8a60aabb894613d01fd1648770717059d76eeb09ee4ba97ca22ba08ca87417ea"
+
+# compiler: A probe that also runs the compiler on a snippet or asks it for its version; writes only under OUT_DIR.
+
+# Compiles `src/nightly.rs` with rustc to detect a nightly feature; asks rustc for its version.
+[[bans.build.bypass]]
+crate        = "anyhow"
+build-script = "89d1baedcff59822ed692d3a33f131c211a213bdec33c83f68b54110d9c64223"
+
+# Asks rustc for its version and sets cfgs from it.
+[[bans.build.bypass]]
+crate        = "camino"
+build-script = "5bc29910c9644c320a7cceed121474915f7e832f484f1bf694dec80a45182aa0"
+
+# Emits version cfgs through the build-dependency `autocfg`, which runs rustc (not read).
+[[bans.build.bypass]]
+crate        = "fs-err"
+build-script = "36914f4651b5c45fb7be5d26bea46ffa25ce3d90b6b565d997f36f076a5c4579"
+
+# Asks rustc for its version. Runs `freebsd-version` and `emcc` only on FreeBSD and Emscripten targets, which aeri does not build.
+[[bans.build.bypass]]
+crate        = "libc"
+build-script = "e70593206df4d2a3138eab463567e0ae8f91c1bea565da4ab5370ea8986840ac"
+
+# Probes one expression through the build-dependency `autocfg`, which runs rustc (not read).
+[[bans.build.bypass]]
+crate        = "num-traits"
+build-script = "d3969209fc1c9d201c66ed11820d0b328600d75b3971f8ceebeab04900bc0587"
+
+# Compiles probe files under `src/probe/` with rustc; asks rustc for its version.
+[[bans.build.bypass]]
+crate        = "proc-macro2"
+build-script = "baeb20b52f6b536be8657a566591a507bb2e34a45cf8baa42b135510a0c3c729"
+
+# Asks rustc for its version.
+[[bans.build.bypass]]
+crate        = "quote"
+build-script = "cd6808c02e476b09a520105e2c6f6d325cccb1ecd542cbbcc836a0ae6f6fb0f1"
+
+# Compiles small snippets with rustc through stdin; checks whether an assembly file exists under `src/`; removes its own probe file.
+[[bans.build.bypass]]
+crate        = "rustix"
+build-script = "f7609b919173e7121493266d0f89db724a1e47bb105ebd05397f869639603eec"
+
+# Asks rustc for its version; writes `private.rs` under OUT_DIR.
+[[bans.build.bypass]]
+crate        = "serde"
+build-script = "e2ea6a7a82f5404c3e28cb055883c737ee7903367a10206fbb47b75c009f0eb3"
+
+# Asks rustc for its version; writes `private.rs` under OUT_DIR.
+[[bans.build.bypass]]
+crate        = "serde_core"
+build-script = "7bc6b1eec8913ff4cd8e4b9b92cd04a82a4f38beb30a0b73a64c1e6e49f07b5f"
+
+# Asks rustc for its version; writes `host.rs` under OUT_DIR from `TARGET`. Includes three of its own source files, which this checksum does not cover (ADR 0034).
+[[bans.build.bypass]]
+crate        = "target-lexicon"
+build-script = "678ba872ef2254e8901d6a00536f64d74d375d919f845113bd3ded709b6edb4a"
+
+# Compiles `build/probe.rs` with rustc; asks rustc for its version; writes `private.rs` under OUT_DIR.
+[[bans.build.bypass]]
+crate        = "thiserror"
+build-script = "ccc38283604f99237ad2333bbe395259e29fdf2ff4e04a60a95de9e4499c09a3"
+
+# Asks rustc for its version; sets cfgs from it and from `OPT_LEVEL`.
+[[bans.build.bypass]]
+crate        = "zmij"
+build-script = "ad320bc635887879bdbbf1b9322da4a157ec2c5a4243bd7c2cf9b6884a3b2a41"
+
+# native: Compiles or links C, runs other programs, searches the system, or generates bindings.
+
+# ADR 0019: runs `llvm-config` and `xcode-select`, globs system library directories for libclang, emits link directives. Loads four files from `build/`, which this checksum does not cover.
+[[bans.build.bypass]]
+crate        = "clang-sys"
+build-script = "1d3a13cba52050a62c1d420431d2c8dd2f96919e1b4a6cc7faf13a84d807838b"
+
+# docs/TOOLING.md, Benchmarks: compiles a vendored C file with `cc`; runs `rustc` and `cargo` by bare name from PATH. Benchmarks only; nothing here ships.
+[[bans.build.bypass]]
+crate        = "codspeed"
+build-script = "e3a7b442494b2330443616165500d5c9102faf1d1d2bcc553fa8d4b1e9125c48"
+
+# ADR 0019: finds libspa through `system-deps` and compiles the test helper `tests/pod.c` with `cc`.
+[[bans.build.bypass]]
+crate        = "libspa"
+build-script = "15f26c6a729eaafd668afdbff4be6fdcce0fcce77c6707fd79e9eb8a533d473b"
+
+# ADR 0019: finds libspa through `system-deps`, generates bindings with `bindgen`, compiles four C files with `cc`.
+[[bans.build.bypass]]
+crate        = "libspa-sys"
+build-script = "398af0f74aa6407171562fa48882e2ec7675c10420d4798609770d407cb7f526"
+
+# ADR 0032: with feature `bundled`, compiles the vendored SQLite with `cc` and copies prebuilt bindings. The code that generates loadable-extension bindings was skimmed, not read, so enabling that feature turns this bypass off.
+[[bans.build.bypass]]
+crate             = "libsqlite3-sys"
+build-script      = "769b31370a41aa722e1d5a530012432c985bb142eab34d095481ffd1a3436e1b"
+required-features = ["loadable_extension"]
+
+# ADR 0019: finds libpipewire through `system-deps` and generates bindings with `bindgen`.
+[[bans.build.bypass]]
+crate        = "pipewire-sys"
+build-script = "0f922b9743ff0ee9d85128242e45f126612e184b14e742ddb8db769a62a1c9bd"
+
+# Compiles `src/low_level/extract.c` with `cc` only under feature `extended-siginfo-raw`; otherwise does nothing.
+[[bans.build.bypass]]
+crate             = "signal-hook"
+build-script      = "3a95a69d2921f1c28922a141a671e23a061f358b6d831350043003e13ef96463"
+required-features = ["extended-siginfo-raw"]
 
 [sources]
 unknown-registry = "deny"

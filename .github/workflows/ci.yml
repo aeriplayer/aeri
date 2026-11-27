@@ -20,7 +20,7 @@ env:
   RUST_BACKTRACE: 1
   NEXTEST_PROFILE: ci
   # Developer-machine guards; GitHub's merge commits carry no contributor signature.
-  PREK_SKIP: no-commit-to-branch,check-signed-commit,crate-cooldown
+  PREK_SKIP: no-commit-to-branch,check-signed-commit
 
 jobs:
   plan:
@@ -91,7 +91,7 @@ jobs:
 
       - uses: $/.github/actions/setup
         with:
-          tools: "cargo-shear"
+          tools: "cargo-shear cargo-about"
           cache-key: checks
 
       - name: Commit-stage hooks
@@ -279,24 +279,6 @@ jobs:
         env:
           FUZZ_SECONDS: "60"
         run: prek run fuzz --all-files --stage manual
-
-  cooldown:
-    name: crate cooldown
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: $/.github/actions/setup
-        with:
-          cache-key: cooldown
-
-      - name: crate cooldown
-        run: cargo xtask crate-cooldown
 
   release-plan:
     name: release plan

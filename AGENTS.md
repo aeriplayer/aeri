@@ -41,7 +41,6 @@ Run `git status` and `git log -5`, then read:
 ```text
 crates/
   aeri-core     playback types; depends on no other workspace crate
-  aeri-alloc-guard  test-only allocation guard for real-time code (ADR 0021); has unsafe
   aeri-audio    the OutputSink trait, CoreAudioSink, PipeWireSink, the real-time bridge,
                 and FakeSink behind the test-util feature; the only shipped crate with unsafe
   aeri-decode   FLAC and MP3 decoding over symphonia
@@ -50,7 +49,7 @@ crates/
   aeri-library  the library: a SQLite database on one writer thread, and the snapshot of its tracks
   aeri-player   the `Player` handle: playlists, the queue, playback order; owns the engine
   aeri-cli      the `aeri` binary
-xtask/          cargo xtask: install-hooks, install-tools, check-deps, crate-cooldown,
+xtask/          cargo xtask: install-hooks, install-tools, check-deps, notices,
                 coverage, mutants, miri, loom, fuzz (the logic behind those hooks, ADR 0028)
 fuzz/           cargo-fuzz targets for the decoder, in their own workspace (ADR 0015)
 docs/assets/    the logo, and the scripts that generate it
@@ -72,7 +71,7 @@ These fail the commit or the push. You do not need to remember them, only not to
 
 - No `unwrap()`, `todo!()`, `dbg!()`, or `println!` outside tests. No `unsafe` without opting in on the item; every `unsafe` block has a `// SAFETY:` comment. Public items are documented and `Debug`. Suppressions are `#[expect(lint, reason = "…")]`, never `#[allow]`.
 - Files go through `fs_err`, and threads through `thread::Builder` with a name (`clippy.toml`).
-- Every external dependency sets `default-features = false` and lists its features. Crates with build scripts are named in `deny.toml`. Versions younger than seven days are refused.
+- Every external dependency sets `default-features = false` and lists its features. A build script is allowed by the checksum of its bytes in `deny.toml`, read first (ADR 0034). Versions younger than seven days are refused.
 - No unused dependencies. Licences are limited to the `deny.toml` allowlist and its per-crate exceptions. Change the lockfile with `cargo update --precise`, never a bare `cargo update`.
 - Commits follow Conventional Commits (below), are signed, and never land on `main`.
 

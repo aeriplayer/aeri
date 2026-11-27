@@ -2,18 +2,17 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, Transaction};
+use rusqlite::Connection;
+use rusqlite_migration::{M, Migrations, SchemaVersion};
 
 use crate::error::LibraryError;
 
-type Migration = fn(&Transaction<'_>) -> rusqlite::Result<()>;
+/// Applied in order; the schema's version is how many have run (`PRAGMA user_version`).
+const STEPS: &[M<'static>] = &[M::up(include_str!(
+    "migrations/0001_tracks_and_playlists.sql"
+))];
 
-/// Applied in order; the schema's version is how many have run.
-const MIGRATIONS: [Migration; 1] = [tracks_and_playlists];
-
-fn tracks_and_playlists(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
-    transaction.execute_batch(include_str!("migrations/0001_tracks_and_playlists.sql"))
-}
+const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
 
 /// Opens `path` with the library's settings and a schema at the current version.
 pub(crate) fn connect(path: &Path) -> Result<Connection, LibraryError> {
@@ -36,30 +35,32 @@ pub(crate) fn configure(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 fn migrate(connection: &mut Connection, path: &Path) -> Result<(), LibraryError> {
-    let database = |source| LibraryError::database(path, source);
-    let found: u32 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(database)?;
-    let supported = u32::try_from(MIGRATIONS.len()).unwrap_or(u32::MAX);
-    if found > supported {
+    let version = MIGRATIONS
+        .current_version(connection)
+        .map_err(|error| LibraryError::migration(path, error))?;
+    if let SchemaVersion::Outside(found) = version {
         return Err(LibraryError::NewerSchema {
             path: path.to_owned(),
-            found,
-            supported,
+            found: u32::try_from(found.get()).unwrap_or(u32::MAX),
+            supported: u32::try_from(STEPS.len()).unwrap_or(u32::MAX),
         });
     }
-    let applied = usize::try_from(found).unwrap_or(usize::MAX);
-    if let Some(pending) = MIGRATIONS.get(applied..)
-        && !pending.is_empty()
-    {
-        let transaction = connection.transaction().map_err(database)?;
-        for migration in pending {
-            migration(&transaction).map_err(database)?;
-        }
-        transaction
-            .pragma_update(None, "user_version", supported)
-            .map_err(database)?;
-        transaction.commit().map_err(database)?;
+    MIGRATIONS
+        .to_latest(connection)
+        .map_err(|error| LibraryError::migration(path, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_migrations_are_well_formed_and_apply_to_an_empty_database() {
+        MIGRATIONS.validate().expect("the migrations are valid");
     }
-    Ok(())
+
+    #[test]
+    fn the_schema_version_is_the_number_of_migrations() {
+        assert_eq!(STEPS.len(), 1);
+    }
 }

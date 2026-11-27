@@ -23,7 +23,9 @@ use symphonia::core::codecs::audio::well_known::{CODEC_ID_FLAC, CODEC_ID_MP3};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{
+    MediaSource, MediaSourceStream, MediaSourceStreamOptions, ReadBytes as _,
+};
 use symphonia::core::meta::{MetadataOptions, RawValue, Tag};
 
 use crate::intern::Interner;
@@ -189,7 +191,7 @@ fn read_from<R: MediaSource + 'static>(
         path: path.to_owned(),
         source,
     };
-    let audio_bytes = bitrate::audio_bytes(&mut source).map_err(io)?;
+    let layout = bitrate::layout(&mut source).map_err(io)?;
     source.rewind().map_err(io)?;
 
     let mut hint = Hint::new();
@@ -240,9 +242,6 @@ fn read_from<R: MediaSource + 'static>(
         .zip(track.num_frames)
         .map(|(rate, frames)| rate.duration_of(frames))
         .filter(|length| !length.is_zero());
-    properties.bitrate_kbps = audio_bytes
-        .zip(properties.duration)
-        .and_then(|(bytes, length)| bitrate::kbps(bytes, length));
 
     let raws: Vec<Raw> = reader
         .metadata()
@@ -254,6 +253,14 @@ fn read_from<R: MediaSource + 'static>(
                 Format::Mp3 => id3_raws(tags),
             }
         });
+    // A FLAC reader has consumed exactly its metadata blocks when probing returns, so where it
+    // stands is where the audio starts; an MP3 reader stands one frame further on.
+    let flac_start = matches!(format, Format::Flac).then(|| reader.into_inner().pos());
+    properties.bitrate_kbps = layout
+        .audio_bytes(flac_start)
+        .zip(properties.duration)
+        .and_then(|(bytes, length)| bitrate::kbps(bytes, length));
+
     let rules = match format {
         Format::Flac => map::VORBIS,
         Format::Mp3 => map::ID3,

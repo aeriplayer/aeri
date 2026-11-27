@@ -41,13 +41,28 @@ pub enum LibraryError {
 /// Opaque on purpose: the engine's own error type is an implementation detail.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
-pub struct DatabaseError(rusqlite::Error);
+pub struct DatabaseError(Cause);
+
+#[derive(Debug, thiserror::Error)]
+enum Cause {
+    #[error(transparent)]
+    Sqlite(rusqlite::Error),
+    #[error(transparent)]
+    Migration(rusqlite_migration::Error),
+}
 
 impl LibraryError {
     pub(crate) fn database(path: &std::path::Path, source: rusqlite::Error) -> Self {
         Self::Database {
             path: path.to_owned(),
-            source: DatabaseError(source),
+            source: DatabaseError(Cause::Sqlite(source)),
+        }
+    }
+
+    pub(crate) fn migration(path: &std::path::Path, source: rusqlite_migration::Error) -> Self {
+        Self::Database {
+            path: path.to_owned(),
+            source: DatabaseError(Cause::Migration(source)),
         }
     }
 }

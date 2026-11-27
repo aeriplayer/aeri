@@ -71,7 +71,7 @@ The one place where ordinary good Rust is not enough. Inside the callback: no al
 
 ## 7. `unsafe`
 
-- Only in `aeri-audio`, and in the test-only `aeri-alloc-guard` ([ADR 0021](adr/0021-shared-allocation-guard-crate.md)). Anywhere else, the design is wrong.
+- Only in `aeri-audio`. Anywhere else, the design is wrong. The allocation guard the tests use is a dependency ([ADR 0035](adr/0035-use-the-ecosystems-tool-where-one-exists.md)), so no test code needs `unsafe` either.
 - Each `unsafe` block holds one operation and carries a `// SAFETY:` comment stating the invariant that makes it sound and who upholds it (lint-enforced).
 - Wrap each FFI interaction in a small safe type whose constructor establishes the invariant and whose `Drop` releases the resource. The rest of the crate uses the safe type; `unsafe` does not leak into signatures.
 
@@ -96,9 +96,9 @@ Use `#[expect(lint, reason = "…")]` on the smallest item that needs it. `#[all
 
 ## 11. Dependencies
 
-Add one only when code needs it, with `cargo add`, then move the version into `[workspace.dependencies]`. Before adding: is it maintained, is its licence in `deny.toml`, does it duplicate something already in the tree, and could `std` do this? Declare it with `default-features = false` and list the features the code uses (`cargo xtask check-deps` enforces it). If it or anything it pulls in has a build script, `cargo-deny` asks for it to be named in `deny.toml`'s `allow-build-scripts`: read that build script first.
+Add one only when code needs it, with `cargo add`, then move the version into `[workspace.dependencies]`. Before adding: is it maintained, is its licence in `deny.toml`, does it duplicate something already in the tree, and could `std` do this? Declare it with `default-features = false` and list the features the code uses (`cargo xtask check-deps` enforces it). If it or anything it pulls in has a build script, `cargo-deny` asks for its checksum in a `[[bans.build.bypass]]` entry in `deny.toml`: read that build script first, and say in the entry's comment what it does ([ADR 0034](adr/0034-build-scripts-are-trusted-by-the-bytes-we-read.md)).
 
-Change the lockfile with `cargo update --precise <crate>@<version>`, never a bare `cargo update`, and only to versions at least seven days old (the `crate cooldown` CI job checks).
+Change the lockfile with `cargo update --precise <crate>@<version>`, never a bare `cargo update`, and only to versions at least seven days old (Cargo's `global-min-publish-age` in `.cargo/config.toml` holds younger ones back).
 
 ## 12. Comments
 
