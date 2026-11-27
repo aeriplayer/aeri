@@ -86,3 +86,6 @@ verified. Include the condition under which this should be revisited.
 | [0031](0031-track-metadata-shape-names-and-schema.md) | Tags are normalised to one name per field; the library schema keeps the file's own key |
 | [0032](0032-aeri-library-owns-the-database-on-one-writer-thread.md) | `aeri-library` owns the database on one writer thread and publishes snapshots |
 | [0033](0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md) | Tags are read with symphonia, and bitrate is computed from the file |
+| [0034](0034-build-scripts-are-trusted-by-the-bytes-we-read.md) | A build script is trusted by the bytes we read, not by its crate's name |
+| [0035](0035-use-the-ecosystems-tool-where-one-exists.md) | Use the ecosystem's tool where one exists; hand-roll only what no tool does |
+| [0036](0036-the-licence-allowlist-holds-the-permissive-licences.md) | The licence allowlist holds the permissive licences |

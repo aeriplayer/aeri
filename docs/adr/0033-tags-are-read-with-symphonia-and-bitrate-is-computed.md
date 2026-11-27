@@ -1,6 +1,6 @@
 # ADR 0033 — Tags are read with symphonia, and bitrate is computed from the file
 
-- **Status:** Accepted
+- **Status:** Accepted; where a FLAC file's audio starts now comes from `symphonia` ([ADR 0035](0035-use-the-ecosystems-tool-where-one-exists.md))
 - **Date:** 2026-11-18
 
 ## Context
