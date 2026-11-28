@@ -44,7 +44,13 @@ pub(crate) fn expand(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
         };
         files.extend(found);
     }
-    Ok(files)
+    // The library keeps these paths, so they must mean the same file from any directory.
+    files
+        .into_iter()
+        .map(|file| {
+            std::path::absolute(&file).with_context(|| format!("cannot find {}", file.display()))
+        })
+        .collect()
 }
 
 fn is_playable(path: &Path) -> bool {

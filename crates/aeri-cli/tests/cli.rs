@@ -36,12 +36,175 @@ mod tests {
         );
     }
 
-    #[test]
-    fn play_without_a_path_is_a_usage_error() {
-        let output = aeri(&["play"]);
+    /// A library database and a music directory with fixture files, in a temporary directory.
+    struct World {
+        directory: tempfile::TempDir,
+    }
 
-        assert_eq!(output.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage"));
+    impl World {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().expect("the directory is created");
+            fs_err::create_dir(directory.path().join("music")).expect("the music directory");
+            Self { directory }
+        }
+
+        fn music(&self) -> std::path::PathBuf {
+            fs_err::canonicalize(self.directory.path().join("music")).expect("it exists")
+        }
+
+        fn put(&self, fixture: &str, to: &str) -> std::path::PathBuf {
+            let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aeri-library/tests/fixtures")
+                .join(fixture);
+            let path = self.music().join(to);
+            fs_err::copy(from, &path).expect("the fixture is copied");
+            path
+        }
+
+        fn aeri(&self, args: &[&str]) -> Output {
+            let database = self.directory.path().join("library.db");
+            let mut line = vec!["--database", database.to_str().expect("UTF-8")];
+            line.extend(args);
+            aeri(&line)
+        }
+
+        fn stdout(&self, args: &[&str]) -> String {
+            let output = self.aeri(args);
+            assert!(
+                output.status.success(),
+                "aeri {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+
+        fn stderr_of_failure(&self, args: &[&str]) -> String {
+            let output = self.aeri(args);
+            assert!(!output.status.success(), "aeri {args:?} succeeded");
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        }
+    }
+
+    #[test]
+    fn playing_with_nothing_stored_says_there_is_nothing_to_play() {
+        let world = World::new();
+
+        let stderr = world.stderr_of_failure(&["play"]);
+
+        assert!(stderr.contains("nothing to play"), "{stderr}");
+    }
+
+    #[test]
+    fn scanning_reports_what_it_found_and_a_second_scan_finds_nothing_new() {
+        let world = World::new();
+        world.put("no-tags.flac", "a.flac");
+        world.put("id3v23-utf16.mp3", "b.mp3");
+        let music = world.music().display().to_string();
+
+        let first = world.stdout(&["scan", &music]);
+        let second = world.stdout(&["scan", &music]);
+
+        assert_eq!(
+            first.trim(),
+            "2 added, 0 changed, 0 unchanged, 0 missing, 0 unreadable"
+        );
+        assert_eq!(
+            second.trim(),
+            "0 added, 0 changed, 2 unchanged, 0 missing, 0 unreadable"
+        );
+    }
+
+    #[test]
+    fn scanning_a_directory_that_is_not_there_fails_and_names_it() {
+        let world = World::new();
+
+        let stderr = world.stderr_of_failure(&["scan", "/no/such/directory"]);
+
+        assert!(stderr.contains("/no/such/directory"), "{stderr}");
+    }
+
+    #[test]
+    fn a_playlist_is_imported_stored_and_exported_across_runs() {
+        let world = World::new();
+        world.put("no-tags.flac", "a.flac");
+        world.put("id3v23-utf16.mp3", "b.mp3");
+        let source = world.music().join("Road Trip.m3u8");
+        fs_err::write(&source, "a.flac\nb.mp3\n").expect("the playlist is written");
+
+        let imported = world.stdout(&["import", &source.display().to_string()]);
+        let out = world.music().join("copy.m3u8");
+        let out_name = out.display().to_string();
+        let exported = world.stdout(&["export", "Road Trip", &out_name]);
+
+        assert_eq!(
+            imported.trim(),
+            "imported 2 tracks into the playlist \"Road Trip\""
+        );
+        assert_eq!(exported.trim(), format!("wrote 2 tracks to {out_name}"));
+        let text = fs_err::read_to_string(&out).expect("the file is there");
+        assert!(text.starts_with("#EXTM3U\n"), "{text}");
+        assert!(
+            text.contains("\na.flac\n") && text.contains("\nb.mp3\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn exporting_over_a_file_needs_force() {
+        let world = World::new();
+        world.put("no-tags.flac", "a.flac");
+        let source = world.music().join("list.m3u8");
+        fs_err::write(&source, "a.flac\n").expect("the playlist is written");
+        world.stdout(&["import", &source.display().to_string()]);
+        let out = world.music().join("out.m3u8");
+        fs_err::write(&out, "precious").expect("written");
+        let out_name = out.display().to_string();
+
+        let refused = world.stderr_of_failure(&["export", "list", &out_name]);
+
+        assert!(refused.contains("--force"), "{refused}");
+        assert!(refused.contains("out.m3u8"), "{refused}");
+        assert_eq!(fs_err::read_to_string(&out).expect("read"), "precious");
+        world.stdout(&["export", "list", &out_name, "--force"]);
+        assert!(
+            fs_err::read_to_string(&out)
+                .expect("read")
+                .starts_with("#EXTM3U")
+        );
+    }
+
+    #[test]
+    fn exporting_a_playlist_that_does_not_exist_names_the_ones_that_do() {
+        let world = World::new();
+        world.put("no-tags.flac", "a.flac");
+        let source = world.music().join("Mix.m3u8");
+        fs_err::write(&source, "a.flac\n").expect("the playlist is written");
+        world.stdout(&["import", &source.display().to_string()]);
+
+        let stderr = world.stderr_of_failure(&["export", "Nope", "/tmp/never-written.m3u8"]);
+
+        assert!(
+            stderr.contains("Nope") && stderr.contains("Mix"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn exporting_when_the_library_has_no_playlists_says_so() {
+        let world = World::new();
+
+        let stderr = world.stderr_of_failure(&["export", "Anything", "/tmp/never-written.m3u8"]);
+
+        assert!(stderr.contains("has none"), "{stderr}");
+    }
+
+    #[test]
+    fn importing_a_file_that_is_not_there_fails_and_names_it() {
+        let world = World::new();
+
+        let stderr = world.stderr_of_failure(&["import", "/no/such/list.m3u8"]);
+
+        assert!(stderr.contains("/no/such/list.m3u8"), "{stderr}");
     }
 
     fn fails_naming(args: &[&str], needle: &str) {

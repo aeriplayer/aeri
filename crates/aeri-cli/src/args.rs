@@ -9,21 +9,26 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(version, about)]
 pub(crate) struct Cli {
+    /// The library database. By default it is in the per-user data directory.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub(crate) database: Option<PathBuf>,
+
     #[command(subcommand)]
     pub(crate) command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Play FLAC and MP3 files through the default output device.
+    /// Play FLAC and MP3 files through the default output device, or with no paths carry on
+    /// where the last session left off.
     Play {
         /// Files to play, directories to search for them, and `.m3u` or `.m3u8` playlists.
-        #[arg(required = true, value_name = "PATH")]
+        #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
 
-        /// How the files are played through.
-        #[arg(long, value_enum, default_value_t = Order::Default)]
-        order: Order,
+        /// How the files are played through. The last one used is kept.
+        #[arg(long, value_enum)]
+        order: Option<Order>,
 
         /// Output volume, in decibels below full volume, such as -6. Above 0 is full volume.
         #[arg(long, allow_negative_numbers = true, value_parser = decibels, value_name = "DB")]
@@ -32,6 +37,35 @@ pub(crate) enum Command {
         /// Which `ReplayGain` value to apply. Albums by default.
         #[arg(long, value_enum)]
         replaygain: Option<Gain>,
+    },
+
+    /// Add a directory to the library, reading the tags of what is new or has changed.
+    Scan {
+        /// The directory to scan.
+        #[arg(value_name = "DIR")]
+        directory: PathBuf,
+    },
+
+    /// Make a playlist from an `.m3u` or `.m3u8` file, named after the file.
+    Import {
+        /// The playlist file.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+
+    /// Write a playlist to an `.m3u8` file.
+    Export {
+        /// The playlist's name.
+        #[arg(value_name = "PLAYLIST")]
+        playlist: String,
+
+        /// The file to write.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+
+        /// Replace the file if it exists.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -89,9 +123,11 @@ fn decibels(text: &str) -> Result<f32, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
-    type Parsed = (Vec<PathBuf>, Order, Option<f32>, Option<Gain>);
+    type Parsed = (Vec<PathBuf>, Option<Order>, Option<f32>, Option<Gain>);
 
     fn play(arguments: &[&str]) -> Result<Parsed, clap::Error> {
         let mut line = vec!["aeri", "play"];
@@ -103,6 +139,7 @@ mod tests {
                 volume,
                 replaygain,
             } => (paths, order, volume, replaygain),
+            other => panic!("not play: {other:?}"),
         })
     }
 
@@ -118,7 +155,7 @@ mod tests {
                 PathBuf::from("list.m3u")
             ]
         );
-        assert_eq!(order, Order::Default);
+        assert_eq!(order, None);
         assert_eq!(volume, None);
         assert_eq!(gain, None);
     }
@@ -132,7 +169,7 @@ mod tests {
             ("shuffle", Order::Shuffle),
         ] {
             let (_, order, _, _) = play(&["--order", name, "a.flac"]).expect("parses");
-            assert_eq!(order, expected, "{name}");
+            assert_eq!(order, Some(expected), "{name}");
         }
     }
 
@@ -187,13 +224,59 @@ mod tests {
     }
 
     #[test]
-    fn playing_nothing_is_a_usage_error() {
-        let error = play(&[]).expect_err("a path is required");
+    fn playing_with_no_paths_carries_on_the_last_session() {
+        let (paths, ..) = play(&[]).expect("no path is needed");
 
-        assert_eq!(
-            error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
+        assert_eq!(paths, Vec::<PathBuf>::new());
+    }
+
+    fn parsed(arguments: &[&str]) -> Result<Cli, clap::Error> {
+        let mut line = vec!["aeri"];
+        line.extend(arguments);
+        Cli::try_parse_from(line)
+    }
+
+    #[test]
+    fn the_database_flag_comes_before_or_after_the_command() {
+        for line in [
+            ["--database", "/x/lib.db", "scan", "/music"],
+            ["scan", "/music", "--database", "/x/lib.db"],
+        ] {
+            let cli = parsed(&line).expect("parses");
+
+            assert_eq!(cli.database, Some(PathBuf::from("/x/lib.db")), "{line:?}");
+        }
+        assert_eq!(parsed(&["scan", "/music"]).expect("parses").database, None);
+    }
+
+    #[test]
+    fn scan_import_and_export_take_their_arguments() {
+        let scan = parsed(&["scan", "/music"]).expect("parses");
+        assert!(
+            matches!(scan.command, Command::Scan { directory } if directory == Path::new("/music"))
         );
+
+        let import = parsed(&["import", "a.m3u8"]).expect("parses");
+        assert!(matches!(import.command, Command::Import { file } if file == Path::new("a.m3u8")));
+
+        let export = parsed(&["export", "My List", "out.m3u8", "--force"]).expect("parses");
+        assert!(matches!(
+            export.command,
+            Command::Export { playlist, file, force: true }
+                if playlist == "My List" && file == Path::new("out.m3u8")
+        ));
+        let plain = parsed(&["export", "x", "y.m3u8"]).expect("parses");
+        assert!(matches!(
+            plain.command,
+            Command::Export { force: false, .. }
+        ));
+    }
+
+    #[test]
+    fn a_command_missing_its_arguments_is_a_usage_error() {
+        for line in [&["scan"][..], &["import"], &["export", "x"], &[]] {
+            assert!(parsed(line).is_err(), "{line:?}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The `aeri` command-line player. It depends on `aeri-player` and `aeri-core` only (ADR 0006).
 
 mod args;
+mod commands;
 mod controls;
 mod database;
 mod keys;
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
-use aeri_player::{Player, PlayerConfig};
+use aeri_player::{Player, PlayerConfig, PlaylistId};
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
 use crossterm::event::KeyEvent;
@@ -30,14 +31,36 @@ async fn main() -> Result<()> {
         .with_writer(log::LogWriter)
         .with_max_level(Level::WARN)
         .init();
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    match cli.command {
         Command::Play {
             paths,
             order,
             volume,
             replaygain,
-        } => play(&paths, order, volume, replaygain).await,
+        } => {
+            // Report a bad path before opening the library or the audio device.
+            let files = paths::expand(&paths)?;
+            let player = open(cli.database)?;
+            play(&player, files, order, volume, replaygain).await
+        }
+        Command::Scan { directory } => commands::scan(&open(cli.database)?, &directory).await,
+        Command::Import { file } => commands::import(&open(cli.database)?, &file).await,
+        Command::Export {
+            playlist,
+            file,
+            force,
+        } => commands::export(&open(cli.database)?, &playlist, &file, force),
     }
+}
+
+/// A player on the library at `database`, or at the default place.
+fn open(database: Option<PathBuf>) -> Result<Player> {
+    let path = match database {
+        Some(path) => path,
+        None => database::locate()?,
+    };
+    Player::open(PlayerConfig::new(database::prepare(path)?)).context("cannot start the player")
 }
 
 /// Playback is over when the engine is stopped and the player has nothing current. The engine
@@ -62,34 +85,19 @@ fn newly_started<'a>(
     }
 }
 
+/// The playlist that `play` with paths makes, emptied each time so that runs do not pile up.
+const RUN_PLAYLIST: &str = "play";
+
 async fn play(
-    inputs: &[PathBuf],
-    order: Order,
+    player: &Player,
+    files: Vec<PathBuf>,
+    order: Option<Order>,
     volume: Option<f32>,
     replaygain: Option<Gain>,
 ) -> Result<()> {
-    // Report a bad path before opening the audio device.
-    let files = paths::expand(inputs)?;
-
-    let player = Player::open(PlayerConfig::new(database::prepare(database::locate()?)?))
-        .context("cannot start playback")?;
     let mut playback = player.playback();
     let mut roster = player.subscribe();
-    player.set_order(order.into()).await?;
-    if let Some(db) = volume {
-        player.set_volume(Volume::from_db(db)).await?;
-    }
-    if let Some(gain) = replaygain {
-        player.set_replay_gain(gain.into()).await?;
-    }
-    let playlist = player.create_playlist("play".to_owned()).await?;
-    let entries = player.append(playlist, files).await?;
-    let first = entries.first().context("nothing could be played")?;
-    player.set_active(playlist).await?;
-    player
-        .play_entry(playlist, *first)
-        .await
-        .context("nothing could be played")?;
+    start(player, files, order, volume, replaygain).await?;
 
     // Keys only when a person is typing: with input piped in there is no keyboard to read.
     let (keys, mut pressed) = if io::stdin().is_terminal() {
@@ -148,13 +156,10 @@ async fn play(
                     continue;
                 };
                 match keys::action(key) {
-                    Some(Action::Quit) => {
-                        player.stop().await.context("cannot stop playback")?;
-                        break;
-                    }
+                    Some(Action::Quit) => break,
                     Some(action) => {
                         let state = roster.borrow().clone();
-                        if let Err(error) = controls::apply(action, &player, &state).await {
+                        if let Err(error) = controls::apply(action, player, &state).await {
                             tracing::debug!(%error, ?action, "a key did not take effect");
                         }
                     }
@@ -163,7 +168,6 @@ async fn play(
             }
             interrupted = tokio::signal::ctrl_c() => {
                 interrupted.context("cannot listen for Ctrl-C")?;
-                player.stop().await.context("cannot stop playback")?;
                 break;
             }
         }
@@ -171,6 +175,61 @@ async fn play(
     output::finish(&mut stdout, style)?;
     drop(keys);
     Ok(())
+}
+
+/// Applies the flags given and starts playing: the files, from a playlist of their own, or with
+/// none where the last session left off.
+async fn start(
+    player: &Player,
+    files: Vec<PathBuf>,
+    order: Option<Order>,
+    volume: Option<f32>,
+    replaygain: Option<Gain>,
+) -> Result<()> {
+    if let Some(order) = order {
+        player.set_order(order.into()).await?;
+    }
+    if let Some(db) = volume {
+        player.set_volume(Volume::from_db(db)).await?;
+    }
+    if let Some(gain) = replaygain {
+        player.set_replay_gain(gain.into()).await?;
+    }
+    if files.is_empty() {
+        player
+            .play()
+            .await
+            .context("nothing to play: give some files, or scan a directory first")?;
+        return Ok(());
+    }
+    let playlist = run_playlist(player).await?;
+    let entries = player.append(playlist, files).await?;
+    let first = entries.first().context("nothing could be played")?;
+    player.set_active(playlist).await?;
+    player
+        .play_entry(playlist, *first)
+        .await
+        .context("nothing could be played")?;
+    Ok(())
+}
+
+/// The playlist for this run: the one left by an earlier run, emptied, or a new one.
+async fn run_playlist(player: &Player) -> Result<PlaylistId> {
+    let earlier = player
+        .subscribe()
+        .borrow()
+        .playlists
+        .iter()
+        .find(|list| list.name() == RUN_PLAYLIST)
+        .cloned();
+    let Some(earlier) = earlier else {
+        return Ok(player.create_playlist(RUN_PLAYLIST.to_owned()).await?);
+    };
+    let entries: Vec<_> = earlier.entries().iter().map(|entry| entry.id).collect();
+    if !entries.is_empty() {
+        player.remove(earlier.id(), entries).await?;
+    }
+    Ok(earlier.id())
 }
 
 /// The next key from the keyboard, or never when there is none to read.
@@ -200,6 +259,62 @@ mod tests {
             position: Duration::ZERO,
             output: None,
         }
+    }
+
+    fn fake_player() -> (Player, tempfile::TempDir) {
+        let sink =
+            aeri_player::FakeSink::new(std::num::NonZeroUsize::new(4_096).expect("non-zero"));
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let player = Player::with_fake_sink(sink, 1, &directory.path().join("library.db"))
+            .expect("the player opens");
+        (player, directory)
+    }
+
+    fn names_and_sizes(player: &Player) -> Vec<(String, usize)> {
+        player
+            .subscribe()
+            .borrow()
+            .playlists
+            .iter()
+            .map(|list| (list.name().to_owned(), list.len()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_playlist_for_a_run_is_made_once_and_emptied_each_time_after() {
+        let (player, _directory) = fake_player();
+        let other = player
+            .create_playlist("other".to_owned())
+            .await
+            .expect("runs");
+        player
+            .append_tracks(other, vec![track(PathBuf::from("x.flac"))])
+            .await
+            .expect("exists");
+
+        let first = run_playlist(&player).await.expect("made");
+        player
+            .append_tracks(
+                first,
+                vec![
+                    track(PathBuf::from("a.flac")),
+                    track(PathBuf::from("b.flac")),
+                ],
+            )
+            .await
+            .expect("exists");
+        assert_eq!(
+            names_and_sizes(&player),
+            [("other".to_owned(), 1), ("play".to_owned(), 2)]
+        );
+
+        let second = run_playlist(&player).await.expect("reused");
+
+        assert_eq!(second, first);
+        assert_eq!(
+            names_and_sizes(&player),
+            [("other".to_owned(), 1), ("play".to_owned(), 0)]
+        );
     }
 
     #[test]
