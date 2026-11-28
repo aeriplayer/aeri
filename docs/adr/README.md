@@ -91,3 +91,4 @@ verified. Include the condition under which this should be revisited.
 | [0036](0036-the-licence-allowlist-holds-the-permissive-licences.md) | The licence allowlist holds the permissive licences |
 | [0037](0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md) | The scan reads on its own threads, and the writer applies what it finds in batches |
 | [0038](0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) | The writer keeps a catalogue, and publishing copies one pointer per track |
+| [0039](0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md) | The watcher rescans a whole root after it has been quiet |

@@ -1,6 +1,9 @@
 //! What the writer thread owns: the connection, the shared strings, and what the snapshot is
 //! built from (ADR 0038).
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -38,6 +41,17 @@ impl Store {
             stale: false,
         };
         Ok((store, receiver))
+    }
+
+    /// The roots the library has been given, as they were stored.
+    pub(crate) fn roots(&self) -> rusqlite::Result<Vec<PathBuf>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT path FROM root ORDER BY id")?;
+        let rows = statement.query_map([], |row| {
+            Ok(PathBuf::from(OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)))
+        })?;
+        rows.collect()
     }
 
     /// Records a track that a committed batch wrote or rewrote.

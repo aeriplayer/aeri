@@ -97,6 +97,11 @@ build-script = "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881
 crate        = "bindgen"
 build-script = "f7a10af0a21662e104e0058da7e3471a20be328eef6c7c41988525be90fdfe92"
 
+# Runs `pkg-config` to find `libinotify`, only when the target is NetBSD or OpenBSD; on every other target it does nothing.
+[[bans.build.bypass]]
+crate        = "inotify-sys"
+build-script = "8070368f4661803c760dc05c9946f654af5ca54a0b224abc3c10f01e5e295a3a"
+
 # Sets a cfg when built under ThreadSanitizer.
 [[bans.build.bypass]]
 crate        = "crossbeam-deque"

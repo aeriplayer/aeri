@@ -52,6 +52,7 @@ nice-assert-no-alloc = { version = "1.0.0", default-features = false, features =
     "warn_debug",
     "warn_release",
 ] }
+notify = { version = "8.2.2", default-features = false, features = ["macos_fsevent"] }
 pipewire = { version = "0.10.1", default-features = false, features = ["v0_3_49"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rtrb = { version = "0.4.1", default-features = false }

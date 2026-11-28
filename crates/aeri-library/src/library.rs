@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -12,6 +13,7 @@ use crate::scan::{self, Flow, ScanReport};
 use crate::schema;
 use crate::snapshot::Snapshot;
 use crate::store::Store;
+use crate::watch::{QUIET, Watcher};
 
 /// A cheap, cloneable handle to the library.
 ///
@@ -54,19 +56,35 @@ impl Library {
     ///
     /// Blocks while it does: on an async executor, call it where blocking is acceptable.
     ///
+    /// Every root the database holds, and every root scanned later, is watched: once nothing
+    /// under a root has changed for two seconds, the root is scanned again and the snapshot
+    /// follows (ADR 0039). If the system cannot watch, the library works and is not live.
+    ///
     /// # Errors
     ///
     /// [`LibraryError::Database`] when SQLite cannot open, configure, migrate, or read the
     /// file, [`LibraryError::NewerSchema`] when a newer aeri wrote it, and
     /// [`LibraryError::Spawn`] when the operating system refuses the writer thread.
     pub fn open(path: &Path) -> Result<Self, LibraryError> {
+        Self::open_quiet(path, QUIET)
+    }
+
+    /// Opens the library, and rescans a root once nothing under it has changed for `quiet`.
+    pub(crate) fn open_quiet(path: &Path, quiet: Duration) -> Result<Self, LibraryError> {
         let connection = schema::connect(path)?;
         let (store, snapshot) =
             Store::open(connection).map_err(|source| LibraryError::database(path, source))?;
         let (jobs, receiver) = mpsc::unbounded_channel();
+        let mut watcher = Watcher::start(jobs.clone(), quiet);
+        for root in store
+            .roots()
+            .map_err(|source| LibraryError::database(path, source))?
+        {
+            watcher.add(&root);
+        }
         let thread = thread::Builder::new()
             .name("aeri-library-writer".into())
-            .spawn(move || write(store, receiver))
+            .spawn(move || write(store, watcher, receiver))
             .map_err(LibraryError::Spawn)?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -142,18 +160,22 @@ impl Queue {
     }
 }
 
-fn write(mut store: Store, jobs: mpsc::UnboundedReceiver<Job>) {
+fn write(mut store: Store, mut watcher: Watcher, jobs: mpsc::UnboundedReceiver<Job>) {
     let mut queue = Queue::new(jobs);
     while let Some(job) = queue.next() {
         match job {
             Job::Shutdown => break,
             Job::Scan { root, reply } => {
-                if scan::run(&mut store, &root, reply, &mut queue) == Flow::Stop {
+                if scan::run(&mut store, &root, reply, &mut queue, &mut watcher) == Flow::Stop {
                     break;
                 }
             }
         }
     }
+    // The watcher may be waiting for an answer from a job still in the queue: dropping the queue
+    // drops the job and its reply, which lets the watcher stop.
+    drop(queue);
+    drop(watcher);
 }
 
 #[cfg(test)]

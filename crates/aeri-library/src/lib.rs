@@ -12,6 +12,7 @@ mod scan;
 mod schema;
 mod snapshot;
 mod store;
+mod watch;
 
 pub use error::{DatabaseError, LibraryError};
 pub use library::Library;

@@ -83,7 +83,7 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 - [x] Scan pipeline: `jwalk` walk → extension filter → `symphonia` tag read → batched upsert ([ADR 0037](adr/0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md))
 - [x] In-memory snapshot, published on a watch channel; string interning ([ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md))
 - [x] Measure at 100,000 generated tracks: memory, start-up load, full scan (122 MB, 462 ms, 3.4 s)
-- [ ] `notify` watcher for incremental rescans
+- [x] `notify` watcher: a root is rescanned once it has been quiet ([ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md))
 - [ ] Playlists, the queue, and playback position persisted across restarts
 - [ ] M3U / M3U8 import and export
 - [ ] Fixtures covering edge-case tag encodings; scan idempotency tests

@@ -19,6 +19,7 @@ use crate::intern::Interner;
 use crate::library::Queue;
 use crate::read::{self, TrackRead};
 use crate::store::Store;
+use crate::watch::Watcher;
 
 /// What a scan found, counted per file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -117,8 +118,14 @@ pub(crate) enum Flow {
 }
 
 /// Scans `root` and answers `reply`; the writer's side of a scan.
-pub(crate) fn run(store: &mut Store, root: &Path, reply: Reply, queue: &mut Queue) -> Flow {
-    let (result, flow) = scan(store, root, &reply, queue);
+pub(crate) fn run(
+    store: &mut Store,
+    root: &Path,
+    reply: Reply,
+    queue: &mut Queue,
+    watcher: &mut Watcher,
+) -> Flow {
+    let (result, flow) = scan(store, root, &reply, queue, watcher);
     if let Some(result) = result
         && reply.send(result).is_err()
     {
@@ -132,11 +139,13 @@ fn scan(
     root: &Path,
     reply: &Reply,
     queue: &mut Queue,
+    watcher: &mut Watcher,
 ) -> (Option<Result<ScanReport, LibraryError>>, Flow) {
     let canonical = match resolve(root) {
         Ok(path) => path,
         Err(error) => return (Some(Err(error)), Flow::Continue),
     };
+    watcher.add(&canonical);
     let known = match prepare(&store.connection, &canonical) {
         Ok(known) => known,
         Err(source) => {
