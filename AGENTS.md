@@ -47,7 +47,7 @@ crates/
   aeri-dsp      the DspNode trait, the chain, and the node registry
   aeri-engine   the playback actor: decode, DSP, then sink; a current track and a next slot
   aeri-library  the library: a SQLite database on one writer thread, and the snapshot of its tracks
-  aeri-player   the `Player` handle: playlists, the queue, playback order; owns the engine
+  aeri-player   the `Player` handle: playlists, the queue, playback order; owns the engine and the library
   aeri-cli      the `aeri` binary
 xtask/          cargo xtask: install-hooks, install-tools, check-deps, notices,
                 coverage, mutants, miri, loom, fuzz (the logic behind those hooks, ADR 0028)

@@ -34,6 +34,10 @@ pub enum PlayerError {
     #[error("no such playlist or entry")]
     Sequence(#[from] SequenceError),
 
+    /// The library failed.
+    #[error("the library failed")]
+    Library(#[from] aeri_library::LibraryError),
+
     /// The playback engine refused the command.
     #[error("playback failed")]
     Engine(#[from] aeri_engine::EngineError),

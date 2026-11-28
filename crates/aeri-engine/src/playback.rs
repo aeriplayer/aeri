@@ -44,6 +44,11 @@ pub(crate) enum Command {
         track: Arc<Track>,
         reply: Reply,
     },
+    PlayFrom {
+        track: Arc<Track>,
+        at: Duration,
+        reply: Reply,
+    },
     SetNext {
         track: Option<Arc<Track>>,
         reply: Reply,
@@ -213,6 +218,7 @@ impl Playback {
     fn handle(&mut self, command: Command) {
         let (reply, result) = match command {
             Command::Play { track, reply } => (reply, self.play(track)),
+            Command::PlayFrom { track, at, reply } => (reply, self.play_from(track, at)),
             Command::SetNext { track, reply } => {
                 self.set_next(track);
                 (reply, Ok(()))
@@ -268,7 +274,23 @@ impl Playback {
     fn play(&mut self, track: Arc<Track>) -> Result<(), EngineError> {
         let decoder = (self.open)(&track.source)?;
         self.next = None;
-        self.start(track, decoder, false)
+        self.start(track, decoder, false, Duration::ZERO)
+    }
+
+    /// As [`play`](Self::play), starting where the decoder can land at or before `at`. A track
+    /// that cannot seek there starts at the beginning.
+    fn play_from(&mut self, track: Arc<Track>, at: Duration) -> Result<(), EngineError> {
+        let mut decoder = (self.open)(&track.source)?;
+        let from = match decoder.seek(at) {
+            Ok(landed) => landed,
+            Err(error) => {
+                tracing::warn!(%error, ?at, file = %track.source, "cannot start there; starting at the beginning");
+                decoder = (self.open)(&track.source)?;
+                Duration::ZERO
+            }
+        };
+        self.next = None;
+        self.start(track, decoder, false, from)
     }
 
     /// Makes `track` current, reusing the open output when the spec allows.
@@ -277,6 +299,7 @@ impl Playback {
         track: Arc<Track>,
         decoder: Box<dyn Decoder>,
         announce: bool,
+        from: Duration,
     ) -> Result<(), EngineError> {
         let spec = decoder.spec();
         if self.opened.is_some_and(|(open, _)| open == spec) {
@@ -298,7 +321,7 @@ impl Playback {
         self.chain
             .start_track(&TrackStart::new(spec, decoder.replay_gain()));
         self.sink.set_paused(false);
-        self.active = Some(Active::new(track, decoder, Duration::ZERO, announce));
+        self.active = Some(Active::new(track, decoder, from, announce));
         Ok(())
     }
 
@@ -439,7 +462,7 @@ impl Playback {
         match active.end {
             End::Reopen(track, decoder) => {
                 let reopened = Arc::clone(&track);
-                if let Err(error) = self.start(track, decoder, true) {
+                if let Err(error) = self.start(track, decoder, true, Duration::ZERO) {
                     tracing::error!(%error, "the output cannot be reopened for the next track; stopping");
                     (self.events)(EngineEvent::Failed(reopened));
                     self.ended();

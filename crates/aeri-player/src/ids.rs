@@ -13,6 +13,11 @@ pub struct PlaylistId(NonZeroU64);
 pub struct EntryId(NonZeroU64);
 
 impl PlaylistId {
+    /// The playlist a stored number names; zero names none.
+    pub(crate) fn from_stored(id: u64) -> Option<Self> {
+        NonZeroU64::new(id).map(Self)
+    }
+
     /// The id as a number, for display.
     #[must_use]
     pub const fn get(self) -> u64 {
@@ -21,6 +26,11 @@ impl PlaylistId {
 }
 
 impl EntryId {
+    /// The entry a stored number names; zero names none.
+    pub(crate) fn from_stored(id: u64) -> Option<Self> {
+        NonZeroU64::new(id).map(Self)
+    }
+
     /// The id as a number, for display.
     #[must_use]
     pub const fn get(self) -> u64 {
@@ -64,6 +74,19 @@ impl Ids {
         }
     }
 
+    /// Counters that hand out ids above every id given.
+    pub(crate) fn above(playlists: Option<PlaylistId>, entries: Option<EntryId>) -> Self {
+        let next = |highest: Option<NonZeroU64>| {
+            highest.map_or(NonZeroU64::MIN, |highest| {
+                highest.checked_add(1).unwrap_or(highest)
+            })
+        };
+        Self {
+            playlist: next(playlists.map(|id| id.0)),
+            entry: next(entries.map(|id| id.0)),
+        }
+    }
+
     pub(crate) fn next_playlist(&mut self) -> PlaylistId {
         PlaylistId(bump(&mut self.playlist))
     }
@@ -94,6 +117,22 @@ mod tests {
         assert_eq!(ids.next_entry().get(), 1);
         assert_eq!(ids.next_entry().get(), 2);
         assert_eq!(ids.next_playlist().get(), 3);
+    }
+
+    #[test]
+    fn counters_made_above_ids_hand_out_the_next_ones() {
+        let mut ids = Ids::above(PlaylistId::from_stored(7), EntryId::from_stored(40));
+
+        assert_eq!(ids.next_playlist().get(), 8);
+        assert_eq!(ids.next_entry().get(), 41);
+        assert_eq!(Ids::above(None, None).next_entry().get(), 1);
+    }
+
+    #[test]
+    fn zero_names_no_stored_id() {
+        assert_eq!(PlaylistId::from_stored(0), None);
+        assert_eq!(EntryId::from_stored(0), None);
+        assert_eq!(EntryId::from_stored(5).map(EntryId::get), Some(5));
     }
 
     #[test]

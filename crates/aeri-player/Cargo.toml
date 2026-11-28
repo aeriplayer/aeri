@@ -16,18 +16,24 @@ workspace = true
 test-util = ["aeri-engine/test-util"]
 
 [dependencies]
-aeri-core.workspace   = true
-aeri-engine.workspace = true
-fastrand.workspace    = true
-thiserror.workspace   = true
-tokio.workspace       = true
-tracing.workspace     = true
+aeri-core.workspace    = true
+aeri-engine.workspace  = true
+aeri-library.workspace = true
+fastrand.workspace     = true
+thiserror.workspace    = true
+tokio.workspace        = true
+tracing.workspace      = true
 
 [dev-dependencies]
 fs-err.workspace   = true
 proptest.workspace = true
+tempfile.workspace = true
 tokio              = { workspace = true, features = ["macros", "rt", "time"] }
 
 [[test]]
 name              = "player"
+required-features = ["test-util"]
+
+[[test]]
+name              = "persistence"
 required-features = ["test-util"]

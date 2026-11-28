@@ -174,6 +174,7 @@ mod tests {
         const PATIENCE: Duration = Duration::from_secs(10);
 
         struct Rig {
+            _database: tempfile::TempDir,
             player: Player,
             observer: FakeSinkObserver,
             roster: watch::Receiver<PlayerState>,
@@ -225,7 +226,9 @@ mod tests {
             let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
             let observer = sink.observer();
             observer.hold();
-            let player = Player::with_fake_sink(sink, 1).expect("the threads start");
+            let database = tempfile::tempdir().expect("a temporary directory");
+            let player = Player::with_fake_sink(sink, 1, &database.path().join("library.db"))
+                .expect("the threads start");
             let roster = player.subscribe();
             let playback = player.playback();
             let list = player
@@ -233,10 +236,11 @@ mod tests {
                 .await
                 .expect("running");
             player
-                .append(list, (0..count).map(|_| song("sine.flac")).collect())
+                .append_tracks(list, (0..count).map(|_| song("sine.flac")).collect())
                 .await
                 .expect("exists");
             Rig {
+                _database: database,
                 player,
                 observer,
                 roster,

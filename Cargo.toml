@@ -22,12 +22,13 @@ rust-version = "1.100.0"
 publish      = false
 
 [workspace.dependencies]
-aeri-audio  = { path = "crates/aeri-audio" }
-aeri-core   = { path = "crates/aeri-core" }
-aeri-decode = { path = "crates/aeri-decode" }
-aeri-dsp    = { path = "crates/aeri-dsp" }
-aeri-engine = { path = "crates/aeri-engine" }
-aeri-player = { path = "crates/aeri-player" }
+aeri-audio   = { path = "crates/aeri-audio" }
+aeri-core    = { path = "crates/aeri-core" }
+aeri-decode  = { path = "crates/aeri-decode" }
+aeri-dsp     = { path = "crates/aeri-dsp" }
+aeri-engine  = { path = "crates/aeri-engine" }
+aeri-library = { path = "crates/aeri-library" }
+aeri-player  = { path = "crates/aeri-player" }
 
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 cargo_metadata = { version = "0.23.1", default-features = false }

@@ -42,6 +42,7 @@ mod tests {
     }
 
     struct Rig {
+        _database: tempfile::TempDir,
         player: Player,
         observer: FakeSinkObserver,
         state: watch::Receiver<PlayerState>,
@@ -79,7 +80,9 @@ mod tests {
         let sink = FakeSink::new(NonZeroUsize::new(CAPACITY).expect("non-zero"));
         let observer = sink.observer();
         observer.hold();
-        let player = Player::with_fake_sink(sink, SEED).expect("the threads start");
+        let database = tempfile::tempdir().expect("the temporary directory is created");
+        let player = Player::with_fake_sink(sink, SEED, &database.path().join("library.db"))
+            .expect("the threads start");
         let state = player.subscribe();
         let playback = player.playback();
         let list = player
@@ -87,10 +90,11 @@ mod tests {
             .await
             .expect("the player is running");
         let ids = player
-            .append(list, tracks)
+            .append_tracks(list, tracks)
             .await
             .expect("the playlist exists");
         Rig {
+            _database: database,
             player,
             observer,
             state,
@@ -521,7 +525,7 @@ mod tests {
             .expect("it is created");
         let fine = rig
             .player
-            .append(other, vec![good("fine")])
+            .append_tracks(other, vec![good("fine")])
             .await
             .expect("it exists")[0];
         for entry in [rig.ids[0], rig.ids[1]] {
@@ -734,9 +738,11 @@ mod tests {
             .player
             .append(
                 {
+                    let directory = tempfile::tempdir().expect("a directory");
                     let other = Player::with_fake_sink(
                         FakeSink::new(NonZeroUsize::new(CAPACITY).expect("non-zero")),
                         1,
+                        &directory.path().join("library.db"),
                     )
                     .expect("starts");
                     other.create_playlist("x".to_owned()).await.expect("runs");

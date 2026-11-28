@@ -102,9 +102,11 @@ version = "0.1.0"
 dependencies = [
  "aeri-core",
  "aeri-engine",
+ "aeri-library",
  "fastrand",
  "fs-err",
  "proptest",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",

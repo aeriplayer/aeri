@@ -19,6 +19,7 @@ fn track(file: &str, title: &str) -> Arc<Track> {
 }
 
 struct Harness {
+    _directory: tempfile::TempDir,
     actor: Actor,
     observer: FakeSinkObserver,
     list: PlaylistId,
@@ -67,16 +68,24 @@ fn harness(files: &[&str]) -> Harness {
     let (publisher, _) = watch::channel(Actor::snapshot(
         &sequence,
         None,
+        None,
         Volume::UNITY,
         ReplayGainMode::default(),
     ));
+    let directory = tempfile::tempdir().expect("the temporary directory is created");
+    let library = Library::open(&directory.path().join("library.db")).expect("the library opens");
     Harness {
+        _directory: directory,
         actor: Actor::new(
-            sequence,
+            Restored {
+                sequence,
+                volume: Volume::UNITY,
+                replay_gain: ReplayGainMode::default(),
+                resume: None,
+            },
             engine,
             publisher,
-            Volume::UNITY,
-            ReplayGainMode::default(),
+            library,
         ),
         observer,
         list,

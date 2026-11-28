@@ -40,7 +40,59 @@ fn find(playlists: &[Arc<Playlist>], id: PlaylistId) -> Option<&Arc<Playlist>> {
     playlists.iter().find(|playlist| playlist.id() == id)
 }
 
+/// What a stored session holds, in the player's own types.
+#[derive(Debug, Default)]
+pub(crate) struct Parts {
+    pub(crate) playlists: Vec<Playlist>,
+    pub(crate) queue: Vec<Position>,
+    pub(crate) active: Option<PlaylistId>,
+    pub(crate) order: PlaybackOrder,
+    pub(crate) current: Option<Position>,
+}
+
 impl Sequence {
+    /// A sequence holding `parts`. What does not hold together is dropped: a queued or current
+    /// entry that is in no playlist, an active playlist that does not exist (the first playlist
+    /// stands in). Ids are handed out above every id given. Shuffle draws a fresh pass.
+    pub(crate) fn from_parts(seed: u64, parts: Parts) -> Self {
+        let Parts {
+            playlists,
+            queue,
+            active,
+            order,
+            current,
+        } = parts;
+        let ids = Ids::above(
+            playlists.iter().map(Playlist::id).max(),
+            playlists
+                .iter()
+                .flat_map(|list| list.entries().iter().map(|entry| entry.id))
+                .max(),
+        );
+        let playlists: Vec<Arc<Playlist>> = playlists.into_iter().map(Arc::new).collect();
+        let has = |position: &Position| {
+            find(&playlists, position.playlist).is_some_and(|list| list.contains(position.entry))
+        };
+        let active = active
+            .filter(|active| find(&playlists, *active).is_some())
+            .or_else(|| playlists.first().map(|list| list.id()));
+        let current = current.filter(has);
+        let mut sequence = Self {
+            ids,
+            active,
+            cursor: current
+                .filter(|current| Some(current.playlist) == active)
+                .map(|current| current.entry),
+            current,
+            queue: queue.into_iter().filter(has).collect(),
+            order,
+            playlists,
+            ..Self::new(seed)
+        };
+        sequence.rebuild_shuffle();
+        sequence
+    }
+
     /// An empty sequence. `seed` makes shuffle repeatable.
     #[must_use]
     pub fn new(seed: u64) -> Self {

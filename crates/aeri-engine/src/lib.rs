@@ -166,6 +166,18 @@ impl Engine {
         self.request(|reply| Command::Play { track, reply }).await
     }
 
+    /// Plays `track` now from `at`, or from the nearest decodable point before it: the output
+    /// starts at that position, so nothing from the start of the track is heard. A track that
+    /// cannot seek there starts at the beginning. Otherwise as [`play`](Self::play).
+    ///
+    /// # Errors
+    ///
+    /// As for [`play`](Self::play).
+    pub async fn play_from(&self, track: Arc<Track>, at: Duration) -> Result<(), EngineError> {
+        self.request(|reply| Command::PlayFrom { track, at, reply })
+            .await
+    }
+
     /// Fills or clears the slot the engine takes when the current track ends.
     ///
     /// # Errors

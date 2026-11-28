@@ -2,6 +2,7 @@
 
 mod args;
 mod controls;
+mod database;
 mod keys;
 mod log;
 mod output;
@@ -11,8 +12,8 @@ use std::io::{self, IsTerminal as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aeri_core::{PlaybackState, Source, Track, Volume};
-use aeri_player::Player;
+use aeri_core::{PlaybackState, Track, Volume};
+use aeri_player::{Player, PlayerConfig};
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
 use crossterm::event::KeyEvent;
@@ -37,10 +38,6 @@ async fn main() -> Result<()> {
             replaygain,
         } => play(&paths, order, volume, replaygain).await,
     }
-}
-
-fn track(path: PathBuf) -> Arc<Track> {
-    Arc::new(Track::new(Source::File(path)))
 }
 
 /// Playback is over when the engine is stopped and the player has nothing current. The engine
@@ -74,7 +71,8 @@ async fn play(
     // Report a bad path before opening the audio device.
     let files = paths::expand(inputs)?;
 
-    let player = Player::with_default_output().context("cannot start playback")?;
+    let player = Player::open(PlayerConfig::new(database::prepare(database::locate()?)?))
+        .context("cannot start playback")?;
     let mut playback = player.playback();
     let mut roster = player.subscribe();
     player.set_order(order.into()).await?;
@@ -85,10 +83,13 @@ async fn play(
         player.set_replay_gain(gain.into()).await?;
     }
     let playlist = player.create_playlist("play".to_owned()).await?;
+    let entries = player.append(playlist, files).await?;
+    let first = entries.first().context("nothing could be played")?;
+    player.set_active(playlist).await?;
     player
-        .append(playlist, files.into_iter().map(track).collect())
-        .await?;
-    player.play().await.context("nothing could be played")?;
+        .play_entry(playlist, *first)
+        .await
+        .context("nothing could be played")?;
 
     // Keys only when a person is typing: with input piped in there is no keyboard to read.
     let (keys, mut pressed) = if io::stdin().is_terminal() {
@@ -184,9 +185,13 @@ async fn next_key(pressed: &mut Option<mpsc::UnboundedReceiver<KeyEvent>>) -> Op
 mod tests {
     use std::time::Duration;
 
-    use aeri_core::Transport;
+    use aeri_core::{Source, Transport};
 
     use super::*;
+
+    fn track(path: PathBuf) -> Arc<Track> {
+        Arc::new(Track::new(Source::File(path)))
+    }
 
     fn active(track: &Arc<Track>) -> PlaybackState {
         PlaybackState::Active {

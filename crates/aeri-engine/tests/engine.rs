@@ -208,6 +208,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playing_from_an_offset_starts_there_and_plays_only_what_follows() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine(sink);
+
+        engine
+            .play_from(track("sine.flac", "one"), Duration::from_millis(500))
+            .await
+            .expect("the fixture plays");
+        let held = until(&mut state, "active", |state| {
+            matches!(state, PlaybackState::Active { .. })
+        })
+        .await;
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert!(
+            matches!(held, PlaybackState::Active { position, .. } if position == Duration::from_millis(500)),
+            "{held:?}"
+        );
+        assert_eq!(observer.played().len() / 2, FRAMES / 2);
+        assert_eq!(flushes(&observer), 0);
+    }
+
+    #[tokio::test]
+    async fn an_offset_the_track_cannot_seek_to_starts_it_at_the_beginning() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine(sink);
+
+        engine
+            .play_from(track("sine.flac", "one"), Duration::from_secs(60))
+            .await
+            .expect("the fixture plays");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_eq!(observer.played().len() / 2, FRAMES);
+    }
+
+    #[tokio::test]
+    async fn playing_from_an_offset_replaces_the_next_track_as_playing_does() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, mut events) = engine(sink);
+        engine
+            .set_next(Some(track("sine.flac", "queued")))
+            .await
+            .expect("the slot is filled");
+
+        engine
+            .play_from(track("sine.flac", "now"), Duration::from_millis(500))
+            .await
+            .expect("the fixture plays");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_eq!(observer.played().len() / 2, FRAMES / 2);
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, EngineEvent::TookNext(_)), "{event:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn playing_from_an_offset_a_track_cannot_open_fails_and_leaves_playback_as_it_was() {
+        let (sink, _observer) = held_sink();
+        let (engine, mut state, _events) = engine(sink);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+
+        let error = engine
+            .play_from(track("nonexistent.flac", "two"), Duration::from_secs(1))
+            .await
+            .expect_err("it cannot be opened");
+
+        assert!(matches!(error, EngineError::Decode(_)), "{error:?}");
+        until(&mut state, "still playing", |state| {
+            matches!(state, PlaybackState::Active { .. })
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_next_track_with_the_same_spec_follows_without_reopening_or_stopping() {
         let (sink, observer) = held_sink();
         let (engine, mut state, _events) = engine(sink);

@@ -1,0 +1,255 @@
+//! The player's state in the library's terms, and back (ADR 0041).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use aeri_core::{PlaybackOrder, ReplayGainMode, Source, Track, Volume};
+use aeri_library::{Edit, Resume, Session, State};
+
+use crate::ids::{EntryId, PlaylistId, Position};
+use crate::playlist::{Entry, Playlist};
+use crate::sequence::{Parts, Sequence};
+use crate::state::ResumePoint;
+
+/// What a stored session turns into.
+pub(crate) struct Restored {
+    pub(crate) sequence: Sequence,
+    pub(crate) volume: Volume,
+    pub(crate) replay_gain: ReplayGainMode,
+    pub(crate) resume: Option<ResumePoint>,
+}
+
+/// A sequence, volume, gain and resume point from what was stored. Anything stored that does not
+/// name something that exists is left out.
+pub(crate) fn restore(seed: u64, session: Session) -> Restored {
+    let mut playlists = Vec::with_capacity(session.playlists.len());
+    let mut homes: HashMap<EntryId, PlaylistId> = HashMap::new();
+    for stored in session.playlists {
+        let Some(id) = PlaylistId::from_stored(stored.id) else {
+            tracing::warn!(
+                id = stored.id,
+                "ignoring a stored playlist with no valid id"
+            );
+            continue;
+        };
+        let mut list = Playlist::new(id, stored.name);
+        for entry in stored.entries {
+            let Some(entry_id) = EntryId::from_stored(entry.id) else {
+                tracing::warn!(id = entry.id, "ignoring a stored entry with no valid id");
+                continue;
+            };
+            homes.insert(entry_id, id);
+            let at = list.len();
+            list.insert(
+                at,
+                Entry {
+                    id: entry_id,
+                    track: entry.track,
+                },
+            );
+        }
+        playlists.push(list);
+    }
+    let position_of = |entry: u64| {
+        let entry = EntryId::from_stored(entry)?;
+        Some(Position {
+            playlist: *homes.get(&entry)?,
+            entry,
+        })
+    };
+    let queue = session
+        .queue
+        .iter()
+        .filter_map(|entry| position_of(*entry))
+        .collect();
+
+    let state = session.state;
+    let resume = state.and_then(|state| state.resume).and_then(|resume| {
+        Some(ResumePoint {
+            position: position_of(resume.entry)?,
+            at: resume.position,
+        })
+    });
+    let sequence = Sequence::from_parts(
+        seed,
+        Parts {
+            playlists,
+            queue,
+            active: state
+                .and_then(|state| state.active)
+                .and_then(PlaylistId::from_stored),
+            order: state.map_or_else(PlaybackOrder::default, |state| state.order),
+            current: resume.map(|resume| resume.position),
+        },
+    );
+    Restored {
+        sequence,
+        volume: state.map_or(Volume::UNITY, |state| state.volume),
+        replay_gain: state.map_or_else(ReplayGainMode::default, |state| state.replay_gain),
+        resume,
+    }
+}
+
+pub(crate) fn create_playlist(id: PlaylistId, name: &str) -> Edit {
+    Edit::CreatePlaylist {
+        id: id.get(),
+        name: name.to_owned(),
+    }
+}
+
+/// The entries added, each with the file its track is: a track that is not a file is not stored.
+pub(crate) fn append(playlist: PlaylistId, ids: &[EntryId], tracks: &[Arc<Track>]) -> Edit {
+    let entries = ids
+        .iter()
+        .zip(tracks)
+        .filter_map(|(id, track)| match &track.source {
+            Source::File(path) => Some((id.get(), path.clone())),
+            _ => None,
+        })
+        .collect();
+    Edit::Append {
+        playlist: playlist.get(),
+        entries,
+    }
+}
+
+pub(crate) fn remove(playlist: PlaylistId, entries: &[EntryId]) -> Edit {
+    Edit::Remove {
+        playlist: playlist.get(),
+        entries: entries.iter().map(|entry| entry.get()).collect(),
+    }
+}
+
+pub(crate) fn move_before(playlist: PlaylistId, entry: EntryId, before: Option<EntryId>) -> Edit {
+    Edit::MoveBefore {
+        playlist: playlist.get(),
+        entry: entry.get(),
+        before: before.map(EntryId::get),
+    }
+}
+
+pub(crate) fn queue(queue: &[Position]) -> Edit {
+    Edit::SetQueue(queue.iter().map(|position| position.entry.get()).collect())
+}
+
+/// The player's state apart from playlists and queue, with where playback was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Kept {
+    pub(crate) active: Option<PlaylistId>,
+    pub(crate) resume: Option<ResumePoint>,
+    pub(crate) order: PlaybackOrder,
+    pub(crate) volume: Volume,
+    pub(crate) replay_gain: ReplayGainMode,
+}
+
+impl Kept {
+    /// Whether anything but how far into the track playback was has changed.
+    pub(crate) fn differs_apart_from_the_offset(&self, other: &Self) -> bool {
+        let entry = |kept: &Self| kept.resume.map(|resume| resume.position);
+        self.active != other.active
+            || entry(self) != entry(other)
+            || self.order != other.order
+            || self.volume != other.volume
+            || self.replay_gain != other.replay_gain
+    }
+
+    pub(crate) fn edit(&self) -> Edit {
+        Edit::SetState(State {
+            active: self.active.map(PlaylistId::get),
+            resume: self.resume.map(|resume| Resume {
+                entry: resume.position.entry.get(),
+                position: resume.at,
+            }),
+            order: self.order,
+            volume: self.volume,
+            replay_gain: self.replay_gain,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn kept() -> Kept {
+        let entry = EntryId::from_stored(4).expect("non-zero");
+        let playlist = PlaylistId::from_stored(2).expect("non-zero");
+        Kept {
+            active: Some(playlist),
+            resume: Some(ResumePoint {
+                position: Position { playlist, entry },
+                at: Duration::from_secs(30),
+            }),
+            order: PlaybackOrder::Default,
+            volume: Volume::UNITY,
+            replay_gain: ReplayGainMode::Album,
+        }
+    }
+
+    #[test]
+    fn the_same_state_does_not_differ() {
+        assert!(!kept().differs_apart_from_the_offset(&kept()));
+    }
+
+    #[test]
+    fn how_far_into_the_track_is_not_a_difference() {
+        let mut later = kept();
+        later.resume = later.resume.map(|resume| ResumePoint {
+            at: Duration::from_secs(90),
+            ..resume
+        });
+
+        assert!(!kept().differs_apart_from_the_offset(&later));
+    }
+
+    #[test]
+    fn each_other_field_is_a_difference_on_its_own() {
+        let playlist = PlaylistId::from_stored(9);
+        let elsewhere = ResumePoint {
+            position: Position {
+                playlist: playlist.expect("non-zero"),
+                entry: EntryId::from_stored(8).expect("non-zero"),
+            },
+            at: Duration::from_secs(30),
+        };
+        let changes = [
+            Kept {
+                active: playlist,
+                ..kept()
+            },
+            Kept {
+                resume: Some(elsewhere),
+                ..kept()
+            },
+            Kept {
+                resume: None,
+                ..kept()
+            },
+            Kept {
+                order: PlaybackOrder::Shuffle,
+                ..kept()
+            },
+            Kept {
+                volume: Volume::SILENT,
+                ..kept()
+            },
+            Kept {
+                replay_gain: ReplayGainMode::Off,
+                ..kept()
+            },
+        ];
+
+        for changed in changes {
+            assert!(
+                kept().differs_apart_from_the_offset(&changed),
+                "{changed:?}"
+            );
+            assert!(
+                changed.differs_apart_from_the_offset(&kept()),
+                "{changed:?}"
+            );
+        }
+    }
+}

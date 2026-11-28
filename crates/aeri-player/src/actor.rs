@@ -6,14 +6,16 @@ use std::time::Duration;
 
 use aeri_core::{PlaybackState, ReplayGainMode, Track, Transport, Volume};
 use aeri_engine::{Engine, EngineError, EngineEvent};
+use aeri_library::{Edit, Library};
 use tokio::sync::{mpsc, watch};
 
 use crate::block_on::block_on;
 use crate::error::{PlayerError, SequenceError};
-use crate::ids::Position;
+use crate::ids::{EntryId, PlaylistId, Position};
 use crate::message::{Command, Message, Reply};
+use crate::persist::{self, Kept, Restored};
 use crate::sequence::Sequence;
-use crate::state::{PlayerState, Seek};
+use crate::state::{PlayerState, ResumePoint, Seek};
 
 /// The most slot offers kept while the engine has not said what became of them. One older
 /// than that could be in flight only if this thread were that many messages behind.
@@ -44,6 +46,14 @@ pub(crate) struct Actor {
     playing: Option<Offer>,
     /// Failures since a track last played.
     failures: usize,
+    /// Everything the player keeps across restarts goes to the library as edits (ADR 0041).
+    library: Library,
+    /// Where `play` starts, after a restore.
+    resume: Option<ResumePoint>,
+    /// The queue as the library has it.
+    stored_queue: Vec<Position>,
+    /// The rest of the state as the library has it, apart from how far into the track.
+    stored: Option<Kept>,
 }
 
 /// An error and its causes, innermost last: what a log line should say, since the file name
@@ -65,14 +75,31 @@ fn fresh(track: &Track) -> Arc<Track> {
 
 impl Actor {
     pub(crate) fn new(
-        sequence: Sequence,
+        restored: Restored,
         engine: Engine,
         state: watch::Sender<PlayerState>,
-        volume: Volume,
-        replay_gain: ReplayGainMode,
+        library: Library,
     ) -> Self {
+        let Restored {
+            sequence,
+            volume,
+            replay_gain,
+            resume,
+        } = restored;
         let engine_state = engine.subscribe();
+        let stored_queue = sequence.queue().collect();
+        let stored = Some(Kept {
+            active: sequence.active(),
+            resume,
+            order: sequence.order(),
+            volume,
+            replay_gain,
+        });
         Self {
+            library,
+            resume,
+            stored_queue,
+            stored,
             sequence,
             engine,
             engine_state,
@@ -96,7 +123,10 @@ impl Actor {
                     self.on_event(event);
                     self.publish();
                 }
-                Message::Shutdown => break,
+                Message::Shutdown => {
+                    self.save_position(None);
+                    break;
+                }
             }
         }
     }
@@ -104,6 +134,7 @@ impl Actor {
     pub(crate) fn snapshot(
         sequence: &Sequence,
         playing: Option<Position>,
+        resume: Option<ResumePoint>,
         volume: Volume,
         replay_gain: ReplayGainMode,
     ) -> PlayerState {
@@ -111,6 +142,7 @@ impl Actor {
             playlists: sequence.playlists().iter().map(Arc::clone).collect(),
             active: sequence.active(),
             current: playing,
+            resume,
             queue: sequence.queue().collect(),
             order: sequence.order(),
             stop_after_current: sequence.stop_after_current(),
@@ -119,20 +151,91 @@ impl Actor {
         }
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
         self.state.send_replace(Self::snapshot(
             &self.sequence,
             self.playing.as_ref().map(|offer| offer.position),
+            self.resume,
             self.volume,
             self.replay_gain,
         ));
+        self.persist();
+    }
+
+    // ---- what is kept ----
+
+    /// Queues one change for the library; the player never waits for it.
+    fn send(&self, edit: Edit) {
+        if self.library.edit(edit).is_err() {
+            tracing::debug!("the library had stopped; a change was not stored");
+        }
+    }
+
+    /// The state to keep: the playing entry and how far in, or else where a restore left off.
+    fn kept(&self, at: Option<Duration>) -> Kept {
+        let resume = self.playing.as_ref().map_or(self.resume, |offer| {
+            Some(ResumePoint {
+                position: offer.position,
+                at: at.unwrap_or_else(|| self.offset()),
+            })
+        });
+        Kept {
+            active: self.sequence.active(),
+            resume,
+            order: self.sequence.order(),
+            volume: self.volume,
+            replay_gain: self.replay_gain,
+        }
+    }
+
+    fn offset(&self) -> Duration {
+        match &*self.engine_state.borrow() {
+            PlaybackState::Active { position, .. } => *position,
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// Stores the queue and the state when they have changed. How far into the track is not a
+    /// change: it is stored by [`save_position`](Self::save_position), on pause, seek and exit.
+    fn persist(&mut self) {
+        let queue: Vec<Position> = self.sequence.queue().collect();
+        if queue != self.stored_queue {
+            self.send(persist::queue(&queue));
+            self.stored_queue = queue;
+        }
+        let kept = self.kept(None);
+        if self
+            .stored
+            .as_ref()
+            .is_none_or(|stored| stored.differs_apart_from_the_offset(&kept))
+        {
+            self.send(kept.edit());
+            self.stored = Some(kept);
+        }
+    }
+
+    /// Stores how far into the track playback is, at `at` when the engine has not caught up.
+    fn save_position(&mut self, at: Option<Duration>) {
+        let kept = self.kept(at);
+        self.send(kept.edit());
+        self.stored = Some(kept);
+    }
+
+    /// Forgets a resume point whose entry is no longer there.
+    fn prune_resume(&mut self) {
+        if self
+            .resume
+            .is_some_and(|resume| self.track_at(resume.position).is_none())
+        {
+            self.resume = None;
+        }
     }
 
     // ---- commands ----
 
     /// Publishes the state and then answers, so a caller that has its answer reads a state
     /// that already includes the command.
-    fn answer<T>(&self, reply: Reply<T>, result: Result<T, PlayerError>) {
+    fn answer<T>(&mut self, reply: Reply<T>, result: Result<T, PlayerError>) {
         self.publish();
         if reply.send(result).is_err() {
             tracing::debug!("a caller stopped waiting for its reply");
@@ -146,8 +249,50 @@ impl Actor {
         edit: impl FnOnce(&mut Sequence) -> Result<T, SequenceError>,
     ) {
         let result = edit(&mut self.sequence).map_err(PlayerError::from);
+        self.prune_resume();
         self.refill();
         self.answer(reply, result);
+    }
+
+    fn create_playlist(&mut self, name: &str, reply: Reply<PlaylistId>) {
+        let id = self.sequence.create_playlist(name.to_owned());
+        self.send(persist::create_playlist(id, name));
+        self.answer(reply, Ok(id));
+    }
+
+    fn append(&mut self, to: PlaylistId, tracks: Vec<Arc<Track>>, reply: Reply<Vec<EntryId>>) {
+        let kept = tracks.clone();
+        let result = self.sequence.append(to, tracks);
+        if let Ok(ids) = &result {
+            self.send(persist::append(to, ids, &kept));
+        }
+        self.refill();
+        self.answer(reply, result.map_err(PlayerError::from));
+    }
+
+    fn remove(&mut self, from: PlaylistId, entries: &[EntryId], reply: Reply<()>) {
+        let result = self.sequence.remove(from, entries);
+        if result.is_ok() {
+            self.send(persist::remove(from, entries));
+        }
+        self.prune_resume();
+        self.refill();
+        self.answer(reply, result.map_err(PlayerError::from));
+    }
+
+    fn move_before(
+        &mut self,
+        playlist: PlaylistId,
+        entry: EntryId,
+        before: Option<EntryId>,
+        reply: Reply<()>,
+    ) {
+        let result = self.sequence.move_before(playlist, entry, before);
+        if result.is_ok() {
+            self.send(persist::move_before(playlist, entry, before));
+        }
+        self.refill();
+        self.answer(reply, result.map_err(PlayerError::from));
     }
 
     fn begin_or_nothing(&mut self, target: Option<Position>) -> Result<(), PlayerError> {
@@ -156,26 +301,19 @@ impl Actor {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::CreatePlaylist { name, reply } => {
-                let id = self.sequence.create_playlist(name);
-                self.answer(reply, Ok(id));
-            }
-            Command::Append { to, tracks, reply } => {
-                self.edited(reply, |sequence| sequence.append(to, tracks));
-            }
+            Command::CreatePlaylist { name, reply } => self.create_playlist(&name, reply),
+            Command::Append { to, tracks, reply } => self.append(to, tracks, reply),
             Command::Remove {
                 from,
                 entries,
                 reply,
-            } => self.edited(reply, |sequence| sequence.remove(from, &entries)),
+            } => self.remove(from, &entries, reply),
             Command::MoveBefore {
                 playlist,
                 entry,
                 before,
                 reply,
-            } => self.edited(reply, |sequence| {
-                sequence.move_before(playlist, entry, before)
-            }),
+            } => self.move_before(playlist, entry, before, reply),
             Command::SetActive { playlist, reply } => {
                 self.edited(reply, |sequence| sequence.set_active(playlist));
             }
@@ -209,6 +347,7 @@ impl Actor {
             Command::TogglePause(reply) => {
                 let result = self.toggle_pause();
                 self.answer(reply, result);
+                self.save_position(None);
             }
             Command::Stop(reply) => {
                 let result = self.stop();
@@ -226,7 +365,11 @@ impl Actor {
             }
             Command::Seek { seek, reply } => {
                 let result = self.seek(seek);
-                self.answer(reply, result);
+                let target = result.as_ref().ok().copied();
+                self.answer(reply, result.map(|_| ()));
+                if let Some(target) = target {
+                    self.save_position(Some(target));
+                }
             }
             Command::SetVolume { volume, reply } => {
                 self.volume = volume;
@@ -253,6 +396,10 @@ impl Actor {
             Some(Transport::Paused) => block_on(self.engine.resume()).map_err(Into::into),
             Some(_) => Ok(()),
             None => {
+                self.prune_resume();
+                if let Some(resume) = self.resume {
+                    return self.begin_at(resume.position, true, resume.at);
+                }
                 let first = self
                     .sequence
                     .peek_skip_next()
@@ -282,11 +429,12 @@ impl Actor {
     fn stop(&mut self) -> Result<(), PlayerError> {
         block_on(self.engine.stop())?;
         block_on(self.engine.set_next(None))?;
+        self.resume = None;
         self.forget_playback();
         Ok(())
     }
 
-    fn seek(&self, seek: Seek) -> Result<(), PlayerError> {
+    fn seek(&self, seek: Seek) -> Result<Duration, PlayerError> {
         let position = match &*self.engine_state.borrow() {
             PlaybackState::Active { position, .. } => *position,
             _ => Duration::ZERO,
@@ -296,7 +444,8 @@ impl Actor {
             Seek::Forward(by) => position.saturating_add(by),
             Seek::Back(by) => position.saturating_sub(by),
         };
-        block_on(self.engine.seek(target)).map_err(Into::into)
+        block_on(self.engine.seek(target))?;
+        Ok(target)
     }
 
     // ---- starting a track ----
@@ -317,6 +466,11 @@ impl Actor {
     /// Starts `start` now. A track that cannot be opened is skipped for the next one the
     /// order names, until as many have failed in a row as the playlist has entries.
     fn begin(&mut self, start: Position, jump: bool) -> Result<(), PlayerError> {
+        self.begin_at(start, jump, Duration::ZERO)
+    }
+
+    /// As [`begin`](Self::begin), the first track starting `at` into it.
+    fn begin_at(&mut self, start: Position, jump: bool, at: Duration) -> Result<(), PlayerError> {
         let mut position = start;
         let mut first = true;
         loop {
@@ -325,6 +479,7 @@ impl Actor {
             } else {
                 self.sequence.take(position);
             }
+            let from = if first { at } else { Duration::ZERO };
             first = false;
             let track = self
                 .track_at(position)
@@ -333,8 +488,14 @@ impl Actor {
                 position,
                 track: fresh(&track),
             };
-            match block_on(self.engine.play(Arc::clone(&offer.track))) {
+            let started = if from.is_zero() {
+                block_on(self.engine.play(Arc::clone(&offer.track)))
+            } else {
+                block_on(self.engine.play_from(Arc::clone(&offer.track), from))
+            };
+            match started {
                 Ok(()) => {
+                    self.resume = None;
                     self.forget_playback();
                     self.playing = Some(offer);
                     self.refill();
