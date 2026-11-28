@@ -5,7 +5,7 @@ use std::hash::BuildHasher as _;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use aeri_core::{PlaybackState, ReplayGainMode, Track, Volume};
+use aeri_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
 use aeri_engine::{Engine, EngineError};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -13,7 +13,7 @@ use crate::actor::Actor;
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
 use crate::message::{Command, Message, Reply};
-use crate::sequence::{PlaybackOrder, Sequence};
+use crate::sequence::Sequence;
 use crate::state::{PlayerState, Seek};
 
 /// A cheap, cloneable handle to the player thread.

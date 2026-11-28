@@ -3,11 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{ReplayGainMode, Volume};
+use aeri_core::{PlaybackOrder, ReplayGainMode, Volume};
 
 use crate::ids::{PlaylistId, Position};
 use crate::playlist::Playlist;
-use crate::sequence::PlaybackOrder;
 
 /// Where to move the playing track to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,12 +3,15 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rusqlite::Connection;
 use tokio::sync::watch;
 
+use aeri_core::Track;
+
+use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::read::TrackRead;
 use crate::snapshot::{self, Catalogue, Snapshot};
@@ -66,6 +69,25 @@ impl Store {
             self.catalogue.insert(id, track);
         }
         Ok(())
+    }
+
+    /// A track by its row id: the catalogue's own when the file is present, and what the database
+    /// holds when it is not.
+    pub(crate) fn track(&mut self, id: i64) -> rusqlite::Result<Option<Arc<Track>>> {
+        if let Some(track) = self.catalogue.get(id) {
+            return Ok(Some(Arc::clone(track)));
+        }
+        snapshot::load_one(&self.connection, &mut self.interner, id)
+    }
+
+    /// What SQLite reported, as the library's error.
+    pub(crate) fn error(&self, source: rusqlite::Error) -> LibraryError {
+        LibraryError::database(
+            self.connection
+                .path()
+                .map_or_else(|| Path::new(""), Path::new),
+            source,
+        )
     }
 
     /// Records that a file is gone.

@@ -98,7 +98,7 @@ fn insert_tag(connection: &Connection, id: i64, field: &str, ordinal: i64, value
         .expect("the tag is inserted");
 }
 
-fn tracks(library: &Library) -> Vec<Arc<aeri_core::Track>> {
+fn tracks(library: &Library) -> Vec<Arc<Track>> {
     library.snapshot().borrow().tracks().to_vec()
 }
 
@@ -111,7 +111,7 @@ fn a_new_database_is_created_at_the_current_version_with_an_empty_snapshot() {
     assert_eq!(tracks(&library), Vec::new());
     drop(library);
     let connection = raw(&tree.database());
-    assert_eq!(user_version(&connection), 1);
+    assert_eq!(user_version(&connection), 2);
     let tables: Vec<String> = connection
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .and_then(|mut statement| {
@@ -123,6 +123,7 @@ fn a_new_database_is_created_at_the_current_version_with_an_empty_snapshot() {
     assert_eq!(
         tables,
         [
+            "player_state",
             "playlist",
             "playlist_entry",
             "queue",
@@ -141,7 +142,7 @@ fn reopening_keeps_the_version_and_does_not_migrate_again() {
     let library = Library::open(&tree.database()).expect("the database reopens");
 
     drop(library);
-    assert_eq!(user_version(&raw(&tree.database())), 1);
+    assert_eq!(user_version(&raw(&tree.database())), 2);
 }
 
 #[test]
@@ -158,7 +159,7 @@ fn a_database_from_a_newer_aeri_is_refused_and_left_alone() {
             &error,
             LibraryError::NewerSchema {
                 found: 99,
-                supported: 1,
+                supported: 2,
                 ..
             }
         ),

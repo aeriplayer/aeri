@@ -29,6 +29,26 @@ pub enum ReplayGainMode {
     Album,
 }
 
+impl ReplayGainMode {
+    /// A name that stays the same between versions, for storing the mode.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Track => "track",
+            Self::Album => "album",
+        }
+    }
+
+    /// The mode [`name`](Self::name) gave, or `None` for a name this version does not know.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Off, Self::Track, Self::Album]
+            .into_iter()
+            .find(|mode| mode.name() == name)
+    }
+}
+
 impl ReplayGain {
     /// The linear factor to apply in `mode`, lowered so that `peak × factor ≤ 1`.
     ///
@@ -73,6 +93,18 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn every_mode_is_found_again_by_its_name() {
+        for mode in [
+            ReplayGainMode::Off,
+            ReplayGainMode::Track,
+            ReplayGainMode::Album,
+        ] {
+            assert_eq!(ReplayGainMode::from_name(mode.name()), Some(mode));
+        }
+        assert_eq!(ReplayGainMode::from_name("loud"), None);
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5

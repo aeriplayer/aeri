@@ -337,4 +337,6 @@ Resolve each before the crate that depends on it is written.
 | Licences | The permissive ones are allowed; MPL-2.0 is a per-crate exception | [ADR 0036](adr/0036-the-licence-allowlist-holds-the-permissive-licences.md) |
 | Library scan | A scanner thread reads; the writer applies batches and watches its queue | [ADR 0037](adr/0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md) |
 | Library snapshot | The writer keeps a catalogue and publishes one pointer per track after each batch | [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) |
+| Player and library | `Player::open(PlayerConfig)`; the player owns the library; `append` takes paths | [ADR 0040](adr/0040-the-player-owns-the-library-and-is-opened-from-a-config.md) |
+| Persisted player state | One edit per change to the library's writer; restore stopped with a resume point | [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md) |
 | Library watching | `notify` reports hints; a root is rescanned whole once it has been quiet | [ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md) |

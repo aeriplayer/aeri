@@ -10,8 +10,12 @@ mod library;
 mod read;
 mod scan;
 mod schema;
+mod session;
 mod snapshot;
 mod store;
+#[cfg(test)]
+mod testing;
+mod tracks;
 mod watch;
 
 pub use error::{DatabaseError, LibraryError};
@@ -20,4 +24,5 @@ pub use library::Library;
 pub use read::read_bytes;
 pub use read::{ReadError, TagEntry, TrackRead, read_track};
 pub use scan::ScanReport;
+pub use session::{Edit, Resume, Session, State, StoredEntry, StoredPlaylist};
 pub use snapshot::Snapshot;

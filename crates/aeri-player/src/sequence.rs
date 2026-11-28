@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use aeri_core::Track;
+use aeri_core::{PlaybackOrder, Track};
 use fastrand::Rng;
 
 use crate::error::SequenceError;
@@ -13,21 +13,6 @@ use crate::shuffle::Shuffle;
 
 #[cfg(test)]
 mod tests;
-
-/// The order entries play in when nothing is queued.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum PlaybackOrder {
-    /// Each entry once, in order, then stop.
-    #[default]
-    Default,
-    /// The same entry again, until the user skips.
-    RepeatTrack,
-    /// Each entry in order, from the first again after the last.
-    RepeatPlaylist,
-    /// Every entry once per pass, in a random order, then a new pass.
-    Shuffle,
-}
 
 /// The playlists, the queue, and everything that decides what plays after what.
 ///
@@ -156,13 +141,13 @@ impl Sequence {
         let entries = list.entries();
         let at = self.cursor.and_then(|cursor| list.position(cursor));
         let entry = match self.order {
-            PlaybackOrder::Default => entries.get(at.map_or(0, |at| at + 1))?.id,
             PlaybackOrder::RepeatTrack if skip => entries.get(at.map_or(0, |at| at + 1))?.id,
             PlaybackOrder::RepeatTrack => entries.get(at.unwrap_or(0))?.id,
             PlaybackOrder::RepeatPlaylist => {
                 entries.get(at.map_or(0, |at| (at + 1) % entries.len()))?.id
             }
             PlaybackOrder::Shuffle => self.shuffle.as_ref()?.peek()?,
+            PlaybackOrder::Default | _ => entries.get(at.map_or(0, |at| at + 1))?.id,
         };
         Some(Position {
             playlist: list.id(),
@@ -186,15 +171,15 @@ impl Sequence {
         let entries = list.entries();
         let at = list.position(cursor)?;
         let entry = match self.order {
-            PlaybackOrder::Default | PlaybackOrder::RepeatTrack => {
-                entries.get(at.checked_sub(1)?)?.id
-            }
             PlaybackOrder::RepeatPlaylist => {
                 entries
                     .get(at.checked_sub(1).or_else(|| entries.len().checked_sub(1))?)?
                     .id
             }
             PlaybackOrder::Shuffle => self.shuffle.as_ref()?.peek_previous()?,
+            PlaybackOrder::Default | PlaybackOrder::RepeatTrack | _ => {
+                entries.get(at.checked_sub(1)?)?.id
+            }
         };
         Some(Position {
             playlist: list.id(),

@@ -19,6 +19,7 @@ mod sequence;
 mod shuffle;
 mod state;
 
+pub use aeri_core::PlaybackOrder;
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
 pub use error::{PlayerError, SequenceError};
@@ -26,5 +27,5 @@ pub use ids::{EntryId, PlaylistId, Position};
 pub use m3u::parse_m3u;
 pub use player::Player;
 pub use playlist::{Entry, Playlist};
-pub use sequence::{PlaybackOrder, Sequence};
+pub use sequence::Sequence;
 pub use state::{PlayerState, Seek};

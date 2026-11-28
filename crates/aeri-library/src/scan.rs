@@ -51,11 +51,11 @@ const LOOK_UP_EVERY: Duration = Duration::from_millis(100);
 
 /// A row the database already holds under the root.
 #[derive(Debug, Clone, Copy)]
-struct Known {
-    id: i64,
-    size: i64,
-    mtime_ns: i64,
-    missing: bool,
+pub(crate) struct Known {
+    pub(crate) id: i64,
+    pub(crate) size: i64,
+    pub(crate) mtime_ns: i64,
+    pub(crate) missing: bool,
 }
 
 type KnownFiles = HashMap<Vec<u8>, Known>;
@@ -74,7 +74,7 @@ struct Batch {
 }
 
 /// A file the writer has something to do for.
-enum Found {
+pub(crate) enum Found {
     New {
         path: Vec<u8>,
         size: i64,
@@ -353,7 +353,7 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
 }
 
 /// The size and modification time (nanoseconds after the epoch) the library compares.
-fn stat(path: &Path) -> Option<(i64, i64)> {
+pub(crate) fn stat(path: &Path) -> Option<(i64, i64)> {
     let metadata = fs_err::metadata(path).ok()?;
     let size = i64::try_from(metadata.len()).ok()?;
     let since_epoch = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
@@ -396,16 +396,22 @@ fn apply(store: &mut Store, batch: &Batch, report: &mut ScanReport) -> rusqlite:
 /// Shows what a committed batch wrote in the catalogue; `ids` are its rows, in order.
 fn remember(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result<()> {
     for (found, id) in files.iter().zip(ids) {
-        match found {
-            Found::New { read, .. } | Found::Rewritten { read, .. } => store.written(*id, read),
-            Found::Returned { .. } => store.returned(*id)?,
-        }
+        remember_one(store, found, *id)?;
+    }
+    Ok(())
+}
+
+/// Shows what one committed write did in the catalogue.
+pub(crate) fn remember_one(store: &mut Store, found: &Found, id: i64) -> rusqlite::Result<()> {
+    match found {
+        Found::New { read, .. } | Found::Rewritten { read, .. } => store.written(id, read),
+        Found::Returned { .. } => store.returned(id)?,
     }
     Ok(())
 }
 
 /// The statements one batch uses, prepared once for all of its files.
-struct Statements<'t> {
+pub(crate) struct Statements<'t> {
     insert: Statement<'t>,
     update: Statement<'t>,
     returned: Statement<'t>,
@@ -414,7 +420,7 @@ struct Statements<'t> {
 }
 
 impl<'t> Statements<'t> {
-    fn prepare(transaction: &'t Transaction<'_>) -> rusqlite::Result<Self> {
+    pub(crate) fn prepare(transaction: &'t Transaction<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             insert: transaction.prepare(
                 "INSERT INTO track (path, size, mtime_ns, missing, duration_ns, sample_rate, \
@@ -436,7 +442,7 @@ impl<'t> Statements<'t> {
     }
 
     /// Writes one file and gives the id of its row.
-    fn store(&mut self, found: &Found) -> rusqlite::Result<i64> {
+    pub(crate) fn store(&mut self, found: &Found) -> rusqlite::Result<i64> {
         match found {
             Found::Returned { id } => {
                 self.returned.execute([id])?;

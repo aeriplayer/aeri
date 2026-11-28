@@ -6,13 +6,16 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use aeri_core::Track;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::error::LibraryError;
 use crate::scan::{self, Flow, ScanReport};
 use crate::schema;
+use crate::session::{self, Edit, Session};
 use crate::snapshot::Snapshot;
 use crate::store::Store;
+use crate::tracks;
 use crate::watch::{QUIET, Watcher};
 
 /// A cheap, cloneable handle to the library.
@@ -34,7 +37,16 @@ struct Inner {
 #[derive(Debug)]
 pub(crate) enum Job {
     Shutdown,
-    Scan { root: PathBuf, reply: scan::Reply },
+    Scan {
+        root: PathBuf,
+        reply: scan::Reply,
+    },
+    Tracks {
+        paths: Vec<PathBuf>,
+        reply: tracks::Reply,
+    },
+    Edit(Edit),
+    Session(std::sync::mpsc::Sender<Result<Session, LibraryError>>),
 }
 
 impl Drop for Inner {
@@ -113,6 +125,54 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
 
+    /// A track for each path, in order. A file the library has not read, or that changed, is read
+    /// now; one that cannot be read is given a row without tags, and one that is not there a row
+    /// marked missing, so that a playlist entry can always point at it (ADR 0040).
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first.
+    pub async fn tracks(&self, paths: Vec<PathBuf>) -> Result<Vec<Arc<Track>>, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Job::Tracks { paths, reply })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// Queues one change to what the player keeps across restarts (ADR 0041). It is written in
+    /// the order sent; a failed write is logged.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Stopped`] when the library has shut down.
+    pub fn edit(&self, edit: Edit) -> Result<(), LibraryError> {
+        self.inner
+            .jobs
+            .send(Job::Edit(edit))
+            .map_err(|_| LibraryError::Stopped)
+    }
+
+    /// Everything the player stored, after every edit sent before this call.
+    ///
+    /// Blocks while the writer loads it: on an async executor, call it where blocking is
+    /// acceptable.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first.
+    pub fn session(&self) -> Result<Session, LibraryError> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.inner
+            .jobs
+            .send(Job::Session(reply))
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.recv().map_err(|_| LibraryError::Stopped)?
+    }
+
     /// The newest snapshot, and a way to wait for the next one.
     #[must_use]
     pub fn snapshot(&self) -> watch::Receiver<Arc<Snapshot>> {
@@ -149,7 +209,7 @@ impl Queue {
         while let Ok(job) = self.jobs.try_recv() {
             match job {
                 Job::Shutdown => return scan::Control::Stop,
-                other @ Job::Scan { .. } => self.pending.push_back(other),
+                other => self.pending.push_back(other),
             }
         }
         if reply.is_closed() {
@@ -168,6 +228,18 @@ fn write(mut store: Store, mut watcher: Watcher, jobs: mpsc::UnboundedReceiver<J
             Job::Scan { root, reply } => {
                 if scan::run(&mut store, &root, reply, &mut queue, &mut watcher) == Flow::Stop {
                     break;
+                }
+            }
+            Job::Tracks { paths, reply } => tracks::run(&mut store, &paths, reply),
+            Job::Edit(edit) => {
+                if let Err(source) = session::apply(&mut store, &edit) {
+                    tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
+                }
+            }
+            Job::Session(reply) => {
+                let result = session::load(&mut store).map_err(|source| store.error(source));
+                if reply.send(result).is_err() {
+                    tracing::debug!("nobody was waiting for the session");
                 }
             }
         }

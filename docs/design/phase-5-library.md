@@ -262,7 +262,10 @@ Done when: a test over a temporary root sees a new file arrive in the snapshot, 
 
 ## Step 8 — `aeri-player`: owning the library, persisting state
 
-ADR first (D8, D9): the change to the `Player` handle, and the persisted state.
+ADRs first, 0040 (the `Player` handle, D8) and 0041 (the persisted state, D9). The step is two commits:
+
+- **8a, the library's storage API.** `Library::tracks(paths)` resolves paths to tracks (a file that cannot be read gets a row without tags, one that is not there a row marked missing); `Library::edit(Edit)` queues one change; `Library::session()` loads what was stored, sharing the snapshot's `Arc<Track>` for files that are present. Migration 2 adds `player_state`. `PlaybackOrder` moves to `aeri-core`.
+- **8b, the player on top of it**, as below, with `Engine::play_from` for the resume offset. A restored session is stopped with a resume point; shuffle is redrawn, so Step 11 checks the same track and position, not what follows.
 
 ```rust
 #[derive(Debug)]

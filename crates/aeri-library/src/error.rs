@@ -41,8 +41,8 @@ pub enum LibraryError {
         source: io::Error,
     },
 
-    /// The library stopped before the scan finished.
-    #[error("the library stopped before the scan finished")]
+    /// The library stopped before the request finished.
+    #[error("the library stopped before the request finished")]
     Stopped,
 
     /// The writer thread could not be started.

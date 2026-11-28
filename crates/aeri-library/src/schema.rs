@@ -8,9 +8,10 @@ use rusqlite_migration::{M, Migrations, SchemaVersion};
 use crate::error::LibraryError;
 
 /// Applied in order; the schema's version is how many have run (`PRAGMA user_version`).
-const STEPS: &[M<'static>] = &[M::up(include_str!(
-    "migrations/0001_tracks_and_playlists.sql"
-))];
+const STEPS: &[M<'static>] = &[
+    M::up(include_str!("migrations/0001_tracks_and_playlists.sql")),
+    M::up(include_str!("migrations/0002_player_state.sql")),
+];
 
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
 
@@ -61,6 +62,6 @@ mod tests {
 
     #[test]
     fn the_schema_version_is_the_number_of_migrations() {
-        assert_eq!(STEPS.len(), 1);
+        assert_eq!(STEPS.len(), 2);
     }
 }

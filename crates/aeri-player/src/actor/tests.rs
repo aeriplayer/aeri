@@ -4,12 +4,11 @@
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use aeri_core::{FieldName, Source, Tags};
+use aeri_core::{FieldName, PlaybackOrder, Source, Tags};
 use aeri_engine::{FakeSink, FakeSinkObserver};
 
 use super::*;
 use crate::ids::{EntryId, PlaylistId};
-use crate::sequence::PlaybackOrder;
 
 fn track(file: &str, title: &str) -> Arc<Track> {
     let path = PathBuf::from(file);

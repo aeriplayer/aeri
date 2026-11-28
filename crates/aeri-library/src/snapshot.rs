@@ -77,6 +77,10 @@ impl Catalogue {
         self.0.insert(id, track);
     }
 
+    pub(crate) fn get(&self, id: i64) -> Option<&Arc<Track>> {
+        self.0.get(&id)
+    }
+
     pub(crate) fn remove(&mut self, id: i64) {
         self.0.remove(&id);
     }
@@ -107,7 +111,7 @@ const TAGS: &str = "SELECT track_id, field, value FROM tag \
                     ORDER BY track_id, field, ordinal";
 
 const ONE_TRACK: &str = "SELECT id, path, duration_ns, sample_rate, channels, bit_depth, bitrate, codec \
-                         FROM track WHERE id = ?1 AND missing = 0";
+                         FROM track WHERE id = ?1";
 
 const ONE_TRACKS_TAGS: &str = "SELECT track_id, field, value FROM tag WHERE track_id = ?1 \
                                ORDER BY field, ordinal";
@@ -144,7 +148,8 @@ pub(crate) fn load(
     Ok(catalogue)
 }
 
-/// One present track by its row id: for a file that has come back.
+/// One track by its row id, whether or not its file is there: for a file that has come back,
+/// and for an entry whose file has not.
 pub(crate) fn load_one(
     connection: &Connection,
     interner: &mut Interner,
