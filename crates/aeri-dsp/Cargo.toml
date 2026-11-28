@@ -17,9 +17,9 @@ aeri-core.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-aeri-alloc-guard.workspace = true
-divan.workspace            = true
-proptest.workspace         = true
+divan.workspace                = true
+nice-assert-no-alloc.workspace = true
+proptest.workspace             = true
 
 [[bench]]
 name    = "nodes"

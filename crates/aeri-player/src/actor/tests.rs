@@ -4,25 +4,22 @@
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use aeri_core::Source;
+use aeri_core::{FieldName, PlaybackOrder, Source, Tags};
 use aeri_engine::{FakeSink, FakeSinkObserver};
 
 use super::*;
 use crate::ids::{EntryId, PlaylistId};
-use crate::sequence::PlaybackOrder;
 
 fn track(file: &str, title: &str) -> Arc<Track> {
     let path = PathBuf::from(file);
     Arc::new(Track {
-        source: Source::File(path),
-        duration: None,
-        title: Some(title.to_owned()),
-        artist: None,
-        album: None,
+        tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(title.to_owned()))]),
+        ..Track::new(Source::File(path))
     })
 }
 
 struct Harness {
+    _directory: tempfile::TempDir,
     actor: Actor,
     observer: FakeSinkObserver,
     list: PlaylistId,
@@ -71,16 +68,24 @@ fn harness(files: &[&str]) -> Harness {
     let (publisher, _) = watch::channel(Actor::snapshot(
         &sequence,
         None,
+        None,
         Volume::UNITY,
         ReplayGainMode::default(),
     ));
+    let directory = tempfile::tempdir().expect("the temporary directory is created");
+    let library = Library::open(&directory.path().join("library.db")).expect("the library opens");
     Harness {
+        _directory: directory,
         actor: Actor::new(
-            sequence,
+            Restored {
+                sequence,
+                volume: Volume::UNITY,
+                replay_gain: ReplayGainMode::default(),
+                resume: None,
+            },
             engine,
             publisher,
-            Volume::UNITY,
-            ReplayGainMode::default(),
+            library,
         ),
         observer,
         list,

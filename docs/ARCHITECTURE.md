@@ -26,6 +26,7 @@ These are load-bearing constraints. Violating them makes the architecture incohe
 5. **Configuration is data.** Playlist columns, groupings, filters, and searches are scripts ([ADR 0010](adr/0010-one-script-language.md)). The interface is a serialised layout tree ([ADR 0011](adr/0011-gpui-and-layout-as-data.md)). A feature that can be a script or a widget is not hard-coded.
 6. **aeri changes nothing it was not told to.** Scanning and playing never write to the user's files; every write is an explicit, previewed action ([ADR 0030](adr/0030-aeri-changes-nothing-it-was-not-told-to.md)).
 7. **Defensible dependencies.** Every crate addition is justified. Prefer tokio-rs, dtolnay, rust-lang, and established ecosystem authors. No bleeding-edge bets without written rationale.
+8. **foobar2000 is the starting point, not the specification.** Where its conventions are awkward, aeri takes the cleaner design and records the cost: one name per concept, one sensible default for each, every default overridable ([ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) is the first example). Compatibility with foobar2000 is a deliberate choice, never an inheritance. The same goes for the ecosystem: where a maintained crate or tool already does the job, aeri uses it, and it hand-rolls only what none does.
 
 ---
 
@@ -40,7 +41,7 @@ aeri-decode     Decoder over symphonia
 aeri-dsp        DspNode + chain + registry
     ↑
 aeri-engine     audio engine: decode → DSP → sink, current track + next slot
-aeri-library    SQLite, scanning, tags, in-memory store     planned · library
+aeri-library    SQLite, scanning, tags, in-memory store
     ↑
 aeri-player     playlists, queue, order; owns engine and
                 library; the `Player` handle
@@ -50,7 +51,7 @@ aeri-gui        binary: GPUI shell, widget registry         planned · GUI
 aeri-cli        binary: `aeri`
 ```
 
-**A crate is created in the phase that first needs it.** A stub crate still costs compile time, lockfile entries, and dependency upkeep, and its boundary hardens before any code has tested it. Eight crates exist: `aeri-core`, `aeri-audio`, `aeri-decode`, `aeri-dsp`, `aeri-engine`, `aeri-player`, `aeri-cli`, and the test-only `aeri-alloc-guard` ([ADR 0021](adr/0021-shared-allocation-guard-crate.md)), which sits outside the graph.
+**A crate is created in the phase that first needs it.** A stub crate still costs compile time, lockfile entries, and dependency upkeep, and its boundary hardens before any code has tested it. Eight crates exist: `aeri-core`, `aeri-audio`, `aeri-decode`, `aeri-dsp`, `aeri-engine`, `aeri-library`, `aeri-player` and `aeri-cli`.
 
 The split below the engine was drawn before any audio flowed and is provisional: expect the first-audio phase to reshape it, and do not contort code to preserve it.
 
@@ -58,6 +59,7 @@ The split below the engine was drawn before any audio flowed and is provisional:
 
 - `aeri-core` has **no** dependencies on other workspace crates.
 - `aeri-script` depends only on `aeri-core`. It does no I/O.
+- `aeri-library` depends only on `aeri-core` among workspace crates.
 - Only `aeri-engine` depends on `aeri-audio`, `aeri-decode`, and `aeri-dsp`.
 - Only `aeri-player` depends on `aeri-engine` and `aeri-library`.
 - Frontends (`aeri-gui`, `aeri-cli`, `aeri-platform`) depend on `aeri-player`, `aeri-script`, and `aeri-core`, and on nothing beneath.
@@ -191,7 +193,7 @@ FLAC and MP3 ([ADR 0007](adr/0007-symphonia-flac-mp3-first.md)). Further formats
 
 - **Persistence** is SQLite in WAL mode, on `rusqlite` with bundled SQLite. One connection on one dedicated thread owns every write.
 - **Queries run in memory.** The library holds every track in an immutable snapshot shared by `Arc`. A scan or tag edit publishes a new snapshot on a watch channel. Filters, sorts, groupings, and searches are scripts evaluated over the snapshot.
-- **Metadata** is an open, multi-value tag map with typed technical properties ([ADR 0009](adr/0009-open-tag-metadata.md)). Its full shape and the SQLite schema are designed together at the start of the library phase.
+- **Metadata** is an open, multi-value tag map with typed technical properties ([ADR 0009](adr/0009-open-tag-metadata.md)). Its shape, field names, and SQLite schema are in [ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md).
 
 **Required PRAGMAs**, applied when the connection opens:
 
@@ -202,7 +204,7 @@ PRAGMA temp_store   = MEMORY;
 PRAGMA foreign_keys = ON;
 ```
 
-**Scanning** is walk → filter by extension → read tags → upsert, with `jwalk` and `rayon` for traversal, `lofty` for tags, and `notify` for incremental file watching. The writer drains scan results into one transaction per batch.
+**Scanning** is walk → filter by extension → read tags → upsert, with `jwalk` and `rayon` for traversal, `symphonia` for tags, and `notify` for incremental file watching. The writer drains scan results into one transaction per batch.
 
 ---
 
@@ -256,7 +258,7 @@ Versions are chosen when each dependency is first used, not here.
 | Resample | `rubato` | Sinc interpolation |
 | Ring buffer | `rtrb` | Lock-free SPSC; real-time safe |
 | Channels | `tokio::sync` | `mpsc`, `oneshot`, `watch`; no runtime required |
-| Tags | `lofty` | Read and write |
+| Tags | `symphonia` | Read only; writing tags is a later design (ADR 0030, ADR 0033) |
 | Filesystem watch | `notify` | |
 | Parallel scan | `jwalk` + `rayon` | |
 | Database | `rusqlite` | Bundled SQLite; one writer (ADR 0008) |
@@ -285,7 +287,6 @@ Out of scope permanently: Windows, Intel macOS, PulseAudio, raw ALSA, JACK.
 
 Resolve each before the crate that depends on it is written.
 
-- **Metadata schema.** The exact `Track` type, tag-name normalisation, and SQLite schema. Start of the library phase (ADR 0009).
 - **Script compatibility.** Which foobar2000 functions and query operators are supported, and where aeri deliberately differs. Start of the scripting phase.
 - **GPUI verification.** Large tables, a deserialised splitter tree, accessibility, Linux requirements. Start of the GUI phase (ADR 0011).
 - **Layout file format.** Start of the GUI phase.
@@ -328,3 +329,14 @@ Resolve each before the crate that depends on it is written.
 | Repository checks | Logic lives in `xtask`; a hook entry is one command | [ADR 0028](adr/0028-repository-logic-lives-in-xtask.md) |
 | Engine tests | The engine opens tracks through an opener; tests use an in-memory decoder | [ADR 0029](adr/0029-the-engine-opens-tracks-through-an-opener.md) |
 | Changing user files | Never unasked; every write is explicit, previewed, and can be a dry run | [ADR 0030](adr/0030-aeri-changes-nothing-it-was-not-told-to.md) |
+| Track metadata | One name per field; the file's own key is kept in the database so the mapping can be overridden | [ADR 0031](adr/0031-track-metadata-shape-names-and-schema.md) |
+| Library storage | `aeri-library`: one writer thread owns the SQLite connection and publishes snapshots on a watch channel | [ADR 0032](adr/0032-aeri-library-owns-the-database-on-one-writer-thread.md) |
+| Tag reading | symphonia reads tags and stream properties; bitrate is computed from the file; no ID3v1 | [ADR 0033](adr/0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md) |
+| Build scripts | Allowed by the SHA-256 of their bytes, with the files they read and the proc-macros and build-dependencies pinned | [ADR 0034](adr/0034-build-scripts-are-trusted-by-the-bytes-we-read.md) |
+| Allocation guard in tests | `nice-assert-no-alloc`, counting violations | [ADR 0035](adr/0035-the-allocation-guard-is-nice-assert-no-alloc.md) |
+| Licences | The permissive ones are allowed; MPL-2.0 is a per-crate exception | [ADR 0036](adr/0036-the-licence-allowlist-holds-the-permissive-licences.md) |
+| Library scan | A scanner thread reads; the writer applies batches and watches its queue | [ADR 0037](adr/0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md) |
+| Library snapshot | The writer keeps a catalogue and publishes one pointer per track after each batch | [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) |
+| Player and library | `Player::open(PlayerConfig)`; the player owns the library; `append` takes paths | [ADR 0040](adr/0040-the-player-owns-the-library-and-is-opened-from-a-config.md) |
+| Persisted player state | One edit per change to the library's writer; restore stopped with a resume point | [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md) |
+| Library watching | `notify` reports hints; a root is rescanned whole once it has been quiet | [ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md) |

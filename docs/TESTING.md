@@ -17,8 +17,8 @@ How aeri earns confidence in its code. Every tool here runs from `.pre-commit-co
 | Fuzzing | atheris | `cargo-fuzz` (libFuzzer) | For anything that parses untrusted bytes |
 | Undefined behaviour | — | Miri | Interprets the program and detects UB in `unsafe` code |
 | Concurrency model check | — | `loom` | Explores thread interleavings exhaustively |
-| Dependency audit | pip-audit | `cargo-deny` | Advisories, licences, banned edges, sources, build-script allowlist |
-| Dependency policy | — | `cargo xtask check-deps` | Explicit features; no stale build-script permissions |
+| Dependency audit | pip-audit | `cargo-deny` | Advisories, licences, banned edges, sources, build-script checksums |
+| Dependency policy | — | `cargo xtask check-deps` | Explicit features; no stale build-script permissions; files build scripts include; known proc-macros and build-dependencies |
 | Unused dependencies | deptry | `cargo-shear` | Also finds misplaced and unused dev-dependencies |
 | Feature matrix | tox | `cargo-hack` | Every combination of cargo features compiles |
 | Spelling | codespell | `typos` | |
@@ -31,9 +31,9 @@ The last three rows of "verification" have no everyday Python counterpart, and t
 | --- | --- | --- |
 | Every commit | format, lint, clippy, typos, unused deps, dependency policy, workflow lint | `prek run --all-files` |
 | Every push | nextest, doctests, rustdoc, feature powerset, `cargo deny` | `prek run --all-files --stage pre-push` |
-| Every pull request (CI) | all of the above on three targets, plus coverage, mutation testing of the changed lines, Miri, the crate cooldown, and `dist plan` when release inputs change; documentation-only changes skip the build jobs | see `.github/workflows/ci.yml` |
+| Every pull request (CI) | all of the above on three targets, plus coverage, mutation testing of the changed lines, Miri, and `dist plan` when release inputs change; documentation-only changes skip the build jobs | see `.github/workflows/ci.yml` |
 | Daily (CI) | `cargo deny` against new advisories | `.github/workflows/audit.yml` |
-| Every pull request touching the decoder or the playlist parser (CI) | 60 seconds of fuzzing each | `prek run fuzz --stage manual --all-files` |
+| Every pull request touching the decoder, the playlist parser or the tag reader (CI) | 60 seconds of fuzzing each | `prek run fuzz --stage manual --all-files` |
 | Every pull request touching `aeri-audio` (CI) | the `loom` model of the real-time bridge | `prek run loom --stage manual --all-files` |
 | Daily (CI) | 10 minutes of fuzzing each | `.github/workflows/fuzz.yml` |
 | On demand | coverage, mutants, Miri, `loom`, fuzzing locally | `prek run <hook> --stage manual --all-files`; `FUZZ_SECONDS` sets the fuzzing time |
@@ -51,7 +51,7 @@ Install the tools once with `cargo xtask install-tools`.
 | The real-time callback body | Unit tests under an allocation guard | An allocation on the audio thread is a glitch, not a test failure, unless a test makes it one |
 | The engine | Integration tests against `FakeSink` | Deterministic; no device, no timing |
 | Device sinks | Manual listening, plus the above for their callback | CI runners have no audio hardware |
-| Hot paths (decode throughput, DSP nodes, library scan) | Benchmarks (`cargo bench -p aeri-dsp`; CI runs them under CodSpeed) | A regression needs a number to be noticed |
+| Hot paths (decode throughput, DSP nodes, library load and scan) | Benchmarks (`cargo bench -p aeri-dsp`, run in CI under CodSpeed; `cargo bench -p aeri-library` and its `measure` example, run by hand) | A regression needs a number to be noticed |
 
 ## Standards
 
@@ -68,7 +68,24 @@ Install the tools once with `cargo xtask install-tools`.
 Recorded here so the gap is visible rather than assumed away.
 
 - **`loom`** models aeri's bridge protocol against a stand-in ring, not `rtrb` itself, which uses `std` atomics `loom` cannot see ([ADR 0018](adr/0018-real-time-verification.md)).
-- **Fuzzing** covers the decoder and the M3U parser (`fuzz/`, [ADR 0015](adr/0015-fuzzing-with-cargo-fuzz.md)). Each parser added later gets its own target. The corpus is not kept between runs.
-- **Benchmarks** cover the DSP nodes only. Decode throughput and the library scan get theirs when those phases land ([`TOOLING.md`](TOOLING.md#what-ci-runs-and-for-how-long)).
+- **Fuzzing** covers the decoder, the M3U parser and the tag reader (`fuzz/`, [ADR 0015](adr/0015-fuzzing-with-cargo-fuzz.md)). Each parser added later gets its own target. The corpus is not kept between runs.
+- **Benchmarks** run in CI for the DSP nodes only. The library's 100,000-track load and scan are measured by hand ([below](#library-at-100000-tracks)), because they are too slow under CodSpeed's simulation. Decode throughput has none yet ([`TOOLING.md`](TOOLING.md#what-ci-runs-and-for-how-long)).
 - **Device sinks on Linux** cannot be exercised in CI and need a real machine.
 - **Coverage on macOS-only code** is not measured: the coverage job runs on Linux.
+
+## Library at 100,000 tracks
+
+The budgets of [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) (D11 of the Phase 5 brief). Measured on 2026-11-27 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo run --release -p aeri-library --example measure -- <empty directory>`; `cargo bench -p aeri-library` repeats the load. The database is generated rows: 100,000 tracks of twelve tags each (`TITLE`, `ARTIST`, `ALBUMARTIST`, `ALBUM`, `DATE`, `GENRE`, `TRACKNUMBER`, `TOTALTRACKS`, `DISCNUMBER`, `TOTALDISCS` and two `ReplayGain` values), 2,000 artists, 8,000 albums, and a title and two `ReplayGain` values that differ from track to track.
+
+| Measure | Budget | Result |
+| --- | --- | --- |
+| Start-up load | under 1 s | 462 ms (`cargo bench`: median 399 ms, fastest 383 ms, five samples) |
+| Resident memory after the load | under 300 MB | 122 MB, up 116 MB from a 6 MB process |
+| First scan of 100,000 files | recorded | 3.38 s, including about 390 publishes |
+| Second scan, nothing changed | recorded | 287 ms, none of the files opened |
+| Resident after those scans | not budgeted | 130 MB, then 157 MB |
+
+- **Resident memory is the whole process,** read from `ps`, so it includes SQLite's page cache and the writer's connection.
+- **The scan reads 100,000 copies of one fixture:** every file has the same tags and its own path, so the scan's write cost is measured and the interning of varied tags is not (the generated rows are the varied case). Copying took 13.4 s, on a warm filesystem.
+- **The 27 MB growth over the second scan is not explained.** It is probably the table of known rows and the list of candidates, freed but not returned to the operating system; nothing here checked for a leak.
+- **There are no Linux numbers yet.**

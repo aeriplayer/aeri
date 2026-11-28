@@ -1,17 +1,14 @@
 use std::collections::HashSet;
 
-use aeri_core::Source;
+use aeri_core::{FieldName, Source, Tags};
 use proptest::prelude::*;
 
 use super::*;
 
 fn track(title: &str) -> Arc<Track> {
     Arc::new(Track {
-        source: Source::File(format!("{title}.flac").into()),
-        duration: None,
-        title: Some(title.to_owned()),
-        artist: None,
-        album: None,
+        tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(title.to_owned()))]),
+        ..Track::new(Source::File(format!("{title}.flac").into()))
     })
 }
 
@@ -43,8 +40,9 @@ fn title(sequence: &Sequence, position: Option<Position>) -> Option<String> {
         .playlist(position.playlist)?
         .get(position.entry)?
         .track
-        .title
-        .clone()
+        .tags
+        .title()
+        .map(str::to_owned)
 }
 
 /// What `advance` yields `count` times, as titles.
@@ -1183,4 +1181,116 @@ proptest! {
             check(&sequence);
         }
     }
+}
+
+// ---- from_parts ----
+
+fn stored_list(id: u64, titles: &[&str], first_entry: u64) -> (Playlist, Vec<EntryId>) {
+    let mut list = Playlist::new(
+        PlaylistId::from_stored(id).expect("non-zero"),
+        "stored".to_owned(),
+    );
+    let mut ids = Vec::new();
+    for (offset, title) in titles.iter().enumerate() {
+        let entry = EntryId::from_stored(first_entry + offset as u64).expect("non-zero");
+        let at = list.len();
+        list.insert(
+            at,
+            Entry {
+                id: entry,
+                track: track(title),
+            },
+        );
+        ids.push(entry);
+    }
+    (list, ids)
+}
+
+#[test]
+fn a_sequence_made_from_parts_carries_on_after_its_current_entry() {
+    let (list, ids) = stored_list(3, &["a", "b", "c"], 10);
+    let list_id = list.id();
+
+    let sequence = Sequence::from_parts(
+        1,
+        Parts {
+            playlists: vec![list],
+            active: Some(list_id),
+            current: Some(at(list_id, ids[1])),
+            ..Parts::default()
+        },
+    );
+
+    assert_eq!(sequence.current(), Some(at(list_id, ids[1])));
+    assert_eq!(sequence.peek_next(), Some(at(list_id, ids[2])));
+    assert_eq!(sequence.peek_previous(), Some(at(list_id, ids[0])));
+    check(&sequence);
+}
+
+#[test]
+fn a_current_entry_in_a_playlist_that_is_not_active_leaves_the_order_at_the_start() {
+    let (first, _) = stored_list(1, &["a", "b"], 1);
+    let (second, second_ids) = stored_list(2, &["x", "y"], 5);
+    let (first_id, second_id) = (first.id(), second.id());
+
+    let sequence = Sequence::from_parts(
+        1,
+        Parts {
+            playlists: vec![first, second],
+            active: Some(first_id),
+            current: Some(at(second_id, second_ids[0])),
+            ..Parts::default()
+        },
+    );
+
+    assert_eq!(title(&sequence, sequence.peek_next()).as_deref(), Some("a"));
+}
+
+#[test]
+fn what_does_not_hold_together_is_dropped_and_ids_continue_above_the_highest() {
+    let (list, ids) = stored_list(7, &["a", "b"], 40);
+    let list_id = list.id();
+    let stranger = at(PlaylistId::from_stored(99).expect("non-zero"), ids[0]);
+
+    let mut sequence = Sequence::from_parts(
+        1,
+        Parts {
+            playlists: vec![list],
+            queue: vec![at(list_id, ids[1]), stranger],
+            active: PlaylistId::from_stored(55),
+            current: Some(stranger),
+            ..Parts::default()
+        },
+    );
+
+    assert_eq!(sequence.active(), Some(list_id));
+    assert_eq!(sequence.current(), None);
+    assert_eq!(sequence.queue().collect::<Vec<_>>(), [at(list_id, ids[1])]);
+    assert_eq!(sequence.peek_next(), Some(at(list_id, ids[1])));
+    assert_eq!(sequence.create_playlist("new".to_owned()).get(), 8);
+    let added = sequence.append(list_id, tracks(&["c"])).expect("exists");
+    assert_eq!(added[0].get(), 42);
+}
+
+#[test]
+fn a_sequence_made_from_parts_in_shuffle_order_has_a_pass_that_counts_the_current_entry_as_played()
+{
+    let (list, ids) = stored_list(1, &["a", "b", "c"], 1);
+    let list_id = list.id();
+
+    let mut sequence = Sequence::from_parts(
+        5,
+        Parts {
+            playlists: vec![list],
+            active: Some(list_id),
+            order: PlaybackOrder::Shuffle,
+            current: Some(at(list_id, ids[1])),
+            ..Parts::default()
+        },
+    );
+
+    let rest: Vec<_> = (0..2).filter_map(|_| sequence.advance()).collect();
+    assert_eq!(rest.len(), 2);
+    assert!(rest.iter().all(|position| position.entry != ids[1]));
+    check(&sequence);
 }

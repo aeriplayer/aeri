@@ -3,11 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{ReplayGainMode, Volume};
+use aeri_core::{PlaybackOrder, ReplayGainMode, Volume};
 
 use crate::ids::{PlaylistId, Position};
 use crate::playlist::Playlist;
-use crate::sequence::PlaybackOrder;
 
 /// Where to move the playing track to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +17,16 @@ pub enum Seek {
     Forward(Duration),
     /// Back by this much from where it is now, to the start at the soonest.
     Back(Duration),
+}
+
+/// Where a restored session left off: the entry, and how far into its track. `play` starts it
+/// there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumePoint {
+    /// The entry that was playing.
+    pub position: Position,
+    /// How far into its track.
+    pub at: Duration,
 }
 
 /// Everything a frontend renders except playback position, which is on
@@ -33,6 +42,8 @@ pub struct PlayerState {
     pub active: Option<PlaylistId>,
     /// The entry being heard. It may have been removed from its playlist since.
     pub current: Option<Position>,
+    /// Where `play` will start, when the player was restored part-way through a track.
+    pub resume: Option<ResumePoint>,
     /// The queued entries, the first to play first.
     pub queue: Arc<[Position]>,
     /// How the active playlist is played through.

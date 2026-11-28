@@ -83,3 +83,14 @@ verified. Include the condition under which this should be revisited.
 | [0028](0028-repository-logic-lives-in-xtask.md) | Logic that checks the repository lives in `xtask`, not in hook entries |
 | [0029](0029-the-engine-opens-tracks-through-an-opener.md) | The engine opens tracks through an opener, so its tests need no audio files |
 | [0030](0030-aeri-changes-nothing-it-was-not-told-to.md) | aeri changes nothing the user did not ask it to change |
+| [0031](0031-track-metadata-shape-names-and-schema.md) | Tags are normalised to one name per field; the library schema keeps the file's own key |
+| [0032](0032-aeri-library-owns-the-database-on-one-writer-thread.md) | `aeri-library` owns the database on one writer thread and publishes snapshots |
+| [0033](0033-tags-are-read-with-symphonia-and-bitrate-is-computed.md) | Tags are read with symphonia, and bitrate is computed from the file |
+| [0034](0034-build-scripts-are-trusted-by-the-bytes-we-read.md) | A build script is trusted by the bytes we read, not by its crate's name |
+| [0035](0035-the-allocation-guard-is-nice-assert-no-alloc.md) | The allocation guard is `nice-assert-no-alloc` |
+| [0036](0036-the-licence-allowlist-holds-the-permissive-licences.md) | The licence allowlist holds the permissive licences |
+| [0037](0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md) | The scan reads on its own threads, and the writer applies what it finds in batches |
+| [0038](0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) | The writer keeps a catalogue, and publishing copies one pointer per track |
+| [0039](0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md) | The watcher rescans a whole root after it has been quiet |
+| [0040](0040-the-player-owns-the-library-and-is-opened-from-a-config.md) | The player owns the library and is opened from a config |
+| [0041](0041-the-players-state-is-stored-as-edits-and-restored-stopped.md) | The player's state is stored as edits and restored stopped |

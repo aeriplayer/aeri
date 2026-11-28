@@ -2,10 +2,14 @@
 //!
 //! - Every external dependency a workspace crate declares turns default features off and
 //!   names the features it uses, so nothing is compiled that the code did not ask for.
-//! - Every entry in `deny.toml`'s `bans.build.allow-build-scripts` still names a crate with
-//!   a build script, so the allowlist cannot accumulate stale permissions.
+//! - `deny.toml` allows build scripts only through checksummed `bans.build.bypass` entries
+//!   (ADR 0034): `allow-build-scripts` stays empty, and every entry still names a crate with
+//!   a build script, so the list cannot accumulate stale permissions.
 //!
-//! Both are read from `cargo metadata` for each platform in `deny.toml`'s `[graph]`, the
+//! - Build-time code that `deny.toml` cannot pin: files a build script includes, procedural
+//!   macros and build-dependencies (`build_time`, ADR 0034).
+//!
+//! All are read from `cargo metadata` for each platform in `deny.toml`'s `[graph]`, the
 //! same dependency graph cargo-deny checks.
 
 use std::collections::BTreeSet;
@@ -15,6 +19,7 @@ use anyhow::{Context as _, Result, bail};
 use cargo_metadata::{CargoOpt, Metadata, MetadataCommand};
 use serde::Deserialize;
 
+use crate::build_time;
 use crate::workspace_root;
 
 /// The parts of `deny.toml` this check reads; cargo-deny owns the rest.
@@ -39,8 +44,17 @@ struct Bans {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Build {
+    /// Any entry form cargo-deny accepts; this check only needs to know whether it is empty.
     #[serde(default)]
-    allow_build_scripts: Vec<String>,
+    allow_build_scripts: Vec<toml::Value>,
+    #[serde(default)]
+    bypass: Vec<Bypass>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Bypass {
+    #[serde(rename = "crate")]
+    name: String,
 }
 
 /// A dependency as a workspace crate declares it.
@@ -61,20 +75,36 @@ pub(crate) fn check() -> Result<()> {
 
     let mut declared = BTreeSet::new();
     let mut with_build_scripts = BTreeSet::new();
+    let mut build_time_code = build_time::Observed::default();
     for target in &deny.graph.targets {
         let metadata = metadata_for(root, target)?;
         declared.extend(declared_dependencies(&metadata));
         with_build_scripts.extend(build_script_crates(&metadata));
+        build_time_code.extend(&metadata);
     }
 
-    let stale =
-        stale_entries(&deny.bans.build.allow_build_scripts, &with_build_scripts).map(|name| {
-            format!(
-                "deny.toml: `{name}` is in allow-build-scripts but no crate of that name has \
-                 a build script; remove it"
-            )
-        });
-    let problems: Vec<String> = default_feature_violations(&declared).chain(stale).collect();
+    let allowed_by_name = allowed_by_name(&deny.bans.build.allow_build_scripts);
+    let stale = stale_entries(&deny.bans.build.bypass, &with_build_scripts).map(|name| {
+        format!(
+            "deny.toml: `{name}` has a bypass entry but no crate of that name has a build \
+             script; remove it"
+        )
+    });
+    let build_time_path = root.join(".config/build-time-code.toml");
+    let build_time_config: build_time::Config =
+        toml::from_str(&fs_err::read_to_string(&build_time_path)?)
+            .with_context(|| format!("could not parse {}", build_time_path.display()))?;
+    let build_time_problems = build_time::problems(
+        &build_time_config,
+        &build_time_code,
+        &|path| fs_err::read(path).map_err(Into::into),
+        &build_time::closure_of,
+    );
+    let problems: Vec<String> = default_feature_violations(&declared)
+        .chain(allowed_by_name)
+        .chain(stale)
+        .chain(build_time_problems)
+        .collect();
     if problems.is_empty() {
         return Ok(());
     }
@@ -132,15 +162,27 @@ fn default_feature_violations(declared: &BTreeSet<Declared>) -> impl Iterator<It
         })
 }
 
-/// Allowlist entries that name no crate with a build script.
+/// A non-empty `allow-build-scripts` trusts a crate by name, which ADR 0034 replaces with a
+/// checksum.
+fn allowed_by_name(allowed: &[toml::Value]) -> impl Iterator<Item = String> {
+    (!allowed.is_empty())
+        .then(|| {
+            "deny.toml: allow-build-scripts must stay empty; record the build script's checksum in \
+         a [[bans.build.bypass]] entry instead (ADR 0034)"
+                .to_owned()
+        })
+        .into_iter()
+}
+
+/// Bypass entries that name no crate with a build script.
 fn stale_entries<'a>(
-    allowed: &'a [String],
+    bypass: &'a [Bypass],
     with_build_scripts: &'a BTreeSet<String>,
 ) -> impl Iterator<Item = &'a str> {
-    allowed
+    bypass
         .iter()
+        .map(|entry| entry.name.as_str())
         .filter(|name| !with_build_scripts.contains(*name))
-        .map(String::as_str)
 }
 
 #[cfg(test)]
@@ -168,27 +210,60 @@ mod tests {
         assert!(violations[0].starts_with("member: `heavy`"));
     }
 
+    fn bypass(name: &str) -> Bypass {
+        Bypass { name: name.into() }
+    }
+
     #[test]
-    fn allowlist_entries_without_a_build_script_are_stale() {
+    fn bypass_entries_without_a_build_script_are_stale() {
         let present = BTreeSet::from(["heavy".to_owned()]);
-        let allowed = ["heavy".to_owned(), "gone".to_owned()];
+        let entries = [bypass("heavy"), bypass("gone")];
         assert_eq!(
-            stale_entries(&allowed, &present).collect::<Vec<_>>(),
+            stale_entries(&entries, &present).collect::<Vec<_>>(),
             ["gone"]
         );
     }
 
     #[test]
-    fn a_deny_config_without_a_build_section_allows_no_build_scripts() {
-        let config: DenyConfig =
-            toml::from_str("[graph]\ntargets = [\"a\"]\n[bans]\nwildcards = \"deny\"").unwrap();
-        assert_eq!(config.graph.targets, ["a"]);
-        assert_eq!(config.bans.build.allow_build_scripts, Vec::<String>::new());
+    fn an_allow_list_of_any_form_is_reported_and_an_empty_one_is_not() {
+        let by_name = [toml::Value::String("heavy".into())];
+        let by_table: [toml::Value; 1] = [toml::from_str("name = \"heavy\"").unwrap()];
+
+        assert_eq!(allowed_by_name(&by_name).count(), 1);
+        assert_eq!(allowed_by_name(&by_table).count(), 1);
+        assert_eq!(allowed_by_name(&[]).count(), 0);
     }
 
     #[test]
-    fn the_repository_deny_config_parses() {
+    fn a_deny_config_without_a_build_section_has_no_bypass_entries() {
+        let config: DenyConfig =
+            toml::from_str("[graph]\ntargets = [\"a\"]\n[bans]\nwildcards = \"deny\"").unwrap();
+        assert_eq!(config.graph.targets, ["a"]);
+        assert_eq!(
+            config.bans.build.allow_build_scripts,
+            Vec::<toml::Value>::new()
+        );
+        assert!(config.bans.build.bypass.is_empty());
+    }
+
+    #[test]
+    fn bypass_entries_are_read_by_crate_name() {
+        let config: DenyConfig = toml::from_str(
+            "[graph]\ntargets = [\"a\"]\n[[bans.build.bypass]]\ncrate = \"heavy\"\n\
+             build-script = \"00\"",
+        )
+        .unwrap();
+        assert_eq!(config.bans.build.bypass[0].name, "heavy");
+    }
+
+    #[test]
+    fn the_repository_deny_config_parses_and_trusts_no_build_script_by_name() {
         let config: DenyConfig = toml::from_str(include_str!("../../deny.toml")).unwrap();
+        assert_eq!(
+            config.bans.build.allow_build_scripts,
+            Vec::<toml::Value>::new()
+        );
+        assert!(!config.bans.build.bypass.is_empty());
         assert!(
             config
                 .graph

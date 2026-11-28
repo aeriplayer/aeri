@@ -4,8 +4,12 @@
 //! plays after what (ADR 0024), and the playback engine, whose slot it keeps filled
 //! (ADR 0025). Frontends depend on this crate and on nothing beneath it (ADR 0006).
 //!
-//! The `test-util` feature adds [`Player::with_fake_sink`] and re-exports the fake sink it takes,
-//! so frontends can test against a real player. It is for dev-dependencies only.
+//! The player also owns the library (ADR 0040) and keeps its playlists, queue and state in it
+//! (ADR 0041).
+//!
+//! The `test-util` feature adds [`Player::with_fake_sink`] and [`Player::append_tracks`], and
+//! re-exports the fake sink the first takes, so frontends can test against a real player. It is
+//! for dev-dependencies only.
 
 mod actor;
 mod block_on;
@@ -13,19 +17,21 @@ mod error;
 mod ids;
 mod m3u;
 mod message;
+mod persist;
 mod player;
 mod playlist;
 mod sequence;
 mod shuffle;
 mod state;
 
-pub use aeri_engine::EXTENSIONS;
+pub use aeri_core::PlaybackOrder;
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
+pub use aeri_library::{LibraryError, ScanReport, Snapshot};
 pub use error::{PlayerError, SequenceError};
 pub use ids::{EntryId, PlaylistId, Position};
-pub use m3u::parse_m3u;
-pub use player::Player;
+pub use m3u::{M3uExport, parse_m3u, write_m3u};
+pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
-pub use sequence::{PlaybackOrder, Sequence};
-pub use state::{PlayerState, Seek};
+pub use sequence::Sequence;
+pub use state::{PlayerState, ResumePoint, Seek};

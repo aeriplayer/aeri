@@ -121,17 +121,51 @@ pub(crate) fn progress(
     Ok(())
 }
 
-/// Names the file that has started playing, on a line of its own. Tracks carry no tags yet,
-/// so the name is the file's.
+/// What a track is called: `ARTIST — TITLE` when its tags have both, the title alone when that
+/// is all it has, and the file's name otherwise.
+fn name_of(track: &Track) -> String {
+    match (track.tags.artist(), track.tags.title()) {
+        (Some(artist), Some(title)) => format!("{artist} — {title}"),
+        (None, Some(title)) => title.to_owned(),
+        _ => match &track.source {
+            Source::File(path) => path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+            other => other.to_string(),
+        },
+    }
+}
+
+/// Names the track that has started playing, on a line of its own.
 pub(crate) fn now_playing(out: &mut impl Write, style: Style, track: &Track) -> io::Result<()> {
-    let name = match &track.source {
-        Source::File(path) => path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        ),
-        other => other.to_string(),
-    };
-    write!(out, "{name}{}", style.newline)
+    write!(out, "{}{}", name_of(track), style.newline)
+}
+
+/// What a scan found.
+pub(crate) fn scan_report(report: &aeri_player::ScanReport) -> String {
+    format!(
+        "{} added, {} changed, {} unchanged, {} missing, {} unreadable",
+        report.added, report.changed, report.unchanged, report.missing, report.unreadable
+    )
+}
+
+/// What an import made.
+pub(crate) fn imported(count: usize, playlist: &str) -> String {
+    format!("imported {} into the playlist {playlist:?}", tracks(count))
+}
+
+/// What an export wrote.
+pub(crate) fn exported(count: usize, file: &str) -> String {
+    format!("wrote {} to {file}", tracks(count))
+}
+
+fn tracks(count: usize) -> String {
+    if count == 1 {
+        "1 track".to_owned()
+    } else {
+        format!("{count} tracks")
+    }
 }
 
 /// Ends the progress line.
@@ -161,13 +195,7 @@ mod tests {
     use super::*;
 
     fn song(path: &str) -> Arc<Track> {
-        Arc::new(Track {
-            source: Source::File(PathBuf::from(path)),
-            duration: None,
-            title: None,
-            artist: None,
-            album: None,
-        })
+        Arc::new(Track::new(Source::File(PathBuf::from(path))))
     }
 
     fn active(transport: Transport, seconds: u64) -> PlaybackState {
@@ -304,6 +332,63 @@ mod tests {
     #[test]
     fn finish_ends_the_line() {
         assert_eq!(shown(|out| finish(out, Style::PLAIN)), "\n");
+    }
+
+    fn tagged(path: &str, artist: Option<&str>, title: Option<&str>) -> Track {
+        let mut tags = Vec::new();
+        if let Some(artist) = artist {
+            tags.push((
+                aeri_core::FieldName::from("ARTIST"),
+                Arc::<str>::from(artist),
+            ));
+        }
+        if let Some(title) = title {
+            tags.push((aeri_core::FieldName::from("TITLE"), Arc::<str>::from(title)));
+        }
+        Track {
+            tags: aeri_core::Tags::from_iter(tags),
+            ..Track::new(Source::File(PathBuf::from(path)))
+        }
+    }
+
+    #[test]
+    fn a_track_is_named_by_artist_and_title_then_title_then_file() {
+        assert_eq!(
+            name_of(&tagged("/m/a.flac", Some("Artist"), Some("Title"))),
+            "Artist — Title"
+        );
+        assert_eq!(name_of(&tagged("/m/a.flac", None, Some("Title"))), "Title");
+        assert_eq!(
+            name_of(&tagged("/m/a.flac", Some("Artist"), None)),
+            "a.flac"
+        );
+        assert_eq!(name_of(&tagged("/m/dir/a.flac", None, None)), "a.flac");
+    }
+
+    #[test]
+    fn what_a_command_did_is_said_in_one_line() {
+        assert_eq!(
+            imported(1, "Mix"),
+            "imported 1 track into the playlist \"Mix\""
+        );
+        assert_eq!(
+            imported(0, "Mix"),
+            "imported 0 tracks into the playlist \"Mix\""
+        );
+        assert_eq!(
+            exported(12, "/x/out.m3u8"),
+            "wrote 12 tracks to /x/out.m3u8"
+        );
+    }
+
+    #[test]
+    fn a_scan_report_names_every_count() {
+        let report = aeri_player::ScanReport::default();
+
+        assert_eq!(
+            scan_report(&report),
+            "0 added, 0 changed, 0 unchanged, 0 missing, 0 unreadable"
+        );
     }
 
     #[test]

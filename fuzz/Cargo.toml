@@ -10,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 aeri-decode   = { path = "../crates/aeri-decode" }
+aeri-library  = { path = "../crates/aeri-library" }
 aeri-player   = { path = "../crates/aeri-player" }
 libfuzzer-sys = { version = "0.4.13", default-features = false, features = ["link_libfuzzer"] }
 
@@ -29,6 +30,13 @@ debug = 1
 [[bin]]
 name  = "m3u"
 path  = "fuzz_targets/m3u.rs"
+test  = false
+doc   = false
+bench = false
+
+[[bin]]
+name  = "tags"
+path  = "fuzz_targets/tags.rs"
 test  = false
 doc   = false
 bench = false

@@ -1,11 +1,11 @@
 [workspace]
 members = [
-    "crates/aeri-alloc-guard",
     "crates/aeri-core",
     "crates/aeri-audio",
     "crates/aeri-decode",
     "crates/aeri-dsp",
     "crates/aeri-engine",
+    "crates/aeri-library",
     "crates/aeri-player",
     "crates/aeri-cli",
     "xtask",
@@ -22,13 +22,13 @@ rust-version = "1.100.0"
 publish      = false
 
 [workspace.dependencies]
-aeri-alloc-guard = { path = "crates/aeri-alloc-guard" }
-aeri-audio       = { path = "crates/aeri-audio" }
-aeri-core        = { path = "crates/aeri-core" }
-aeri-decode      = { path = "crates/aeri-decode" }
-aeri-dsp         = { path = "crates/aeri-dsp" }
-aeri-engine      = { path = "crates/aeri-engine" }
-aeri-player      = { path = "crates/aeri-player" }
+aeri-audio   = { path = "crates/aeri-audio" }
+aeri-core    = { path = "crates/aeri-core" }
+aeri-decode  = { path = "crates/aeri-decode" }
+aeri-dsp     = { path = "crates/aeri-dsp" }
+aeri-engine  = { path = "crates/aeri-engine" }
+aeri-library = { path = "crates/aeri-library" }
+aeri-player  = { path = "crates/aeri-player" }
 
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 cargo_metadata = { version = "0.23.1", default-features = false }
@@ -47,13 +47,24 @@ crossterm = { version = "0.29.0", default-features = false, features = ["events"
 divan = { package = "codspeed-divan-compat", version = "6.0.0", default-features = false }
 fastrand = { version = "2.5.0", default-features = false }
 fs-err = { version = "3.3.2", default-features = false }
+jwalk = { version = "0.9.0", default-features = false }
 loom = { version = "0.7.3", default-features = false }
+nice-assert-no-alloc = { version = "1.0.0", default-features = false, features = [
+    "warn_debug",
+    "warn_release",
+] }
+notify = { version = "8.2.2", default-features = false, features = ["macos_fsevent"] }
 pipewire = { version = "0.10.1", default-features = false, features = ["v0_3_49"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rtrb = { version = "0.4.1", default-features = false }
+rusqlite_migration = { version = "2.7.0", default-features = false }
+rayon = { version = "1.12.0", default-features = false }
+rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"] }
+rustc-dep-info = { version = "0.3.0", default-features = false }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+sha2 = { version = "0.11.1", default-features = false }
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "id3v2", "mp3"] }
+tempfile = { version = "3.27.0", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
 tokio = { version = "1.54.1", default-features = false, features = ["sync"] }

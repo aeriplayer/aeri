@@ -5,7 +5,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use aeri_core::{Channels, ReplayGain, SampleRate, Source, StreamSpec};
+    use aeri_core::{Channels, Codec, ReplayGain, SampleRate, Source, StreamSpec};
     use aeri_decode::{DecodeError, Decoder};
 
     const FRAMES: u64 = 44_100;
@@ -183,10 +183,8 @@ mod tests {
     }
 
     #[test]
-    fn every_extension_is_lowercase_and_has_a_fixture() {
-        for extension in aeri_decode::EXTENSIONS {
-            assert_eq!(*extension, extension.to_lowercase());
-            assert!(!extension.starts_with('.'));
+    fn every_extension_aeri_core_lists_has_a_fixture() {
+        for extension in Codec::ALL.into_iter().flat_map(Codec::extensions) {
             let name = format!("sine.{extension}");
             assert!(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))

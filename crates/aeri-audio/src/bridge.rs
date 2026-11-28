@@ -230,7 +230,7 @@ impl<R: RingReader> Renderer<R> {
 #[cfg(not(loom))]
 mod tests {
     use super::*;
-    use aeri_alloc_guard::assert_no_alloc;
+    use crate::no_alloc::assert_no_alloc;
 
     fn stereo(
         capacity_frames: usize,

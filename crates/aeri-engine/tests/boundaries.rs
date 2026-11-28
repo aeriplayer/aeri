@@ -11,7 +11,7 @@ mod tests {
     use std::time::Duration;
 
     use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
-    use aeri_core::{Channels, ReplayGain, SampleRate, Source, StreamSpec, Track};
+    use aeri_core::{Channels, FieldName, ReplayGain, SampleRate, Source, StreamSpec, Tags, Track};
     use aeri_decode::{DecodeError, Decoder, FakeDecoder};
     use aeri_engine::{Engine, EngineEvent};
     use proptest::prelude::*;
@@ -84,18 +84,18 @@ mod tests {
 
     fn track(index: usize) -> Arc<Track> {
         Arc::new(Track {
-            source: Source::File(PathBuf::from(index.to_string())),
-            duration: None,
-            title: Some(index.to_string()),
-            artist: None,
-            album: None,
+            tags: Tags::from_iter([(
+                FieldName::from("TITLE"),
+                Arc::<str>::from(index.to_string()),
+            )]),
+            ..Track::new(Source::File(PathBuf::from(index.to_string())))
         })
     }
 
     fn index_of(track: &Track) -> usize {
         track
-            .title
-            .as_deref()
+            .tags
+            .title()
             .and_then(|title| title.parse().ok())
             .expect("a planned track's title is its index")
     }

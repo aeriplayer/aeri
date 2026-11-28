@@ -22,9 +22,6 @@ pub use fake::{FakeDecoder, fake_open};
 
 use crate::symphonia_decoder::SymphoniaDecoder;
 
-/// The file extensions [`open`] can handle, lowercase and without the dot.
-pub const EXTENSIONS: &[&str] = &["flac", "mp3"];
-
 /// A decoder for one track, producing interleaved `f32` blocks.
 pub trait Decoder: Send {
     /// The shape of every block this decoder produces.

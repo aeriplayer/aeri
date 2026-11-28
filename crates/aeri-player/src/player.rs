@@ -2,18 +2,23 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use aeri_core::{PlaybackState, ReplayGainMode, Track, Volume};
+#[cfg(feature = "test-util")]
+use aeri_core::Track;
+use aeri_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Volume};
 use aeri_engine::{Engine, EngineError};
+use aeri_library::{Library, ScanReport, Snapshot};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::actor::Actor;
+use crate::block_on::block_on;
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
 use crate::message::{Command, Message, Reply};
-use crate::sequence::{PlaybackOrder, Sequence};
+use crate::persist;
 use crate::state::{PlayerState, Seek};
 
 /// A cheap, cloneable handle to the player thread.
@@ -25,6 +30,32 @@ pub struct Player {
     inner: Arc<Inner>,
     state: watch::Receiver<PlayerState>,
     playback: watch::Receiver<PlaybackState>,
+    /// Last, so that the library's writer is joined after the player thread has queued its final
+    /// writes.
+    library: Library,
+}
+
+mod files;
+
+pub use files::{Exported, Imported};
+
+/// What a [`Player`] needs to start.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct PlayerConfig {
+    /// The library's database, created if it does not exist. Playlists, the queue and the
+    /// player's state are restored from it.
+    pub database: PathBuf,
+}
+
+impl PlayerConfig {
+    /// A config for the database at `database`.
+    #[must_use]
+    pub fn new(database: impl Into<PathBuf>) -> Self {
+        Self {
+            database: database.into(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -48,42 +79,72 @@ impl Drop for Inner {
 }
 
 impl Player {
-    /// Starts a player on this platform's default output device.
+    /// Opens the database, restores what it holds, and starts a player on this platform's
+    /// default output device.
+    ///
+    /// Blocks while the library opens and loads: on an async executor, call it where blocking is
+    /// acceptable.
     ///
     /// # Errors
     ///
+    /// [`PlayerError::Library`] when the database cannot be opened or read,
     /// [`PlayerError::Engine`] when the engine cannot start, [`PlayerError::Spawn`] when the
     /// operating system refuses a thread.
-    pub fn with_default_output() -> Result<Self, PlayerError> {
-        Self::start(Engine::with_default_output, RandomState::new().hash_one(()))
+    pub fn open(config: PlayerConfig) -> Result<Self, PlayerError> {
+        let PlayerConfig { database } = config;
+        Self::start(
+            &database,
+            Engine::with_default_output,
+            RandomState::new().hash_one(()),
+        )
     }
 
     /// Starts a player over an in-memory sink and in-memory decoders (ADR 0029), with a given
-    /// shuffle seed, for tests. Tracks are the fixture names `aeri_engine::fake_open` knows.
+    /// shuffle seed and the database at `database`, for tests. Tracks are the fixture names
+    /// `aeri_engine::fake_open` knows.
     ///
     /// # Errors
     ///
-    /// As for [`with_default_output`](Self::with_default_output).
+    /// As for [`open`](Self::open).
     #[cfg(feature = "test-util")]
-    pub fn with_fake_sink(sink: aeri_engine::FakeSink, seed: u64) -> Result<Self, PlayerError> {
+    pub fn with_fake_sink(
+        sink: aeri_engine::FakeSink,
+        seed: u64,
+        database: &Path,
+    ) -> Result<Self, PlayerError> {
         Self::start(
+            database,
             |events| Engine::spawn_with(Box::new(sink), events, Box::new(aeri_engine::fake_open)),
             seed,
         )
     }
 
     fn start(
+        database: &Path,
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
         seed: u64,
     ) -> Result<Self, PlayerError> {
+        let library = Library::open(database)?;
+        let restored = persist::restore(seed, library.session()?);
         let (inbox, receiver) = mpsc::unbounded_channel();
         let engine = make_engine(inbox.clone())?;
         let playback = engine.subscribe();
-        let sequence = Sequence::new(seed);
-        let (volume, replay_gain) = (Volume::UNITY, ReplayGainMode::default());
-        let (publisher, state) =
-            watch::channel(Actor::snapshot(&sequence, None, volume, replay_gain));
-        let actor = Actor::new(sequence, engine, publisher, volume, replay_gain);
+        let (volume, replay_gain, resume) =
+            (restored.volume, restored.replay_gain, restored.resume);
+        if volume != Volume::UNITY {
+            block_on(engine.set_volume(volume))?;
+        }
+        if replay_gain != ReplayGainMode::default() {
+            block_on(engine.set_replay_gain(replay_gain))?;
+        }
+        let (publisher, state) = watch::channel(Actor::snapshot(
+            &restored.sequence,
+            None,
+            resume,
+            volume,
+            replay_gain,
+        ));
+        let actor = Actor::new(restored, engine, publisher, library.clone());
         let thread = thread::Builder::new()
             .name("aeri-player".into())
             .spawn(move || actor.run(receiver))
@@ -95,6 +156,7 @@ impl Player {
             }),
             state,
             playback,
+            library,
         })
     }
 
@@ -134,18 +196,55 @@ impl Player {
             .await
     }
 
-    /// Adds an entry for each track at the end of `to` and returns their ids in order.
+    /// Adds an entry for each file at the end of `to` and returns their ids in order. The
+    /// library reads the tags of files it has not read; a file that cannot be read still gets an
+    /// entry, without tags, and playback skips it as it skips any file that fails to open.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] if the library fails, [`PlayerError::Sequence`] if the playlist
+    /// does not exist.
+    pub async fn append(
+        &self,
+        to: PlaylistId,
+        paths: Vec<PathBuf>,
+    ) -> Result<Vec<EntryId>, PlayerError> {
+        let tracks = self.library.tracks(paths).await?;
+        self.request(|reply| Command::Append { to, tracks, reply })
+            .await
+    }
+
+    /// As [`append`](Self::append), for tracks already built: the library is not asked to read
+    /// them, so their tags are the caller's. For tests against the fake sink, whose files are
+    /// fixture names.
     ///
     /// # Errors
     ///
     /// [`PlayerError::Sequence`] if the playlist does not exist.
-    pub async fn append(
+    #[cfg(feature = "test-util")]
+    pub async fn append_tracks(
         &self,
         to: PlaylistId,
         tracks: Vec<Arc<Track>>,
     ) -> Result<Vec<EntryId>, PlayerError> {
         self.request(|reply| Command::Append { to, tracks, reply })
             .await
+    }
+
+    /// Adds `root` to the library and scans it (ADR 0037). The library then follows changes
+    /// under it (ADR 0039).
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] if the directory cannot be scanned.
+    pub async fn scan(&self, root: PathBuf) -> Result<ScanReport, PlayerError> {
+        Ok(self.library.scan(root).await?)
+    }
+
+    /// The library's snapshot, passed through: the newest, and a way to wait for the next.
+    #[must_use]
+    pub fn library(&self) -> watch::Receiver<Arc<Snapshot>> {
+        self.library.snapshot()
     }
 
     /// Removes entries from a playlist, and from the queue. All or none are removed.

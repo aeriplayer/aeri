@@ -14,7 +14,7 @@ Every check is defined once, in `.pre-commit-config.yaml`. The file is YAML, not
 
 Hooks that only make sense on a developer machine (signed commits, no commits to `main`) are skipped in CI: CI builds `main` itself, and merge commits created by GitHub are not signed with a contributor key.
 
-Two checks exist only in CI, because they need GitHub itself: the crate cooldown and the release plan (below).
+One check exists only in CI, because it needs GitHub itself: the release plan (below).
 
 ### Priorities
 
@@ -26,11 +26,9 @@ Hooks run in ascending priority; hooks sharing a priority run concurrently. Anyt
 
 ### Pinning and cooldown
 
-Hooks and actions are pinned to commit SHAs, because a tag can be moved and a SHA cannot. Nothing published in the last seven days is adopted, so a compromised release has time to be noticed. Renovate applies that cooldown to the updates it proposes. The `crate cooldown` CI job applies it to `Cargo.lock` itself, so a hand-run `cargo update` or `cargo add` is held to it as well. It runs `cargo xtask crate-cooldown`, which reads publication times from the crates.io sparse index (every version's line carries a `pubtime`), fetching each index file with `curl`, and checks `Cargo.lock` and `fuzz/Cargo.lock`. The policy is `.config/crate-cooldown.toml` ([ADR 0028](adr/0028-repository-logic-lives-in-xtask.md)).
+Hooks and actions are pinned to commit SHAs, because a tag can be moved and a SHA cannot. Nothing published in the last seven days is adopted, so a compromised release has time to be noticed. Renovate applies that cooldown to the updates it proposes. Cargo applies it to everything else: `[registry] global-min-publish-age = "7 days"` in `.cargo/config.toml` makes the resolver leave out any version younger than that, for the workspace and for `fuzz/`. `cargo add` and `cargo update` therefore pick the newest version that is old enough, transitive crates included, and say which newer one they skipped.
 
-The same task runs as the `crate-cooldown` pre-push hook, so a lockfile that is too young fails on your machine instead of in CI. It needs `curl` and the network. The CI `checks` job skips the hook (`PREK_SKIP`), because the `crate cooldown` job already runs it.
-
-A new dependency pulls in transitive crates at their latest versions, which can be hours old, so the check is by version, not by what you asked `cargo add` for. When it fails, hold the crate back with `cargo update --precise <version> <crate>`. To take a release sooner, for a security fix, add an exclusion to `.config/crate-cooldown.toml` naming the crate, the version, and the reason.
+To take a release sooner, for a security fix, run that one command with `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` and give the reason in the commit message. Cargo does not audit a lockfile that already holds a young version, so a hand-edited `Cargo.lock` is caught by review, not by a check.
 
 Lockfile changes are made with `cargo update --precise <crate>@<version>`, never a bare `cargo update`, so a pull request changes only what it says it changes.
 
@@ -49,11 +47,11 @@ The `# frozen: vX` and `# vX` markers beside SHAs are data: Renovate reads them 
 ### Deliberate gaps
 
 - `check-hooks-apply` (prek's meta hook) is omitted: several hooks guard things the repository does not contain yet, such as symlinks.
-- `LICENSE-*` files are excluded from every hook so they stay byte-for-byte as published.
+- `LICENSE-*` files and the generated `THIRD-PARTY-NOTICES.md` are excluded from every hook so they stay byte-for-byte as published or generated.
 
 ## Hooks that need explaining
 
-A hook entry is one command. Anything with a pipe, a redirect, a variable or a second command is a `cargo xtask` task, so it is Rust, unit tested, and the same in the hook and in CI: `coverage`, `mutants`, `miri`, `loom`, `fuzz` and `crate-cooldown` ([ADR 0028](adr/0028-repository-logic-lives-in-xtask.md)). Their settings keep the old names (`MUTANTS_BASE`, `FUZZ_SECONDS`).
+A hook entry is one command. Anything with a pipe, a redirect, a variable or a second command is a `cargo xtask` task, so it is Rust, unit tested, and the same in the hook and in CI: `coverage`, `mutants`, `miri`, `loom`, and `fuzz` ([ADR 0028](adr/0028-repository-logic-lives-in-xtask.md)). Their settings keep the old names (`MUTANTS_BASE`, `FUZZ_SECONDS`).
 
 | Hook | Why it exists in this form |
 | --- | --- |
@@ -86,9 +84,9 @@ The mechanical half of the "defensible dependencies" pillar in
 [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 - **Targets** are only the platforms aeri ships on; a Windows-only advisory is not ours to chase.
-- **Licences** are permissive ones compatible with shipping `MIT OR Apache-2.0` binaries.
+- **Licences** are the permissive ones in `deny.toml`'s allowlist, compatible with shipping `MIT OR Apache-2.0` binaries; anything else, `MPL-2.0` included, is a per-crate exception ([ADR 0036](adr/0036-the-licence-allowlist-holds-the-permissive-licences.md)). Their notices are generated into `THIRD-PARTY-NOTICES.md` and shipped in every archive.
 - **Bans** enforce the crate graph: a listed crate may only be depended on directly by its `wrappers`. Only the engine composes the audio and decode layers. Frontends reach the application through `aeri-player`, the engine's one permitted dependant (ADR 0006).
-- **Build scripts** run arbitrary code at compile time, so only crates named in `[bans.build] allow-build-scripts` may have one. A new entry is a deliberate act in review. `check-deps` fails on entries that no longer match a crate, so the list cannot accumulate stale permissions.
+- **Build scripts** run arbitrary code at compile time, so a crate may have one only if `deny.toml` records the SHA-256 of that script in a `[[bans.build.bypass]]` entry ([ADR 0034](adr/0034-build-scripts-are-trusted-by-the-bytes-we-read.md)). The checksum is the trust: an update whose script has the same bytes passes unchanged, and one whose bytes changed fails until the new script is read. Each entry's comment names its tier (probe, compiler, or native) and says what the script does. `allow-build-scripts` stays empty, and `check-deps` fails on entries that no longer match a crate. What `deny.toml` cannot pin is in `.config/build-time-code.toml`, checked by `check-deps`: the files a build script includes (by SHA-256), and the procedural macros and build-dependencies, which are known by name so that a new one is noticed.
 - **Features are explicit.** Every external dependency a workspace crate declares sets `default-features = false` and names the features it uses (`check-deps`). Defaults are the crate author's guess at a typical user; this way nothing is compiled that our code did not ask for, and a new default in an upstream release does not arrive unannounced.
 - `publish = false` on every crate keeps them off crates.io (aeri ships as binaries) and lets cargo-deny tell the workspace's own path dependencies from wildcard requirements.
 
@@ -148,6 +146,16 @@ The minimum macOS version is `MACOSX_DEPLOYMENT_TARGET` in `.cargo/config.toml`,
 | `HOMEBREW_TAP_TOKEN` | GitHub PAT with `repo` scope on the tap repository |
 
 The Sigstore / build-provenance step, when added, needs `id-token: write` and `attestations: write` on the build job and nowhere else.
+
+### Third-party notices
+
+The licences in the allowlist ask that their notice travel with the code, so every release archive carries `THIRD-PARTY-NOTICES.md`. `cargo-about` reads the dependency graph of `aeri-cli`, the shipped binary, for the three release targets (build- and dev-dependencies ignored; `about.toml`) and renders `about.hbs` into it: one section per distinct licence text, with the crates under it.
+
+- **`cargo xtask notices`** writes the file; `--check` fails when the committed file is stale. It runs `cargo fetch --locked` first and generates with `--frozen`, so the result does not depend on the network (online and offline output were identical, and two runs were byte-identical). A pre-push hook and the CI `checks` job run the check, so a dependency change that changes the notices fails until the file is regenerated.
+- **`dist-workspace.toml` lists it under `include`;** `dist plan` shows it in all three archives, and does not check that the file exists.
+- **The file is excluded from every hook** (as `LICENSE-*` is) and stored byte for byte (`.gitattributes`: `-text`): the licence texts carry trailing whitespace and CRLF line endings that formatters and Git would change, which would make the freshness check fail on another machine.
+- `aeri-cli` does not yet depend on `aeri-library`, so `rusqlite` and SQLite are not in the file; adding them makes the check fail until the file is regenerated.
+- **Not verified:** `dist build`, which would show whether the archive step copies the file; a run on Linux.
 
 ## Scheduled audit
 

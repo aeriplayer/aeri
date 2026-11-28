@@ -24,7 +24,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 #[cfg(feature = "test-util")]
 pub use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
-pub use aeri_decode::EXTENSIONS;
 #[cfg(feature = "test-util")]
 pub use aeri_decode::{FakeDecoder, fake_open};
 
@@ -165,6 +164,18 @@ impl Engine {
     /// [`EngineError::Output`] if the output cannot be opened for it, which stops playback.
     pub async fn play(&self, track: Arc<Track>) -> Result<(), EngineError> {
         self.request(|reply| Command::Play { track, reply }).await
+    }
+
+    /// Plays `track` now from `at`, or from the nearest decodable point before it: the output
+    /// starts at that position, so nothing from the start of the track is heard. A track that
+    /// cannot seek there starts at the beginning. Otherwise as [`play`](Self::play).
+    ///
+    /// # Errors
+    ///
+    /// As for [`play`](Self::play).
+    pub async fn play_from(&self, track: Arc<Track>, at: Duration) -> Result<(), EngineError> {
+        self.request(|reply| Command::PlayFrom { track, at, reply })
+            .await
     }
 
     /// Fills or clears the slot the engine takes when the current track ends.

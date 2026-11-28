@@ -1,0 +1,556 @@
+//! What the player keeps across restarts (ADR 0041): a player is closed by dropping it and
+//! another is opened on the same database.
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+    use std::thread;
+    use std::time::Duration;
+
+    use aeri_core::{PlaybackState, ReplayGainMode, Source, Track, Volume};
+    use aeri_engine::{FakeSink, FakeSinkObserver};
+    use aeri_player::{
+        EntryId, PlaybackOrder, Player, PlayerState, PlaylistId, Position, ResumePoint, Seek,
+    };
+    use tempfile::TempDir;
+    use tokio::sync::watch;
+    use tokio::time::timeout;
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    fn song(file: &str) -> Arc<Track> {
+        Arc::new(Track::new(Source::File(PathBuf::from(file))))
+    }
+
+    struct Session {
+        player: Player,
+        observer: FakeSinkObserver,
+    }
+
+    fn open(database: &Path) -> Session {
+        let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+        let observer = sink.observer();
+        observer.hold();
+        let player = Player::with_fake_sink(sink, 7, database).expect("the player opens");
+        Session { player, observer }
+    }
+
+    fn database(directory: &TempDir) -> PathBuf {
+        directory.path().join("library.db")
+    }
+
+    fn state(player: &Player) -> PlayerState {
+        player.subscribe().borrow().clone()
+    }
+
+    async fn until(player: &Player, what: &str, condition: impl FnMut(&PlayerState) -> bool) {
+        let mut roster = player.subscribe();
+        timeout(PATIENCE, roster.wait_for(condition))
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+            .expect("the player is running");
+    }
+
+    async fn until_active(playback: &mut watch::Receiver<PlaybackState>) -> Duration {
+        let found = timeout(
+            PATIENCE,
+            playback.wait_for(|state| matches!(state, PlaybackState::Active { .. })),
+        )
+        .await
+        .expect("playback started in time")
+        .expect("the engine is running")
+        .clone();
+        match found {
+            PlaybackState::Active { position, .. } => position,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A player with two playlists: `first` holds three entries and `second` one.
+    async fn furnished(database: &Path) -> (Session, Vec<PlaylistId>, Vec<EntryId>) {
+        let session = open(database);
+        let first = session
+            .player
+            .create_playlist("first".to_owned())
+            .await
+            .expect("runs");
+        let second = session
+            .player
+            .create_playlist("second".to_owned())
+            .await
+            .expect("runs");
+        let mut entries = session
+            .player
+            .append_tracks(
+                first,
+                vec![song("sine.flac"), song("sine.mp3"), song("sine-48k.flac")],
+            )
+            .await
+            .expect("exists");
+        entries.extend(
+            session
+                .player
+                .append_tracks(second, vec![song("sine-rg.flac")])
+                .await
+                .expect("exists"),
+        );
+        (session, vec![first, second], entries)
+    }
+
+    fn sources(state: &PlayerState, playlist: usize) -> Vec<Source> {
+        state.playlists[playlist]
+            .entries()
+            .iter()
+            .map(|entry| entry.track.source.clone())
+            .collect()
+    }
+
+    fn entry_ids(state: &PlayerState, playlist: usize) -> Vec<EntryId> {
+        state.playlists[playlist]
+            .entries()
+            .iter()
+            .map(|entry| entry.id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_new_database_opens_an_empty_player_with_the_defaults() {
+        let directory = tempfile::tempdir().expect("a directory");
+
+        let session = open(&database(&directory));
+
+        let state = state(&session.player);
+        assert_eq!(state.playlists.len(), 0);
+        assert_eq!(state.queue.len(), 0);
+        assert_eq!(state.active, None);
+        assert_eq!(state.resume, None);
+        assert_eq!(state.order, PlaybackOrder::default());
+        assert_eq!(state.volume, Volume::UNITY);
+        assert_eq!(state.replay_gain, ReplayGainMode::default());
+    }
+
+    #[tokio::test]
+    async fn playlists_entries_the_queue_the_order_the_volume_and_the_gain_survive_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let player = &session.player;
+        player.enqueue(lists[0], entries[2]).await.expect("exists");
+        player.enqueue(lists[1], entries[3]).await.expect("exists");
+        player.enqueue(lists[0], entries[2]).await.expect("exists");
+        player
+            .move_before(lists[0], entries[2], Some(entries[0]))
+            .await
+            .expect("exists");
+        player.set_active(lists[1]).await.expect("exists");
+        player
+            .set_order(PlaybackOrder::RepeatPlaylist)
+            .await
+            .expect("runs");
+        let quiet = Volume::from_linear(0.25).expect("a volume");
+        player.set_volume(quiet).await.expect("runs");
+        player
+            .set_replay_gain(ReplayGainMode::Track)
+            .await
+            .expect("runs");
+        let before = state(player);
+        drop(session);
+
+        let session = open(&database(&directory));
+        let after = state(&session.player);
+
+        assert_eq!(after.playlists.len(), 2);
+        assert_eq!(after.playlists[0].name(), "first");
+        assert_eq!(after.playlists[1].name(), "second");
+        assert_eq!(entry_ids(&after, 0), entry_ids(&before, 0));
+        assert_eq!(entry_ids(&after, 1), entry_ids(&before, 1));
+        assert_eq!(entry_ids(&after, 0), [entries[2], entries[0], entries[1]]);
+        assert_eq!(sources(&after, 0), sources(&before, 0));
+        assert_eq!(*after.queue, *before.queue);
+        assert_eq!(after.queue.len(), 3);
+        assert_eq!(after.active, Some(lists[1]));
+        assert_eq!(after.order, PlaybackOrder::RepeatPlaylist);
+        assert_eq!(after.volume, quiet);
+        assert_eq!(after.replay_gain, ReplayGainMode::Track);
+    }
+
+    #[tokio::test]
+    async fn ids_made_after_reopening_do_not_collide_with_stored_ones() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        drop(session);
+
+        let session = open(&database(&directory));
+        let third = session
+            .player
+            .create_playlist("third".to_owned())
+            .await
+            .expect("runs");
+        let added = session
+            .player
+            .append_tracks(lists[0], vec![song("new.flac")])
+            .await
+            .expect("exists");
+
+        assert!(lists.iter().all(|list| *list != third));
+        assert!(entries.iter().all(|entry| *entry != added[0]));
+        assert!(third.get() > lists[1].get());
+        assert!(added[0].get() > entries.iter().map(|entry| entry.get()).max().unwrap_or(0));
+    }
+
+    #[tokio::test]
+    async fn a_removed_entry_does_not_come_back_and_leaves_the_queue() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .enqueue(lists[0], entries[1])
+            .await
+            .expect("exists");
+        session
+            .player
+            .remove(lists[0], vec![entries[1]])
+            .await
+            .expect("exists");
+        drop(session);
+
+        let session = open(&database(&directory));
+        let after = state(&session.player);
+
+        assert_eq!(entry_ids(&after, 0), [entries[0], entries[2]]);
+        assert_eq!(after.queue.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_reopened_player_resumes_the_entry_at_the_position_it_left() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let player = &session.player;
+        player
+            .play_entry(lists[0], entries[0])
+            .await
+            .expect("plays");
+        player
+            .seek(Seek::To(Duration::from_millis(500)))
+            .await
+            .expect("seeks");
+        player.toggle_pause().await.expect("pauses");
+        drop(session);
+
+        let session = open(&database(&directory));
+        let restored = state(&session.player);
+        let resume = ResumePoint {
+            position: Position {
+                playlist: lists[0],
+                entry: entries[0],
+            },
+            at: Duration::from_millis(500),
+        };
+        assert_eq!(restored.resume, Some(resume));
+        assert_eq!(restored.current, None);
+
+        let mut playback = session.player.playback();
+        session.player.play().await.expect("plays");
+        let started = until_active(&mut playback).await;
+
+        assert_eq!(started, Duration::from_millis(500));
+        let now = state(&session.player);
+        assert_eq!(now.current, Some(resume.position));
+        assert_eq!(now.resume, None);
+        let _ = &session.observer;
+    }
+
+    #[tokio::test]
+    async fn the_position_is_stored_when_the_player_is_dropped() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .play_entry(lists[0], entries[1])
+            .await
+            .expect("plays");
+        session.observer.allow(2_048);
+        let mut playback = session.player.playback();
+        timeout(
+            PATIENCE,
+            playback.wait_for(|state| {
+                matches!(state, PlaybackState::Active { position, .. } if !position.is_zero())
+            }),
+        )
+        .await
+        .expect("some of it played")
+        .expect("the engine is running");
+        drop(session);
+
+        let session = open(&database(&directory));
+        let resume = state(&session.player).resume.expect("a resume point");
+
+        assert_eq!(resume.position.entry, entries[1]);
+        assert!(!resume.at.is_zero(), "{resume:?}");
+    }
+
+    #[tokio::test]
+    async fn removing_the_entry_to_resume_takes_the_resume_point_away() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .play_entry(lists[0], entries[1])
+            .await
+            .expect("plays");
+        drop(session);
+        let session = open(&database(&directory));
+        assert!(state(&session.player).resume.is_some());
+
+        session
+            .player
+            .remove(lists[0], vec![entries[1]])
+            .await
+            .expect("exists");
+
+        assert_eq!(state(&session.player).resume, None);
+    }
+
+    /// The loudest sample of `entry` played through to the end.
+    async fn loudest(session: &Session, list: PlaylistId, entry: EntryId) -> f32 {
+        let mut playback = session.player.playback();
+        session.player.play_entry(list, entry).await.expect("plays");
+        session.observer.release();
+        timeout(
+            PATIENCE,
+            playback.wait_for(|state| matches!(state, PlaybackState::Stopped)),
+        )
+        .await
+        .expect("it finished in time")
+        .expect("the engine is running");
+        session
+            .observer
+            .played()
+            .iter()
+            .fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()))
+    }
+
+    async fn one_track(database: &Path, file: &str) -> (Session, PlaylistId, EntryId) {
+        let session = open(database);
+        let list = session
+            .player
+            .create_playlist("list".to_owned())
+            .await
+            .expect("runs");
+        let entries = session
+            .player
+            .append_tracks(list, vec![song(file)])
+            .await
+            .expect("exists");
+        (session, list, entries[0])
+    }
+
+    #[tokio::test]
+    async fn the_stored_volume_is_applied_to_the_engine_when_the_player_opens() {
+        let loud = tempfile::tempdir().expect("a directory");
+        let quiet = tempfile::tempdir().expect("a directory");
+        let (session, ..) = one_track(&database(&quiet), "sine.flac").await;
+        session
+            .player
+            .set_volume(Volume::from_linear(0.5).expect("a volume"))
+            .await
+            .expect("runs");
+        drop(session);
+
+        let (session, list, entry) = one_track_again(&database(&quiet));
+        let halved = loudest(&session, list, entry).await;
+        let (unity_session, list, entry) = one_track(&database(&loud), "sine.flac").await;
+        let full = loudest(&unity_session, list, entry).await;
+
+        assert!(halved > 0.0);
+        assert!(halved < full * 0.6, "{halved} against {full}");
+        assert!(halved > full * 0.4, "{halved} against {full}");
+    }
+
+    /// A player over a database that already holds one playlist with one entry.
+    fn one_track_again(database: &Path) -> (Session, PlaylistId, EntryId) {
+        let session = open(database);
+        let state = state(&session.player);
+        let list = state.playlists[0].id();
+        let entry = state.playlists[0].entries()[0].id;
+        (session, list, entry)
+    }
+
+    #[tokio::test]
+    async fn the_stored_replay_gain_mode_is_applied_to_the_engine_when_the_player_opens() {
+        let applied = tempfile::tempdir().expect("a directory");
+        let stored = tempfile::tempdir().expect("a directory");
+        let (session, ..) = one_track(&database(&stored), "sine-rg.flac").await;
+        session
+            .player
+            .set_replay_gain(ReplayGainMode::Off)
+            .await
+            .expect("runs");
+        drop(session);
+
+        let (session, list, entry) = one_track_again(&database(&stored));
+        let unchanged = loudest(&session, list, entry).await;
+        let (default_session, list, entry) = one_track(&database(&applied), "sine-rg.flac").await;
+        let attenuated = loudest(&default_session, list, entry).await;
+
+        assert!(
+            unchanged > attenuated * 1.2,
+            "{unchanged} against {attenuated}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_player_has_nothing_to_resume() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .play_entry(lists[0], entries[1])
+            .await
+            .expect("plays");
+        session.player.stop().await.expect("stops");
+        drop(session);
+
+        let session = open(&database(&directory));
+
+        assert_eq!(state(&session.player).resume, None);
+    }
+
+    #[tokio::test]
+    async fn a_restored_shuffled_session_resumes_the_same_entry() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .set_order(PlaybackOrder::Shuffle)
+            .await
+            .expect("runs");
+        session
+            .player
+            .play_entry(lists[0], entries[2])
+            .await
+            .expect("plays");
+        drop(session);
+
+        let session = open(&database(&directory));
+        let restored = state(&session.player);
+        assert_eq!(restored.order, PlaybackOrder::Shuffle);
+        session.player.play().await.expect("plays");
+
+        until(&session.player, "the entry to play", |state| {
+            state
+                .current
+                .is_some_and(|position| position.entry == entries[2])
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_entry_whose_file_cannot_be_opened_is_kept_and_skipped() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let session = open(&database(&directory));
+        let list = session
+            .player
+            .create_playlist("list".to_owned())
+            .await
+            .expect("runs");
+        let entries = session
+            .player
+            .append_tracks(list, vec![song("vanished.flac"), song("sine.flac")])
+            .await
+            .expect("exists");
+        drop(session);
+
+        let session = open(&database(&directory));
+        assert_eq!(entry_ids(&state(&session.player), 0), entries);
+        session.player.play().await.expect("the second entry plays");
+
+        until(&session.player, "the second entry", |state| {
+            state
+                .current
+                .is_some_and(|position| position.entry == entries[1])
+        })
+        .await;
+        assert_eq!(entry_ids(&state(&session.player), 0), entries);
+    }
+
+    #[tokio::test]
+    async fn the_library_is_the_players_and_scans_through_it() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let music = directory.path().join("music");
+        fs_err::create_dir(&music).expect("a directory");
+        fs_err::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aeri-library/tests/fixtures/no-tags.flac"),
+            music.join("a.flac"),
+        )
+        .expect("the fixture is copied");
+        let session = open(&database(&directory));
+
+        let report = session.player.scan(music).await.expect("scans");
+
+        assert_eq!(report.added, 1);
+        assert_eq!(session.player.library().borrow().tracks().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn appending_paths_reads_them_through_the_library() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let file = directory.path().join("song.mp3");
+        fs_err::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aeri-library/tests/fixtures/id3v23-utf16.mp3"),
+            &file,
+        )
+        .expect("the fixture is copied");
+        let session = open(&database(&directory));
+        let list = session
+            .player
+            .create_playlist("list".to_owned())
+            .await
+            .expect("runs");
+
+        let added = session
+            .player
+            .append(list, vec![file.clone(), directory.path().join("gone.mp3")])
+            .await
+            .expect("appends");
+        drop(session);
+
+        let session = open(&database(&directory));
+        let after = state(&session.player);
+        assert_eq!(entry_ids(&after, 0), added);
+        let entries = after.playlists[0].entries();
+        assert!(entries[0].track.tags.title().is_some());
+        assert!(entries[1].track.tags.iter().next().is_none());
+        assert_eq!(
+            entries[1].track.source,
+            Source::File(directory.path().join("gone.mp3"))
+        );
+    }
+
+    #[test]
+    fn dropping_every_handle_joins_the_library_too() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = database(&directory);
+        let (done, finished) = channel();
+
+        let dropper = thread::Builder::new()
+            .name("test-dropper".into())
+            .spawn(move || {
+                let session = open(&path);
+                let clone = session.player.clone();
+                drop(session);
+                drop(clone);
+                done.send(()).expect("the test is listening");
+            })
+            .expect("the thread starts");
+
+        finished
+            .recv_timeout(PATIENCE)
+            .expect("the drop returns once every thread has exited");
+        dropper.join().expect("the dropper finishes");
+    }
+}

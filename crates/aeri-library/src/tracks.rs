@@ -1,0 +1,174 @@
+//! Resolving paths to tracks, reading the files the library has not read (ADR 0040).
+
+use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aeri_core::{Source, Track};
+use rayon::prelude::{
+    IndexedParallelIterator as _, IntoParallelRefIterator as _, ParallelIterator as _,
+};
+use rusqlite::OptionalExtension as _;
+use tokio::sync::oneshot;
+
+use crate::error::LibraryError;
+use crate::intern::Interner;
+use crate::read::{self, TrackRead};
+use crate::scan::{self, Found, Known, Statements};
+use crate::session;
+use crate::store::Store;
+
+/// Where the answer goes.
+pub(crate) type Reply = oneshot::Sender<Result<Vec<Arc<Track>>, LibraryError>>;
+
+/// What to do for one path.
+enum Plan {
+    /// The row is right as it is.
+    Keep(i64),
+    Write(Found),
+    /// The file is not there and the library has never heard of it.
+    Absent,
+}
+
+pub(crate) fn run(store: &mut Store, paths: &[PathBuf], reply: Reply) {
+    let result = resolve(store, paths).map_err(|source| store.error(source));
+    if reply.send(result).is_err() {
+        tracing::debug!("nobody was waiting for the tracks");
+    }
+}
+
+/// A track for each path, in order. A file the library has not read, or that changed, is read
+/// now. One that cannot be read still gets a row, without tags, and one that is not there gets a
+/// row marked missing, so that an entry can always point at it.
+fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Track>>> {
+    let mut index: HashMap<&Path, usize> = HashMap::new();
+    let mut unique: Vec<&Path> = Vec::new();
+    let order: Vec<usize> = paths
+        .iter()
+        .map(|path| {
+            *index.entry(path.as_path()).or_insert_with(|| {
+                unique.push(path);
+                unique.len() - 1
+            })
+        })
+        .collect();
+
+    let known = known_rows(store, &unique)?;
+    let plans: Vec<Plan> = unique
+        .par_iter()
+        .zip(known.par_iter())
+        .map_init(Interner::default, |interner, (path, row)| {
+            plan(path, row.as_ref(), interner)
+        })
+        .collect();
+
+    let transaction = store.connection.transaction()?;
+    let mut ids = Vec::with_capacity(plans.len());
+    {
+        let mut statements = Statements::prepare(&transaction)?;
+        for (plan, path) in plans.iter().zip(&unique) {
+            ids.push(match plan {
+                Plan::Keep(id) => *id,
+                Plan::Write(found) => statements.store(found)?,
+                Plan::Absent => session::track_row(&transaction, path)?,
+            });
+        }
+    }
+    transaction.commit()?;
+
+    let mut wrote = false;
+    for (plan, id) in plans.iter().zip(&ids) {
+        if let Plan::Write(found) = plan {
+            wrote = true;
+            if let Err(error) = scan::remember_one(store, found, *id) {
+                store.distrust();
+                return Err(error);
+            }
+        }
+    }
+    if wrote {
+        store.publish()?;
+    }
+
+    let mut tracks = Vec::with_capacity(unique.len());
+    for (path, id) in unique.iter().zip(&ids) {
+        tracks.push(
+            store
+                .track(*id)?
+                .unwrap_or_else(|| Arc::new(Track::new(Source::File((*path).to_owned())))),
+        );
+    }
+    Ok(order
+        .into_iter()
+        .map(|at| Arc::clone(&tracks[at]))
+        .collect())
+}
+
+fn known_rows(store: &Store, paths: &[&Path]) -> rusqlite::Result<Vec<Option<Known>>> {
+    let mut statement = store
+        .connection
+        .prepare("SELECT id, size, mtime_ns, missing FROM track WHERE path = ?1")?;
+    paths
+        .iter()
+        .map(|path| {
+            statement
+                .query_row([path.as_os_str().as_bytes()], |row| {
+                    Ok(Known {
+                        id: row.get(0)?,
+                        size: row.get(1)?,
+                        mtime_ns: row.get(2)?,
+                        missing: row.get::<_, i64>(3)? != 0,
+                    })
+                })
+                .optional()
+        })
+        .collect()
+}
+
+fn plan(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Plan {
+    let Some((size, mtime_ns)) = scan::stat(path) else {
+        return row.map_or(Plan::Absent, |row| Plan::Keep(row.id));
+    };
+    if let Some(row) = row
+        && row.size == size
+        && row.mtime_ns == mtime_ns
+    {
+        return if row.missing {
+            Plan::Write(Found::Returned { id: row.id })
+        } else {
+            Plan::Keep(row.id)
+        };
+    }
+    let read = match read::read_with(path, interner) {
+        Ok(read) => read,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "cannot read the file; its entry keeps no tags");
+            if row.is_some_and(|row| !row.missing) {
+                return Plan::Keep(row.map_or(0, |row| row.id));
+            }
+            TrackRead {
+                track: Track::new(Source::File(path.to_owned())),
+                tags: Box::new([]),
+            }
+        }
+    };
+    Plan::Write(match row {
+        Some(row) => Found::Rewritten {
+            id: row.id,
+            size,
+            mtime_ns,
+            read,
+            was_missing: row.missing,
+        },
+        None => Found::New {
+            path: path.as_os_str().as_bytes().to_vec(),
+            size,
+            mtime_ns,
+            read,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests;

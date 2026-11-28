@@ -68,7 +68,7 @@ Specified step by step in [`design/phase-4-playback.md`](design/phase-4-playback
 - [x] `aeri-cli`: `play <paths…>`, directories, M3U files; interactive transport keys
 - [x] Gapless verified end to end across a playlist
 - [x] Verified by listening on macOS (2026-11-17): gapless FLAC and MP3, sample-rate changes, volume on a held key, ReplayGain, rapid skip, seek and pause, an unplayable file
-- [ ] Verified by listening on Linux (PipeWire)
+- [ ] Verified by listening on Linux (PipeWire): deferred to a Linux spike; Linux is experimental until then
 
 ---
 
@@ -76,14 +76,16 @@ Specified step by step in [`design/phase-4-playback.md`](design/phase-4-playback
 
 > Point aeri at a music directory; it remembers what is there.
 
-- [ ] Metadata design: the `Track` type, tag-name normalisation, SQLite schema ([ADR 0009](adr/0009-open-tag-metadata.md))
-- [ ] Create `aeri-library`: `rusqlite`, one writer thread, PRAGMAs ([ADR 0008](adr/0008-library-sqlite-and-in-memory-store.md))
-- [ ] Scan pipeline: `jwalk` walk → extension filter → `lofty` read → batched upsert
-- [ ] In-memory snapshot, published on a watch channel; string interning
-- [ ] Measure at 100,000 generated tracks: memory, start-up load, full scan
-- [ ] `notify` watcher for incremental rescans
-- [ ] Playlists, the queue, and playback position persisted across restarts
-- [ ] M3U / M3U8 import and export
+Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.md), with the decisions it rests on.
+
+- [x] Metadata design: the `Track` type, tag-name normalisation, SQLite schema ([ADR 0009](adr/0009-open-tag-metadata.md))
+- [x] Create `aeri-library`: `rusqlite`, one writer thread, PRAGMAs ([ADR 0008](adr/0008-library-sqlite-and-in-memory-store.md))
+- [x] Scan pipeline: `jwalk` walk → extension filter → `symphonia` tag read → batched upsert ([ADR 0037](adr/0037-the-scan-reads-on-its-own-threads-and-the-writer-applies-batches.md))
+- [x] In-memory snapshot, published on a watch channel; string interning ([ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md))
+- [x] Measure at 100,000 generated tracks: memory, start-up load, full scan (122 MB, 462 ms, 3.4 s)
+- [x] `notify` watcher: a root is rescanned once it has been quiet ([ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md))
+- [x] Playlists, the queue, and playback position persisted across restarts ([ADR 0040](adr/0040-the-player-owns-the-library-and-is-opened-from-a-config.md), [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md))
+- [x] M3U / M3U8 import and export (`aeri import`, `aeri export`)
 - [ ] Fixtures covering edge-case tag encodings; scan idempotency tests
 
 ---

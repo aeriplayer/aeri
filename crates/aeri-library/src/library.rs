@@ -1,0 +1,254 @@
+//! The library handle and its writer thread (ADR 0032).
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use aeri_core::Track;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::error::LibraryError;
+use crate::scan::{self, Flow, ScanReport};
+use crate::schema;
+use crate::session::{self, Edit, Session};
+use crate::snapshot::Snapshot;
+use crate::store::Store;
+use crate::tracks;
+use crate::watch::{QUIET, Watcher};
+
+/// A cheap, cloneable handle to the library.
+///
+/// When the last handle is dropped, the writer thread finishes the jobs already queued and
+/// exits, and the drop waits for it. There is no shutdown method to forget.
+#[derive(Debug, Clone)]
+pub struct Library {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    jobs: mpsc::UnboundedSender<Job>,
+    snapshot: watch::Receiver<Arc<Snapshot>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Job {
+    Shutdown,
+    Scan {
+        root: PathBuf,
+        reply: scan::Reply,
+    },
+    Tracks {
+        paths: Vec<PathBuf>,
+        reply: tracks::Reply,
+    },
+    Edit(Edit),
+    Session(std::sync::mpsc::Sender<Result<Session, LibraryError>>),
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // Clones of the sender may outlive every handle, so the channel does not close by itself.
+        if self.jobs.send(Job::Shutdown).is_err() {
+            tracing::debug!("the library writer had already exited");
+        }
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("the library writer thread panicked");
+        }
+    }
+}
+
+impl Library {
+    /// Opens the database at `path`, creating it if it does not exist, and loads the snapshot.
+    ///
+    /// Blocks while it does: on an async executor, call it where blocking is acceptable.
+    ///
+    /// Every root the database holds, and every root scanned later, is watched: once nothing
+    /// under a root has changed for two seconds, the root is scanned again and the snapshot
+    /// follows (ADR 0039). If the system cannot watch, the library works and is not live.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite cannot open, configure, migrate, or read the
+    /// file, [`LibraryError::NewerSchema`] when a newer aeri wrote it, and
+    /// [`LibraryError::Spawn`] when the operating system refuses the writer thread.
+    pub fn open(path: &Path) -> Result<Self, LibraryError> {
+        Self::open_quiet(path, QUIET)
+    }
+
+    /// Opens the library, and rescans a root once nothing under it has changed for `quiet`.
+    pub(crate) fn open_quiet(path: &Path, quiet: Duration) -> Result<Self, LibraryError> {
+        let connection = schema::connect(path)?;
+        let (store, snapshot) =
+            Store::open(connection).map_err(|source| LibraryError::database(path, source))?;
+        let (jobs, receiver) = mpsc::unbounded_channel();
+        let mut watcher = Watcher::start(jobs.clone(), quiet);
+        for root in store
+            .roots()
+            .map_err(|source| LibraryError::database(path, source))?
+        {
+            watcher.add(&root);
+        }
+        let thread = thread::Builder::new()
+            .name("aeri-library-writer".into())
+            .spawn(move || write(store, watcher, receiver))
+            .map_err(LibraryError::Spawn)?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                jobs,
+                snapshot,
+                thread: Some(thread),
+            }),
+        })
+    }
+
+    /// Adds `root` to the library and scans it: new files are read, files whose size or modification
+    /// time changed are read again, files that are gone are marked missing and kept, and files that
+    /// have not changed are not opened. Completes when the scan has been committed (ADR 0037).
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Root`] when `root` is not a directory that can be resolved,
+    /// [`LibraryError::Database`] when SQLite fails, and [`LibraryError::Stopped`] when the
+    /// library shuts down first. A file that cannot be read is counted in the report, not an error.
+    pub async fn scan(&self, root: PathBuf) -> Result<ScanReport, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Job::Scan { root, reply })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// A track for each path, in order. A file the library has not read, or that changed, is read
+    /// now; one that cannot be read is given a row without tags, and one that is not there a row
+    /// marked missing, so that a playlist entry can always point at it (ADR 0040).
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first.
+    pub async fn tracks(&self, paths: Vec<PathBuf>) -> Result<Vec<Arc<Track>>, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Job::Tracks { paths, reply })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// Queues one change to what the player keeps across restarts (ADR 0041). It is written in
+    /// the order sent; a failed write is logged.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Stopped`] when the library has shut down.
+    pub fn edit(&self, edit: Edit) -> Result<(), LibraryError> {
+        self.inner
+            .jobs
+            .send(Job::Edit(edit))
+            .map_err(|_| LibraryError::Stopped)
+    }
+
+    /// Everything the player stored, after every edit sent before this call.
+    ///
+    /// Blocks while the writer loads it: on an async executor, call it where blocking is
+    /// acceptable.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first.
+    pub fn session(&self) -> Result<Session, LibraryError> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.inner
+            .jobs
+            .send(Job::Session(reply))
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.recv().map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// The newest snapshot, and a way to wait for the next one.
+    #[must_use]
+    pub fn snapshot(&self) -> watch::Receiver<Arc<Snapshot>> {
+        self.inner.snapshot.clone()
+    }
+}
+
+/// The writer's inbox: jobs in the order they were sent, with those a running scan has set aside
+/// for later in front.
+#[derive(Debug)]
+pub(crate) struct Queue {
+    jobs: mpsc::UnboundedReceiver<Job>,
+    pending: VecDeque<Job>,
+}
+
+impl Queue {
+    pub(crate) fn new(jobs: mpsc::UnboundedReceiver<Job>) -> Self {
+        Self {
+            jobs,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// The next job, waiting for one; `None` when every sender is gone.
+    pub(crate) fn next(&mut self) -> Option<Job> {
+        self.pending
+            .pop_front()
+            .or_else(|| self.jobs.blocking_recv())
+    }
+
+    /// Looks at what is queued for a running scan: a shutdown ends it, other jobs wait their
+    /// turn, and a scan nobody awaits any more is dropped.
+    pub(crate) fn look(&mut self, reply: &scan::Reply) -> scan::Control {
+        while let Ok(job) = self.jobs.try_recv() {
+            match job {
+                Job::Shutdown => return scan::Control::Stop,
+                other => self.pending.push_back(other),
+            }
+        }
+        if reply.is_closed() {
+            scan::Control::Abandon
+        } else {
+            scan::Control::Continue
+        }
+    }
+}
+
+fn write(mut store: Store, mut watcher: Watcher, jobs: mpsc::UnboundedReceiver<Job>) {
+    let mut queue = Queue::new(jobs);
+    while let Some(job) = queue.next() {
+        match job {
+            Job::Shutdown => break,
+            Job::Scan { root, reply } => {
+                if scan::run(&mut store, &root, reply, &mut queue, &mut watcher) == Flow::Stop {
+                    break;
+                }
+            }
+            Job::Tracks { paths, reply } => tracks::run(&mut store, &paths, reply),
+            Job::Edit(edit) => {
+                if let Err(source) = session::apply(&mut store, &edit) {
+                    tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
+                }
+            }
+            Job::Session(reply) => {
+                let result = session::load(&mut store).map_err(|source| store.error(source));
+                if reply.send(result).is_err() {
+                    tracing::debug!("nobody was waiting for the session");
+                }
+            }
+        }
+    }
+    // The watcher may be waiting for an answer from a job still in the queue: dropping the queue
+    // drops the job and its reply, which lets the watcher stop.
+    drop(queue);
+    drop(watcher);
+}
+
+#[cfg(test)]
+mod tests;

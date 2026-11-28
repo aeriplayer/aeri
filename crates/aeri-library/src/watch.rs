@@ -1,0 +1,232 @@
+//! Following the library's roots on disk (ADR 0039).
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use tokio::sync::{mpsc as jobs, oneshot};
+
+use crate::error::LibraryError;
+use crate::library::Job;
+
+/// How long a root must be quiet before it is rescanned.
+pub(crate) const QUIET: Duration = Duration::from_secs(2);
+
+/// The writer's side of watching: it starts watching each root the library learns of, and a
+/// thread of its own decides when a root has been quiet long enough to rescan.
+///
+/// A library that cannot watch carries on without it, so a `Watcher` may do nothing.
+#[derive(Default)]
+pub(crate) struct Watcher {
+    active: Option<Active>,
+}
+
+struct Active {
+    notify: RecommendedWatcher,
+    messages: Sender<Message>,
+    thread: Option<JoinHandle<()>>,
+    watched: HashSet<PathBuf>,
+}
+
+enum Message {
+    Event(notify::Result<notify::Event>),
+    Root(PathBuf),
+    Stop,
+}
+
+impl Watcher {
+    /// Starts watching; rescans are sent to the writer as scan jobs on `jobs`.
+    ///
+    /// If the operating system will not give a watcher or a thread, it logs once and returns a
+    /// `Watcher` that does nothing.
+    pub(crate) fn start(jobs: jobs::UnboundedSender<Job>, quiet: Duration) -> Self {
+        let (messages, inbox) = mpsc::channel();
+        let events = messages.clone();
+        let notify = match notify::recommended_watcher(move |event| {
+            // The thread has stopped: nobody is left to tell.
+            events.send(Message::Event(event)).ok();
+        }) {
+            Ok(notify) => notify,
+            Err(error) => {
+                tracing::warn!(%error, "the library cannot watch the file system and will not follow changes");
+                return Self::default();
+            }
+        };
+        let thread = match thread::Builder::new()
+            .name("aeri-library-watch".into())
+            .spawn(move || run(&inbox, &jobs, quiet))
+        {
+            Ok(thread) => thread,
+            Err(error) => {
+                tracing::warn!(%error, "the library cannot start its watcher thread and will not follow changes");
+                return Self::default();
+            }
+        };
+        Self {
+            active: Some(Active {
+                notify,
+                messages,
+                thread: Some(thread),
+                watched: HashSet::new(),
+            }),
+        }
+    }
+
+    /// Watches `root`, a canonical path, unless it is watched already. Failing to is logged: the
+    /// library works, it is just not live under that root.
+    pub(crate) fn add(&mut self, root: &Path) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if !active.watched.insert(root.to_owned()) {
+            return;
+        }
+        // The thread must know the root before the first event under it can arrive.
+        if active
+            .messages
+            .send(Message::Root(root.to_owned()))
+            .is_err()
+        {
+            tracing::debug!("the library watcher had already stopped");
+            return;
+        }
+        if let Err(error) = active.notify.watch(root, RecursiveMode::Recursive) {
+            tracing::warn!(%error, root = %root.display(), "the library cannot watch this root and will not follow changes under it");
+        }
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if active.messages.send(Message::Stop).is_err() {
+            tracing::debug!("the library watcher had already stopped");
+        }
+        if let Some(thread) = active.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("the library watcher thread panicked");
+        }
+    }
+}
+
+/// The watch thread: collects hints, and rescans the roots they name once none has come for
+/// `quiet`.
+fn run(inbox: &Receiver<Message>, jobs: &jobs::UnboundedSender<Job>, quiet: Duration) {
+    let mut roots = Roots::default();
+    let mut last_hint: Option<Instant> = None;
+    loop {
+        let message = match last_hint {
+            None => match inbox.recv() {
+                Ok(message) => message,
+                Err(_) => break,
+            },
+            Some(at) => {
+                match inbox.recv_timeout((at + quiet).saturating_duration_since(Instant::now())) {
+                    Ok(message) => message,
+                    Err(RecvTimeoutError::Timeout) => {
+                        last_hint = None;
+                        if !rescan(jobs, roots.take_dirty()) {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        };
+        match message {
+            Message::Stop => break,
+            Message::Root(root) => roots.add(root),
+            Message::Event(event) => {
+                if let Err(error) = &event {
+                    tracing::warn!(%error, "the file system watcher reported an error; every root will be rescanned");
+                }
+                if roots.hint(&event) {
+                    last_hint = Some(Instant::now());
+                }
+            }
+        }
+    }
+}
+
+/// Scans each root through the writer, one at a time; false once the writer has stopped.
+fn rescan(jobs: &jobs::UnboundedSender<Job>, roots: Vec<PathBuf>) -> bool {
+    for root in roots {
+        let (reply, answer) = oneshot::channel();
+        let job = Job::Scan {
+            root: root.clone(),
+            reply,
+        };
+        if jobs.send(job).is_err() {
+            return false;
+        }
+        match answer.blocking_recv() {
+            Ok(Ok(_)) => {}
+            Ok(Err(LibraryError::Stopped)) | Err(_) => return false,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, root = %root.display(), "rescanning after a change failed");
+            }
+        }
+    }
+    true
+}
+
+/// The roots being watched, and which of them have had a hint since they were last rescanned.
+#[derive(Debug, Default)]
+struct Roots {
+    watched: Vec<PathBuf>,
+    dirty: BTreeSet<usize>,
+}
+
+impl Roots {
+    fn add(&mut self, root: PathBuf) {
+        if !self.watched.contains(&root) {
+            self.watched.push(root);
+        }
+    }
+
+    /// Notes what an event says, and whether it said anything: an access is not a change, and a
+    /// path under no root is not ours. A failure of the watcher, or a request to rescan, names
+    /// every root, because something may have been missed.
+    fn hint(&mut self, event: &notify::Result<notify::Event>) -> bool {
+        let Ok(event) = event else {
+            return self.everything();
+        };
+        if matches!(event.kind, EventKind::Access(_)) {
+            return false;
+        }
+        if event.need_rescan() {
+            return self.everything();
+        }
+        let mut named = false;
+        for (index, root) in self.watched.iter().enumerate() {
+            if event.paths.iter().any(|path| path.starts_with(root)) {
+                self.dirty.insert(index);
+                named = true;
+            }
+        }
+        named
+    }
+
+    fn everything(&mut self) -> bool {
+        self.dirty.extend(0..self.watched.len());
+        !self.watched.is_empty()
+    }
+
+    /// The roots to rescan now, forgetting that they were dirty.
+    fn take_dirty(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.dirty)
+            .into_iter()
+            .filter_map(|index| self.watched.get(index).cloned())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

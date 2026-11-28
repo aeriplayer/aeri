@@ -27,7 +27,7 @@ Good defaults, and every one of them overridable. [ruff](https://docs.astral.sh/
 
 None of this exists yet beyond the player. The [roadmap](docs/ROADMAP.md) says when each part arrives.
 
-aeri supports Apple Silicon Macs, and Linux with PipeWire. No support for Windows is planned.
+aeri supports Apple Silicon Macs. Linux with PipeWire builds and passes CI, but is experimental: it has not been checked by listening, and a dedicated spike will test it. No support for Windows is planned.
 
 ## What works today
 
@@ -36,7 +36,19 @@ aeri play song.flac
 aeri play --order shuffle ~/Music/album-a ~/Music/mix.m3u song.flac
 ```
 
-plays every FLAC and MP3 file it is given, one after another and gaplessly where the files share a sample rate, through the default output, and shows the file name, position, order and volume until the last one ends or you quit. A path can be a file, a directory (searched, subdirectories included, in path order), or an `.m3u` or `.m3u8` playlist. A file that cannot be played is reported on standard error and skipped.
+plays every FLAC and MP3 file it is given, one after another and gaplessly where the files share a sample rate, through the default output, and shows the artist and title (the file name when there are no tags), position, order and volume until the last one ends or you quit. A path can be a file, a directory (searched, subdirectories included, in path order), or an `.m3u` or `.m3u8` playlist. A file that cannot be played is reported on standard error and skipped.
+
+aeri keeps what it has read, your playlists, the queue and where you were in a database, so these work between runs:
+
+```sh
+aeri scan ~/Music                       # read the tags of what is new or has changed
+aeri play                               # carry on where the last session left off
+aeri import mix.m3u8                    # a playlist named after the file
+aeri export "mix" out.m3u8 [--force]    # never replaces a file unless told to
+aeri --database ~/aeri.db play          # use another database
+```
+
+`aeri play <paths>` plays from a playlist called `play`, emptied each time. Quitting with `q` or Ctrl-C keeps your place; `aeri play` resumes the same track at the same position. A shuffled session resumes the same track and draws a fresh order around it.
 
 In a terminal these keys work while it plays:
 
@@ -63,7 +75,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Phase 3, first audio, is complete: decoding, the playback engine, and native output on both platforms. Phase 4 is in progress: playlists, a queue, playback order, volume and ReplayGain work through the player, and the command line takes paths, directories and M3U playlists. The owner's listening checks (gapless FLAC and MP3, sample-rate changes, volume, ReplayGain, skipping and seeking, an unplayable file) passed on macOS on 2026-11-17. The Linux listening check is still owed. See the [roadmap](docs/ROADMAP.md).
+Phase 3, first audio, is complete: decoding, the playback engine, and native output on both platforms. Phase 4 is in progress: playlists, a queue, playback order, volume and ReplayGain work through the player, and the command line takes paths, directories and M3U playlists. The owner's listening checks (gapless FLAC and MP3, sample-rate changes, volume, ReplayGain, skipping and seeking, an unplayable file) passed on macOS on 2026-11-17. Linux is experimental and has not been checked by listening. Phase 5, the library, has begun: tracks carry open tags, the `aeri-library` crate opens and migrates its SQLite database, a file's tags and properties can be read, and a directory can be scanned into the database (new, changed and vanished files, nothing opened that has not changed); the snapshot loads 100,000 tracks in under half a second and 120 MB, and a scan of 100,000 files takes about three seconds; and the library follows changes under its roots, rescanning a root once it has been quiet for two seconds. The player owns the library: its playlists, queue, order, volume, ReplayGain mode and position are stored and restored, playlists can be imported from and exported to M3U/M3U8 files and `aeri play` keeps them in `~/Library/Application Support/aeri` (macOS) or `$XDG_DATA_HOME/aeri` (Linux). See the [roadmap](docs/ROADMAP.md).
 
 ## Building from source
 

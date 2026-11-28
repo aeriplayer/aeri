@@ -45,13 +45,22 @@ const COVERAGE_STEPS: [&[&str]; 4] = [
 
 /// The packages Miri leaves out (ADR 0029): `xtask` has no `unsafe`, and the engine, the player and
 /// the CLI contain neither `unsafe` nor floating-point arithmetic, so Miri has nothing to find
-/// there, and it would cost about a minute per test that plays audio.
-const MIRI_EXCLUDED: [&str; 4] = ["xtask", "aeri-engine", "aeri-player", "aeri-cli"];
+/// there, and it would cost about a minute per test that plays audio. The library has neither
+/// either, and most of its tests open a SQLite database, which is C code that Miri cannot run
+/// (ADR 0032); revisit if it gains `unsafe` or floating-point arithmetic.
+const MIRI_EXCLUDED: [&str; 5] = [
+    "xtask",
+    "aeri-engine",
+    "aeri-player",
+    "aeri-cli",
+    "aeri-library",
+];
 
 /// Fuzz targets with the directory of seed inputs each starts from, relative to `fuzz/`.
-const FUZZ_TARGETS: [(&str, &str); 2] = [
+const FUZZ_TARGETS: [(&str, &str); 3] = [
     ("decode", "../crates/aeri-decode/tests/fixtures"),
     ("m3u", "../crates/aeri-player/tests/fixtures"),
+    ("tags", "../crates/aeri-library/tests/fixtures"),
 ];
 
 const DEFAULT_MUTANTS_BASE: &str = "origin/main";

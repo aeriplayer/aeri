@@ -1,8 +1,9 @@
 //! Repository automation, run as `cargo xtask <task>`.
 
+mod build_time;
 mod checks;
-mod cooldown;
 mod deps;
+mod notices;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,8 +17,8 @@ tasks:
   install-tools  install the cargo subcommands the hooks and CI call
                  (all of them, or only the names given: `install-tools cargo-nextest`)
   check-deps     dependency policy cargo-deny cannot express: explicit features,
-                 no stale build-script permissions
-  crate-cooldown no locked crate version younger than .config/crate-cooldown.toml allows
+                 build scripts allowed by checksum only, none stale
+  notices        write THIRD-PARTY-NOTICES.md with cargo-about (`--check`: fail when stale)
   coverage       tests once, then the coverage floors (cargo llvm-cov)
   mutants        mutation-test the lines changed since $MUTANTS_BASE (default origin/main)
   miri           the tests under Miri (needs a nightly with miri)
@@ -38,7 +39,7 @@ fn main() -> Result<()> {
         Some("install-hooks") => install_hooks(),
         Some("install-tools") => install_tools(&args.collect::<Vec<_>>()),
         Some("check-deps") => deps::check(),
-        Some("crate-cooldown") => cooldown::check(),
+        Some("notices") => notices::run_task(args.next().as_deref() == Some("--check")),
         Some("coverage") => checks::coverage(),
         Some("mutants") => checks::mutants(),
         Some("miri") => checks::miri(),

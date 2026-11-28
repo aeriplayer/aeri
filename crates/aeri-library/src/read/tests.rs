@@ -1,0 +1,499 @@
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use aeri_core::Codec;
+
+use super::*;
+
+fn fixture(name: &str) -> PathBuf {
+    [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures", name]
+        .iter()
+        .collect()
+}
+
+fn decode_fixture(name: &str) -> PathBuf {
+    [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "aeri-decode",
+        "tests",
+        "fixtures",
+        name,
+    ]
+    .iter()
+    .collect()
+}
+
+fn read(name: &str) -> TrackRead {
+    read_track(&fixture(name)).expect("the fixture is a track")
+}
+
+fn fields(read: &TrackRead) -> Vec<(String, Vec<String>)> {
+    read.track
+        .tags
+        .iter()
+        .map(|(field, values)| {
+            (
+                field.as_str().to_owned(),
+                values.iter().map(|value| (**value).to_owned()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The bitrate of a fixture holding 0.1 s of audio after `skipped` bytes of headers, worked out
+/// from the file's size.
+fn kbps_of_audio(name: &str, skipped: u64) -> u32 {
+    let len = fs_err::metadata(fixture(name))
+        .expect("the fixture exists")
+        .len();
+    u32::try_from(((len - skipped) * 80 + 500) / 1000).expect("a small number")
+}
+
+fn expected<const N: usize>(fields: [(&str, &[&str]); N]) -> Vec<(String, Vec<String>)> {
+    let mut fields: Vec<_> = fields
+        .into_iter()
+        .map(|(name, values)| {
+            (
+                name.to_owned(),
+                values.iter().map(|value| (*value).to_owned()).collect(),
+            )
+        })
+        .collect();
+    fields.sort();
+    fields
+}
+
+#[test]
+fn a_flac_without_tags_has_properties_and_no_tags() {
+    let read = read("no-tags.flac");
+
+    assert_eq!(fields(&read), expected([]));
+    assert!(read.tags.is_empty());
+    let properties = &read.track.properties;
+    assert_eq!(properties.codec, Some(Codec::Flac));
+    assert_eq!(properties.duration, Some(Duration::from_millis(100)));
+    assert_eq!(properties.sample_rate.map(SampleRate::get), Some(44_100));
+    assert_eq!(properties.channels.map(Channels::get), Some(2));
+    assert_eq!(properties.bit_depth.map(NonZeroU8::get), Some(16));
+    assert_eq!(
+        properties.bitrate_kbps.map(NonZeroU32::get),
+        Some(kbps_of_audio("no-tags.flac", 4 + 4 + 34))
+    );
+    assert_eq!(read.track.source, Source::File(fixture("no-tags.flac")));
+}
+
+#[test]
+fn a_flac_bitrate_counts_the_bytes_after_all_of_its_metadata_blocks() {
+    for (name, skipped) in [
+        ("custom-field.flac", 166),
+        ("flac-repeated-artist.flac", 235),
+        ("invalid-utf8.flac", 120),
+    ] {
+        assert_eq!(
+            read(name)
+                .track
+                .properties
+                .bitrate_kbps
+                .map(NonZeroU32::get),
+            Some(kbps_of_audio(name, skipped)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_mp3_without_tags_has_properties_and_no_tags() {
+    let read = read("no-tags.mp3");
+
+    assert_eq!(fields(&read), expected([]));
+    let properties = &read.track.properties;
+    assert_eq!(properties.codec, Some(Codec::Mp3));
+    assert_eq!(properties.duration, Some(Duration::from_millis(100)));
+    assert_eq!(properties.sample_rate.map(SampleRate::get), Some(44_100));
+    assert_eq!(properties.channels.map(Channels::get), Some(2));
+    assert_eq!(properties.bit_depth, None);
+    assert_eq!(
+        properties.bitrate_kbps.map(NonZeroU32::get),
+        Some(kbps_of_audio("no-tags.mp3", 0))
+    );
+}
+
+#[test]
+fn an_id3v1_tag_is_not_read_but_the_file_is_still_a_track() {
+    let read = read("id3v1-only.mp3");
+
+    assert_eq!(fields(&read), expected([]));
+    assert_eq!(read.track.properties.codec, Some(Codec::Mp3));
+    assert_eq!(
+        read.track.properties.duration,
+        Some(Duration::from_millis(100))
+    );
+}
+
+#[test]
+fn an_id3v23_tag_in_utf16_is_read_and_its_pairs_split() {
+    let read = read("id3v23-utf16.mp3");
+
+    assert_eq!(
+        fields(&read),
+        expected([
+            ("TITLE", &["Café Ünïcode ♪"]),
+            ("ARTIST", &["Björk"]),
+            ("ALBUM", &["Médúlla"]),
+            ("ALBUMARTIST", &["Björk"]),
+            ("DATE", &["2004"]),
+            ("TRACKNUMBER", &["3"]),
+            ("TOTALTRACKS", &["12"]),
+            ("DISCNUMBER", &["1"]),
+            ("TOTALDISCS", &["2"]),
+            ("GENRE", &["Electronic"]),
+            ("REPLAYGAIN_TRACK_GAIN", &["-4.20 dB"]),
+        ])
+    );
+}
+
+#[test]
+fn an_id3v24_tag_gives_several_values_and_names_what_lost_and_what_is_custom() {
+    let read = read("id3v24-multi-artist.mp3");
+
+    assert_eq!(
+        fields(&read),
+        expected([
+            ("ARTIST", &["A", "B", "C"]),
+            ("TITLE", &["Trio"]),
+            ("ALBUM", &["Album"]),
+            ("ALBUMARTIST", &["Various Artists"]),
+            ("TXXX:ALBUMARTIST", &["Other Artists"]),
+            ("DATE", &["2020-05-17"]),
+            ("TRACKNUMBER", &["5"]),
+            ("MOOD", &["calm"]),
+            ("COMMENT", &["a plain comment"]),
+            ("ITUNNORM", &["-7.1 dB"]),
+        ])
+    );
+}
+
+#[test]
+fn the_id3v2_tag_wins_over_a_disagreeing_id3v1_tag() {
+    let read = read("id3-v1-and-v2-disagree.mp3");
+
+    assert_eq!(
+        fields(&read),
+        expected([("TITLE", &["Real Title"]), ("ARTIST", &["Real Artist"])])
+    );
+}
+
+#[test]
+fn a_corrupt_frame_does_not_stop_the_file_being_a_track() {
+    let read = read("corrupt-frame.mp3");
+
+    assert_eq!(fields(&read), expected([("TITLE", &["Survivor"])]));
+    assert_eq!(read.track.properties.codec, Some(Codec::Mp3));
+}
+
+#[test]
+fn a_tag_cut_short_makes_the_file_corrupt() {
+    let error = read_track(&fixture("truncated-tag.mp3")).expect_err("there is no audio");
+
+    assert!(matches!(&error, ReadError::Corrupt { .. }), "{error:?}");
+    assert!(error.to_string().contains("truncated-tag.mp3"), "{error}");
+}
+
+#[test]
+fn repeated_and_mixed_case_vorbis_keys_group_and_the_lost_key_keeps_its_own_field() {
+    let read = read("flac-repeated-artist.flac");
+
+    assert_eq!(
+        fields(&read),
+        expected([
+            ("TITLE", &["Song"]),
+            ("ARTIST", &["One", "Two", "Three"]),
+            ("ALBUMARTIST", &["The Band"]),
+            ("ALBUM ARTIST", &["Band"]),
+            ("TOTALTRACKS", &["10"]),
+            ("TRACKTOTAL", &["11"]),
+            ("TRACKNUMBER", &["2"]),
+            ("DATE", &["2001"]),
+        ])
+    );
+}
+
+#[test]
+fn a_custom_field_keeps_its_name_and_every_entry_remembers_how_the_file_spelled_it() {
+    let read = read("custom-field.flac");
+
+    assert_eq!(
+        fields(&read),
+        expected([
+            ("MOOD", &["Calm", "Peaceful"]),
+            ("MOOD RING", &["blue"]),
+            ("REPLAYGAIN_TRACK_GAIN", &["-1.00 dB"]),
+            ("COMMENT", &["hello"]),
+        ])
+    );
+    let spelled: Vec<(&str, &str)> = read
+        .tags
+        .iter()
+        .map(|entry| (entry.field.as_str(), &*entry.source_key))
+        .collect();
+    assert_eq!(
+        spelled,
+        [
+            ("MOOD", "MOOD"),
+            ("MOOD", "MOOD"),
+            ("MOOD RING", "Mood Ring"),
+            ("REPLAYGAIN_TRACK_GAIN", "ReplayGain_Track_Gain"),
+            ("COMMENT", "COMMENT"),
+        ]
+    );
+}
+
+#[test]
+fn a_value_that_is_not_utf8_keeps_a_replacement_character_for_each_bad_byte() {
+    let read = read("invalid-utf8.flac");
+
+    assert_eq!(
+        fields(&read),
+        expected([
+            ("TITLE", &["fine"]),
+            ("ARTIST", &["bad\u{FFFD}\u{FFFD}name"]),
+            ("ALBUM", &["also fine"]),
+        ])
+    );
+}
+
+#[test]
+fn tags_and_pictures_do_not_change_the_bitrate_of_the_same_audio() {
+    for names in [
+        &[
+            "no-tags.mp3",
+            "id3v1-only.mp3",
+            "id3v23-utf16.mp3",
+            "id3v24-multi-artist.mp3",
+            "id3-v1-and-v2-disagree.mp3",
+            "corrupt-frame.mp3",
+        ][..],
+        &[
+            "no-tags.flac",
+            "flac-repeated-artist.flac",
+            "custom-field.flac",
+            "invalid-utf8.flac",
+        ][..],
+    ] {
+        let rates: Vec<_> = names
+            .iter()
+            .map(|name| read(name).track.properties.bitrate_kbps)
+            .collect();
+
+        assert!(rates[0].is_some(), "{names:?}");
+        assert!(
+            rates.iter().all(|rate| *rate == rates[0]),
+            "{names:?}: {rates:?}"
+        );
+    }
+}
+
+#[test]
+fn replaygain_text_is_stored_as_the_file_holds_it_even_when_the_decoder_drops_it() {
+    let read = read_track(&decode_fixture("sine-rg-bad.flac")).expect("the fixture is a track");
+
+    assert_eq!(
+        fields(&read),
+        expected([
+            ("REPLAYGAIN_TRACK_GAIN", &["-6.54 dB"]),
+            ("REPLAYGAIN_TRACK_PEAK", &["loud"]),
+            ("REPLAYGAIN_ALBUM_GAIN", &["NaN dB"]),
+            ("REPLAYGAIN_ALBUM_PEAK", &["-0.5"]),
+        ])
+    );
+}
+
+#[test]
+fn well_formed_replaygain_is_read_from_both_formats() {
+    for name in ["sine-rg.flac", "sine-rg.mp3"] {
+        let read = read_track(&decode_fixture(name)).expect("the fixture is a track");
+
+        assert_eq!(
+            fields(&read),
+            expected([
+                ("REPLAYGAIN_TRACK_GAIN", &["-6.54 dB"]),
+                ("REPLAYGAIN_TRACK_PEAK", &["0.088000"]),
+                ("REPLAYGAIN_ALBUM_GAIN", &["-3.21 dB"]),
+                ("REPLAYGAIN_ALBUM_PEAK", &["0.500000"]),
+            ]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_file_that_is_not_audio_is_unsupported() {
+    let error = read_track(&decode_fixture("not-audio.flac")).expect_err("it is text");
+
+    assert!(matches!(&error, ReadError::Unsupported { .. }), "{error:?}");
+    assert!(error.to_string().contains("not-audio.flac"), "{error}");
+}
+
+#[test]
+fn a_file_that_does_not_exist_is_an_io_error_naming_it() {
+    let error = read_track(&fixture("missing.flac")).expect_err("there is no such file");
+
+    assert!(matches!(&error, ReadError::Io { .. }), "{error:?}");
+    assert!(error.to_string().contains("missing.flac"), "{error}");
+}
+
+#[test]
+fn values_and_names_are_shared_between_files_read_with_one_interner() {
+    let mut interner = Interner::default();
+
+    let first = read_with(&fixture("custom-field.flac"), &mut interner).expect("readable");
+    let second = read_with(&fixture("custom-field.flac"), &mut interner).expect("readable");
+
+    for (a, b) in first.tags.iter().zip(second.tags.iter()) {
+        assert!(Arc::ptr_eq(&a.value, &b.value), "{}", a.value);
+        assert!(
+            Arc::ptr_eq(&a.source_key, &b.source_key),
+            "{}",
+            a.source_key
+        );
+    }
+    let fields = |read: &TrackRead| -> Vec<FieldName> {
+        read.tags.iter().map(|entry| entry.field.clone()).collect()
+    };
+    assert_eq!(fields(&first), fields(&second));
+}
+
+#[test]
+fn reading_a_file_leaves_its_bytes_and_modification_time_alone() {
+    let directory = tempfile::tempdir().expect("the directory is created");
+    let copy = directory.path().join("copy.mp3");
+    fs_err::copy(fixture("id3v24-multi-artist.mp3"), &copy).expect("the copy is made");
+    let before = (
+        fs_err::read(&copy).expect("readable"),
+        fs_err::metadata(&copy)
+            .and_then(|m| m.modified())
+            .expect("has a time"),
+    );
+
+    read_track(&copy).expect("the copy is a track");
+
+    let after = (
+        fs_err::read(&copy).expect("readable"),
+        fs_err::metadata(&copy)
+            .and_then(|m| m.modified())
+            .expect("has a time"),
+    );
+    assert_eq!(before, after);
+}
+
+mod mapping {
+    use super::super::Raw;
+    use super::super::map::{ID3, VORBIS, name};
+
+    fn names(rules: &[super::super::map::Rule], keys: &[&str]) -> Vec<String> {
+        let raws: Vec<Raw> = keys.iter().map(|key| Raw::spelled(key, "v")).collect();
+        name(rules, &raws)
+            .into_iter()
+            .map(|named| named.field)
+            .collect()
+    }
+
+    #[test]
+    fn a_key_with_no_rule_keeps_its_own_upper_case_name() {
+        assert_eq!(names(VORBIS, &["mood", "Mood Ring"]), ["MOOD", "MOOD RING"]);
+    }
+
+    #[test]
+    fn an_alias_fills_the_field_when_the_first_key_is_absent() {
+        assert_eq!(names(VORBIS, &["TRACKTOTAL"]), ["TOTALTRACKS"]);
+        assert_eq!(names(VORBIS, &["ALBUM ARTIST"]), ["ALBUMARTIST"]);
+    }
+
+    #[test]
+    fn the_first_key_in_table_order_wins_whatever_order_the_file_has_them() {
+        assert_eq!(
+            names(VORBIS, &["ALBUM ARTIST", "ALBUMARTIST"]),
+            ["ALBUM ARTIST", "ALBUMARTIST"]
+        );
+        assert_eq!(
+            names(VORBIS, &["TRACKTOTAL", "TOTALTRACKS"]),
+            ["TRACKTOTAL", "TOTALTRACKS"]
+        );
+    }
+
+    #[test]
+    fn a_lost_user_text_frame_is_prefixed_so_it_cannot_pass_for_the_field() {
+        let raws = [
+            Raw::spelled("TPE2", "x"),
+            Raw::user_text("ALBUMARTIST", "y"),
+            Raw::user_text("Mood", "z"),
+        ];
+
+        let named: Vec<String> = name(ID3, &raws).into_iter().map(|n| n.field).collect();
+
+        assert_eq!(named, ["ALBUMARTIST", "TXXX:ALBUMARTIST", "MOOD"]);
+    }
+}
+
+mod errors {
+    use std::io;
+    use std::path::Path;
+
+    use symphonia::core::errors::Error as SymphoniaError;
+
+    use super::super::{ReadError, convert};
+
+    fn converted(error: SymphoniaError) -> ReadError {
+        convert(error, Path::new("a.mp3"))
+    }
+
+    #[test]
+    fn a_file_that_ends_inside_its_headers_is_corrupt() {
+        let error = converted(SymphoniaError::IoError(io::ErrorKind::UnexpectedEof.into()));
+
+        assert!(
+            matches!(&error, ReadError::Corrupt { reason, .. } if reason.contains("ends")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn any_other_io_failure_stays_an_io_error() {
+        let error = converted(SymphoniaError::IoError(
+            io::ErrorKind::PermissionDenied.into(),
+        ));
+
+        assert!(matches!(&error, ReadError::Io { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn malformed_data_is_corrupt_with_the_parsers_reason() {
+        let error = converted(SymphoniaError::DecodeError("bad header"));
+
+        assert!(
+            matches!(
+                &error,
+                ReadError::Corrupt {
+                    reason: "bad header",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn unsupported_features_and_limits_are_unsupported() {
+        for error in [
+            SymphoniaError::Unsupported("feature"),
+            SymphoniaError::LimitError("limit"),
+            SymphoniaError::ResetRequired,
+        ] {
+            let error = converted(error);
+
+            assert!(matches!(&error, ReadError::Unsupported { .. }), "{error:?}");
+        }
+    }
+}

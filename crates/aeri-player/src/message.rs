@@ -2,13 +2,12 @@
 
 use std::sync::Arc;
 
-use aeri_core::{ReplayGainMode, Track, Volume};
+use aeri_core::{PlaybackOrder, ReplayGainMode, Track, Volume};
 use aeri_engine::EngineEvent;
 use tokio::sync::oneshot;
 
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
-use crate::sequence::PlaybackOrder;
 use crate::state::Seek;
 
 /// Where a command's answer goes.

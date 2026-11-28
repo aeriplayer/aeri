@@ -10,8 +10,8 @@ mod tests {
 
     use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
     use aeri_core::{
-        Channels, PlaybackState, ReplayGainMode, SampleRate, Source, StreamSpec, Track, Transport,
-        Volume,
+        Channels, FieldName, PlaybackState, ReplayGainMode, SampleRate, Source, StreamSpec, Tags,
+        Track, Transport, Volume,
     };
     use aeri_engine::{Engine, EngineError, EngineEvent};
     use tokio::sync::{mpsc, watch};
@@ -32,11 +32,8 @@ mod tests {
     fn track(file: &str, title: &str) -> Arc<Track> {
         let path = PathBuf::from(file);
         Arc::new(Track {
-            source: Source::File(path),
-            duration: None,
-            title: Some(title.to_owned()),
-            artist: None,
-            album: None,
+            tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(title.to_owned()))]),
+            ..Track::new(Source::File(path))
         })
     }
 
@@ -84,7 +81,7 @@ mod tests {
 
     fn title(state: &PlaybackState) -> Option<&str> {
         match state {
-            PlaybackState::Active { track, .. } => track.title.as_deref(),
+            PlaybackState::Active { track, .. } => track.tags.title(),
             _ => None,
         }
     }
@@ -208,6 +205,88 @@ mod tests {
             after_seek.abs_diff(FRAMES / 2) <= 4_608,
             "played {after_seek} frames after seeking"
         );
+    }
+
+    #[tokio::test]
+    async fn playing_from_an_offset_starts_there_and_plays_only_what_follows() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine(sink);
+
+        engine
+            .play_from(track("sine.flac", "one"), Duration::from_millis(500))
+            .await
+            .expect("the fixture plays");
+        let held = until(&mut state, "active", |state| {
+            matches!(state, PlaybackState::Active { .. })
+        })
+        .await;
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert!(
+            matches!(held, PlaybackState::Active { position, .. } if position == Duration::from_millis(500)),
+            "{held:?}"
+        );
+        assert_eq!(observer.played().len() / 2, FRAMES / 2);
+        assert_eq!(flushes(&observer), 0);
+    }
+
+    #[tokio::test]
+    async fn an_offset_the_track_cannot_seek_to_starts_it_at_the_beginning() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine(sink);
+
+        engine
+            .play_from(track("sine.flac", "one"), Duration::from_secs(60))
+            .await
+            .expect("the fixture plays");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_eq!(observer.played().len() / 2, FRAMES);
+    }
+
+    #[tokio::test]
+    async fn playing_from_an_offset_replaces_the_next_track_as_playing_does() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, mut events) = engine(sink);
+        engine
+            .set_next(Some(track("sine.flac", "queued")))
+            .await
+            .expect("the slot is filled");
+
+        engine
+            .play_from(track("sine.flac", "now"), Duration::from_millis(500))
+            .await
+            .expect("the fixture plays");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_eq!(observer.played().len() / 2, FRAMES / 2);
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, EngineEvent::TookNext(_)), "{event:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn playing_from_an_offset_a_track_cannot_open_fails_and_leaves_playback_as_it_was() {
+        let (sink, _observer) = held_sink();
+        let (engine, mut state, _events) = engine(sink);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+
+        let error = engine
+            .play_from(track("nonexistent.flac", "two"), Duration::from_secs(1))
+            .await
+            .expect_err("it cannot be opened");
+
+        assert!(matches!(error, EngineError::Decode(_)), "{error:?}");
+        until(&mut state, "still playing", |state| {
+            matches!(state, PlaybackState::Active { .. })
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -401,7 +480,7 @@ mod tests {
     }
 
     fn label(event: &EngineEvent) -> String {
-        let name = |track: &Arc<Track>| track.title.clone().unwrap_or_default();
+        let name = |track: &Arc<Track>| track.tags.title().unwrap_or_default().to_owned();
         match event {
             EngineEvent::TookNext(track) => format!("took {}", name(track)),
             EngineEvent::NowPlaying(track) => format!("now {}", name(track)),
@@ -777,11 +856,8 @@ mod tests {
         .iter()
         .collect();
         Arc::new(Track {
-            source: Source::File(path),
-            duration: None,
-            title: Some(file.to_owned()),
-            artist: None,
-            album: None,
+            tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(file.to_owned()))]),
+            ..Track::new(Source::File(path))
         })
     }
 

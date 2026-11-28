@@ -2,10 +2,22 @@
 
 #[cfg(test)]
 mod tests {
-    use aeri_alloc_guard::assert_no_alloc;
     use aeri_core::{Channels, ReplayGain, ReplayGainMode, SampleRate, StreamSpec, Volume};
     use aeri_dsp::{Chain, Control, DEFAULT_CHAIN, REPLAYGAIN, Registry, TrackStart, VOLUME};
     use proptest::prelude::*;
+
+    /// Runs `f`, and panics if it allocated, reallocated, or freed on this thread.
+    fn assert_no_alloc<T>(f: impl FnOnce() -> T) -> T {
+        use nice_assert_no_alloc::{reset_violation_count, violation_count};
+
+        reset_violation_count();
+        let result = nice_assert_no_alloc::assert_no_alloc(f);
+        assert_eq!(violation_count(), 0, "guarded code touched the heap");
+        result
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: nice_assert_no_alloc::AllocDisabler = nice_assert_no_alloc::AllocDisabler;
 
     fn channels(count: u16) -> Channels {
         Channels::new(count).expect("test channel counts are non-zero")

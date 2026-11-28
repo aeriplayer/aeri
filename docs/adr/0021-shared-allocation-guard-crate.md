@@ -1,6 +1,6 @@
 # ADR 0021 — The allocation guard lives in a shared, test-only crate
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0035](0035-the-allocation-guard-is-nice-assert-no-alloc.md)
 - **Date:** 2026-11-16
 
 ## Context
