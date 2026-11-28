@@ -49,6 +49,10 @@ The `# frozen: vX` and `# vX` markers beside SHAs are data: Renovate reads them 
 - `check-hooks-apply` (prek's meta hook) is omitted: several hooks guard things the repository does not contain yet, such as symlinks.
 - `LICENSE-*` files and the generated `THIRD-PARTY-NOTICES.md` are excluded from every hook so they stay byte-for-byte as published or generated.
 
+## The `justfile`
+
+`just check`, `just fix <files>` and `just test` exist for one reader: the Claude Code hooks of bushido, a personal toolkit kept outside this repository. They run a project's `check` after a turn that changed files and its `fix` after each edit, and they find the gate by those names. The recipes carry no logic. `check` runs both prek stages, so it says what [`AGENTS.md`](../AGENTS.md#5-before-you-finish) says; `fix` runs prek on the given files; `test` runs the workspace tests the pre-push hook runs. Nothing else calls them, so removing the file removes nothing from CI or the hooks below. A second task runner is otherwise unwanted: repository logic lives in `xtask` ([ADR 0028](adr/0028-repository-logic-lives-in-xtask.md)).
+
 ## Hooks that need explaining
 
 A hook entry is one command. Anything with a pipe, a redirect, a variable or a second command is a `cargo xtask` task, so it is Rust, unit tested, and the same in the hook and in CI: `coverage`, `mutants`, `miri`, `loom`, and `fuzz` ([ADR 0028](adr/0028-repository-logic-lives-in-xtask.md)). Their settings keep the old names (`MUTANTS_BASE`, `FUZZ_SECONDS`).
