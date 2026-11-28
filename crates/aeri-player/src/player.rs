@@ -35,6 +35,10 @@ pub struct Player {
     library: Library,
 }
 
+mod files;
+
+pub use files::{Exported, Imported};
+
 /// What a [`Player`] needs to start.
 #[derive(Debug, Clone)]
 #[non_exhaustive]

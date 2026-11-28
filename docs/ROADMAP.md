@@ -85,7 +85,7 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 - [x] Measure at 100,000 generated tracks: memory, start-up load, full scan (122 MB, 462 ms, 3.4 s)
 - [x] `notify` watcher: a root is rescanned once it has been quiet ([ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md))
 - [x] Playlists, the queue, and playback position persisted across restarts ([ADR 0040](adr/0040-the-player-owns-the-library-and-is-opened-from-a-config.md), [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md))
-- [ ] M3U / M3U8 import and export
+- [x] M3U / M3U8 import and export (`Player::import_m3u`, `Player::export_m3u`; the command line is Step 10)
 - [ ] Fixtures covering edge-case tag encodings; scan idempotency tests
 
 ---

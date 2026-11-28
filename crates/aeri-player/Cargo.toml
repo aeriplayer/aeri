@@ -20,14 +20,14 @@ aeri-core.workspace    = true
 aeri-engine.workspace  = true
 aeri-library.workspace = true
 fastrand.workspace     = true
+fs-err.workspace       = true
+tempfile.workspace     = true
 thiserror.workspace    = true
 tokio.workspace        = true
 tracing.workspace      = true
 
 [dev-dependencies]
-fs-err.workspace   = true
 proptest.workspace = true
-tempfile.workspace = true
 tokio              = { workspace = true, features = ["macros", "rt", "time"] }
 
 [[test]]
@@ -36,4 +36,8 @@ required-features = ["test-util"]
 
 [[test]]
 name              = "persistence"
+required-features = ["test-util"]
+
+[[test]]
+name              = "playlist_files"
 required-features = ["test-util"]

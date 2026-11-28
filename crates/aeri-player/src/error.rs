@@ -34,6 +34,14 @@ pub enum PlayerError {
     #[error("no such playlist or entry")]
     Sequence(#[from] SequenceError),
 
+    /// A playlist file could not be read or written.
+    #[error("cannot read or write the playlist file")]
+    Io(#[from] std::io::Error),
+
+    /// The playlist file exists and was not to be overwritten.
+    #[error("{} already exists", .0.display())]
+    Exists(std::path::PathBuf),
+
     /// The library failed.
     #[error("the library failed")]
     Library(#[from] aeri_library::LibraryError),
