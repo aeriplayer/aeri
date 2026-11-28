@@ -85,6 +85,8 @@ cargo xtask install-tools                  # every tool in .config/cargo-tools.t
 prek run --all-files                       # commit stage: hygiene, fmt, lints, clippy
 prek run --all-files --stage pre-push      # push stage: tests, docs, dependency policy
 prek run cargo-clippy --all-files          # one hook
+just check                                 # both stages; the gate Claude Code's hooks run
+just fix <files>                           # prek on the given files
 
 # On demand; CI runs these on every pull request
 prek run coverage --stage manual --all-files
