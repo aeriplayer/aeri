@@ -124,7 +124,7 @@ docs(adr): record ring buffer sizing rationale
 - **README › Status:** what works now. Update it whenever a step or phase completes.
 - **[`docs/ROADMAP.md`](docs/ROADMAP.md):** phases and their checklists.
 - **[`docs/design/`](docs/design/):** the current phase's brief.
-- **[`docs/adr/`](docs/adr/README.md):** every decision, why, and what it costs. Accepted ADRs are never rewritten; a new one supersedes them.
+- **[`docs/adr/`](docs/adr/README.md):** every decision, why, and what it costs. An ADR is not final until it is merged to `main`; after that a new one supersedes it.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) › Open decisions:** what must be settled before the crate that needs it.
 
 ## 8. Keeping this file useful

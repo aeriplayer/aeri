@@ -18,10 +18,11 @@ Not required for: bug fixes, tests, refactors inside one crate that keep its pub
 ## Rules
 
 1. **Never contradict an accepted ADR silently.** If code needs to go against one, write a new ADR that supersedes it, and get the user's agreement first. "It was easier" is not a reason; a fact the old ADR did not know is.
-2. **ADRs are append-only.** Do not rewrite an accepted ADR's decision. To change course, add a new ADR and set the old one's status to `Superseded by ADR NNNN`.
-3. **State what you verified and what you did not.** If a claim about a library or platform comes from memory, say so and say when it must be checked.
+2. **An ADR is not final until it is merged to `main`.** Until then, edit or delete it freely so that it states the best current plan, with no history of how it got there. After the merge, do not rewrite its decision: add a new ADR and set the old one's status to `Superseded by ADR NNNN`.
+3. **Verify what can be verified before writing.** What cannot be verified yet goes under *Currently unverifiable*, with what would settle it. A claim from memory is not a verified claim.
 4. **Every ADR names its costs.** A decision with no downside listed has not been thought through.
 5. **Update the index:** add the decision to the "Resolved" table in `ARCHITECTURE.md`, and remove it from "Open decisions" if it was listed.
+6. **One decision per ADR, and only when later work will cite it.** A step that settles nothing later steps need to look up has no ADR.
 
 ## Template
 
@@ -35,18 +36,26 @@ Copy this into `NNNN-short-title.md`, numbered one past the highest existing ADR
 
 ## Context
 
-What forces a decision now. The facts, the constraint, and the alternatives that were
-really on the table.
+What forces a decision now: the facts and the constraints, all verified.
 
 ## Decision
 
 What we do, in the present tense. Specific enough that a reviewer can tell whether a
 given change follows it.
 
+## Alternatives
+
+Each option really considered, and the specific reason it lost.
+
 ## Consequences
 
-What this costs, what it rules out, what must now be kept true, and what was not
-verified. Include the condition under which this should be revisited.
+What this costs, what it rules out, and what must now be kept true. Last line:
+revisit when <the condition under which this should be reconsidered>.
+
+## Currently unverifiable
+
+Only when something is. Each claim that matters and cannot be checked today, and what
+would settle it.
 ```
 
 ## Index
