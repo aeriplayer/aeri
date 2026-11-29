@@ -202,7 +202,7 @@ pub struct ParseError { pub span: Range<usize>, pub kind: ParseErrorKind }
 pub enum ParseErrorKind { /* UnclosedBrace, UnclosedSection, SectionWithoutExpression, UnknownFunction(Box<str>), … */ }
 ```
 
-- **`FromStr`, and a `Language` later.** What `{artist}` means will depend on the fallback table (D3), which `FromStr` cannot take. There is no table until Step 8, and a `Language` that holds nothing and is not read would be dead code (and `clippy::unused_self`, which AGENTS.md rule 3 forbids suppressing), so Step 3 parses with `FromStr`, and Step 8 introduces `Language::format` and removes `FromStr`. Only this crate's own tests call it until then.
+- **`FromStr` now, and the table as an argument later.** What `{artist}` means will depend on the fallback table (D3), which `FromStr` cannot take, because it receives text alone. There is no table until Step 8, so Step 3 parses with `FromStr`, and Step 8 replaces it with `Format::parse(source, &Fallbacks)`. Only this crate's own tests call it until then. A wrapper type to carry the table was considered and dropped: it would hold one value and nothing else, and a reference to the table does the same job with one concept less.
 - **No function exists yet.** A call is a parse error (`UnknownFunction`) until Step 5, so no half-built function is reachable. A kind the parser cannot yet produce (`Arity`) is added with the step that can.
 - **Brackets.** `{{` and `}}` are a literal brace anywhere. `[[` and `]]` are a literal bracket outside every section, and inside a section a bracket always opens or closes one, so a literal bracket there is a string, `{"["}`. Doubling brackets everywhere would make `[[{a}]]` ambiguous between a literal and a nested section. This settles what the grammar above left open; `docs/SCRIPTING.md` and ADR 0042 say so.
 - **A section needs an expression of its own**, directly inside it: a section whose only content is another section could never be hidden either.
@@ -291,18 +291,16 @@ impl Fallbacks {
     pub fn defaults() -> Self;
 }
 
-/// What parsing needs to know beyond the source: the fallback chains (D3). Cheap to clone.
-#[derive(Debug, Clone, Default)]
-pub struct Language { /* fallbacks: Arc<Fallbacks> */ }
+impl Format {
+    pub fn parse(source: &str, fallbacks: &Fallbacks) -> Result<Self, ParseError>;
+}
 
-impl Language {
-    pub fn new(fallbacks: Fallbacks) -> Self;
-    pub fn format(&self, source: &str) -> Result<Format, ParseError>;
-    pub fn query(&self, source: &str) -> Result<Query, ParseError>;
+impl Query {
+    pub fn parse(source: &str, fallbacks: &Fallbacks) -> Result<Self, ParseError>;
 }
 ```
 
-- **`Language` arrives here, and replaces `FromStr`.** Step 3 parsed with `Format::from_str`, because nothing yet needed context. Now `{artist}` means a chain, so parsing goes through `Language::format` and `Language::query`, and the tests of Steps 3 and 6 move onto them. A `Language::default()` has no chains, as `FromStr` had none. clap takes a closure as the value parser for `--format`.
+- **The table arrives as an argument, and replaces `FromStr`.** Step 3 parsed with `Format::from_str`, because nothing yet needed context. Now `{artist}` means a chain, so parsing takes the table, and the tests of Steps 3 and 6 move onto the new functions. `Fallbacks::default()` is empty, which is what `FromStr` assumed. clap takes a closure as the value parser for `--format`.
 - **A chain resolves at parse time.** `{artist}` parses to "the first present of `ARTIST`, `ALBUMARTIST`, `COMPOSER`, `PERFORMER`". Format, query keys, bare-word search, sort keys and facets all go through the same resolution, so a name means one thing everywhere.
 - **Chains are flat.** An entry lists tags and properties, and an entry's own chain is not consulted, so there is no cycle to detect. `title = ["filename"]` falls back to the property.
 - **`raw(name)`** parses to the tag alone, bypassing both the chain and any property of that name.
@@ -320,8 +318,8 @@ ADR first: D11, which resolves "Settings storage" in `ARCHITECTURE.md`'s Open de
 pub struct PlayerConfig { pub database: PathBuf, pub settings: PathBuf }
 
 impl Player {
-    /// The language the settings define, for frontends to parse formats and queries with.
-    pub fn language(&self) -> Language;
+    /// The fallback table the settings define, for frontends to parse formats and queries with.
+    pub fn fallbacks(&self) -> Fallbacks;
 }
 ```
 
@@ -359,7 +357,7 @@ impl Player {
 
 - **Refresh** happens on create, on `set_query`, on `LibraryEvent::Changed`, and on restore. It diffs the new result against the current entries by path. Entries that still match keep their ids. Removed and appended entries are sent to the writer as ordinary edits (ADR 0041). A refresh that removes the current entry behaves as removing it by hand does today.
 - **Read-only:** `append`, `remove` and `move_before` on an autoplaylist return a new `PlayerError` variant. Adding a variant to a `#[non_exhaustive]` enum is not a breaking change. The queue may still hold an autoplaylist's entries.
-- **A stored query is re-parsed on restore** with the language from the current settings, so an edited fallback table changes what an autoplaylist matches at the next start. A query that no longer parses keeps the playlist and its stored entries, unrefreshed, and logs a warning naming the playlist. It is not an error that stops the player from opening.
+- **A stored query is re-parsed on restore** with the fallback table from the current settings, so an edited fallback table changes what an autoplaylist matches at the next start. A query that no longer parses keeps the playlist and its stored entries, unrefreshed, and logs a warning naming the playlist. It is not an error that stops the player from opening.
 - `PlayerState` shows whether each playlist is an autoplaylist, and its query's source, so that a frontend can display and edit it.
 
 Done when, against `FakeSink`: an autoplaylist fills on create, follows a scan that adds and removes matching files, keeps the ids of entries that still match, survives drop-and-reopen with the same ids and query, refuses hand edits, and keeps playing its current entry across a refresh that keeps that entry. The event test waits on the state channel, never on a sleep.
