@@ -3,6 +3,7 @@
 use std::fmt::{self, Write as _};
 
 use aeri_script::{Fallbacks, Format, ParseError, Query};
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 /// How a track is shown when no `--format` is given. `title` falls back to the file name through
 /// the default fallback table, so a track with no tags is still named.
@@ -50,8 +51,9 @@ pub(crate) fn query(source: &str, fallbacks: &Fallbacks) -> Result<Query, Reject
 ///    ^^^^^
 /// ```
 ///
-/// The carets count characters, so a wide or combining character before the span shifts them.
-/// A span that is empty, or that is at the end of the source, gets one caret.
+/// The carets are placed by display width (Unicode Standard Annex 11): a wide character, such as
+/// Chinese, Japanese or Korean text, takes two columns, and a combining mark none. A span that is
+/// empty, or that is at the end of the source, gets one caret.
 fn caret(source: &str, error: &ParseError) -> String {
     let start = source.floor_char_boundary(error.span.start);
     let end = source.floor_char_boundary(error.span.end).max(start);
@@ -62,12 +64,19 @@ fn caret(source: &str, error: &ParseError) -> String {
     let line = &source[line_start..line_end];
     let marked_end = end.min(line_end);
 
-    // Whitespace before the span is copied, so a tab moves the carets as it moves the text.
+    // A tab before the span is copied, so it moves the carets as it moves the text; any other
+    // character is as many spaces as columns it takes.
     let indent: String = source[line_start..start]
         .chars()
-        .map(|c| if c == '\t' { '\t' } else { ' ' })
+        .map(|c| {
+            if c == '\t' {
+                "\t".to_owned()
+            } else {
+                " ".repeat(c.width().unwrap_or(0))
+            }
+        })
         .collect();
-    let width = source[start..marked_end].chars().count().max(1);
+    let width = source[start..marked_end].width().max(1);
 
     let mut text = format!("error: {}\n", error.kind);
     // Writing to a String cannot fail.
@@ -103,6 +112,27 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[1], "  é — {shout(artist)}");
         assert_eq!(lines[2], "       ^^^^^");
+    }
+
+    #[test]
+    fn a_wide_character_before_the_span_moves_the_carets_by_two_columns() {
+        let text = rejected("日本 {shout(artist)}");
+
+        assert_eq!(text.lines().nth(2), Some("        ^^^^^"));
+    }
+
+    #[test]
+    fn a_combining_mark_takes_no_column() {
+        let text = rejected("e\u{301} {shout(artist)}");
+
+        assert_eq!(text.lines().nth(2), Some("     ^^^^^"));
+    }
+
+    #[test]
+    fn a_wide_character_in_the_span_is_underlined_by_two_carets() {
+        let text = rejected("{日(artist)}");
+
+        assert_eq!(text.lines().nth(2), Some("   ^^"));
     }
 
     #[test]

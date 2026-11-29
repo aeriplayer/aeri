@@ -159,7 +159,7 @@ error: unknown function `shout`
    ^^^^^
 ```
 
-The carets count characters, so a wide character before the mistake can shift them.
+The carets are placed by display width, so wide characters (Chinese, Japanese, Korean) before the mistake take two columns and a combining mark none.
 
 ## Coming from foobar2000
 

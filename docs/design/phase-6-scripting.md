@@ -438,7 +438,7 @@ As built:
 - `search` and `autoplaylist` take the query as one quoted argument. `autoplaylist` refuses a name that a playlist already has, since `export` and others find playlists by name.
 - **`--format` on `play` names each track when it starts,** the line printed on a track change. The progress line shows no track name, so there is nothing there to format. The old hard-coded naming (`ARTIST — TITLE`, else the file name with its extension) is replaced by the default format, so an untitled track now shows its file name without the extension. That is a change to an existing line; its tests changed with it.
 - The integration tests now pass `--config` as well as `--database`, so they never write to the user's real `config.toml`. One of them runs the real binary on a clean path and finds the file written, which settles the by-hand check owed since Step 9.
-- Carets count characters, not display columns, and a tab before the span is copied. Not handled: wide (CJK) characters before the span.
+- Carets are placed by display width (UAX #11, the `unicode-width` crate, without its `cjk` feature), and a tab before the span is copied. Terminals that draw some characters differently, such as emoji sequences, can still be a column off.
 - `CoreAudioSink::new` was not checked for grabbing the device: `search` and `autoplaylist` still open the player, so they do open the output as `scan` does. Not verified by listening or by a device-in-use test.
 
 ## Step 12 — verify by use
