@@ -12,7 +12,7 @@ use crate::tree::{Expr, Field, Node};
 /// Its [`Display`](fmt::Display) form is its canonical text: it parses back to an equal format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Format {
-    nodes: Box<[Node]>,
+    pub(crate) nodes: Box<[Node]>,
 }
 
 impl FromStr for Format {

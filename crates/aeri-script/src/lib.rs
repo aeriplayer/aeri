@@ -9,6 +9,7 @@
 mod error;
 mod format;
 mod parser;
+mod render;
 mod tree;
 
 pub use error::{ParseError, ParseErrorKind};

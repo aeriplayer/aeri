@@ -230,9 +230,13 @@ impl Format {
 ```
 
 - Fields, properties, `??`, sections and the display of several values, by the grammar. The functions arrive in Step 5. Until then, a call is still a parse error, so no half-built function is reachable.
-- **`render_into` appends to a buffer the caller owns.** A playlist view renders thousands of rows per frame and can reuse one `String`. The evaluator should allocate nothing for a format of fields and text; Step 7's benchmark measures it.
+- **A section is decided before it is written.** It shows when every `{…}` directly in it is present, found by a presence check that writes nothing. Text and nested sections never hide the section around them, and a hidden section hides everything in it, nested sections included.
+- **A value is present or missing, never empty-but-present by accident.** A tag with no values, and a property the track does not state, are missing. A string and a number are always present, so `{""}` keeps its section shown.
+- **`length` and `length_seconds` round to the nearest second**, both the same way, so they cannot disagree (foobar2000 rounds too). A half second rounds up.
+- **`aeri-core` gains `Source::file()` and `Codec::name()`.** Both enums are `#[non_exhaustive]`, so matching on them from another crate forces a wildcard arm that can never run, and that arm would be a permanent hole in the 100% floor. Inside the crate that owns them the match is exhaustive, and a new variant fails to compile there instead of silently reading as "missing" here.
+- **`render_into` appends to a buffer the caller owns.** A playlist view renders thousands of rows per frame and can reuse one `String`. Fields and text are copied straight into it with no allocation. A property that must be computed (`ext`, lower-cased) or that is not UTF-8 (`path`, `filename`, `directory`) may allocate once. Step 7's benchmark measures this at 100,000 tracks; nothing here has.
 
-Done when: unit tests cover each property over tracks built in the test, a section inside a section, and a field with several values. Property tests show that `{a ?? b}` renders `a` when `a` is present and `b` otherwise, that a section renders as its contents or as nothing, and that text without delimiters renders as itself.
+Done when: unit tests cover each property over tracks built in the test, a section inside a section, and a field with several values. Property tests show that `{a ?? b}` renders `a` when `a` is present and `b` otherwise, that a section renders as its contents or as nothing, that text without delimiters renders as itself, and that printing a format and parsing it again does not change what it renders.
 
 ## Step 5 — the function library
 

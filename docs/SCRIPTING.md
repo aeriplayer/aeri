@@ -2,7 +2,7 @@
 
 aeri has one small language with two forms. A **format** turns a track into text: a playlist column, a status line, the line `aeri search` prints. A **query** picks tracks and puts them in order: a search box, a library filter, an autoplaylist. Both read the same fields.
 
-> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse (fields, properties, `??`, sections, strings, numbers) and report their mistakes. Functions, rendering and queries are not built, so a call is reported as an unknown function and nothing runs yet.
+> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers) and report their mistakes. Functions and queries are not built, so a call is reported as an unknown function.
 
 ## Formats
 
@@ -67,9 +67,10 @@ A property is a value aeri computes from the file. Its name is reserved: it wins
 | `filename` | The file name without its extension |
 | `ext` | The extension, lower case |
 | `directory` | The name of the parent directory |
-| `length` | `m:ss`, or `h:mm:ss` from an hour up |
-| `length_seconds` | Whole seconds |
-| `samplerate`, `channels`, `bitdepth` | From the stream, when it says |
+| `length` | `m:ss`, or `h:mm:ss` from an hour up, rounded to the nearest second |
+| `length_seconds` | Whole seconds, rounded the same way, so it always agrees with `length` |
+| `samplerate` | Hertz |
+| `channels`, `bitdepth` | A count, when the stream says |
 | `bitrate` | Kilobits per second |
 | `codec` | `FLAC` or `MP3` |
 
