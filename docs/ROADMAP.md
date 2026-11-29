@@ -94,14 +94,17 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 
 > One language formats every string and answers every query.
 
-- [ ] Compatibility decision: supported functions and operators, deliberate differences from foobar2000
-- [ ] Create `aeri-script`: lexer, parser, tree ([ADR 0010](adr/0010-one-script-language.md))
-- [ ] Title formatting: fields, functions, conditional sections
-- [ ] Queries: comparison, text match, boolean operators, sort clauses
-- [ ] Property tests and a fuzz target; evaluator benchmark at 100,000 tracks
-- [ ] Library search, filters, and sorting through queries
-- [ ] Autoplaylists
-- [ ] `aeri-cli`: scripted output format; `search <query>`
+Specified step by step in [`design/phase-6-scripting.md`](design/phase-6-scripting.md), with the decisions it rests on.
+
+- [ ] The language decision: formats with `{field}` and `[sections]`, search-syntax queries, deliberate differences from foobar2000; the user reference (supersedes [ADR 0010](adr/0010-one-script-language.md)'s syntax)
+- [ ] Matching ignores case, accents and letter variants (`dodheimsgard` finds `Dødheimsgard`): a folded key per tag value
+- [ ] Create `aeri-script`: a hand-written parser for formats, with error spans, and a fuzz target
+- [ ] Formats: fields, properties, `??`, conditional sections, the function library
+- [ ] Queries: bare words, `field:value`, comparisons and ranges, negation, `OR`, `sort:` and `limit:`
+- [ ] Search, sorting and filter facets over the snapshot; benchmark at 100,000 tracks
+- [ ] Fallback chains, foobar2000's by default, in `config.toml`; `raw(field)` overrides them
+- [ ] Autoplaylists that follow the library
+- [ ] `aeri-cli`: `search <query>`, `autoplaylist`, `--format`
 
 ---
 
