@@ -37,7 +37,7 @@ Every step lands with its tests. `just check` stays green.
 
 ## Decisions
 
-D1 to D6 and D11 were agreed with the owner on 2026-11-28. D7 to D10 are proposed by this brief; the owner confirms them by accepting it. Step 1's ADR records D1 to D5, Step 2's records D6, and Step 9's records D11.
+D1 to D6 and D11 were agreed with the owner on 2026-11-28. D7 to D10 were proposed by this brief and accepted by the owner on 2026-11-29, D9 as built: the library's event follows any job that published a snapshot, not only a scan (ADR 0045). Step 1's ADR records D1 to D5, Step 2's records D6, and Step 9's records D11.
 
 | | Question | Decision | Applies in |
 | --- | --- | --- | --- |
@@ -240,7 +240,7 @@ Done when: unit tests cover each property over tracks built in the test, a secti
 
 ## Step 5 — the function library
 
-Every function in the table above except `raw` (Step 8), each with unit tests, including the edge cases (empty text, a missing argument, a negative or huge count, a combining character, division by zero). `abbr`, `caps`, `strip_prefix` and `swap_prefix` follow foobar2000's descriptions, recorded in Step 1's ADR. `eq` compares folded keys.
+Every function in the table above except `raw` (Step 8), each with unit tests, including the edge cases (empty text, a missing argument, a negative or huge count, a combining character, division by zero). `abbr`, `caps`, `strip_prefix` and `swap_prefix` follow foobar2000's descriptions in spirit; their rules are written out in `SCRIPTING.md`, and were not checked against foobar2000. `eq` compares folded keys.
 
 As built:
 
@@ -380,7 +380,7 @@ As built (ADR 0044):
 - A path that cannot be read at all (a directory, or a file where a directory should be) is a `Read` error naming the path; a file missing in a directory that cannot be made is a `Create` error. An empty field name is `EmptyName`.
 - `aeri-cli` resolves `config.toml` in `config.rs`, a pure function of the platform and environment with the same shape as the database's, and takes `--config`.
 - **Gap:** a default remapping added in a later version never reaches a user whose file exists (ADR 0044, Consequences).
-- `Player::open` is not exercised by a test, because it opens the real output device; the file logic is tested on `settings::load`, and `Player::fallbacks` over the fake sink, which uses the defaults. Joining the two is owed to a run by hand: `aeri --config <path> scan <dir>` on a clean path writes the file.
+- `Player::open` is not exercised by a test, because it opens the real output device; the file logic is tested on `settings::load`, and `Player::fallbacks` over the fake sink, which uses the defaults. Joining the two was settled in Step 11: an integration test runs the real binary on a clean path and finds the file written.
 
 Done when: tests cover first run (the file is written with the defaults and the language uses them), an edited file, a deleted entry, an unreadable file (an error naming the path and line), and a file created between the check and the write, which is left as it is. The path resolution is a pure function of the environment, with unit tests for both platforms.
 
