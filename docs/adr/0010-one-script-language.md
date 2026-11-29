@@ -1,6 +1,6 @@
 # ADR 0010 — One script language, in its own crate, formats and queries tracks
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0042](0042-formats-use-braces-and-queries-use-search-syntax.md)
 - **Date:** 2026-11-15
 
 ## Context

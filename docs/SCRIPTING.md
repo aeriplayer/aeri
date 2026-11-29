@@ -1,0 +1,154 @@
+# aeri scripting
+
+aeri has one small language with two forms. A **format** turns a track into text: a playlist column, a status line, the line `aeri search` prints. A **query** picks tracks and puts them in order: a search box, a library filter, an autoplaylist. Both read the same fields.
+
+> **Status:** specified, not yet built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. Nothing here runs yet.
+
+## Formats
+
+Text is literal. Anything in braces is an expression.
+
+```text
+[{artist} — ]{title}
+{num(tracknumber, 2)}. {title} ({length})
+{year(date)} · {codec} {bitrate} kbps
+```
+
+| Write | To get |
+| --- | --- |
+| `{field}` | The field's value |
+| `{a ?? b}` | `a` when it is present, otherwise `b`. Chains: `{a ?? b ?? c}` |
+| `[ … ]` | The enclosed text, only when every `{…}` directly inside it is present |
+| `name(arg, …)` inside braces | A function call |
+| `"text"` inside braces | A string |
+| `{{` `}}` `[[` `]]` | A literal `{`, `}`, `[` or `]` |
+
+- **A field that is missing** renders as nothing. In `[{album} - ]{title}`, the album and the dash appear only when the track has an album.
+- **A section must contain at least one `{…}`**, because otherwise it could never be hidden. A section inside a section counts as present when it is shown.
+- **A field with several values** displays them joined with `", "`. `join`, `first`, `nth` and `count` choose otherwise.
+- **Spaces inside braces** do not matter. Spaces and line breaks outside them are text.
+- **A mistake is an error, not output.** An unknown function, or the wrong number of arguments, is reported with the offending text underlined, and the format is not used.
+
+### Fields
+
+A field name is letters, digits and underscores, and ignores case: `{Artist}` is `{artist}`. A tag with any other name goes in backticks, and a backtick inside is written twice:
+
+```text
+{`musicbrainz album id`}
+```
+
+**Fallbacks.** A bare field name may stand for a chain: if `artist` is missing, aeri tries `albumartist`, then `composer`, then `performer`. The chains are in your `config.toml`, which aeri writes on first run with foobar2000's remappings. Edit or delete any of them:
+
+```toml
+[fallbacks]
+artist      = ["albumartist", "composer", "performer"]
+albumartist = ["artist", "composer", "performer"]
+album       = ["venue"]
+title       = ["filename"]
+```
+
+A chain lists tags and properties and is never expanded further, so it cannot loop. `raw(field)` is the override: exactly the tag, with no chain. Write your own chain with `??`:
+
+```text
+{artist}                        the chain from config.toml
+{raw(artist)}                   the ARTIST tag only
+{raw(artist) ?? conductor}      a chain of your own
+```
+
+### Properties
+
+A property is a value aeri computes from the file. Its name is reserved: it wins over a tag of the same name, and `raw(bitrate)` reaches the tag.
+
+| Property | Value |
+| --- | --- |
+| `path` | The full path, shown lossily if it is not UTF-8 |
+| `filename` | The file name without its extension |
+| `ext` | The extension, lower case |
+| `directory` | The name of the parent directory |
+| `length` | `m:ss`, or `h:mm:ss` from an hour up |
+| `length_seconds` | Whole seconds |
+| `samplerate`, `channels`, `bitdepth` | From the stream, when it says |
+| `bitrate` | Kilobits per second |
+| `codec` | `FLAC` or `MP3` |
+
+A property is missing when it is unknown.
+
+### Numbers and dates
+
+Numbers are whole numbers. Text becomes a number through its leading integer: `1995-03-01` is 1995 and `3/12` is 3. Text with no leading integer is not a number. Arithmetic saturates and dividing by zero gives nothing, so a format cannot fail while rendering.
+
+A date is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. There is no `year` field: `year(date)` is the year of the `DATE` tag.
+
+### Functions
+
+A function that tests something returns an empty text when true and nothing (missing) when false. A condition counts as true when it is present.
+
+| Group | Functions |
+| --- | --- |
+| Logic | `if(cond, then)`, `if(cond, then, else)`, `and(…)`, `or(…)`, `not(x)`, `eq(a, b)`, `gt(a, b)`, `lt(a, b)` |
+| Several values | `join(field, sep)`, `join(field, sep, last_sep)`, `first(field)`, `nth(field, n)` (from 1), `count(field)` |
+| Text | `upper`, `lower`, `caps`, `trim`, `left(s, n)`, `right(s, n)`, `pad(s, n[, char])`, `pad_left(s, n[, char])`, `replace(s, from, to)`, `len(s)`, `strip_prefix(s[, prefix…])`, `swap_prefix(s[, prefix…])`, `abbr(s)` |
+| Numbers | `num(n, width)`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max` |
+| Dates | `year(d)`, `month(d)`, `day(d)` |
+| Tags | `raw(field)` |
+
+- `eq` compares text without regard to case, accents or letter variants, as search does. `gt` and `lt` compare numbers.
+- `caps` makes the first letter of each word upper case and the rest lower case. `strip_prefix` and `swap_prefix` default to the prefixes `A` and `The`: `swap_prefix("The Wall")` is `Wall, The`.
+- Lengths and positions count characters, not bytes.
+
+## Queries
+
+```text
+radiohead -live date:1995..2000 sort:date
+artist:"sigur rós" OR genre:ambient
+motorhead has:rating limit:25
+```
+
+| Write | Matches |
+| --- | --- |
+| `word`, `"two words"` | Tracks with that text in the artist, title, album, album artist, performer, composer, genre, comment or path |
+| `field:text` | Tracks where any value of the field contains the text |
+| `field:=text` | Tracks where any value of the field is the text |
+| `field:>n`, `>=`, `<`, `<=` | Tracks where the field, read as a number, compares so |
+| `field:a..b` | Tracks where the field, read as a number, is from `a` to `b` inclusive |
+| `has:field` | Tracks that have the field |
+| `-term` | Tracks `term` does not match |
+| `a OR b` | Tracks either matches |
+| `( … )` | Grouping |
+| `sort:field`, `sort:-field` | Order the result, ascending or descending. May be repeated: earlier sorts win |
+| `limit:n` | Keep the first `n`, after sorting |
+
+- **Terms side by side must all match.** `OR` must be upper case, and it binds tighter than the space: `a b OR c` means `a` and (`b` or `c`). Use parentheses for anything else.
+- **Matching ignores case, accents and letter variants.** `motorhead` finds `Motörhead`, `dodheimsgard` finds `Dødheimsgard`, and `mgla` finds `Mgła`. Other scripts are not transliterated: `arkona` does not find `Аркона`.
+- **A field in a query is the same name as in a format**, chain and all. `{raw(artist)}:metallica` uses the tag alone. Any key may be a format expression in braces: `{year(date)}:<1970`.
+- **A directive** (`sort:` or `limit:`) may appear anywhere at the top level, and not inside parentheses or after `-`.
+- **The empty query** matches every track.
+- **Sorting** compares text without regard to case or accents, and compares runs of digits as numbers, so `2` sorts before `10`. A track without the key sorts last, ascending or descending. Tracks that tie stay in library order.
+
+## Coming from foobar2000
+
+| foobar2000 | aeri |
+| --- | --- |
+| `%artist% - %title%` | `{artist} - {title}` |
+| `[%album% - ]%title%` | `[{album} - ]{title}` |
+| `$if2(%title%,%filename%)` | `{title ?? filename}` |
+| `$num(%tracknumber%,2)` | `{num(tracknumber, 2)}` |
+| `$meta(artist)` | `{raw(artist)}` |
+| `$meta_sep(artist, / )` | `{join(artist, " / ")}` |
+| `$upper(%title%)`, `$lower(…)` | `{upper(title)}`, `{lower(title)}` |
+| `$left(%title%,10)` | `{left(title, 10)}` |
+| `$year(%date%)` | `{year(date)}` |
+| `%length%`, `%bitrate%`, `%codec%` | `{length}`, `{bitrate}`, `{codec}` |
+| `%album artist%` | `{albumartist}` |
+| `$put(a,x)` and `$get(a)` | Not offered; use `??` and nesting |
+| `artist HAS metallica` | `artist:metallica` |
+| `artist IS Metallica` | `artist:=metallica` |
+| `genre MISSING`, `genre PRESENT` | `-has:genre`, `has:genre` |
+| `rating GREATER 3` | `rating:>3` |
+| `%date% DURING 1990` | `date:1990`; `date:1990..1999` for a range |
+| `a AND b`, `a OR b`, `NOT a` | `a b`, `a OR b`, `-a` |
+| `ALL` | The empty query |
+| `… SORT BY %date%` | `… sort:date` |
+| `… SORT DESCENDING BY %date%` | `… sort:-date` |
+
+Not in aeri: variables, `$rand`, relative dates (`DURING LAST 2 WEEKS`), and regular expressions. foobar2000 prints a formatting error into its output; aeri refuses the format and says where the mistake is.

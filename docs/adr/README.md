@@ -71,7 +71,7 @@ would settle it.
 | [0007](0007-symphonia-flac-mp3-first.md) | symphonia, FLAC and MP3 first; formats on demand |
 | [0008](0008-library-sqlite-and-in-memory-store.md) | SQLite for persistence, an in-memory store for queries |
 | [0009](0009-open-tag-metadata.md) | Open, multi-value tag map; schema waits for the library |
-| [0010](0010-one-script-language.md) | One script language formats and queries tracks |
+| [0010](0010-one-script-language.md) | One script language formats and queries tracks (syntax superseded by 0042) |
 | [0011](0011-gpui-and-layout-as-data.md) | The GUI is built on GPUI; layout is data |
 | [0012](0012-filesystem-through-fs-err.md) | Filesystem access goes through fs-err |
 | [0013](0013-property-tests-with-proptest.md) | Property tests use proptest |
@@ -103,3 +103,4 @@ would settle it.
 | [0039](0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md) | The watcher rescans a whole root after it has been quiet |
 | [0040](0040-the-player-owns-the-library-and-is-opened-from-a-config.md) | The player owns the library and is opened from a config |
 | [0041](0041-the-players-state-is-stored-as-edits-and-restored-stopped.md) | The player's state is stored as edits and restored stopped |
+| [0042](0042-formats-use-braces-and-queries-use-search-syntax.md) | Formats use braces and queries use search syntax, in one hand-written language |

@@ -210,14 +210,14 @@ PRAGMA foreign_keys = ON;
 
 ## Scripting
 
-[ADR 0010](adr/0010-one-script-language.md). `aeri-script` parses a script once into a tree and evaluates it per track. Two entry points share a lexer, a field model, and a function library:
+[ADR 0010](adr/0010-one-script-language.md) set the shape and [ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md) the syntax. `aeri-script` parses a script once into a tree and evaluates it per track. Two forms share a field model and a function library. The language itself is specified in [`SCRIPTING.md`](SCRIPTING.md).
 
-| Entry point | Yields | Used by |
-| --- | --- | --- |
-| Title formatting | A string | Playlist columns, grouping and sort keys, status bar, window title |
-| Query | A boolean | Search, library filters, autoplaylists |
+| Form | Written as | Yields | Used by |
+| --- | --- | --- | --- |
+| Format | `[{artist} — ]{title}` | A string | Playlist columns, grouping and sort keys, status bar, window title |
+| Query | `radiohead -live date:1995..2000 sort:date` | A filtered, sorted list of tracks | Search, library filters, autoplaylists |
 
-The syntax follows foobar2000's. The crate does no I/O and never panics on any input.
+Formats follow foobar2000's title formatting in spirit and queries follow the search-box syntax people already know, and neither is byte-compatible with foobar2000. A bare field name applies a fallback chain from the user's settings, and `raw(field)` is the tag alone. The crate does no I/O and never panics on any input.
 
 ---
 
@@ -287,7 +287,6 @@ Out of scope permanently: Windows, Intel macOS, PulseAudio, raw ALSA, JACK.
 
 Resolve each before the crate that depends on it is written.
 
-- **Script compatibility.** Which foobar2000 functions and query operators are supported, and where aeri deliberately differs. Start of the scripting phase.
 - **GPUI verification.** Large tables, a deserialised splitter tree, accessibility, Linux requirements. Start of the GUI phase (ADR 0011).
 - **Layout file format.** Start of the GUI phase.
 - **Settings storage.** One store for application settings, widget settings, and DSP chains: SQLite or a file. Decide when the first setting exists.
@@ -308,7 +307,7 @@ Resolve each before the crate that depends on it is written.
 | Decoding | symphonia; FLAC and MP3 first; no C codec | [ADR 0007](adr/0007-symphonia-flac-mp3-first.md) |
 | Library | SQLite for persistence, an in-memory store for queries | [ADR 0008](adr/0008-library-sqlite-and-in-memory-store.md) |
 | Metadata | Open, multi-value tag map; schema waits for the library | [ADR 0009](adr/0009-open-tag-metadata.md) |
-| Scripting | One language for formatting and queries, in its own crate | [ADR 0010](adr/0010-one-script-language.md) |
+| Scripting | One language for formatting and queries, in its own crate; braces for formats, search syntax for queries, fallbacks in a table the user owns | [ADR 0010](adr/0010-one-script-language.md), [ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md) |
 | GUI | GPUI; layout is data | [ADR 0011](adr/0011-gpui-and-layout-as-data.md) |
 | Filesystem errors | All file access through `fs-err`, so errors name their path | [ADR 0012](adr/0012-filesystem-through-fs-err.md) |
 | Property tests | `proptest`, std only, regressions committed | [ADR 0013](adr/0013-property-tests-with-proptest.md) |
