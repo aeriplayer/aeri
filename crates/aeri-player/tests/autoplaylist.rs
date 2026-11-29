@@ -437,4 +437,27 @@ mod tests {
         let ids: Vec<u64> = stored.playlists[0].entries.iter().map(|e| e.id).collect();
         assert_eq!(ids, expected.iter().map(|id| id.get()).collect::<Vec<_>>());
     }
+
+    #[tokio::test]
+    async fn two_queries_set_at_once_leave_the_playlist_with_the_second() {
+        let world = scanned_world().await;
+        let list = world
+            .player
+            .create_autoplaylist("both".to_owned(), world.query("alpha"))
+            .await
+            .expect("creates");
+
+        let (first, second) = tokio::join!(
+            world.player.set_query(list, world.query("beta")),
+            world.player.set_query(list, world.query("alpha sort:path")),
+        );
+
+        first.expect("the first is answered");
+        second.expect("the second is answered");
+        assert_eq!(world.files(list), ["alpha/sine.flac", "alpha/sine.mp3"]);
+        assert_eq!(
+            world.state().playlists[0].query_source(),
+            Some("alpha sort:path")
+        );
+    }
 }

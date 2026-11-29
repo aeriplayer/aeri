@@ -20,6 +20,7 @@ mod message;
 mod persist;
 mod player;
 mod playlist;
+mod searcher;
 mod sequence;
 mod settings;
 mod shuffle;

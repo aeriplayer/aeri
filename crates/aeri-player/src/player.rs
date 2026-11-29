@@ -20,6 +20,7 @@ use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
 use crate::message::{Command, Message, Reply};
 use crate::persist;
+use crate::searcher::Searcher;
 use crate::settings;
 use crate::state::{PlayerState, Seek};
 
@@ -156,7 +157,8 @@ impl Player {
             volume,
             replay_gain,
         ));
-        let actor = Actor::new(restored, engine, publisher, library.clone());
+        let searcher = Searcher::spawn(inbox.clone()).map_err(PlayerError::Spawn)?;
+        let actor = Actor::new(restored, engine, publisher, library.clone(), searcher);
         let thread = thread::Builder::new()
             .name("aeri-player".into())
             .spawn(move || actor.run(receiver))

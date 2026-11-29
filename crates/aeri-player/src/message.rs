@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
+use crate::searcher::Found;
 use crate::state::Seek;
 
 /// Where a command's answer goes.
@@ -21,6 +22,8 @@ pub(crate) enum Message {
     Command(Command),
     Engine(EngineEvent),
     Library(LibraryEvent),
+    /// What the search thread found for an autoplaylist.
+    Searched(Found),
     /// Sent when the last handle is dropped. The engine holds a sender to the inbox too, so
     /// closing the handles' side alone would not close it.
     Shutdown,

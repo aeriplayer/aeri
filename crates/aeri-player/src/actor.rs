@@ -1,13 +1,13 @@
 //! The player thread: the one owner of the sequence and of the engine (ADR 0025).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::{PlaybackState, ReplayGainMode, Track, Transport, Volume};
 use aeri_engine::{Engine, EngineError, EngineEvent};
 use aeri_library::{Edit, Library};
-use aeri_script::{Query, search};
+use aeri_script::Query;
 use tokio::sync::{mpsc, watch};
 
 use crate::block_on::block_on;
@@ -16,6 +16,7 @@ use crate::ids::{EntryId, PlaylistId, Position};
 use crate::message::{Command, Message, Reply};
 use crate::persist::{self, Kept, Restored};
 use crate::playlist::Fill;
+use crate::searcher::{Found, Request, Searcher};
 use crate::sequence::Sequence;
 use crate::state::{PlayerState, ResumePoint, Seek};
 
@@ -30,6 +31,9 @@ struct Offer {
     position: Position,
     track: Arc<Track>,
 }
+
+/// What to do once an autoplaylist has been filled: answer the caller that asked for it.
+type Filled = Box<dyn FnOnce() + Send>;
 
 pub(crate) struct Actor {
     sequence: Sequence,
@@ -56,6 +60,14 @@ pub(crate) struct Actor {
     stored_queue: Vec<Position>,
     /// The rest of the state as the library has it, apart from how far into the track.
     stored: Option<Kept>,
+    /// Runs the queries of autoplaylists, off this thread (ADR 0045).
+    searcher: Searcher,
+    /// The newest search asked for of each autoplaylist, until its answer is applied. An answer
+    /// for any other version is out of date and ignored.
+    searching: HashMap<PlaylistId, u64>,
+    next_version: u64,
+    /// Callers waiting for their autoplaylist to be filled.
+    waiting: HashMap<PlaylistId, Vec<Filled>>,
 }
 
 /// An error and its causes, innermost last: what a log line should say, since the file name
@@ -81,6 +93,7 @@ impl Actor {
         engine: Engine,
         state: watch::Sender<PlayerState>,
         library: Library,
+        searcher: Searcher,
     ) -> Self {
         let Restored {
             sequence,
@@ -99,6 +112,10 @@ impl Actor {
         });
         Self {
             library,
+            searcher,
+            searching: HashMap::new(),
+            next_version: 0,
+            waiting: HashMap::new(),
             resume,
             stored_queue,
             stored,
@@ -127,10 +144,8 @@ impl Actor {
                     self.on_event(event);
                     self.publish();
                 }
-                Message::Library(_) => {
-                    self.refresh_all();
-                    self.publish();
-                }
+                Message::Library(_) => self.refresh_all(),
+                Message::Searched(found) => self.searched(found),
                 Message::Shutdown => {
                     self.save_position(None);
                     break;
@@ -284,22 +299,25 @@ impl Actor {
         let id = self.sequence.create_playlist(name.to_owned());
         self.send(persist::create_playlist(id, name));
         self.fill(id, query);
-        self.answer(reply, Ok(id));
+        self.publish();
+        self.reply_when_filled(id, reply, id);
     }
 
     fn set_query(&mut self, playlist: PlaylistId, query: Query, reply: Reply<()>) {
-        let result = match self.sequence.playlist(playlist) {
-            None => Err(SequenceError::UnknownPlaylist(playlist).into()),
-            Some(list) if !list.is_autoplaylist() => Err(PlayerError::NotAnAutoplaylist(playlist)),
+        match self.sequence.playlist(playlist) {
+            None => self.answer(reply, Err(SequenceError::UnknownPlaylist(playlist).into())),
+            Some(list) if !list.is_autoplaylist() => {
+                self.answer(reply, Err(PlayerError::NotAnAutoplaylist(playlist)));
+            }
             Some(_) => {
                 self.fill(playlist, query);
-                Ok(())
+                self.publish();
+                self.reply_when_filled(playlist, reply, ());
             }
-        };
-        self.answer(reply, result);
+        }
     }
 
-    /// Makes `playlist` an autoplaylist of `query`, stores that, and fills it.
+    /// Makes `playlist` an autoplaylist of `query`, stores that, and asks for its entries.
     fn fill(&mut self, playlist: PlaylistId, query: Query) {
         self.send(persist::set_query(playlist, Some(&query)));
         if self
@@ -307,11 +325,34 @@ impl Actor {
             .set_fill(playlist, Some(Fill::Query(query)))
             .is_ok()
         {
-            self.refresh(playlist);
+            self.search(playlist);
         }
     }
 
-    /// Runs every autoplaylist's query again over the library as it is now.
+    /// Answers `reply` with `value` once the search asked for is applied, or at once when none is
+    /// under way.
+    fn reply_when_filled<T: Send + 'static>(
+        &mut self,
+        playlist: PlaylistId,
+        reply: Reply<T>,
+        value: T,
+    ) {
+        let send = move || {
+            if reply.send(Ok(value)).is_err() {
+                tracing::debug!("a caller stopped waiting for its reply");
+            }
+        };
+        if self.searching.contains_key(&playlist) {
+            self.waiting
+                .entry(playlist)
+                .or_default()
+                .push(Box::new(send));
+        } else {
+            send();
+        }
+    }
+
+    /// Asks every autoplaylist's query to be run again over the library as it is now.
     fn refresh_all(&mut self) {
         let lists: Vec<PlaylistId> = self
             .sequence
@@ -321,13 +362,13 @@ impl Actor {
             .map(|list| list.id())
             .collect();
         for playlist in lists {
-            self.refresh(playlist);
+            self.search(playlist);
         }
     }
 
-    /// Makes an autoplaylist's entries what its query matches in the library now, storing the
-    /// difference as ordinary edits. A playlist whose query did not parse is left as it is.
-    fn refresh(&mut self, playlist: PlaylistId) {
+    /// Sends an autoplaylist's query to the search thread with the library as it is now. A
+    /// playlist whose query did not parse is left as it is.
+    fn search(&mut self, playlist: PlaylistId) {
         let Some(Fill::Query(query)) = self
             .sequence
             .playlist(playlist)
@@ -335,8 +376,40 @@ impl Actor {
         else {
             return;
         };
-        let snapshot = Arc::clone(&self.library.snapshot().borrow());
-        let found = search(query, snapshot.tracks());
+        let version = self.next_version;
+        let request = Request {
+            playlist,
+            version,
+            query: query.clone(),
+            snapshot: Arc::clone(&self.library.snapshot().borrow()),
+        };
+        if self.searcher.request(request) {
+            self.next_version += 1;
+            self.searching.insert(playlist, version);
+        }
+    }
+
+    /// Applies what a search found, unless a newer one has been asked for since, and answers those
+    /// waiting for the playlist.
+    fn searched(&mut self, found: Found) {
+        let Found {
+            playlist,
+            version,
+            tracks,
+        } = found;
+        if self.searching.get(&playlist) != Some(&version) {
+            return;
+        }
+        self.searching.remove(&playlist);
+        self.refresh(playlist, tracks);
+        self.publish();
+        for done in self.waiting.remove(&playlist).unwrap_or_default() {
+            done();
+        }
+    }
+
+    /// Makes an autoplaylist's entries `found`, storing the difference as ordinary edits.
+    fn refresh(&mut self, playlist: PlaylistId, found: Vec<Arc<Track>>) {
         let Ok(change) = self.sequence.refresh(playlist, found) else {
             return;
         };

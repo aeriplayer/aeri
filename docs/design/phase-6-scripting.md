@@ -413,8 +413,8 @@ As built (ADR 0045):
 - **Two new errors, not one:** `PlayerError::ReadOnly(PlaylistId)` for a hand edit, and `PlayerError::NotAnAutoplaylist(PlaylistId)` for `set_query` on an ordinary playlist, which would otherwise delete the entries the user placed there.
 - `Playlist::is_autoplaylist()` and `Playlist::query_source()` show a playlist's kind and the query's text. A stored query that no longer parses is kept as text: the playlist stays an autoplaylist with its entries and is not refreshed. `Query` is re-exported by `aeri-player`.
 - A kept entry takes the library's newer `Arc<Track>`, so a retag shows in the playlist without a new id.
-- A refresh runs on the player thread (about 30 ms for a three-term query over 100,000 tracks), once per autoplaylist, for each event. An autoplaylist also refreshes once when the player starts.
-- **Not tested:** that a refresh during real playback of the removed entry stops or advances the engine (the queue and current-entry paths are the same as a hand `remove`, which has its own tests); a refresh over a very large library on the player thread.
+- The query runs on a search thread of its own (`searcher.rs`), versioned so that only the newest answer for a playlist is applied; only the diff by path runs on the player thread. A refresh happens once per autoplaylist per event, and once when the player starts.
+- **Not tested:** that a refresh during real playback of the removed entry stops or advances the engine (the queue and current-entry paths are the same as a hand `remove`, which has its own tests); the diff over a very large library on the player thread.
 
 ## Step 11 — `aeri-cli`
 

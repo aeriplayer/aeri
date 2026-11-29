@@ -55,6 +55,7 @@ fn harness(files: &[&str]) -> Harness {
     let observer = sink.observer();
     observer.hold();
     let (inbox, receiver) = mpsc::unbounded_channel();
+    let inbox_for_search = inbox.clone();
     let engine = Engine::spawn_with(Box::new(sink), inbox, Box::new(aeri_engine::fake_open))
         .expect("the engine starts");
     let mut sequence = Sequence::new(1);
@@ -90,6 +91,7 @@ fn harness(files: &[&str]) -> Harness {
             engine,
             publisher,
             library,
+            Searcher::spawn(inbox_for_search).expect("the search thread starts"),
         ),
         observer,
         list,
