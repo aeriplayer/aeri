@@ -97,15 +97,16 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 
 Specified step by step in [`design/phase-6-scripting.md`](design/phase-6-scripting.md), with the decisions it rests on.
 
-- [ ] The language decision: formats with `{field}` and `[sections]`, search-syntax queries, deliberate differences from foobar2000; the user reference (supersedes [ADR 0010](adr/0010-one-script-language.md)'s syntax)
-- [ ] Matching ignores case, accents and letter variants (`dodheimsgard` finds `Dødheimsgard`): a folded key per tag value
-- [ ] Create `aeri-script`: a hand-written parser for formats, with error spans, and a fuzz target
-- [ ] Formats: fields, properties, `??`, conditional sections, the function library
-- [ ] Queries: bare words, `field:value`, comparisons and ranges, negation, `OR`, `sort:` and `limit:`
-- [ ] Search, sorting and filter facets over the snapshot; benchmark at 100,000 tracks
-- [ ] Fallback chains, foobar2000's by default, in `config.toml`; `raw(field)` overrides them
-- [ ] Autoplaylists that follow the library
-- [ ] `aeri-cli`: `search <query>`, `autoplaylist`, `--format`
+- [x] The language decision: formats with `{field}` and `[sections]`, search-syntax queries, deliberate differences from foobar2000; the user reference (supersedes [ADR 0010](adr/0010-one-script-language.md)'s syntax)
+- [x] Matching ignores case, accents and letter variants (`dodheimsgard` finds `Dødheimsgard`): a folded key per tag value
+- [x] Create `aeri-script`: a hand-written parser for formats, with error spans, and a fuzz target
+- [x] Formats: fields, properties, `??`, conditional sections, the function library
+- [x] Queries: bare words, `field:value`, comparisons and ranges, negation, `OR`, `sort:` and `limit:`
+- [x] Search, sorting and filter facets over the snapshot; benchmark at 100,000 tracks
+- [x] Fallback chains, foobar2000's by default, in `config.toml`; `raw(field)` overrides them
+- [x] Autoplaylists that follow the library
+- [x] `aeri-cli`: `search <query>`, `autoplaylist`, `--format`
+- [ ] Verified by use on the owner's own library (design brief, Step 12; `design/phase-6-verification.md`): deferred to the first GUI, with Phase 5's check
 
 ---
 

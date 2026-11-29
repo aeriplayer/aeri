@@ -446,6 +446,8 @@ As built:
 
 Only the owner can do this. Record the result in the README's Status and the roadmap.
 
+**Deferred.** The owner chose on 2026-11-29 to do this extensive testing with the first GUI, using [the checklist](phase-6-verification.md). Phase 6 closes without it, and the README's Status says so.
+
 - Search your own library for a dozen things you know are there, by their ASCII spellings as well as their own: `motorhead`, `dodheimsgard`, `mgla`. Include a multi-artist track and a compilation. Note anything you could not find.
 - Edit and delete entries in `config.toml`, restart, and check that formats and searches follow.
 - Write the formats you would want as playlist columns. Note any you could not express.
