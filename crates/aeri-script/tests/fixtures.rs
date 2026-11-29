@@ -32,6 +32,7 @@ mod tests {
         escapes_parse => "escapes.format",
         quoted_names_and_numbers_parse => "quoted-and-numbers.format",
         unicode_parses => "unicode.format",
+        functions_parse => "functions.format",
     }
 
     fn kind(contents: &str) -> ParseErrorKind {
@@ -53,7 +54,20 @@ mod tests {
     fn an_unknown_function_is_named() {
         assert_eq!(
             kind(include_str!("fixtures/invalid-function.format")),
-            ParseErrorKind::UnknownFunction("upper".into())
+            ParseErrorKind::UnknownFunction("shout".into())
+        );
+    }
+
+    #[test]
+    fn a_call_with_the_wrong_number_of_arguments_is_reported() {
+        assert_eq!(
+            kind(include_str!("fixtures/invalid-arity.format")),
+            ParseErrorKind::Arity {
+                function: "left",
+                min: 2,
+                max: Some(2),
+                found: 1
+            }
         );
     }
 

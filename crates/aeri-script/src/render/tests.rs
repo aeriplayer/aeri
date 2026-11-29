@@ -149,7 +149,7 @@ fn a_length_in_seconds_rounds_the_same_way() {
     );
     assert_eq!(
         render("{length_seconds}", &with_length(Duration::MAX)),
-        Duration::MAX.as_secs().to_string()
+        i64::MAX.to_string()
     );
 }
 

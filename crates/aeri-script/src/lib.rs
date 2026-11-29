@@ -7,10 +7,14 @@
 //! This crate depends only on `aeri-core` and does no I/O.
 
 mod error;
+mod eval;
 mod format;
+mod function;
 mod parser;
 mod render;
+mod text;
 mod tree;
+mod value;
 
 pub use error::{ParseError, ParseErrorKind};
 pub use format::Format;

@@ -1,0 +1,1 @@
+{num(tracknumber, 2)}. {caps(swap_prefix(title))} [({year(date)}) ]{if(gt(length, 300), "long", "short")} {join(artist, ", ", " & ")}

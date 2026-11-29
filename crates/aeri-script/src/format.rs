@@ -79,16 +79,24 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &Expr) -> fmt::Result {
             f.write_char('"')
         }
         Expr::Number(number) => write!(f, "{number}"),
-        Expr::Or(terms) => {
-            for (index, term) in terms.iter().enumerate() {
-                if index > 0 {
-                    f.write_str(" ?? ")?;
-                }
-                write_expr(f, term)?;
-            }
-            Ok(())
+        Expr::Or(terms) => write_list(f, terms, " ?? "),
+        Expr::Call(function, args) => {
+            f.write_str(function.name())?;
+            f.write_char('(')?;
+            write_list(f, args, ", ")?;
+            f.write_char(')')
         }
     }
+}
+
+fn write_list(f: &mut fmt::Formatter<'_>, exprs: &[Expr], separator: &str) -> fmt::Result {
+    for (index, expr) in exprs.iter().enumerate() {
+        if index > 0 {
+            f.write_str(separator)?;
+        }
+        write_expr(f, expr)?;
+    }
+    Ok(())
 }
 
 /// A name as it was spelled, in backticks when it is not a plain identifier.

@@ -203,7 +203,7 @@ pub enum ParseErrorKind { /* UnclosedBrace, UnclosedSection, SectionWithoutExpre
 ```
 
 - **`FromStr` now, and the table as an argument later.** What `{artist}` means will depend on the fallback table (D3), which `FromStr` cannot take, because it receives text alone. There is no table until Step 8, so Step 3 parses with `FromStr`, and Step 8 replaces it with `Format::parse(source, &Fallbacks)`. Only this crate's own tests call it until then. A wrapper type to carry the table was considered and dropped: it would hold one value and nothing else, and a reference to the table does the same job with one concept less.
-- **No function exists yet.** A call is a parse error (`UnknownFunction`) until Step 5, so no half-built function is reachable. A kind the parser cannot yet produce (`Arity`) is added with the step that can.
+- **Calls are checked at parse time.** A function resolves to a closed `Function` enum, so an unknown name is `UnknownFunction` and a wrong argument count is `Arity` (Step 5); `raw` stays unknown until Step 8.
 - **Brackets.** `{{` and `}}` are a literal brace anywhere. `[[` and `]]` are a literal bracket outside every section, and inside a section a bracket always opens or closes one, so a literal bracket there is a string, `{"["}`. Doubling brackets everywhere would make `[[{a}]]` ambiguous between a literal and a nested section. This settles what the grammar above left open; `docs/SCRIPTING.md` and ADR 0042 say so.
 - **A section needs an expression of its own**, directly inside it: a section whose only content is another section could never be hidden either.
 - **`Display` is the test oracle.** Nothing reads the tree until Step 4 renders it, and unread fields are dead code, so the canonical printer reads all of it, and the property tests and the fuzz target check that the printed text parses to an equal format.
@@ -241,6 +241,13 @@ Done when: unit tests cover each property over tracks built in the test, a secti
 ## Step 5 — the function library
 
 Every function in the table above except `raw` (Step 8), each with unit tests, including the edge cases (empty text, a missing argument, a negative or huge count, a combining character, division by zero). `abbr`, `caps`, `strip_prefix` and `swap_prefix` follow foobar2000's descriptions, recorded in Step 1's ADR. `eq` compares folded keys.
+
+As built:
+
+- **Semantics the brief left open** are in `docs/SCRIPTING.md`: a missing argument makes a call missing (but for the logic functions); `if` is lazy; widths above 4096 are missing; a `length` is a number of seconds; dates tolerate a trailing time; prefixes are whole first words. The foobar2000 descriptions for `abbr`, `caps` and the prefixes were not recorded in ADR 0042 as this step said, and were not checked against foobar2000: aeri's rules are written out in `SCRIPTING.md` instead.
+- **Numbers are `i64` throughout**, so `length_seconds` of an absurd duration saturates at `i64::MAX` (Step 4's assertion changed to say so).
+- **Calls nest at most 64 deep**, counted apart from sections.
+- A section that contains a call evaluates it twice (once to decide, once to write); Step 7's benchmark says whether that matters.
 
 Done when: each function has tests and an entry in `docs/SCRIPTING.md`. Property tests show that `upper`, `lower` and `caps` keep the number of words, that `left(s, n)` followed by `right(s, len(s) - n)` gives back `s`, that `pad` reaches its width, and that no function panics on arbitrary arguments.
 

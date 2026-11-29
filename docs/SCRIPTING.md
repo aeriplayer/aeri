@@ -2,7 +2,7 @@
 
 aeri has one small language with two forms. A **format** turns a track into text: a playlist column, a status line, the line `aeri search` prints. A **query** picks tracks and puts them in order: a search box, a library filter, an autoplaylist. Both read the same fields.
 
-> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers) and report their mistakes. Functions and queries are not built, so a call is reported as an unknown function.
+> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function but `raw`) and report their mistakes. Queries are not built, and `raw` waits for the fallback table, so it is reported as an unknown function.
 
 ## Formats
 
@@ -80,7 +80,7 @@ A property is missing when it is unknown.
 
 Numbers are whole numbers. Text becomes a number through its leading integer: `1995-03-01` is 1995 and `3/12` is 3. Text with no leading integer is not a number. Arithmetic saturates and dividing by zero gives nothing, so a format cannot fail while rendering.
 
-A date is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. There is no `year` field: `year(date)` is the year of the `DATE` tag.
+A date is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, optionally followed by a time set off by `T` or a space, which is ignored. Months are 1 to 12 and days 1 to 31, and a day is not checked against its month. Of several values, the first is read. There is no `year` field: `year(date)` is the year of the `DATE` tag.
 
 ### Functions
 
@@ -97,7 +97,13 @@ A function that tests something returns an empty text when true and nothing (mis
 
 - `eq` compares text without regard to case, accents or letter variants, as search does. `gt` and `lt` compare numbers.
 - `caps` makes the first letter of each word upper case and the rest lower case. `strip_prefix` and `swap_prefix` default to the prefixes `A` and `The`: `swap_prefix("The Wall")` is `Wall, The`.
-- Lengths and positions count characters, not bytes.
+- Lengths and positions count characters, not bytes, so a letter and its combining mark are two.
+- **A function whose argument is missing gives nothing**, except `if`, `and`, `or` and `not`, which ask whether an argument is present. `if` evaluates only the branch it takes, and gives nothing when that branch is missing.
+- **Widths are limited.** `pad`, `pad_left` and `num` give nothing for a width above 4096. A negative width or count is zero.
+- `length` is a number of seconds that displays as `m:ss`, so `gt(length, 300)` works. Text read as a number uses its leading integer; several values count as the first.
+- `left`, `right` and `len` count characters; `replace` is literal and case-sensitive, and an empty `from` changes nothing. `num(-5, 3)` is `-05`: the width includes the sign. `mod` takes the sign of its first argument, as Rust's `%` does.
+- `strip_prefix` and `swap_prefix` look at the first word only, ignoring case and accents, and only when something follows it. `abbr` takes the first letter of each word, keeps a word that starts with a digit whole (`Blink 182` is `B182`), and skips a word that starts with a symbol. These follow foobar2000's descriptions in spirit; they were not checked against its source.
+- `pad`'s fill is the first character of its argument, or a space when it is empty.
 
 ## Queries
 

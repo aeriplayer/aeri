@@ -58,7 +58,32 @@ pub enum ParseErrorKind {
     /// A call to a function that does not exist.
     #[error("unknown function `{0}`")]
     UnknownFunction(Box<str>),
-    /// Sections nested deeper than the limit.
-    #[error("sections are nested more than {} deep", crate::MAX_DEPTH)]
+    /// A `(` with no `)` after it.
+    #[error("`(` is never closed")]
+    UnclosedParenthesis,
+    /// A function called with too few or too many arguments.
+    #[error("`{function}` takes {}, not {found}", takes(*.min, *.max))]
+    Arity {
+        /// The function's name.
+        function: &'static str,
+        /// The fewest arguments it takes.
+        min: usize,
+        /// The most it takes, or `None` for any number.
+        max: Option<usize>,
+        /// How many the call has.
+        found: usize,
+    },
+    /// Sections, or calls, nested deeper than the limit.
+    #[error("nested more than {} deep", crate::MAX_DEPTH)]
     TooDeep,
+}
+
+/// "2 arguments", "2 to 3 arguments", "at least 1 argument".
+fn takes(min: usize, max: Option<usize>) -> String {
+    let (count, plural) = match max {
+        Some(max) if max == min => (min.to_string(), min != 1),
+        Some(max) => (format!("{min} to {max}"), true),
+        None => (format!("at least {min}"), min != 1),
+    };
+    format!("{count} argument{}", if plural { "s" } else { "" })
 }

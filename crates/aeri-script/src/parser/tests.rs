@@ -3,6 +3,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::format::Format;
+use crate::function::Function;
 use crate::tree::Property;
 
 fn nodes(source: &str) -> Vec<Node> {
@@ -213,7 +214,7 @@ fn several_sections_in_a_row_stay_separate() {
 #[test]
 fn an_error_names_the_bytes_it_is_about() {
     use ParseErrorKind::*;
-    let cases: [(&str, Range<usize>, ParseErrorKind); 28] = [
+    let cases: [(&str, Range<usize>, ParseErrorKind); 45] = [
         ("a {b", 2..3, UnclosedBrace),
         ("{a ??", 0..1, UnclosedBrace),
         ("{", 0..1, UnclosedBrace),
@@ -241,12 +242,46 @@ fn an_error_names_the_bytes_it_is_about() {
         ("{``}", 1..3, EmptyFieldName),
         ("{99999999999999999999}", 1..21, NumberTooLarge),
         ("{-9223372036854775809}", 1..21, NumberTooLarge),
-        ("{upper(title)}", 1..6, UnknownFunction("upper".into())),
+        ("{shout(title)}", 1..6, UnknownFunction("shout".into())),
+        ("{raw(title)}", 1..4, UnknownFunction("raw".into())),
+        ("{upper()}", 1..8, arity("upper", 1, Some(1), 0)),
+        ("{upper(a, b)}", 1..12, arity("upper", 1, Some(1), 2)),
+        ("{if(a)}", 1..6, arity("if", 2, Some(3), 1)),
+        ("{if(a, b, c, d)}", 1..15, arity("if", 2, Some(3), 4)),
+        ("{and()}", 1..6, arity("and", 1, None, 0)),
+        ("{x ?? left(a)}", 6..13, arity("left", 2, Some(2), 1)),
+        ("{upper(a b)}", 9..10, Expected("`,`, `)` or `??`")),
+        ("{upper(a}", 8..9, Expected("`,`, `)` or `??`")),
+        ("{upper(a", 6..7, UnclosedParenthesis),
+        ("{upper(", 6..7, UnclosedParenthesis),
+        ("{upper(a,", 6..7, UnclosedParenthesis),
+        ("{upper(a, ", 6..7, UnclosedParenthesis),
+        ("{upper(a ??", 0..1, UnclosedBrace),
+        (
+            "{upper(a,)}",
+            9..10,
+            Expected("a field, a string or a number"),
+        ),
+        (
+            "{upper(,a)}",
+            7..8,
+            Expected("a field, a string or a number"),
+        ),
+        ("{upper (a)}", 7..8, Expected("`}` or `??`")),
     ];
 
     for (source, span, kind) in cases {
         let found = error(source);
         assert_eq!((found.span, found.kind), (span, kind), "{source:?}");
+    }
+}
+
+fn arity(function: &'static str, min: usize, max: Option<usize>, found: usize) -> ParseErrorKind {
+    ParseErrorKind::Arity {
+        function,
+        min,
+        max,
+        found,
     }
 }
 
@@ -299,6 +334,23 @@ fn sections_may_nest_to_the_limit_and_no_further() {
     let found = error(&nested(MAX_DEPTH + 1));
     assert_eq!(found.kind, ParseErrorKind::TooDeep);
     assert_eq!(found.span, MAX_DEPTH * 4..MAX_DEPTH * 4 + 1);
+}
+
+#[test]
+fn calls_may_nest_to_the_limit_and_no_further() {
+    let nested = |depth: usize| format!("{{{}a{}}}", "upper(".repeat(depth), ")".repeat(depth));
+
+    assert!(parse(&nested(MAX_DEPTH)).is_ok());
+
+    let found = error(&nested(MAX_DEPTH + 1));
+    assert_eq!(found.kind, ParseErrorKind::TooDeep);
+    assert_eq!(found.span, 1 + MAX_DEPTH * 6..1 + MAX_DEPTH * 6 + 5);
+}
+
+#[test]
+fn a_hundred_thousand_open_calls_are_refused_without_overflowing_the_stack() {
+    let found = error(&format!("{{{}", "upper(".repeat(100_000)));
+    assert_eq!(found.kind, ParseErrorKind::TooDeep);
 }
 
 #[test]
@@ -385,5 +437,90 @@ proptest! {
             prop_assert_eq!(&again, &format);
             prop_assert_eq!(again.to_string(), shown);
         }
+    }
+}
+
+fn call(function: Function, args: Vec<Expr>) -> Expr {
+    Expr::Call(function, args.into_boxed_slice())
+}
+
+#[test]
+fn a_call_holds_its_arguments_in_order() {
+    assert_eq!(
+        nodes("{pad(title, 10, \"-\")}"),
+        [Node::Expr(call(
+            Function::Pad,
+            vec![tag("title"), Expr::Number(10), Expr::Text("-".into())]
+        ))]
+    );
+}
+
+#[test]
+fn a_function_name_ignores_case_and_a_field_of_that_name_is_still_a_field() {
+    assert_eq!(
+        nodes("{UPPER(a)} {upper} {Count}"),
+        [
+            Node::Expr(call(Function::Upper, vec![tag("a")])),
+            text(" "),
+            Node::Expr(tag("upper")),
+            text(" "),
+            Node::Expr(tag("Count")),
+        ]
+    );
+}
+
+#[test]
+fn an_argument_may_be_an_alternative_or_a_call_and_white_space_is_free() {
+    let expected = [Node::Expr(call(
+        Function::If,
+        vec![
+            or(vec![tag("a"), tag("b")]),
+            call(Function::Upper, vec![tag("c")]),
+        ],
+    ))];
+
+    assert_eq!(nodes("{if(a ?? b, upper(c))}"), expected);
+    assert_eq!(nodes("{ if( a ?? b ,\n upper( c ) ) }"), expected);
+}
+
+#[test]
+fn many_calls_in_a_row_are_not_nested() {
+    let source = "{upper(a)}".repeat(MAX_DEPTH * 3);
+
+    assert!(parse(&source).is_ok());
+    assert!(
+        parse(&format!(
+            "{{upper({})}}",
+            "lower(a), ".repeat(MAX_DEPTH * 3) + "a"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn an_arity_error_says_how_many_arguments_the_function_takes() {
+    let cases = [
+        ("{upper()}", "`upper` takes 1 argument, not 0 at bytes 1..8"),
+        ("{left(a)}", "`left` takes 2 arguments, not 1 at bytes 1..8"),
+        (
+            "{if(a)}",
+            "`if` takes 2 to 3 arguments, not 1 at bytes 1..6",
+        ),
+        (
+            "{and()}",
+            "`and` takes at least 1 argument, not 0 at bytes 1..6",
+        ),
+        (
+            "{upper(a, b)}",
+            "`upper` takes 1 argument, not 2 at bytes 1..12",
+        ),
+        (
+            "{strip_prefix()}",
+            "`strip_prefix` takes at least 1 argument, not 0 at bytes 1..15",
+        ),
+    ];
+
+    for (source, message) in cases {
+        assert_eq!(error(source).to_string(), message, "{source:?}");
     }
 }

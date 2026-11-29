@@ -9,13 +9,20 @@ use std::ops::Range;
 
 use crate::MAX_DEPTH;
 use crate::error::{ParseError, ParseErrorKind};
+use crate::function::Function;
 use crate::tree::{Expr, Field, Node};
 
 const A_TERM: &str = "a field, a string or a number";
 const AN_END: &str = "`}` or `??`";
+const AN_ARGUMENT_END: &str = "`,`, `)` or `??`";
 
 pub(crate) fn parse(source: &str) -> Result<Box<[Node]>, ParseError> {
-    Parser { source, pos: 0 }.format()
+    Parser {
+        source,
+        pos: 0,
+        calls: 0,
+    }
+    .format()
 }
 
 /// A section that has been opened and not yet closed.
@@ -29,6 +36,8 @@ struct Open {
 struct Parser<'a> {
     source: &'a str,
     pos: usize,
+    /// How many calls enclose the position.
+    calls: usize,
 }
 
 impl Parser<'_> {
@@ -147,32 +156,35 @@ impl Parser<'_> {
             });
         }
 
-        let first = self.term(open)?;
-        let mut alternatives = Vec::new();
+        let expression = self.alternatives(open)?;
+        self.skip_whitespace();
+        match self.peek() {
+            Some('}') => {
+                self.bump();
+                Ok(expression)
+            }
+            Some(_) => Err(self.error_at(self.pos, ParseErrorKind::Expected(AN_END))),
+            None => Err(self.error_at(open, ParseErrorKind::UnclosedBrace)),
+        }
+    }
+
+    /// `term ?? term ?? …`, up to but not including whatever follows it. `open` is where the
+    /// enclosing `{` is, which an end of text is reported against.
+    fn alternatives(&mut self, open: usize) -> Result<Expr, ParseError> {
+        let mut terms = vec![self.term(open)?];
         loop {
             self.skip_whitespace();
-            match self.peek() {
-                None => return Err(self.error_at(open, ParseErrorKind::UnclosedBrace)),
-                Some('}') => {
-                    self.bump();
-                    break;
-                }
-                Some(_) if self.rest().starts_with("??") => {
-                    self.pos += 2;
-                    self.skip_whitespace();
-                    alternatives.push(self.term(open)?);
-                }
-                Some(_) => {
-                    return Err(self.error_at(self.pos, ParseErrorKind::Expected(AN_END)));
-                }
+            if !self.rest().starts_with("??") {
+                break;
             }
+            self.pos += 2;
+            self.skip_whitespace();
+            terms.push(self.term(open)?);
         }
-
-        if alternatives.is_empty() {
-            return Ok(first);
+        match <[Expr; 1]>::try_from(terms) {
+            Ok([only]) => Ok(only),
+            Err(terms) => Ok(Expr::Or(terms.into_boxed_slice())),
         }
-        alternatives.insert(0, first);
-        Ok(Expr::Or(alternatives.into_boxed_slice()))
     }
 
     fn term(&mut self, open: usize) -> Result<Expr, ParseError> {
@@ -193,7 +205,7 @@ impl Parser<'_> {
                 self.number()
             }
             Some(character) if character.is_ascii_alphabetic() || character == '_' => {
-                self.name_or_call()
+                self.name_or_call(open)
             }
             Some(_) => Err(self.error_at(start, ParseErrorKind::Expected(A_TERM))),
         }
@@ -268,8 +280,8 @@ impl Parser<'_> {
         Ok(Expr::Field(Field::resolve(&name)))
     }
 
-    /// A bare name, or a call, which no function exists for yet.
-    fn name_or_call(&mut self) -> Result<Expr, ParseError> {
+    /// A bare name, or a call.
+    fn name_or_call(&mut self, open: usize) -> Result<Expr, ParseError> {
         let start = self.pos;
         while self
             .peek()
@@ -278,13 +290,65 @@ impl Parser<'_> {
             self.bump();
         }
         let name = self.source.get(start..self.pos).unwrap_or_default();
-        if self.peek() == Some('(') {
+        if self.peek() != Some('(') {
+            return Ok(Expr::Field(Field::resolve(name)));
+        }
+        let Some(function) = Function::from_name(name) else {
             return Err(ParseError {
                 span: start..self.pos,
                 kind: ParseErrorKind::UnknownFunction(name.into()),
             });
+        };
+        self.call(function, start, open)
+    }
+
+    /// The arguments of a call to `function`, whose name begins at `start` and whose `(` is next.
+    fn call(&mut self, function: Function, start: usize, open: usize) -> Result<Expr, ParseError> {
+        if self.calls >= MAX_DEPTH {
+            return Err(ParseError {
+                span: start..self.pos,
+                kind: ParseErrorKind::TooDeep,
+            });
         }
-        Ok(Expr::Field(Field::resolve(name)))
+        let paren = self.pos;
+        self.bump();
+        self.calls += 1;
+        let mut args = Vec::new();
+        self.skip_whitespace();
+        if self.peek() == Some(')') {
+            self.bump();
+        } else {
+            loop {
+                if self.peek().is_none() {
+                    return Err(self.error_at(paren, ParseErrorKind::UnclosedParenthesis));
+                }
+                args.push(self.alternatives(open)?);
+                self.skip_whitespace();
+                match self.bump() {
+                    Some(',') => self.skip_whitespace(),
+                    Some(')') => break,
+                    Some(_) => {
+                        let at = self.pos - 1;
+                        return Err(self.error_at(at, ParseErrorKind::Expected(AN_ARGUMENT_END)));
+                    }
+                    None => return Err(self.error_at(paren, ParseErrorKind::UnclosedParenthesis)),
+                }
+            }
+        }
+        self.calls -= 1;
+        let arity = function.arity();
+        if !arity.accepts(args.len()) {
+            return Err(ParseError {
+                span: start..self.pos,
+                kind: ParseErrorKind::Arity {
+                    function: function.name(),
+                    min: arity.min,
+                    max: arity.max,
+                    found: args.len(),
+                },
+            });
+        }
+        Ok(Expr::Call(function, args.into_boxed_slice()))
     }
 }
 

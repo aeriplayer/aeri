@@ -2,6 +2,8 @@
 
 use aeri_core::FieldName;
 
+use crate::function::Function;
+
 /// One piece of a format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Node {
@@ -23,6 +25,8 @@ pub(crate) enum Expr {
     Number(i64),
     /// `a ?? b ?? …`: at least two terms, the first present one.
     Or(Box<[Self]>),
+    /// `name(arg, …)`, its argument count already checked against the function's arity.
+    Call(Function, Box<[Self]>),
 }
 
 /// A name, resolved when the format is parsed.
