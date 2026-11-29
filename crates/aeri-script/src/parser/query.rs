@@ -63,6 +63,17 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A key and nothing else: a field name or a `{…}` expression.
+    pub(super) fn whole_key(mut self) -> Result<Expr, ParseError> {
+        self.skip_whitespace();
+        let key = self.key()?;
+        self.skip_whitespace();
+        if self.peek().is_some() {
+            return Err(self.error_here(ParseErrorKind::Expected("the end of the key")));
+        }
+        Ok(key)
+    }
+
     /// An error at the character here, or an empty span at the end of the text.
     fn error_here(&self, kind: ParseErrorKind) -> ParseError {
         if self.peek().is_none() {

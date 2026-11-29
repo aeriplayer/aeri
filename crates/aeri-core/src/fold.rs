@@ -13,14 +13,16 @@ use icu_properties::props::GeneralCategory;
 ///
 /// `Dødheimsgard`, `Motörhead` and `Weiß` fold to `dodheimsgard`, `motorhead` and `weiss`. Text in
 /// other scripts is folded but not transliterated. The result is borrowed when `text` is already
-/// folded, so text that is plain lower-case ASCII costs no allocation.
+/// folded, so text that is plain lower-case ASCII costs no allocation, and other ASCII is lower-cased without
+/// calling ICU.
 #[must_use]
 pub fn fold(text: &str) -> Cow<'_, str> {
-    if text
-        .bytes()
-        .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
-    {
-        return Cow::Borrowed(text);
+    if text.is_ascii() {
+        return if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            Cow::Owned(text.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(text)
+        };
     }
 
     let folded = folded(text);

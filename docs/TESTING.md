@@ -90,3 +90,21 @@ The budgets of [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-
 - **The 27 MB growth over the second scan is not explained.** It is probably the table of known rows and the list of candidates, freed but not returned to the operating system; nothing here checked for a leak.
 - **Folded keys** ([ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md)) changed these on 2026-11-28, measured on the same machine and example before and after: start-up load 539 to 646 ms (was 434 to 475 ms), resident after the load 171 MB (was 126 MB), first scan 3.49 s, second scan 295 ms. Both budgets hold. The generated tags are ASCII, so ICU's slow path is not in these numbers.
 - **There are no Linux numbers yet.**
+
+## Search at 100,000 tracks
+
+The budgets of the Phase 6 brief (D8), on one thread. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo bench -p aeri-script`, over 100,000 tracks generated in memory: twelve tags each, 2,000 artists (a quarter of them with accented names), 8,000 albums, folded keys included. Median of ten samples.
+
+| Measure | Budget | Result |
+| --- | --- | --- |
+| Three-term query (`metallica -live date:1990..1999`) | under 50 ms | 31 ms |
+| Render `[{artist} — ]{title}` for every track | under 50 ms | 6 ms |
+| Sort by a format (`sort:{caps(title)}`) | under 150 ms | 12 ms |
+| Sort by three tags (`sort:artist sort:album sort:tracknumber`) | none | 107 ms |
+| A bare word against every default field and the path | none | 28 ms |
+| A word that matches nothing (every field and the path searched) | none | 36 ms |
+| Facet by artist | none | 9 ms |
+
+- **The first run missed the query budget** (58 ms): the path of every track was folded through ICU on each search. An ASCII fast path in `fold` halved it. See [ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md).
+- **Sorting by three tags is the slowest case** and is under the sort budget, but not by much; the cost is rendering and folding three keys per track and comparing them.
+- The names are mostly ASCII, so these numbers understate a library of non-ASCII names, which take ICU's slow path.

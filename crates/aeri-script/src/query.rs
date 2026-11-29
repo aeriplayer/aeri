@@ -35,9 +35,9 @@ const DEFAULT_FIELDS: [&str; 8] = [
 #[derive(Debug, Clone)]
 pub struct Query {
     source: Box<str>,
-    filter: Filter,
-    sorts: Box<[Sort]>,
-    limit: Option<NonZeroUsize>,
+    pub(crate) filter: Filter,
+    pub(crate) sorts: Box<[Sort]>,
+    pub(crate) limit: Option<NonZeroUsize>,
 }
 
 /// What the parser hands over.
@@ -104,7 +104,7 @@ impl Filter {
         }
     }
 
-    fn holds(&self, track: &Track) -> bool {
+    pub(crate) fn holds(&self, track: &Track) -> bool {
         match self {
             Self::All => true,
             Self::Words(needle) => {
@@ -193,7 +193,7 @@ impl Comparison {
     }
 }
 
-/// One `sort:` directive. Applied in Step 7.
+/// One `sort:` directive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sort {
     pub(crate) key: Expr,
@@ -332,7 +332,7 @@ fn write_items(
     Ok(())
 }
 
-fn write_key(f: &mut fmt::Formatter<'_>, key: &Expr) -> fmt::Result {
+pub(crate) fn write_key(f: &mut fmt::Formatter<'_>, key: &Expr) -> fmt::Result {
     f.write_char('{')?;
     write_expr(f, key)?;
     f.write_char('}')

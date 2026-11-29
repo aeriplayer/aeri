@@ -25,6 +25,15 @@ pub(crate) fn parse(source: &str) -> Result<Box<[Node]>, ParseError> {
     .format()
 }
 
+pub(crate) fn parse_key(source: &str) -> Result<Expr, ParseError> {
+    Parser {
+        source,
+        pos: 0,
+        calls: 0,
+    }
+    .whole_key()
+}
+
 pub(crate) fn parse_query(source: &str) -> Result<crate::query::Parsed, ParseError> {
     Parser {
         source,

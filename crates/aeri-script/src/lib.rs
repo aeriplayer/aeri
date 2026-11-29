@@ -16,6 +16,7 @@ mod function;
 mod parser;
 mod query;
 mod render;
+mod search;
 mod text;
 mod tree;
 mod value;
@@ -23,6 +24,7 @@ mod value;
 pub use error::{ParseError, ParseErrorKind};
 pub use format::Format;
 pub use query::Query;
+pub use search::{Key, facet, search};
 
 /// How deeply sections may nest. The limit keeps the tree, and everything that walks it, shallow
 /// whatever the input.

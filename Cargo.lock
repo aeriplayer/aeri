@@ -120,6 +120,7 @@ name = "aeri-script"
 version = "0.1.0"
 dependencies = [
  "aeri-core",
+ "codspeed-divan-compat",
  "proptest",
  "thiserror",
 ]

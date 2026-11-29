@@ -297,6 +297,12 @@ pub fn facet(key: &Key, tracks: &[Arc<Track>]) -> Vec<(Arc<str>, usize)>;
 - **`facet`** is what library filter widgets will need. A filter is then a query (`genre:=Jazz`), and a chain of filters is the conjunction of their queries. `Key` is the parsed key of `key:value`, public so that a GUI can build one from a column definition.
 - **The benchmark** goes in `aeri-script` (the `divan` harness, as in `aeri-library`). It runs over 100,000 tracks generated in memory with realistic tags, folded keys included: 2,000 artists, 8,000 albums, a dozen fields each, and a share of non-ASCII names. `aeri-script` cannot depend on `aeri-library`, so generate `Track`s directly. Measure D8's three cases, plus a bare word against all the default fields. Record the numbers and the machine in Step 1's ADR and in [`TESTING.md`](../TESTING.md) › Benchmarks.
 
+As built:
+
+- `Key` is `FromStr` (a field name or a `{…}` expression, and nothing else) and prints canonically. `search` evaluates each sort key once per matching track, as a folded key and its text, and compares digit runs as numbers of any size; a tie falls to the text, then to input order. Without a `sort:`, a `limit:` stops at the first matches.
+- `facet` lists values by folded key, digits as numbers, and counts a track once per distinct value.
+- **Measured (2026-11-29, `TESTING.md`):** every D8 budget holds on one thread, after one fix: `fold` gained an ASCII fast path, because the first run (58 ms for the three-term query) spent half its time folding paths through ICU. No parallelism or index is needed.
+
 Done when: property tests show that `search` returns a subset of its input, in sort order, stable, at most `limit` long, and equal to filtering with `matches` when there are no directives. The facet counts sum to the number of values. The numbers are recorded and within D8's budgets, or the owner has been told they are not.
 
 ## Step 8 — fallback chains and `raw`

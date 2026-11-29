@@ -61,11 +61,11 @@ Checked on 2026-11-28 and recorded in [the phase 6 brief](../design/phase-6-scri
 - aeri writes and owns a language. Its grammar is the largest piece of pure logic in the project, and it is a compatibility surface from the first release.
 - A foobar2000 user's scripts do not run unchanged. `SCRIPTING.md` carries a translation table for the common idioms, and importing foobar2000 scripts is not planned.
 - A bare field name is not self-explanatory: what `{artist}` shows depends on the settings file. `raw()` is the escape, and the file is the whole truth.
-- Evaluation speed bounds library search (ADR 0008): the budgets are in the phase 6 brief, D8, and the benchmark lands with the evaluator.
+- Evaluation speed bounds library search (ADR 0008): the budgets are in the phase 6 brief, D8. Measured on 2026-11-29 at 100,000 tracks, one thread, they hold with room (table in [`TESTING.md`](../TESTING.md#search-at-100000-tracks)): a three-term query takes about 31 ms of 50, rendering a two-field format for every track 6 ms of 50, and a sort by a format 12 ms of 150.
 - Both forms are fuzzed, so a nesting bound has to exist in every recursive rule.
 - Revisit if users routinely need foobar2000 syntax, if the budgets fail, or if a query needs what the grammar cannot say without a second spelling.
 
 ## Currently unverifiable
 
 - foobar2000's behaviour beyond its published pages, including how a plain `%field%` displays several values. The reference does not say, and aeri joins values with `", "` as `$meta` does.
-- The fuzz target and the benchmark do not exist yet. Until they do, "never panics" and the budgets are intentions, not results.
+- The fuzz target ran for minutes, not hours, and the benchmark generates ASCII-heavy names with a quarter of the artists accented. A library that is mostly non-ASCII will search slower, because ICU folds it at load and per match for the path.
