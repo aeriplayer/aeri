@@ -86,7 +86,8 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 - [x] `notify` watcher: a root is rescanned once it has been quiet ([ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md))
 - [x] Playlists, the queue, and playback position persisted across restarts ([ADR 0040](adr/0040-the-player-owns-the-library-and-is-opened-from-a-config.md), [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md))
 - [x] M3U / M3U8 import and export (`aeri import`, `aeri export`)
-- [ ] Fixtures covering edge-case tag encodings; scan idempotency tests
+- [x] Fixtures covering edge-case tag encodings; scan idempotency tests
+- [ ] Verified by use on the owner's own library (design brief, Step 11): still owed
 
 ---
 
