@@ -114,6 +114,8 @@ Specified step by step in [`design/phase-6-scripting.md`](design/phase-6-scripti
 
 > Usable by the developer every day.
 
+Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with the decisions it rests on.
+
 - [ ] GPUI verification before any screen: 50,000-row scripted table, deserialised splitter tree, accessibility, Linux requirements ([ADR 0011](adr/0011-gpui-and-layout-as-data.md))
 - [ ] Create `aeri-gui`: application shell, widget trait and registry, layout tree loaded from a file
 - [ ] Playlist view: scripted columns, grouping, sorting, selection, drag to reorder
