@@ -1,0 +1,389 @@
+use aeri_core::FieldName;
+use proptest::prelude::*;
+
+use super::*;
+use crate::format::Format;
+use crate::tree::Property;
+
+fn nodes(source: &str) -> Vec<Node> {
+    parse(source).expect("the format parses").into_vec()
+}
+
+fn error(source: &str) -> ParseError {
+    parse(source).expect_err("the format does not parse")
+}
+
+fn text(content: &str) -> Node {
+    Node::Text(content.into())
+}
+
+fn tag(name: &str) -> Expr {
+    Expr::Field(Field::Tag(FieldName::from(name)))
+}
+
+fn property(property: Property) -> Expr {
+    Expr::Field(Field::Property(property))
+}
+
+fn section(inside: Vec<Node>) -> Node {
+    Node::Section(inside.into_boxed_slice())
+}
+
+fn or(terms: Vec<Expr>) -> Expr {
+    Expr::Or(terms.into_boxed_slice())
+}
+
+#[test]
+fn text_without_delimiters_is_one_piece_of_text() {
+    assert_eq!(nodes("a plain — title"), [text("a plain — title")]);
+    assert_eq!(nodes(""), []);
+}
+
+#[test]
+fn a_field_is_a_tag_named_in_upper_case() {
+    assert_eq!(nodes("{title}"), [Node::Expr(tag("TITLE"))]);
+    assert_eq!(nodes("{Album_Artist2}"), [Node::Expr(tag("ALBUM_ARTIST2"))]);
+    assert_eq!(nodes("{_x}"), [Node::Expr(tag("_X"))]);
+}
+
+#[test]
+fn a_property_is_recognised_whatever_its_case() {
+    assert_eq!(
+        nodes("{Length}{LENGTH_SECONDS}{path}"),
+        [
+            Node::Expr(property(Property::Length)),
+            Node::Expr(property(Property::LengthSeconds)),
+            Node::Expr(property(Property::Path)),
+        ]
+    );
+}
+
+#[test]
+fn every_property_resolves_by_its_own_name() {
+    for property in Property::ALL {
+        assert_eq!(
+            nodes(&format!("{{{}}}", property.name())),
+            [Node::Expr(Expr::Field(Field::Property(property)))]
+        );
+    }
+}
+
+#[test]
+fn spaces_inside_braces_do_not_matter_and_outside_are_text() {
+    assert_eq!(nodes("{ title }"), nodes("{title}"));
+    assert_eq!(nodes("{\n title\t?? \n album}"), nodes("{title??album}"));
+    assert_eq!(
+        nodes(" a {x}  b "),
+        [text(" a "), Node::Expr(tag("X")), text("  b ")]
+    );
+}
+
+#[test]
+fn alternatives_chain_in_order() {
+    assert_eq!(
+        nodes("{title ?? filename ?? \"none\"}"),
+        [Node::Expr(or(vec![
+            tag("TITLE"),
+            property(Property::Filename),
+            Expr::Text("none".into()),
+        ]))]
+    );
+}
+
+#[test]
+fn strings_hold_any_character_and_two_escapes() {
+    assert_eq!(
+        nodes(r#"{"a {b} [c] \" \\ é"}"#),
+        [Node::Expr(Expr::Text(r#"a {b} [c] " \ é"#.into()))]
+    );
+    assert_eq!(nodes(r#"{""}"#), [Node::Expr(Expr::Text("".into()))]);
+}
+
+#[test]
+fn numbers_may_be_negative() {
+    assert_eq!(nodes("{42}"), [Node::Expr(Expr::Number(42))]);
+    assert_eq!(nodes("{-7}"), [Node::Expr(Expr::Number(-7))]);
+    assert_eq!(nodes("{007}"), [Node::Expr(Expr::Number(7))]);
+    assert_eq!(
+        nodes("{9223372036854775807}"),
+        [Node::Expr(Expr::Number(i64::MAX))]
+    );
+    assert_eq!(
+        nodes("{-9223372036854775808}"),
+        [Node::Expr(Expr::Number(i64::MIN))]
+    );
+}
+
+#[test]
+fn backticks_quote_a_name_and_double_to_hold_one() {
+    assert_eq!(
+        nodes("{`musicbrainz album id`}"),
+        [Node::Expr(tag("MUSICBRAINZ ALBUM ID"))]
+    );
+    assert_eq!(nodes("{`a``b`}"), [Node::Expr(tag("A`B"))]);
+    assert_eq!(nodes("{`été`}"), [Node::Expr(tag("éTé"))]);
+}
+
+#[test]
+fn a_quoted_name_resolves_like_a_bare_one() {
+    assert_eq!(nodes("{`PATH`}"), nodes("{path}"));
+    assert_eq!(nodes("{`title`}"), nodes("{title}"));
+}
+
+#[test]
+fn doubled_delimiters_are_literal_and_join_the_text_around_them() {
+    assert_eq!(nodes("a{{b}}c[[d]]e"), [text("a{b}c[d]e")]);
+    assert_eq!(
+        nodes("{{{x}}}"),
+        [text("{"), Node::Expr(tag("X")), text("}")]
+    );
+    assert_eq!(nodes("[[[[]]]]"), [text("[[]]")]);
+}
+
+#[test]
+fn a_section_holds_text_and_expressions() {
+    assert_eq!(
+        nodes("[{artist} — ]{title}"),
+        [
+            section(vec![Node::Expr(tag("ARTIST")), text(" — ")]),
+            Node::Expr(tag("TITLE")),
+        ]
+    );
+}
+
+#[test]
+fn sections_nest_and_close_together() {
+    assert_eq!(
+        nodes("[{a}[ ({b})]]"),
+        [section(vec![
+            Node::Expr(tag("A")),
+            section(vec![text(" ("), Node::Expr(tag("B")), text(")")]),
+        ])]
+    );
+}
+
+#[test]
+fn inside_a_section_brackets_always_nest() {
+    assert_eq!(
+        nodes("[{a}[[{b}]{c}]]"),
+        [section(vec![
+            Node::Expr(tag("A")),
+            section(vec![
+                section(vec![Node::Expr(tag("B"))]),
+                Node::Expr(tag("C")),
+            ]),
+        ])]
+    );
+}
+
+#[test]
+fn once_every_section_is_closed_doubled_brackets_are_literal_again() {
+    assert_eq!(
+        nodes("[{a}]]]"),
+        [section(vec![Node::Expr(tag("A"))]), text("]")]
+    );
+    assert_eq!(
+        nodes("[[[{a}]"),
+        [text("["), section(vec![Node::Expr(tag("A"))])]
+    );
+}
+
+#[test]
+fn a_literal_bracket_inside_a_section_is_written_as_a_string() {
+    assert_eq!(
+        nodes(r#"[{artist}{"]"}]"#),
+        [section(vec![
+            Node::Expr(tag("ARTIST")),
+            Node::Expr(Expr::Text("]".into())),
+        ])]
+    );
+}
+
+#[test]
+fn several_sections_in_a_row_stay_separate() {
+    assert_eq!(
+        nodes("[{a}][{b}]"),
+        [
+            section(vec![Node::Expr(tag("A"))]),
+            section(vec![Node::Expr(tag("B"))]),
+        ]
+    );
+}
+
+#[test]
+fn an_error_names_the_bytes_it_is_about() {
+    use ParseErrorKind::*;
+    let cases: [(&str, Range<usize>, ParseErrorKind); 28] = [
+        ("a {b", 2..3, UnclosedBrace),
+        ("{a ??", 0..1, UnclosedBrace),
+        ("{", 0..1, UnclosedBrace),
+        ("a }", 2..3, UnmatchedCloseBrace),
+        ("[{a}", 0..1, UnclosedSection),
+        ("[{a}[{b}", 4..5, UnclosedSection),
+        ("]", 0..1, UnmatchedCloseBracket),
+        ("é]", 2..3, UnmatchedCloseBracket),
+        ("[]", 0..2, SectionWithoutExpression),
+        ("a[ text ]b", 1..9, SectionWithoutExpression),
+        ("x[ [{a}] ]", 1..10, SectionWithoutExpression),
+        ("{}", 0..2, EmptyExpression),
+        ("a{  \n }", 1..7, EmptyExpression),
+        ("{a b}", 3..4, Expected("`}` or `??`")),
+        ("{a ? b}", 3..4, Expected("`}` or `??`")),
+        ("{a ?? }", 6..7, Expected("a field, a string or a number")),
+        ("{?}", 1..2, Expected("a field, a string or a number")),
+        ("{é}", 1..3, Expected("a field, a string or a number")),
+        ("{12abc}", 3..4, Expected("`}` or `??`")),
+        ("{\"abc", 1..2, UnclosedString),
+        ("{\"abc\\", 1..2, UnclosedString),
+        ("{\"a\\n\"}", 3..5, InvalidEscape('n')),
+        ("{\"é\\é\"}", 4..7, InvalidEscape('é')),
+        ("{`abc", 1..2, UnclosedBacktick),
+        ("{``}", 1..3, EmptyFieldName),
+        ("{99999999999999999999}", 1..21, NumberTooLarge),
+        ("{-9223372036854775809}", 1..21, NumberTooLarge),
+        ("{upper(title)}", 1..6, UnknownFunction("upper".into())),
+    ];
+
+    for (source, span, kind) in cases {
+        let found = error(source);
+        assert_eq!((found.span, found.kind), (span, kind), "{source:?}");
+    }
+}
+
+#[test]
+fn an_unknown_function_is_named_with_its_whole_name() {
+    let found = error("{ a ?? shout_2(x) }");
+    assert_eq!(
+        found.kind,
+        ParseErrorKind::UnknownFunction("shout_2".into())
+    );
+    assert_eq!(found.span, 7..14);
+}
+
+#[test]
+fn a_minus_without_a_digit_is_not_a_number() {
+    assert_eq!(
+        error("{-}").kind,
+        ParseErrorKind::Expected("a field, a string or a number")
+    );
+    assert_eq!(
+        error("{-a}").kind,
+        ParseErrorKind::Expected("a field, a string or a number")
+    );
+}
+
+#[test]
+fn an_error_reads_as_a_sentence_with_its_place() {
+    assert_eq!(
+        error("{a b}").to_string(),
+        "expected `}` or `??` at bytes 3..4"
+    );
+    assert_eq!(
+        error("{`x}").to_string(),
+        "a quoted field name is never closed at bytes 1..2"
+    );
+}
+
+#[test]
+fn the_first_error_wins() {
+    assert_eq!(error("] {}").kind, ParseErrorKind::UnmatchedCloseBracket);
+    assert_eq!(error("{} ]").kind, ParseErrorKind::EmptyExpression);
+}
+
+#[test]
+fn sections_may_nest_to_the_limit_and_no_further() {
+    let nested = |depth: usize| format!("{}{}", "[{a}".repeat(depth), "]".repeat(depth));
+
+    assert!(parse(&nested(MAX_DEPTH)).is_ok());
+
+    let found = error(&nested(MAX_DEPTH + 1));
+    assert_eq!(found.kind, ParseErrorKind::TooDeep);
+    assert_eq!(found.span, MAX_DEPTH * 4..MAX_DEPTH * 4 + 1);
+}
+
+#[test]
+fn a_hundred_thousand_open_sections_are_refused_without_overflowing_the_stack() {
+    let found = error(&"[{a}".repeat(100_000));
+    assert_eq!(found.kind, ParseErrorKind::TooDeep);
+}
+
+#[test]
+fn long_input_parses() {
+    let long = "{a}[{b}] text ".repeat(50_000);
+    assert_eq!(nodes(&long).len(), 150_000);
+}
+
+fn canonical(source: &str) -> Option<String> {
+    Some(source.parse::<Format>().ok()?.to_string())
+}
+
+#[test]
+fn the_canonical_form_spells_every_construct_one_way() {
+    let cases = [
+        ("{ title  ??album }", "{TITLE ?? ALBUM}"),
+        ("{Length}", "{length}"),
+        ("{`été`}", "{`éTé`}"),
+        ("{`a b`} {`ok`}", "{`A B`} {OK}"),
+        ("{_x} {`_y`} {`1z`}", "{_X} {_Y} {`1Z`}"),
+        ("{`a``b`}", "{`A``B`}"),
+        (r#"{"a\"b\\c"}"#, r#"{"a\"b\\c"}"#),
+        ("{007} {-0}", "{7} {0}"),
+        ("a{{b}}[[c]]", "a{{b}}[[c]]"),
+        ("[{a}[ ({b})]]", "[{A}[ ({B})]]"),
+        ("", ""),
+    ];
+
+    for (source, expected) in cases {
+        assert_eq!(canonical(source).as_deref(), Some(expected), "{source:?}");
+    }
+}
+
+/// Text from an alphabet that keeps the delimiters in play.
+fn delimited() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop::sample::select(vec![
+            "a", "b", " ", "é", "{", "}", "[", "]", "(", ")", "\"", "\\", "`", "?", "??", ",", "-",
+            "1", "_", "{a}", "[{a}]", "{a ?? b}", "x(",
+        ]),
+        0..24,
+    )
+    .prop_map(|pieces| pieces.concat())
+}
+
+proptest! {
+    #[test]
+    fn parsing_arbitrary_text_never_panics(source in "\\PC{0,64}") {
+        let _ = parse(&source);
+    }
+
+    #[test]
+    fn parsing_delimiters_in_any_order_never_panics(source in delimited()) {
+        let _ = parse(&source);
+    }
+
+    #[test]
+    fn an_error_span_lies_inside_the_text_on_character_boundaries(
+        source in prop_oneof![delimited(), "\\PC{0,24}"],
+    ) {
+        if let Err(found) = parse(&source) {
+            prop_assert!(found.span.start < found.span.end);
+            prop_assert!(source.get(found.span).is_some());
+        }
+    }
+
+    #[test]
+    fn text_without_delimiters_parses_to_itself(source in "[^{}\\[\\]]{0,48}") {
+        let format = source.parse::<Format>().expect("text parses");
+        prop_assert_eq!(format.to_string(), source);
+    }
+
+    #[test]
+    fn a_format_parses_back_from_its_canonical_text(source in prop_oneof![delimited(), "\\PC{0,24}"]) {
+        if let Ok(format) = source.parse::<Format>() {
+            let shown = format.to_string();
+            let again = shown.parse::<Format>().expect("the canonical text parses");
+            prop_assert_eq!(&again, &format);
+            prop_assert_eq!(again.to_string(), shown);
+        }
+    }
+}

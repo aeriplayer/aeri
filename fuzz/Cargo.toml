@@ -12,6 +12,7 @@ cargo-fuzz = true
 aeri-decode   = { path = "../crates/aeri-decode" }
 aeri-library  = { path = "../crates/aeri-library" }
 aeri-player   = { path = "../crates/aeri-player" }
+aeri-script   = { path = "../crates/aeri-script" }
 libfuzzer-sys = { version = "0.4.13", default-features = false, features = ["link_libfuzzer"] }
 
 # ADR 0015: not a member of the root workspace.
@@ -30,6 +31,13 @@ debug = 1
 [[bin]]
 name  = "m3u"
 path  = "fuzz_targets/m3u.rs"
+test  = false
+doc   = false
+bench = false
+
+[[bin]]
+name  = "script"
+path  = "fuzz_targets/script.rs"
 test  = false
 doc   = false
 bench = false

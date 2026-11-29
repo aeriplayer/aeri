@@ -62,6 +62,7 @@ dependencies = [
  "aeri-decode",
  "aeri-library",
  "aeri-player",
+ "aeri-script",
  "libfuzzer-sys",
 ]
 
@@ -95,6 +96,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "aeri-script"
+version = "0.1.0"
+dependencies = [
+ "aeri-core",
+ "thiserror",
 ]
 
 [[package]]

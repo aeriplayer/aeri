@@ -6,6 +6,7 @@ members = [
     "crates/aeri-dsp",
     "crates/aeri-engine",
     "crates/aeri-library",
+    "crates/aeri-script",
     "crates/aeri-player",
     "crates/aeri-cli",
     "xtask",

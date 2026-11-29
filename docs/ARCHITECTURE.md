@@ -35,7 +35,7 @@ These are load-bearing constraints. Violating them makes the architecture incohe
 ```text
 aeri-core       domain types; no workspace dependencies
     ↑
-aeri-script     title formatting + queries                  planned · scripting
+aeri-script     formats and queries (formats so far)
 aeri-audio      OutputSink + CoreAudio / PipeWire sinks + the real-time thread
 aeri-decode     Decoder over symphonia
 aeri-dsp        DspNode + chain + registry
@@ -51,7 +51,7 @@ aeri-gui        binary: GPUI shell, widget registry         planned · GUI
 aeri-cli        binary: `aeri`
 ```
 
-**A crate is created in the phase that first needs it.** A stub crate still costs compile time, lockfile entries, and dependency upkeep, and its boundary hardens before any code has tested it. Eight crates exist: `aeri-core`, `aeri-audio`, `aeri-decode`, `aeri-dsp`, `aeri-engine`, `aeri-library`, `aeri-player` and `aeri-cli`.
+**A crate is created in the phase that first needs it.** A stub crate still costs compile time, lockfile entries, and dependency upkeep, and its boundary hardens before any code has tested it. Nine crates exist: `aeri-core`, `aeri-audio`, `aeri-decode`, `aeri-dsp`, `aeri-engine`, `aeri-library`, `aeri-script`, `aeri-player` and `aeri-cli`.
 
 The split below the engine was drawn before any audio flowed and is provisional: expect the first-audio phase to reshape it, and do not contort code to preserve it.
 

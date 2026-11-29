@@ -185,40 +185,39 @@ Done when: unit tests fold every name in the D6 probe, plus `Weiß`, `Motörhead
 Create the crate (ADR 0010; the dependency rules in `ARCHITECTURE.md` already allow it). Update AGENTS.md § 2.
 
 ```rust
-/// What parsing needs to know beyond the source: the fallback chains (D3). Cheap to clone.
-#[derive(Debug, Clone, Default)]
-pub struct Language { /* fallbacks: Arc<Fallbacks> */ }
-
-impl Language {
-    pub fn format(&self, source: &str) -> Result<Format, ParseError>;
-}
-
 /// A format, parsed once and rendered per track.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Format { /* nodes: Box<[Node]> */ }
+
+impl FromStr for Format { type Err = ParseError; /* … */ }
+impl fmt::Display for Format { /* the canonical text, which parses back to an equal format */ }
 
 /// Why a format or query could not be parsed, and where.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{kind} at {}..{}", span.start, span.end)]
+#[error("{kind} at bytes {}..{}", span.start, span.end)]
 pub struct ParseError { pub span: Range<usize>, pub kind: ParseErrorKind }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum ParseErrorKind { /* UnclosedBrace, UnclosedSection, EmptySection, UnknownFunction(Box<str>), Arity { … }, … */ }
+pub enum ParseErrorKind { /* UnclosedBrace, UnclosedSection, SectionWithoutExpression, UnknownFunction(Box<str>), … */ }
 ```
 
-- **Parsing goes through a `Language`**, not `FromStr`, because what `{artist}` means depends on the fallback table (D3), and `FromStr` cannot take one. The chains are resolved into the tree at parse time, so rendering never looks a chain up. The `Language` is empty in this step; Step 8 gives it chains.
-- **The tree is private.** Its public face is `Format`, so its shape can change without breaking any caller. Fields resolve at parse time to `Property` (an enum) or a `FieldName` (ADR 0031), and calls resolve to a `Function` enum.
-- **Spans are byte ranges into the source**, always on `char` boundaries. Tests check this for every error kind.
-- **The fuzz target lands here:** `fuzz/fuzz_targets/script.rs` parses arbitrary UTF-8 as a format, and from Step 6 as a query too. Add it to the fuzz workspace and to `FUZZ_SECONDS` runs in CI ([ADR 0015](../adr/0015-fuzzing-with-cargo-fuzz.md)).
+- **`FromStr`, and a `Language` later.** What `{artist}` means will depend on the fallback table (D3), which `FromStr` cannot take. There is no table until Step 8, and a `Language` that holds nothing and is not read would be dead code (and `clippy::unused_self`, which AGENTS.md rule 3 forbids suppressing), so Step 3 parses with `FromStr`, and Step 8 introduces `Language::format` and removes `FromStr`. Only this crate's own tests call it until then.
+- **No function exists yet.** A call is a parse error (`UnknownFunction`) until Step 5, so no half-built function is reachable. A kind the parser cannot yet produce (`Arity`) is added with the step that can.
+- **Brackets.** `{{` and `}}` are a literal brace anywhere. `[[` and `]]` are a literal bracket outside every section, and inside a section a bracket always opens or closes one, so a literal bracket there is a string, `{"["}`. Doubling brackets everywhere would make `[[{a}]]` ambiguous between a literal and a nested section. This settles what the grammar above left open; `docs/SCRIPTING.md` and ADR 0042 say so.
+- **A section needs an expression of its own**, directly inside it: a section whose only content is another section could never be hidden either.
+- **`Display` is the test oracle.** Nothing reads the tree until Step 4 renders it, and unread fields are dead code, so the canonical printer reads all of it, and the property tests and the fuzz target check that the printed text parses to an equal format.
+- **The tree is private.** Its public face is `Format`, so its shape can change without breaking any caller. Fields resolve at parse time to a property (an enum) or a `FieldName` (ADR 0031), a quoted name resolving like a bare one.
+- **Spans are byte ranges into the source**, always on `char` boundaries. Tests check this for every error kind, with a multi-byte character before and inside the span.
+- **The fuzz target lands here:** `fuzz/fuzz_targets/script.rs` parses arbitrary text as a format, from Step 6 as a query too, and checks the round trip. Seeds are `crates/aeri-script/tests/fixtures/`. It is in the fuzz workspace, in `xtask`'s target list, and in CI's path filter ([ADR 0015](../adr/0015-fuzzing-with-cargo-fuzz.md)).
+- **Coverage and Miri.** `aeri-script` joins `aeri-core` and `aeri-dsp` under a 100% line floor, and, having neither `unsafe` nor floating-point arithmetic, joins the crates Miri leaves out (`xtask`'s `MIRI_EXCLUDED`).
 
 Idiom notes:
 
-- **A value that carries context, instead of `FromStr`.** `FromStr` is the standard trait for "build this from text alone", and it would be the first choice if the text were all a parser needed. Here it is not. A `Language` value is the idiomatic way to pass that context, as `regex::RegexBuilder` or `clap::Command` carry configuration into parsing. clap takes a closure as the value parser for `--format`.
-- **A recursive-descent parser over `str::char_indices`** keeps byte offsets for spans and never slices inside a character. Index with `get(..)`, which returns `Option`, not `[..]`, which panics: the crate must never panic (ADR 0010).
-- **Depth is bounded.** Deeply nested input such as `{f(f(f(…` would overflow the stack in a recursive parser. Refuse nesting beyond a fixed depth (say 64) as a `ParseErrorKind`, and have the fuzz target find out if the bound is missing anywhere.
+- **A parser that cannot panic.** It moves by whole characters (`char::len_utf8`) and reads with `str::get`, which returns `Option`, never `[..]`, which panics on a bad boundary and so breaks the crate's promise (ADR 0010). Sections sit on an explicit `Vec` stack, so no input can overflow the call stack. **Depth is bounded** (64) all the same, because everything that later walks the tree, and dropping it, recurses.
+- **`starts_with` takes a pattern.** `"…".starts_with(['[', '['])` means "starts with either character", not "starts with `[[`". The first version of the parser made exactly that mistake and the tests caught it, which is why the tests assert lone brackets.
 
-Done when: unit tests cover every grammar rule and every error kind. Property tests show that parsing never panics on arbitrary strings, that every error's span lies inside the input on `char` boundaries, and that a string with no `{`, `}`, `[` or `]` parses to its own text. The fuzz target runs.
+Done when: unit tests cover every grammar rule and every error kind. Property tests show that parsing never panics on arbitrary strings, that every error's span lies inside the input on `char` boundaries, that a string with no `{`, `}`, `[` or `]` parses to its own text, and that a format parses back from its canonical text. The fuzz target runs.
 
 ## Step 4 — rendering formats
 
@@ -248,9 +247,7 @@ Done when: each function has tests and an entry in `docs/SCRIPTING.md`. Property
 #[derive(Debug, Clone)]
 pub struct Query { /* source: Box<str>, filter: Filter, sorts: Box<[Sort]>, limit: Option<NonZeroUsize> */ }
 
-impl Language {
-    pub fn query(&self, source: &str) -> Result<Query, ParseError>;
-}
+impl FromStr for Query { type Err = ParseError; /* … */ }
 
 impl Query {
     pub fn matches(&self, track: &Track) -> bool;
@@ -294,11 +291,18 @@ impl Fallbacks {
     pub fn defaults() -> Self;
 }
 
+/// What parsing needs to know beyond the source: the fallback chains (D3). Cheap to clone.
+#[derive(Debug, Clone, Default)]
+pub struct Language { /* fallbacks: Arc<Fallbacks> */ }
+
 impl Language {
     pub fn new(fallbacks: Fallbacks) -> Self;
+    pub fn format(&self, source: &str) -> Result<Format, ParseError>;
+    pub fn query(&self, source: &str) -> Result<Query, ParseError>;
 }
 ```
 
+- **`Language` arrives here, and replaces `FromStr`.** Step 3 parsed with `Format::from_str`, because nothing yet needed context. Now `{artist}` means a chain, so parsing goes through `Language::format` and `Language::query`, and the tests of Steps 3 and 6 move onto them. A `Language::default()` has no chains, as `FromStr` had none. clap takes a closure as the value parser for `--format`.
 - **A chain resolves at parse time.** `{artist}` parses to "the first present of `ARTIST`, `ALBUMARTIST`, `COMPOSER`, `PERFORMER`". Format, query keys, bare-word search, sort keys and facets all go through the same resolution, so a name means one thing everywhere.
 - **Chains are flat.** An entry lists tags and properties, and an entry's own chain is not consulted, so there is no cycle to detect. `title = ["filename"]` falls back to the property.
 - **`raw(name)`** parses to the tag alone, bypassing both the chain and any property of that name.

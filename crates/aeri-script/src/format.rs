@@ -1,0 +1,112 @@
+//! A parsed format.
+
+use std::fmt::{self, Write as _};
+use std::str::FromStr;
+
+use crate::error::ParseError;
+use crate::parser;
+use crate::tree::{Expr, Field, Node};
+
+/// A format such as `[{artist} — ]{title}`, parsed once.
+///
+/// Its [`Display`](fmt::Display) form is its canonical text: it parses back to an equal format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Format {
+    nodes: Box<[Node]>,
+}
+
+impl FromStr for Format {
+    type Err = ParseError;
+
+    /// Parses `source`.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError`], with the bytes of `source` it is about.
+    fn from_str(source: &str) -> Result<Self, ParseError> {
+        parser::parse(source).map(|nodes| Self { nodes })
+    }
+}
+
+impl fmt::Display for Format {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_nodes(f, &self.nodes)
+    }
+}
+
+fn write_nodes(f: &mut fmt::Formatter<'_>, nodes: &[Node]) -> fmt::Result {
+    for node in nodes {
+        match node {
+            Node::Text(text) => write_text(f, text)?,
+            Node::Expr(expr) => {
+                f.write_char('{')?;
+                write_expr(f, expr)?;
+                f.write_char('}')?;
+            }
+            Node::Section(inside) => {
+                f.write_char('[')?;
+                write_nodes(f, inside)?;
+                f.write_char(']')?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A delimiter in text is written doubled.
+fn write_text(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    for character in text.chars() {
+        f.write_char(character)?;
+        if matches!(character, '{' | '}' | '[' | ']') {
+            f.write_char(character)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_expr(f: &mut fmt::Formatter<'_>, expr: &Expr) -> fmt::Result {
+    match expr {
+        Expr::Field(Field::Property(property)) => f.write_str(property.name()),
+        Expr::Field(Field::Tag(name)) => write_name(f, name.as_str()),
+        Expr::Text(text) => {
+            f.write_char('"')?;
+            for character in text.chars() {
+                if matches!(character, '"' | '\\') {
+                    f.write_char('\\')?;
+                }
+                f.write_char(character)?;
+            }
+            f.write_char('"')
+        }
+        Expr::Number(number) => write!(f, "{number}"),
+        Expr::Or(terms) => {
+            for (index, term) in terms.iter().enumerate() {
+                if index > 0 {
+                    f.write_str(" ?? ")?;
+                }
+                write_expr(f, term)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// A name as it was spelled, in backticks when it is not a plain identifier.
+fn write_name(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+    let mut characters = name.chars();
+    let plain = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_');
+    if plain {
+        return f.write_str(name);
+    }
+    f.write_char('`')?;
+    for character in name.chars() {
+        f.write_char(character)?;
+        if character == '`' {
+            f.write_char('`')?;
+        }
+    }
+    f.write_char('`')
+}

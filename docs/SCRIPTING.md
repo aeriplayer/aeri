@@ -2,7 +2,7 @@
 
 aeri has one small language with two forms. A **format** turns a track into text: a playlist column, a status line, the line `aeri search` prints. A **query** picks tracks and puts them in order: a search box, a library filter, an autoplaylist. Both read the same fields.
 
-> **Status:** specified, not yet built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. Nothing here runs yet.
+> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse (fields, properties, `??`, sections, strings, numbers) and report their mistakes. Functions, rendering and queries are not built, so a call is reported as an unknown function and nothing runs yet.
 
 ## Formats
 
@@ -21,17 +21,19 @@ Text is literal. Anything in braces is an expression.
 | `[ … ]` | The enclosed text, only when every `{…}` directly inside it is present |
 | `name(arg, …)` inside braces | A function call |
 | `"text"` inside braces | A string |
-| `{{` `}}` `[[` `]]` | A literal `{`, `}`, `[` or `]` |
+| `{{` `}}` | A literal `{` or `}`, anywhere |
+| `[[` `]]` | A literal `[` or `]`, outside every section |
 
 - **A field that is missing** renders as nothing. In `[{album} - ]{title}`, the album and the dash appear only when the track has an album.
-- **A section must contain at least one `{…}`**, because otherwise it could never be hidden. A section inside a section counts as present when it is shown.
+- **A section must contain at least one `{…}` of its own**, because otherwise it could never be hidden. A section inside another never hides the one around it.
+- **Inside a section, a bracket always opens or closes a section.** Write a literal one as a string: `[{artist}{"]"}]`. Outside every section, a lone `]` is a mistake, and `]]` and `[[` are literal.
 - **A field with several values** displays them joined with `", "`. `join`, `first`, `nth` and `count` choose otherwise.
 - **Spaces inside braces** do not matter. Spaces and line breaks outside them are text.
 - **A mistake is an error, not output.** An unknown function, or the wrong number of arguments, is reported with the offending text underlined, and the format is not used.
 
 ### Fields
 
-A field name is letters, digits and underscores, and ignores case: `{Artist}` is `{artist}`. A tag with any other name goes in backticks, and a backtick inside is written twice:
+A field name is ASCII letters, digits and underscores, starting with a letter or an underscore, and ignores case: `{Artist}` is `{artist}`. A tag with any other name goes in backticks, and a backtick inside is written twice:
 
 ```text
 {`musicbrainz album id`}
