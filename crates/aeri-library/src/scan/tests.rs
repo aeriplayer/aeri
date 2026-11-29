@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::testing::silent;
 use crate::{Library, LibraryError};
 
 fn fixture(name: &str) -> PathBuf {
@@ -28,7 +29,8 @@ impl World {
     fn new() -> Self {
         let directory = tempfile::tempdir().expect("the temporary directory is created");
         fs_err::create_dir(directory.path().join("music")).expect("the music directory is made");
-        let library = Library::open(&directory.path().join("library.db")).expect("it opens");
+        let library =
+            Library::open(&directory.path().join("library.db"), silent()).expect("it opens");
         Self { directory, library }
     }
 
@@ -71,7 +73,8 @@ impl World {
     /// What a library opened afresh on the same database shows: the answer the catalogue the
     /// writer updates batch by batch must always agree with.
     fn reloaded(&self) -> Vec<Arc<aeri_core::Track>> {
-        let again = Library::open(&self.directory.path().join("library.db")).expect("reopens");
+        let again =
+            Library::open(&self.directory.path().join("library.db"), silent()).expect("reopens");
         let snapshot = again.snapshot().borrow().clone();
         snapshot.tracks().to_vec()
     }
@@ -536,4 +539,96 @@ mod control {
 
         assert!(queue.next().is_none());
     }
+}
+
+/// A world whose library reports its events to the test.
+fn world_with_events() -> (World, mpsc::UnboundedReceiver<crate::LibraryEvent>) {
+    let directory = tempfile::tempdir().expect("the temporary directory is created");
+    fs_err::create_dir(directory.path().join("music")).expect("the music directory is made");
+    let (events, receiver) = mpsc::unbounded_channel();
+    let library = Library::open(&directory.path().join("library.db"), events).expect("it opens");
+    (World { directory, library }, receiver)
+}
+
+#[tokio::test]
+async fn a_scan_that_publishes_sends_one_event() {
+    let (world, mut events) = world_with_events();
+    world.put("no-tags.flac", "a.flac");
+    world.put("no-tags.mp3", "b.mp3");
+
+    world.scan().await;
+
+    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    world
+        .library
+        .session()
+        .expect("the writer has finished the job");
+    assert!(events.try_recv().is_err(), "one event for the whole scan");
+}
+
+#[tokio::test]
+async fn a_scan_that_changes_nothing_sends_nothing() {
+    let (world, mut events) = world_with_events();
+    world.put("no-tags.flac", "a.flac");
+    world.scan().await;
+    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+
+    world.scan().await;
+
+    world
+        .library
+        .session()
+        .expect("the writer has finished the job");
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn reading_a_file_the_library_has_not_seen_sends_an_event() {
+    let (world, mut events) = world_with_events();
+    let path = world.put("no-tags.flac", "a.flac");
+
+    world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+
+    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    world
+        .library
+        .tracks(vec![path])
+        .await
+        .expect("resolves again");
+    world
+        .library
+        .session()
+        .expect("the writer has finished the job");
+    assert!(
+        events.try_recv().is_err(),
+        "a file it knows changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_goes_missing_sends_an_event() {
+    let (world, mut events) = world_with_events();
+    let path = world.put("no-tags.flac", "a.flac");
+    world.scan().await;
+    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    fs_err::remove_file(path).expect("removed");
+
+    world.scan().await;
+
+    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+}
+
+#[tokio::test]
+async fn a_dropped_receiver_does_not_stop_the_library() {
+    let (world, events) = world_with_events();
+    drop(events);
+    world.put("no-tags.flac", "a.flac");
+
+    let report = world.scan().await;
+
+    assert_eq!(report.added, 1);
 }

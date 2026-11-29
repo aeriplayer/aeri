@@ -43,7 +43,10 @@ const GENRES: [&str; 24] = [
 /// Anything the database reports.
 pub(crate) fn generate_database(path: &Path, tracks: u32) -> Result<(), Box<dyn Error>> {
     // Opening the library creates the schema.
-    drop(Library::open(path)?);
+    drop(Library::open(
+        path,
+        tokio::sync::mpsc::unbounded_channel::<aeri_library::LibraryEvent>().0,
+    )?);
 
     let mut connection = Connection::open(path)?;
     let transaction = connection.transaction()?;

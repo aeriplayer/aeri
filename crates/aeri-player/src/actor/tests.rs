@@ -73,7 +73,11 @@ fn harness(files: &[&str]) -> Harness {
         ReplayGainMode::default(),
     ));
     let directory = tempfile::tempdir().expect("the temporary directory is created");
-    let library = Library::open(&directory.path().join("library.db")).expect("the library opens");
+    let library = Library::open(
+        &directory.path().join("library.db"),
+        mpsc::unbounded_channel::<aeri_library::LibraryEvent>().0,
+    )
+    .expect("the library opens");
     Harness {
         _directory: directory,
         actor: Actor::new(

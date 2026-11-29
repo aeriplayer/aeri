@@ -136,7 +136,10 @@ impl Player {
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
         seed: u64,
     ) -> Result<Self, PlayerError> {
-        let library = Library::open(database)?;
+        let library = Library::open(
+            database,
+            mpsc::unbounded_channel::<aeri_library::LibraryEvent>().0,
+        )?;
         let restored = persist::restore(seed, library.session()?);
         let (inbox, receiver) = mpsc::unbounded_channel();
         let engine = make_engine(inbox.clone())?;

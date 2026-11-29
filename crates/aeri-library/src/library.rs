@@ -18,6 +18,18 @@ use crate::store::Store;
 use crate::tracks;
 use crate::watch::{QUIET, Watcher};
 
+/// What the library tells its owner, on the channel given to [`Library::open`] (ADR 0045).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LibraryEvent {
+    /// A job published a new snapshot: a scan, a rescan, or a read of files the library had not
+    /// seen. A job that changed nothing sends nothing.
+    Changed,
+}
+
+/// How the writer reports an event: the owner's channel, with the owner's message type behind it.
+pub(crate) type Notify = Box<dyn Fn(LibraryEvent) + Send>;
+
 /// A cheap, cloneable handle to the library.
 ///
 /// When the last handle is dropped, the writer thread finishes the jobs already queued and
@@ -65,6 +77,9 @@ impl Drop for Inner {
 
 impl Library {
     /// Opens the database at `path`, creating it if it does not exist, and loads the snapshot.
+    /// `events` is the caller's own channel: the writer sends [`LibraryEvent::Changed`] on it,
+    /// converted to the caller's message type, each time a job publishes a new snapshot (ADR 0045).
+    /// A send to a receiver that has gone is ignored.
     ///
     /// Blocks while it does: on an async executor, call it where blocking is acceptable.
     ///
@@ -77,12 +92,27 @@ impl Library {
     /// [`LibraryError::Database`] when SQLite cannot open, configure, migrate, or read the
     /// file, [`LibraryError::NewerSchema`] when a newer aeri wrote it, and
     /// [`LibraryError::Spawn`] when the operating system refuses the writer thread.
-    pub fn open(path: &Path) -> Result<Self, LibraryError> {
-        Self::open_quiet(path, QUIET)
+    pub fn open<E>(path: &Path, events: mpsc::UnboundedSender<E>) -> Result<Self, LibraryError>
+    where
+        E: From<LibraryEvent> + Send + 'static,
+    {
+        Self::open_quiet(path, QUIET, events)
     }
 
     /// Opens the library, and rescans a root once nothing under it has changed for `quiet`.
-    pub(crate) fn open_quiet(path: &Path, quiet: Duration) -> Result<Self, LibraryError> {
+    pub(crate) fn open_quiet<E>(
+        path: &Path,
+        quiet: Duration,
+        events: mpsc::UnboundedSender<E>,
+    ) -> Result<Self, LibraryError>
+    where
+        E: From<LibraryEvent> + Send + 'static,
+    {
+        let notify: Notify = Box::new(move |event| {
+            if events.send(event.into()).is_err() {
+                tracing::debug!("nobody was listening for a library event");
+            }
+        });
         let connection = schema::connect(path)?;
         let (store, snapshot) =
             Store::open(connection).map_err(|source| LibraryError::database(path, source))?;
@@ -96,7 +126,7 @@ impl Library {
         }
         let thread = thread::Builder::new()
             .name("aeri-library-writer".into())
-            .spawn(move || write(store, watcher, receiver))
+            .spawn(move || write(store, watcher, receiver, &notify))
             .map_err(LibraryError::Spawn)?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -220,17 +250,32 @@ impl Queue {
     }
 }
 
-fn write(mut store: Store, mut watcher: Watcher, jobs: mpsc::UnboundedReceiver<Job>) {
+fn write(
+    mut store: Store,
+    mut watcher: Watcher,
+    jobs: mpsc::UnboundedReceiver<Job>,
+    notify: &Notify,
+) {
     let mut queue = Queue::new(jobs);
     while let Some(job) = queue.next() {
+        let published = store.published();
         match job {
             Job::Shutdown => break,
             Job::Scan { root, reply } => {
-                if scan::run(&mut store, &root, reply, &mut queue, &mut watcher) == Flow::Stop {
+                let flow = scan::run(&mut store, &root, reply, &mut queue, &mut watcher);
+                if store.published() != published {
+                    notify(LibraryEvent::Changed);
+                }
+                if flow == Flow::Stop {
                     break;
                 }
             }
-            Job::Tracks { paths, reply } => tracks::run(&mut store, &paths, reply),
+            Job::Tracks { paths, reply } => {
+                tracks::run(&mut store, &paths, reply);
+                if store.published() != published {
+                    notify(LibraryEvent::Changed);
+                }
+            }
             Job::Edit(edit) => {
                 if let Err(source) = session::apply(&mut store, &edit) {
                     tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");

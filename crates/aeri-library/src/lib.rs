@@ -19,7 +19,7 @@ mod tracks;
 mod watch;
 
 pub use error::{DatabaseError, LibraryError};
-pub use library::Library;
+pub use library::{Library, LibraryEvent};
 #[cfg(fuzzing)]
 pub use read::read_bytes;
 pub use read::{ReadError, TagEntry, TrackRead, read_track};
