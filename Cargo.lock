@@ -22,6 +22,7 @@ version = "0.1.0"
 dependencies = [
  "aeri-core",
  "aeri-player",
+ "aeri-script",
  "anyhow",
  "clap",
  "crossterm",

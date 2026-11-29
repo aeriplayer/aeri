@@ -2,7 +2,7 @@
 
 aeri has one small language with two forms. A **format** turns a track into text: a playlist column, a status line, the line `aeri search` prints. A **query** picks tracks and puts them in order: a search box, a library filter, an autoplaylist. Both read the same fields.
 
-> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function) and report their mistakes. Queries parse, match, sort and facet. The fallback table lives in `config.toml`, which the player reads when it starts.
+> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function) and report their mistakes. Queries parse, match, sort and facet. The fallback table lives in `config.toml`, which the player reads when it starts. `aeri search` and `aeri autoplaylist` use queries, and `--format` uses formats.
 
 ## Formats
 
@@ -138,6 +138,28 @@ motorhead has:rating limit:25
 - **`OR`, `sort:` and `limit:` are keywords** only in the spelling shown (`OR` upper case; `sort:` and `limit:` in any case, as the key of a pair). `limit:` may appear once. A `limit:` of 0 is refused.
 - **The empty query** matches every track.
 - **Sorting** compares text without regard to case or accents, and compares runs of digits as numbers, so `2` sorts before `10`. A track without the key sorts last, ascending or descending. Tracks that tie stay in library order.
+
+## On the command line
+
+```text
+aeri search "radiohead -live sort:date"
+aeri search "motorhead" --format "{year(date)} {title}"
+aeri autoplaylist Quiet "genre:ambient -has:rating"
+aeri play --format "{artist}: {title}"
+```
+
+- `search` prints each match, rendered, one per line, in the query's order. The default format is `[{artist} — ]{title}`, so a track with no title is named by its file, without the extension.
+- `autoplaylist` makes a playlist that the query fills and keeps current, and makes it the one `aeri play` plays.
+- `play --format` sets how each track is named when it starts.
+- Quote the query so the shell passes it as one argument. A mistake in a format or query is printed with the offending text underlined, and the command fails:
+
+```text
+error: unknown function `shout`
+  {shout(artist)}
+   ^^^^^
+```
+
+The carets count characters, so a wide character before the mistake can shift them.
 
 ## Coming from foobar2000
 

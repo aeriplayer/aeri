@@ -4,7 +4,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use aeri_core::{PlaybackState, Source, Track, Transport, Volume};
+use aeri_core::{PlaybackState, Transport, Volume};
 use aeri_player::{PlaybackOrder, PlayerState, Playlist, Position};
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
@@ -121,25 +121,14 @@ pub(crate) fn progress(
     Ok(())
 }
 
-/// What a track is called: `ARTIST — TITLE` when its tags have both, the title alone when that
-/// is all it has, and the file's name otherwise.
-fn name_of(track: &Track) -> String {
-    match (track.tags.artist(), track.tags.title()) {
-        (Some(artist), Some(title)) => format!("{artist} — {title}"),
-        (None, Some(title)) => title.to_owned(),
-        _ => match &track.source {
-            Source::File(path) => path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            ),
-            other => other.to_string(),
-        },
-    }
+/// Names the track that has started playing, on a line of its own.
+pub(crate) fn now_playing(out: &mut impl Write, style: Style, name: &str) -> io::Result<()> {
+    write!(out, "{name}{}", style.newline)
 }
 
-/// Names the track that has started playing, on a line of its own.
-pub(crate) fn now_playing(out: &mut impl Write, style: Style, track: &Track) -> io::Result<()> {
-    write!(out, "{}{}", name_of(track), style.newline)
+/// What `autoplaylist` made.
+pub(crate) fn autoplaylist(count: usize, name: &str) -> String {
+    format!("made the autoplaylist {name:?}: {}", tracks(count))
 }
 
 /// What a scan found.
@@ -190,6 +179,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use aeri_core::{Source, Track};
     use aeri_player::Sequence;
 
     use super::*;
@@ -301,30 +291,18 @@ mod tests {
     }
 
     #[test]
-    fn the_track_that_started_is_named_by_its_file_on_its_own_line() {
+    fn the_track_that_started_is_named_on_its_own_line() {
         assert_eq!(
-            shown(|out| now_playing(out, Style::PLAIN, &song("/music/album/01 song.flac"))),
-            "01 song.flac\n"
-        );
-        assert_eq!(
-            shown(|out| now_playing(out, Style::PLAIN, &song("bare.mp3"))),
-            "bare.mp3\n"
-        );
-    }
-
-    #[test]
-    fn a_path_with_no_file_name_is_shown_whole() {
-        assert_eq!(
-            shown(|out| now_playing(out, Style::PLAIN, &song("/"))),
-            "/\n"
+            shown(|out| now_playing(out, Style::PLAIN, "Artist — Title")),
+            "Artist — Title\n"
         );
     }
 
     #[test]
     fn a_raw_terminal_gets_a_carriage_return_with_every_new_line() {
         assert_eq!(
-            shown(|out| now_playing(out, Style::RAW_TERMINAL, &song("a.flac"))),
-            "a.flac\r\n"
+            shown(|out| now_playing(out, Style::RAW_TERMINAL, "a")),
+            "a\r\n"
         );
         assert_eq!(shown(|out| finish(out, Style::RAW_TERMINAL)), "\r\n");
     }
@@ -334,35 +312,16 @@ mod tests {
         assert_eq!(shown(|out| finish(out, Style::PLAIN)), "\n");
     }
 
-    fn tagged(path: &str, artist: Option<&str>, title: Option<&str>) -> Track {
-        let mut tags = Vec::new();
-        if let Some(artist) = artist {
-            tags.push((
-                aeri_core::FieldName::from("ARTIST"),
-                Arc::<str>::from(artist),
-            ));
-        }
-        if let Some(title) = title {
-            tags.push((aeri_core::FieldName::from("TITLE"), Arc::<str>::from(title)));
-        }
-        Track {
-            tags: aeri_core::Tags::from_iter(tags),
-            ..Track::new(Source::File(PathBuf::from(path)))
-        }
-    }
-
     #[test]
-    fn a_track_is_named_by_artist_and_title_then_title_then_file() {
+    fn an_autoplaylist_is_said_with_its_name_and_size() {
         assert_eq!(
-            name_of(&tagged("/m/a.flac", Some("Artist"), Some("Title"))),
-            "Artist — Title"
+            autoplaylist(1, "Mine"),
+            "made the autoplaylist \"Mine\": 1 track"
         );
-        assert_eq!(name_of(&tagged("/m/a.flac", None, Some("Title"))), "Title");
         assert_eq!(
-            name_of(&tagged("/m/a.flac", Some("Artist"), None)),
-            "a.flac"
+            autoplaylist(0, "x"),
+            "made the autoplaylist \"x\": 0 tracks"
         );
-        assert_eq!(name_of(&tagged("/m/dir/a.flac", None, None)), "a.flac");
     }
 
     #[test]

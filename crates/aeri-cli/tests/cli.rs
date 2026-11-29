@@ -63,7 +63,13 @@ mod tests {
 
         fn aeri(&self, args: &[&str]) -> Output {
             let database = self.directory.path().join("library.db");
-            let mut line = vec!["--database", database.to_str().expect("UTF-8")];
+            let config = self.directory.path().join("config.toml");
+            let mut line = vec![
+                "--database",
+                database.to_str().expect("UTF-8"),
+                "--config",
+                config.to_str().expect("UTF-8"),
+            ];
             line.extend(args);
             aeri(&line)
         }
@@ -271,5 +277,103 @@ mod tests {
         ] {
             assert!(stdout.contains(flag), "missing {flag} in {stdout}");
         }
+    }
+
+    fn furnished() -> World {
+        let world = World::new();
+        world.put("no-tags.flac", "a.flac");
+        world.put("id3v23-utf16.mp3", "b.mp3");
+        world.put("id3v24-multi-artist.mp3", "c.mp3");
+        let music = world.music().display().to_string();
+        world.stdout(&["scan", &music]);
+        world
+    }
+
+    #[test]
+    fn search_prints_the_matches_one_to_a_line_in_query_order() {
+        let world = furnished();
+
+        let found = world.stdout(&["search", "unicode OR trio sort:-title"]);
+
+        assert_eq!(found, "A, B, C — Trio\nBjörk — Café Ünïcode ♪\n");
+    }
+
+    #[test]
+    fn search_ignores_accents_and_takes_a_format() {
+        let world = furnished();
+
+        let found = world.stdout(&["search", "bjork cafe", "--format", "{title} / {filename}"]);
+
+        assert_eq!(found, "Café Ünïcode ♪ / b\n");
+    }
+
+    #[test]
+    fn search_with_no_match_prints_nothing_and_succeeds() {
+        let world = furnished();
+
+        assert_eq!(world.stdout(&["search", "nothing-like-this"]), "");
+    }
+
+    #[test]
+    fn a_track_with_no_tags_is_named_by_its_file() {
+        let world = furnished();
+
+        assert_eq!(world.stdout(&["search", "path:a.flac"]), "a\n");
+    }
+
+    #[test]
+    fn a_mistake_in_a_query_is_shown_under_a_caret_and_fails() {
+        let world = furnished();
+
+        let stderr = world.stderr_of_failure(&["search", "{shout(artist)}:x"]);
+
+        assert_eq!(
+            stderr,
+            "error: unknown function `shout`\n  {shout(artist)}:x\n   ^^^^^\n"
+        );
+    }
+
+    #[test]
+    fn a_mistake_in_a_format_is_shown_under_a_caret_and_fails() {
+        let world = furnished();
+
+        let stderr = world.stderr_of_failure(&["search", "", "--format", "é {shout(a)}"]);
+
+        assert_eq!(
+            stderr,
+            "error: unknown function `shout`\n  é {shout(a)}\n     ^^^^^\n"
+        );
+    }
+
+    #[test]
+    fn the_settings_file_is_written_on_first_use_and_its_chains_are_followed() {
+        let world = furnished();
+        let config = world.directory.path().join("config.toml");
+        assert!(config.exists(), "the first run writes the file");
+
+        fs_err::write(&config, "[fallbacks]\ntitle = []\n").expect("the file is edited");
+
+        assert_eq!(world.stdout(&["search", "path:a.flac"]), "\n");
+    }
+
+    #[test]
+    fn an_autoplaylist_is_made_kept_and_listed_by_the_next_run() {
+        let world = furnished();
+
+        let made = world.stdout(&["autoplaylist", "Unicode", "bjork OR trio sort:title"]);
+        let again = world.stderr_of_failure(&["autoplaylist", "Unicode", "bjork"]);
+        let bad = world.stderr_of_failure(&["autoplaylist", "Other", "{shout(a)}:x"]);
+
+        assert_eq!(made.trim(), "made the autoplaylist \"Unicode\": 2 tracks");
+        assert!(again.contains("already exists"), "{again}");
+        assert!(bad.starts_with("error: unknown function"), "{bad}");
+        let exported = world.music().join("out.m3u8");
+        let name = exported.display().to_string();
+        world.stdout(&["export", "Unicode", &name]);
+        let text = fs_err::read_to_string(&exported).expect("the file was written");
+        assert_eq!(
+            text.lines().filter(|line| !line.starts_with('#')).count(),
+            2
+        );
     }
 }

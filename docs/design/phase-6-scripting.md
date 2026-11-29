@@ -433,6 +433,15 @@ As built (ADR 0045):
 
 Done when: integration tests drive `scan`, then `search` and `autoplaylist`, over a temporary database, settings file and the fixture tree, and the error rendering has unit tests that include a multi-byte character before the span.
 
+As built:
+
+- `aeri-cli` now depends on `aeri-script` directly, as `ARCHITECTURE.md` allows frontends to. `script.rs` holds the default format, the parse helpers and the caret layout; a rejected format or query is a `Rejected` error that `main` prints as it is, without the `Error:` prefix other failures get. Exit status is non-zero.
+- `search` and `autoplaylist` take the query as one quoted argument. `autoplaylist` refuses a name that a playlist already has, since `export` and others find playlists by name.
+- **`--format` on `play` names each track when it starts,** the line printed on a track change. The progress line shows no track name, so there is nothing there to format. The old hard-coded naming (`ARTIST — TITLE`, else the file name with its extension) is replaced by the default format, so an untitled track now shows its file name without the extension. That is a change to an existing line; its tests changed with it.
+- The integration tests now pass `--config` as well as `--database`, so they never write to the user's real `config.toml`. One of them runs the real binary on a clean path and finds the file written, which settles the by-hand check owed since Step 9.
+- Carets count characters, not display columns, and a tab before the span is copied. Not handled: wide (CJK) characters before the span.
+- `CoreAudioSink::new` was not checked for grabbing the device: `search` and `autoplaylist` still open the player, so they do open the output as `scan` does. Not verified by listening or by a device-in-use test.
+
 ## Step 12 — verify by use
 
 Only the owner can do this. Record the result in the README's Status and the roadmap.
