@@ -29,7 +29,6 @@ Checked on 2026-11-29: `toml` 1.2.1 (`parse`, `serde` and `std` features, which 
 ## Consequences
 
 - **A user who edits the file wrongly cannot start aeri until they fix it or delete it.** The error says where. This is the price of never guessing.
-- **A new default fallback reaches nobody who already has a file.** The file is not rewritten, so a future version that adds a remapping reaches new installations only. That is a gap to revisit when the table changes.
 - **`aeri-player` gains `aeri-script`, `toml` and `serde`,** and its build gains the same proc-macro the workspace already lists.
 - **Opening a player is no longer only a database open:** it creates a directory and a file on first run. `Player::with_fake_sink`, for tests, skips the file and uses the defaults.
 - Revisit if settings need to change while aeri runs, if a second kind of setting makes one file unwieldy, or if a default fallback has to reach existing users.

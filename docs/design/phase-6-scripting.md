@@ -379,7 +379,6 @@ As built (ADR 0044):
 - `Fallbacks::entries()` (aeri-script) lists a table in lower case by name, which is how the default file is generated, so the defaults exist in one place in code. Entries are sorted by name, not in the order of the example above.
 - A path that cannot be read at all (a directory, or a file where a directory should be) is a `Read` error naming the path; a file missing in a directory that cannot be made is a `Create` error. An empty field name is `EmptyName`.
 - `aeri-cli` resolves `config.toml` in `config.rs`, a pure function of the environment, and takes `--config`.
-- **Gap:** a default remapping added in a later version never reaches a user whose file exists (ADR 0044, Consequences).
 - `Player::open` is not exercised by a test, because it opens the real output device; the file logic is tested on `settings::load`, and `Player::fallbacks` over the fake sink, which uses the defaults. Joining the two was settled in Step 11: an integration test runs the real binary on a clean path and finds the file written.
 
 Done when: tests cover first run (the file is written with the defaults and the language uses them), an edited file, a deleted entry, an unreadable file (an error naming the path and line), and a file created between the check and the write, which is left as it is. The path resolution is a pure function of the environment, with unit tests for both platforms.
