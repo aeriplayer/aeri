@@ -88,4 +88,5 @@ The budgets of [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-
 - **Resident memory is the whole process,** read from `ps`, so it includes SQLite's page cache and the writer's connection.
 - **The scan reads 100,000 copies of one fixture:** every file has the same tags and its own path, so the scan's write cost is measured and the interning of varied tags is not (the generated rows are the varied case). Copying took 13.4 s, on a warm filesystem.
 - **The 27 MB growth over the second scan is not explained.** It is probably the table of known rows and the list of candidates, freed but not returned to the operating system; nothing here checked for a leak.
+- **Folded keys** ([ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md)) changed these on 2026-11-28, measured on the same machine and example before and after: start-up load 539 to 646 ms (was 434 to 475 ms), resident after the load 171 MB (was 126 MB), first scan 3.49 s, second scan 295 ms. Both budgets hold. The generated tags are ASCII, so ICU's slow path is not in these numbers.
 - **There are no Linux numbers yet.**

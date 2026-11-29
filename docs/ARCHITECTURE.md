@@ -338,4 +338,5 @@ Resolve each before the crate that depends on it is written.
 | Library snapshot | The writer keeps a catalogue and publishes one pointer per track after each batch | [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) |
 | Player and library | `Player::open(PlayerConfig)`; the player owns the library; `append` takes paths | [ADR 0040](adr/0040-the-player-owns-the-library-and-is-opened-from-a-config.md) |
 | Persisted player state | One edit per change to the library's writer; restore stopped with a resume point | [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md) |
+| Text matching | Case, accents and letter variants are folded away in a key computed once per distinct value; other scripts are not transliterated | [ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md) |
 | Library watching | `notify` reports hints; a root is rescanned whole once it has been quiet | [ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md) |

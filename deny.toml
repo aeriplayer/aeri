@@ -233,6 +233,20 @@ crate             = "signal-hook"
 build-script      = "3a95a69d2921f1c28922a141a671e23a061f358b6d831350043003e13ef96463"
 required-features = ["extended-siginfo-raw"]
 
+# Sets a cfg when the environment variable `ICU4X_DATA_DIR` is set, and asks Cargo to rerun when it
+# changes. The same bytes in all three `icu_*_data` crates.
+[[bans.build.bypass]]
+crate        = "icu_casemap_data"
+build-script = "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+
+[[bans.build.bypass]]
+crate        = "icu_normalizer_data"
+build-script = "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+
+[[bans.build.bypass]]
+crate        = "icu_properties_data"
+build-script = "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+
 [sources]
 unknown-registry = "deny"
 unknown-git      = "deny"

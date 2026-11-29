@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use aeri_core::{AudioProperties, Channels, Codec, FieldName, SampleRate, Source, Tags, Track};
+use aeri_core::{
+    AudioProperties, Channels, Codec, FieldName, Keyed, SampleRate, Source, Tags, Track,
+};
 use rusqlite::{Connection, Row};
 
 use crate::intern::Interner;
@@ -96,7 +98,7 @@ pub(crate) fn built(read: &TrackRead, interner: &mut Interner) -> Arc<Track> {
         .map(|entry| {
             (
                 FieldName::from(interner.intern(entry.field.as_str())),
-                interner.intern(&entry.value),
+                interner.keyed(&entry.value),
             )
         })
         .collect();
@@ -172,12 +174,12 @@ pub(crate) fn load_one(
 }
 
 /// A tag row's field and value, borrowed from SQLite and shared through `interner`.
-fn tag_pair(row: &Row<'_>, interner: &mut Interner) -> rusqlite::Result<(FieldName, Arc<str>)> {
+fn tag_pair(row: &Row<'_>, interner: &mut Interner) -> rusqlite::Result<(FieldName, Keyed)> {
     let field = row.get_ref(1)?.as_str()?;
     let value = row.get_ref(2)?.as_str()?;
     Ok((
         FieldName::from(interner.intern(field)),
-        interner.intern(value),
+        interner.keyed(value),
     ))
 }
 

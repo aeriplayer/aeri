@@ -12,5 +12,10 @@ description            = "Playback domain types: StreamSpec, Track, PlaybackStat
 [lints]
 workspace = true
 
+[dependencies]
+icu_casemap.workspace    = true
+icu_normalizer.workspace = true
+icu_properties.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true

@@ -47,6 +47,9 @@ crossterm = { version = "0.29.0", default-features = false, features = ["events"
 divan = { package = "codspeed-divan-compat", version = "6.0.0", default-features = false }
 fastrand = { version = "2.5.0", default-features = false }
 fs-err = { version = "3.3.2", default-features = false }
+icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 jwalk = { version = "0.9.0", default-features = false }
 loom = { version = "0.7.3", default-features = false }
 nice-assert-no-alloc = { version = "1.0.0", default-features = false, features = [
