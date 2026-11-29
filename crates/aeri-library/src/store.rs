@@ -26,6 +26,8 @@ pub(crate) struct Store {
     publisher: watch::Sender<Arc<Snapshot>>,
     /// The catalogue may differ from the database, so the next publish rebuilds it.
     stale: bool,
+    /// How many snapshots have been published, so a job can tell whether it published one.
+    published: u64,
 }
 
 impl Store {
@@ -42,6 +44,7 @@ impl Store {
             catalogue,
             publisher,
             stale: false,
+            published: 0,
         };
         Ok((store, receiver))
     }
@@ -109,7 +112,13 @@ impl Store {
         }
         self.publisher
             .send_replace(Arc::new(self.catalogue.snapshot()));
+        self.published += 1;
         Ok(())
+    }
+
+    /// How many snapshots have been published since the store opened.
+    pub(crate) const fn published(&self) -> u64 {
+        self.published
     }
 }
 

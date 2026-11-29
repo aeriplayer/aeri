@@ -20,7 +20,9 @@ mod message;
 mod persist;
 mod player;
 mod playlist;
+mod searcher;
 mod sequence;
+mod settings;
 mod shuffle;
 mod state;
 
@@ -28,10 +30,12 @@ pub use aeri_core::PlaybackOrder;
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
 pub use aeri_library::{LibraryError, ScanReport, Snapshot};
+pub use aeri_script::{Fallbacks, Query};
 pub use error::{PlayerError, SequenceError};
 pub use ids::{EntryId, PlaylistId, Position};
 pub use m3u::{M3uExport, parse_m3u, write_m3u};
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
 pub use sequence::Sequence;
+pub use settings::SettingsError;
 pub use state::{PlayerState, ResumePoint, Seek};

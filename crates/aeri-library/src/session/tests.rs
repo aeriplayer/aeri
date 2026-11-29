@@ -436,3 +436,52 @@ fn an_id_too_large_for_the_database_is_refused_and_leaves_nothing_behind() {
 
     assert_eq!(world.library.session().expect("loads").playlists.len(), 0);
 }
+
+#[tokio::test]
+async fn a_query_is_stored_with_its_playlist_and_can_be_cleared() {
+    let (world, _paths) = four_entries().await;
+    assert_eq!(
+        world.library.session().expect("loads").playlists[0].query,
+        None
+    );
+
+    world
+        .library
+        .edit(Edit::SetQuery {
+            playlist: 1,
+            query: Some("artist:x sort:date".to_owned()),
+        })
+        .expect("queued");
+    let stored = world.library.session().expect("loads");
+    assert_eq!(
+        stored.playlists[0].query.as_deref(),
+        Some("artist:x sort:date")
+    );
+
+    world
+        .library
+        .edit(Edit::SetQuery {
+            playlist: 1,
+            query: None,
+        })
+        .expect("queued");
+    assert_eq!(
+        world.library.session().expect("loads").playlists[0].query,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_reorder_rewrites_the_order_of_the_entries() {
+    let (world, _paths) = four_entries().await;
+
+    world
+        .library
+        .edit(Edit::Reorder {
+            playlist: 1,
+            entries: vec![13, 11, 10, 12],
+        })
+        .expect("queued");
+
+    assert_eq!(ids(&world, 0), [13, 11, 10, 12]);
+}

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use aeri_core::Track;
+use aeri_script::Query;
 
 use crate::ids::{EntryId, PlaylistId};
 
@@ -16,12 +17,35 @@ pub struct Entry {
     pub track: Arc<Track>,
 }
 
+/// What fills an autoplaylist (ADR 0045).
+#[derive(Debug, Clone)]
+pub(crate) enum Fill {
+    /// A query that parsed, and is run again when the library changes.
+    Query(Query),
+    /// Stored text that no longer parses under the current settings. The playlist keeps its
+    /// entries until the text is replaced.
+    Stale(String),
+}
+
+impl Fill {
+    fn source(&self) -> &str {
+        match self {
+            Self::Query(query) => query.source(),
+            Self::Stale(source) => source,
+        }
+    }
+}
+
 /// An ordered list of entries, which a frontend reads and only the sequence edits.
+///
+/// An autoplaylist is one whose entries are the result of a stored query, so only the player
+/// changes them (ADR 0045).
 #[derive(Debug, Clone)]
 pub struct Playlist {
     id: PlaylistId,
     name: String,
     entries: Vec<Entry>,
+    fill: Option<Fill>,
 }
 
 impl Playlist {
@@ -30,7 +54,34 @@ impl Playlist {
             id,
             name,
             entries: Vec::new(),
+            fill: None,
         }
+    }
+
+    pub(crate) fn filled_by(mut self, fill: Option<Fill>) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    pub(crate) const fn fill(&self) -> Option<&Fill> {
+        self.fill.as_ref()
+    }
+
+    pub(crate) fn set_fill(&mut self, fill: Option<Fill>) {
+        self.fill = fill;
+    }
+
+    /// Whether the player fills this playlist from a query, so that its entries are read-only.
+    #[must_use]
+    pub const fn is_autoplaylist(&self) -> bool {
+        self.fill.is_some()
+    }
+
+    /// The source text of the query that fills an autoplaylist; `None` for an ordinary
+    /// playlist.
+    #[must_use]
+    pub fn query_source(&self) -> Option<&str> {
+        self.fill.as_ref().map(Fill::source)
     }
 
     /// The playlist's id.
@@ -107,6 +158,11 @@ impl Playlist {
             .unwrap_or(self.entries.len());
         self.entries.insert(at, entry);
         true
+    }
+
+    /// Replaces the entries.
+    pub(crate) fn set_entries(&mut self, entries: Vec<Entry>) {
+        self.entries = entries;
     }
 
     pub(crate) fn clear(&mut self) {

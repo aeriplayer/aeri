@@ -277,7 +277,7 @@ fn read_from<R: MediaSource + 'static>(
         .collect();
     let tags = entries
         .iter()
-        .map(|entry| (entry.field.clone(), Arc::clone(&entry.value)))
+        .map(|entry| (entry.field.clone(), interner.keyed(&entry.value)))
         .collect::<Tags>();
     let mut track = Track::new(Source::File(path.to_owned()));
     track.properties = properties;

@@ -2,15 +2,18 @@
 
 mod args;
 mod commands;
+mod config;
 mod controls;
 mod database;
 mod keys;
 mod log;
 mod output;
 mod paths;
+mod script;
 
-use std::io::{self, IsTerminal as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
@@ -26,41 +29,89 @@ use crate::keys::{Action, Keys};
 use crate::output::{Status, Style};
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(log::LogWriter)
         .with_max_level(Level::WARN)
         .init();
-    let cli = Cli::parse();
+    match run(Cli::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // A mistake in a format or query is laid out already; anything else gets the usual
+            // prefix and its causes.
+            let report = error
+                .downcast_ref::<script::Rejected>()
+                .map_or_else(|| format!("Error: {error:?}"), ToString::to_string);
+            // Nowhere to say it if stderr is closed.
+            writeln!(io::stderr(), "{report}").ok();
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Play {
             paths,
             order,
             volume,
             replaygain,
+            format,
         } => {
             // Report a bad path before opening the library or the audio device.
             let files = paths::expand(&paths)?;
-            let player = open(cli.database)?;
-            play(&player, files, order, volume, replaygain).await
+            let player = open(cli.database, cli.config.clone())?;
+            let format = script::format(
+                format.as_deref().unwrap_or(script::DEFAULT_FORMAT),
+                &player.fallbacks(),
+            )?;
+            let flags = Flags {
+                order,
+                volume,
+                replaygain,
+            };
+            play(&player, files, flags, &format).await
         }
-        Command::Scan { directory } => commands::scan(&open(cli.database)?, &directory).await,
-        Command::Import { file } => commands::import(&open(cli.database)?, &file).await,
+        Command::Search { query, format } => commands::search(
+            &open(cli.database, cli.config.clone())?,
+            &query,
+            format.as_deref(),
+        ),
+        Command::Autoplaylist { name, query } => {
+            commands::autoplaylist(&open(cli.database, cli.config.clone())?, &name, &query).await
+        }
+        Command::Scan { directory } => {
+            commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
+        }
+        Command::Import { file } => {
+            commands::import(&open(cli.database, cli.config.clone())?, &file).await
+        }
         Command::Export {
             playlist,
             file,
             force,
-        } => commands::export(&open(cli.database)?, &playlist, &file, force),
+        } => commands::export(
+            &open(cli.database, cli.config.clone())?,
+            &playlist,
+            &file,
+            force,
+        ),
     }
 }
 
-/// A player on the library at `database`, or at the default place.
-fn open(database: Option<PathBuf>) -> Result<Player> {
-    let path = match database {
+/// A player on the library at `database` with the settings at `config`, each at its default place
+/// when not given.
+fn open(database: Option<PathBuf>, config: Option<PathBuf>) -> Result<Player> {
+    let database = match database {
         Some(path) => path,
         None => database::locate()?,
     };
-    Player::open(PlayerConfig::new(database::prepare(path)?)).context("cannot start the player")
+    let config = match config {
+        Some(path) => path,
+        None => config::locate()?,
+    };
+    Player::open(PlayerConfig::new(database::prepare(database)?, config))
+        .context("cannot start the player")
 }
 
 /// Playback is over when the engine is stopped and the player has nothing current. The engine
@@ -88,16 +139,23 @@ fn newly_started<'a>(
 /// The playlist that `play` with paths makes, emptied each time so that runs do not pile up.
 const RUN_PLAYLIST: &str = "play";
 
-async fn play(
-    player: &Player,
-    files: Vec<PathBuf>,
+/// What `play` was asked to set before it starts.
+#[derive(Debug, Clone, Copy)]
+struct Flags {
     order: Option<Order>,
     volume: Option<f32>,
     replaygain: Option<Gain>,
+}
+
+async fn play(
+    player: &Player,
+    files: Vec<PathBuf>,
+    flags: Flags,
+    format: &aeri_script::Format,
 ) -> Result<()> {
     let mut playback = player.playback();
     let mut roster = player.subscribe();
-    start(player, files, order, volume, replaygain).await?;
+    start(player, files, flags).await?;
 
     // Keys only when a person is typing: with input piped in there is no keyboard to read.
     let (keys, mut pressed) = if io::stdin().is_terminal() {
@@ -134,7 +192,7 @@ async fn play(
             if shown.is_some() {
                 output::finish(&mut stdout, style)?;
             }
-            output::now_playing(&mut stdout, style, track)?;
+            output::now_playing(&mut stdout, style, &format.render(track))?;
             shown = Some(Arc::clone(track));
         }
         output::progress(&mut stdout, style, &current, &status)?;
@@ -179,13 +237,12 @@ async fn play(
 
 /// Applies the flags given and starts playing: the files, from a playlist of their own, or with
 /// none where the last session left off.
-async fn start(
-    player: &Player,
-    files: Vec<PathBuf>,
-    order: Option<Order>,
-    volume: Option<f32>,
-    replaygain: Option<Gain>,
-) -> Result<()> {
+async fn start(player: &Player, files: Vec<PathBuf>, flags: Flags) -> Result<()> {
+    let Flags {
+        order,
+        volume,
+        replaygain,
+    } = flags;
     if let Some(order) = order {
         player.set_order(order.into()).await?;
     }

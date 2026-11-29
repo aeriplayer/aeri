@@ -19,6 +19,7 @@ workspace = true
 [dependencies]
 aeri-core.workspace          = true
 aeri-player.workspace        = true
+aeri-script.workspace        = true
 anyhow.workspace             = true
 clap.workspace               = true
 crossterm.workspace          = true
@@ -27,6 +28,7 @@ jwalk.workspace              = true
 tokio                        = { workspace = true, features = ["macros", "rt", "signal"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true
+unicode-width.workspace      = true
 
 [dev-dependencies]
 aeri-player        = { workspace = true, features = ["test-util"] }

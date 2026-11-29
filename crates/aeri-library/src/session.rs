@@ -46,6 +46,20 @@ pub enum Edit {
         /// The entry it goes before; `None` for the end.
         before: Option<u64>,
     },
+    /// The query that fills a playlist, or `None` to make it an ordinary playlist again.
+    SetQuery {
+        /// The playlist.
+        playlist: u64,
+        /// The query's source text.
+        query: Option<String>,
+    },
+    /// A playlist's entries in a new order. Every entry of the playlist is named.
+    Reorder {
+        /// The playlist.
+        playlist: u64,
+        /// Its entries, first to last.
+        entries: Vec<u64>,
+    },
     /// The whole queue, front first.
     SetQueue(Vec<u64>),
     /// The rest of the player's state.
@@ -96,6 +110,8 @@ pub struct StoredPlaylist {
     pub id: u64,
     /// Its name.
     pub name: String,
+    /// The source of the query that fills it, for an autoplaylist.
+    pub query: Option<String>,
     /// Its entries, in order.
     pub entries: Vec<StoredEntry>,
 }
@@ -153,6 +169,24 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
             row(*entry)?,
             before.map(row).transpose()?,
         )?,
+        Edit::SetQuery { playlist, query } => {
+            transaction.execute(
+                "UPDATE playlist SET query = ?1 WHERE id = ?2",
+                params![query, row(*playlist)?],
+            )?;
+        }
+        Edit::Reorder { playlist, entries } => {
+            let mut update = transaction.prepare(
+                "UPDATE playlist_entry SET position = ?1 WHERE id = ?2 AND playlist_id = ?3",
+            )?;
+            for (position, entry) in entries.iter().enumerate() {
+                update.execute(params![
+                    i64::try_from(position).unwrap_or(i64::MAX),
+                    row(*entry)?,
+                    row(*playlist)?
+                ])?;
+            }
+        }
         Edit::SetQueue(entries) => {
             transaction.execute("DELETE FROM queue", [])?;
             let mut insert =
@@ -268,16 +302,21 @@ pub(crate) fn load(store: &mut Store) -> rusqlite::Result<Session> {
     {
         let mut statement = store
             .connection
-            .prepare("SELECT id, name FROM playlist ORDER BY position, id")?;
+            .prepare("SELECT id, name, query FROM playlist ORDER BY position, id")?;
         let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
         })?;
         for found in rows {
-            let (id, name) = found?;
+            let (id, name, query) = found?;
             at.insert(id, playlists.len());
             playlists.push(StoredPlaylist {
                 id: identifier(id)?,
                 name,
+                query,
                 entries: Vec::new(),
             });
         }

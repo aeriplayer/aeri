@@ -33,7 +33,7 @@ The last three rows of "verification" have no everyday Python counterpart, and t
 | Every push | nextest, doctests, rustdoc, feature powerset, `cargo deny` | `prek run --all-files --stage pre-push` |
 | Every pull request (CI) | all of the above on three targets, plus coverage, mutation testing of the changed lines, Miri, and `dist plan` when release inputs change; documentation-only changes skip the build jobs | see `.github/workflows/ci.yml` |
 | Daily (CI) | `cargo deny` against new advisories | `.github/workflows/audit.yml` |
-| Every pull request touching the decoder, the playlist parser or the tag reader (CI) | 60 seconds of fuzzing each | `prek run fuzz --stage manual --all-files` |
+| Every pull request touching the decoder, the playlist parser, the tag reader or the format parser (CI) | 60 seconds of fuzzing each | `prek run fuzz --stage manual --all-files` |
 | Every pull request touching `aeri-audio` (CI) | the `loom` model of the real-time bridge | `prek run loom --stage manual --all-files` |
 | Daily (CI) | 10 minutes of fuzzing each | `.github/workflows/fuzz.yml` |
 | On demand | coverage, mutants, Miri, `loom`, fuzzing locally | `prek run <hook> --stage manual --all-files`; `FUZZ_SECONDS` sets the fuzzing time |
@@ -68,7 +68,7 @@ Install the tools once with `cargo xtask install-tools`.
 Recorded here so the gap is visible rather than assumed away.
 
 - **`loom`** models aeri's bridge protocol against a stand-in ring, not `rtrb` itself, which uses `std` atomics `loom` cannot see ([ADR 0018](adr/0018-real-time-verification.md)).
-- **Fuzzing** covers the decoder, the M3U parser and the tag reader (`fuzz/`, [ADR 0015](adr/0015-fuzzing-with-cargo-fuzz.md)). Each parser added later gets its own target. The corpus is not kept between runs.
+- **Fuzzing** covers the decoder, the M3U parser, the tag reader and the format parser (`fuzz/`, [ADR 0015](adr/0015-fuzzing-with-cargo-fuzz.md)). Each parser added later gets its own target. The corpus is not kept between runs.
 - **Benchmarks** run in CI for the DSP nodes only. The library's 100,000-track load and scan are measured by hand ([below](#library-at-100000-tracks)), because they are too slow under CodSpeed's simulation. Decode throughput has none yet ([`TOOLING.md`](TOOLING.md#what-ci-runs-and-for-how-long)).
 - **Device sinks on Linux** cannot be exercised in CI and need a real machine.
 - **Coverage on macOS-only code** is not measured: the coverage job runs on Linux.
@@ -88,4 +88,23 @@ The budgets of [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-
 - **Resident memory is the whole process,** read from `ps`, so it includes SQLite's page cache and the writer's connection.
 - **The scan reads 100,000 copies of one fixture:** every file has the same tags and its own path, so the scan's write cost is measured and the interning of varied tags is not (the generated rows are the varied case). Copying took 13.4 s, on a warm filesystem.
 - **The 27 MB growth over the second scan is not explained.** It is probably the table of known rows and the list of candidates, freed but not returned to the operating system; nothing here checked for a leak.
+- **Folded keys** ([ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md)) changed these on 2026-11-28, measured on the same machine and example before and after: start-up load 539 to 646 ms (was 434 to 475 ms), resident after the load 171 MB (was 126 MB), first scan 3.49 s, second scan 295 ms. Both budgets hold. The generated tags are ASCII, so ICU's slow path is not in these numbers.
 - **There are no Linux numbers yet.**
+
+## Search at 100,000 tracks
+
+The budgets of the Phase 6 brief (D8), on one thread. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo bench -p aeri-script`, over 100,000 tracks generated in memory: twelve tags each, 2,000 artists (a quarter of them with accented names), 8,000 albums, folded keys included. Median of ten samples. Re-measured the same day with foobar2000's fallback table in place (Step 8), so `artist` is a chain of four tags: 30 ms, 6 ms, 12 ms, 106 ms, 27 ms, 33 ms and 21 ms in the order of the table.
+
+| Measure | Budget | Result |
+| --- | --- | --- |
+| Three-term query (`metallica -live date:1990..1999`) | under 50 ms | 31 ms |
+| Render `[{artist} — ]{title}` for every track | under 50 ms | 6 ms |
+| Sort by a format (`sort:{caps(title)}`) | under 150 ms | 12 ms |
+| Sort by three tags (`sort:artist sort:album sort:tracknumber`) | none | 107 ms |
+| A bare word against every default field and the path | none | 28 ms |
+| A word that matches nothing (every field and the path searched) | none | 36 ms |
+| Facet by artist | none | 9 ms |
+
+- **The first run missed the query budget** (58 ms): the path of every track was folded through ICU on each search. An ASCII fast path in `fold` halved it. See [ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md).
+- **Sorting by three tags is the slowest case** and is under the sort budget, but not by much; the cost is rendering and folding three keys per track and comparing them.
+- The names are mostly ASCII, so these numbers understate a library of non-ASCII names, which take ICU's slow path.

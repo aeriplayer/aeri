@@ -86,7 +86,8 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 - [x] `notify` watcher: a root is rescanned once it has been quiet ([ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md))
 - [x] Playlists, the queue, and playback position persisted across restarts ([ADR 0040](adr/0040-the-player-owns-the-library-and-is-opened-from-a-config.md), [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md))
 - [x] M3U / M3U8 import and export (`aeri import`, `aeri export`)
-- [ ] Fixtures covering edge-case tag encodings; scan idempotency tests
+- [x] Fixtures covering edge-case tag encodings; scan idempotency tests
+- [ ] Verified by use on the owner's own library (design brief, Step 11): still owed
 
 ---
 
@@ -94,14 +95,18 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 
 > One language formats every string and answers every query.
 
-- [ ] Compatibility decision: supported functions and operators, deliberate differences from foobar2000
-- [ ] Create `aeri-script`: lexer, parser, tree ([ADR 0010](adr/0010-one-script-language.md))
-- [ ] Title formatting: fields, functions, conditional sections
-- [ ] Queries: comparison, text match, boolean operators, sort clauses
-- [ ] Property tests and a fuzz target; evaluator benchmark at 100,000 tracks
-- [ ] Library search, filters, and sorting through queries
-- [ ] Autoplaylists
-- [ ] `aeri-cli`: scripted output format; `search <query>`
+Specified step by step in [`design/phase-6-scripting.md`](design/phase-6-scripting.md), with the decisions it rests on.
+
+- [x] The language decision: formats with `{field}` and `[sections]`, search-syntax queries, deliberate differences from foobar2000; the user reference (supersedes [ADR 0010](adr/0010-one-script-language.md)'s syntax)
+- [x] Matching ignores case, accents and letter variants (`dodheimsgard` finds `Dødheimsgard`): a folded key per tag value
+- [x] Create `aeri-script`: a hand-written parser for formats, with error spans, and a fuzz target
+- [x] Formats: fields, properties, `??`, conditional sections, the function library
+- [x] Queries: bare words, `field:value`, comparisons and ranges, negation, `OR`, `sort:` and `limit:`
+- [x] Search, sorting and filter facets over the snapshot; benchmark at 100,000 tracks
+- [x] Fallback chains, foobar2000's by default, in `config.toml`; `raw(field)` overrides them
+- [x] Autoplaylists that follow the library
+- [x] `aeri-cli`: `search <query>`, `autoplaylist`, `--format`
+- [ ] Verified by use on the owner's own library (design brief, Step 12; `design/phase-6-verification.md`): deferred to the first GUI, with Phase 5's check
 
 ---
 
@@ -118,6 +123,7 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 - [ ] Cover art; status bar
 - [ ] Keyboard shortcuts
 - [ ] Visual language decision: typography, spacing, colour
+- [ ] Linux verification spike on the owner's own Linux machine, covering Phases 4 to 7 (playback and listening on PipeWire, the library and watcher, scripting and the CLI, the GUI), planned once Phase 7 is complete
 
 ---
 

@@ -34,6 +34,15 @@ pub enum PlayerError {
     #[error("no such playlist or entry")]
     Sequence(#[from] SequenceError),
 
+    /// The playlist is an autoplaylist: its entries are the result of its query, so they cannot
+    /// be edited by hand.
+    #[error("playlist {0} is an autoplaylist; change its query instead of its entries")]
+    ReadOnly(PlaylistId),
+
+    /// The playlist is not an autoplaylist, so it has no query to change.
+    #[error("playlist {0} is not an autoplaylist")]
+    NotAnAutoplaylist(PlaylistId),
+
     /// A playlist file could not be read or written.
     #[error("cannot read or write the playlist file")]
     Io(#[from] std::io::Error),
@@ -45,6 +54,10 @@ pub enum PlayerError {
     /// The library failed.
     #[error("the library failed")]
     Library(#[from] aeri_library::LibraryError),
+
+    /// The settings file could not be used.
+    #[error("the settings file cannot be used")]
+    Settings(#[from] crate::settings::SettingsError),
 
     /// The playback engine refused the command.
     #[error("playback failed")]

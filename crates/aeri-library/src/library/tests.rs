@@ -10,6 +10,7 @@ use rusqlite::Connection;
 
 use super::*;
 use crate::schema;
+use crate::testing::silent;
 
 /// Counts the warnings logged while it is the thread's subscriber.
 struct Warnings(Arc<AtomicUsize>);
@@ -106,12 +107,12 @@ fn tracks(library: &Library) -> Vec<Arc<Track>> {
 fn a_new_database_is_created_at_the_current_version_with_an_empty_snapshot() {
     let tree = Tree::new();
 
-    let library = Library::open(&tree.database()).expect("a new database opens");
+    let library = Library::open(&tree.database(), silent()).expect("a new database opens");
 
     assert_eq!(tracks(&library), Vec::new());
     drop(library);
     let connection = raw(&tree.database());
-    assert_eq!(user_version(&connection), 2);
+    assert_eq!(user_version(&connection), 3);
     let tables: Vec<String> = connection
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .and_then(|mut statement| {
@@ -137,12 +138,12 @@ fn a_new_database_is_created_at_the_current_version_with_an_empty_snapshot() {
 #[test]
 fn reopening_keeps_the_version_and_does_not_migrate_again() {
     let tree = Tree::new();
-    drop(Library::open(&tree.database()).expect("a new database opens"));
+    drop(Library::open(&tree.database(), silent()).expect("a new database opens"));
 
-    let library = Library::open(&tree.database()).expect("the database reopens");
+    let library = Library::open(&tree.database(), silent()).expect("the database reopens");
 
     drop(library);
-    assert_eq!(user_version(&raw(&tree.database())), 2);
+    assert_eq!(user_version(&raw(&tree.database())), 3);
 }
 
 #[test]
@@ -152,14 +153,14 @@ fn a_database_from_a_newer_aeri_is_refused_and_left_alone() {
         .pragma_update(None, "user_version", 99)
         .expect("the version is set");
 
-    let error = Library::open(&tree.database()).expect_err("a newer schema is refused");
+    let error = Library::open(&tree.database(), silent()).expect_err("a newer schema is refused");
 
     assert!(
         matches!(
             &error,
             LibraryError::NewerSchema {
                 found: 99,
-                supported: 2,
+                supported: 3,
                 ..
             }
         ),
@@ -178,7 +179,7 @@ fn a_path_that_cannot_be_opened_is_a_database_error_naming_it() {
     let tree = Tree::new();
     let path = tree.0.path().join("missing-directory").join("library.db");
 
-    let error = Library::open(&path).expect_err("the directory does not exist");
+    let error = Library::open(&path, silent()).expect_err("the directory does not exist");
 
     assert!(matches!(&error, LibraryError::Database { .. }), "{error:?}");
     assert!(error.to_string().contains("missing-directory"), "{error}");
@@ -193,7 +194,7 @@ fn a_file_that_is_not_a_database_is_a_database_error() {
     )
     .expect("the file is written");
 
-    let error = Library::open(&tree.database()).expect_err("the file is not a database");
+    let error = Library::open(&tree.database(), silent()).expect_err("the file is not a database");
 
     assert!(matches!(&error, LibraryError::Database { .. }), "{error:?}");
 }
@@ -213,7 +214,7 @@ fn the_connection_uses_the_documented_settings() {
 #[test]
 fn the_journal_mode_is_stored_in_the_file() {
     let tree = Tree::new();
-    drop(Library::open(&tree.database()).expect("a new database opens"));
+    drop(Library::open(&tree.database(), silent()).expect("a new database opens"));
 
     assert_eq!(pragma_text(&raw(&tree.database()), "journal_mode"), "wal");
 }
@@ -264,7 +265,7 @@ fn deleting_a_track_deletes_its_tags() {
 #[test]
 fn the_snapshot_holds_present_tracks_with_their_properties_and_tags() {
     let tree = Tree::new();
-    drop(Library::open(&tree.database()).expect("a new database opens"));
+    drop(Library::open(&tree.database(), silent()).expect("a new database opens"));
     let connection = raw(&tree.database());
     insert_track(&connection, 1, b"b/two.flac", 0);
     insert_track(&connection, 2, b"a/one.mp3", 0);
@@ -281,7 +282,7 @@ fn the_snapshot_holds_present_tracks_with_their_properties_and_tags() {
     insert_tag(&connection, 1, "TITLE", 0, "Other");
     drop(connection);
 
-    let library = Library::open(&tree.database()).expect("the database reopens");
+    let library = Library::open(&tree.database(), silent()).expect("the database reopens");
 
     let tracks = tracks(&library);
     let sources: Vec<_> = tracks.iter().map(|track| track.source.clone()).collect();
@@ -326,7 +327,7 @@ fn the_snapshot_holds_present_tracks_with_their_properties_and_tags() {
 #[test]
 fn a_missing_track_is_not_in_the_snapshot() {
     let tree = Tree::new();
-    drop(Library::open(&tree.database()).expect("a new database opens"));
+    drop(Library::open(&tree.database(), silent()).expect("a new database opens"));
     let connection = raw(&tree.database());
     insert_track(&connection, 1, b"here.flac", 0);
     insert_track(&connection, 2, b"gone.flac", 1);
@@ -334,7 +335,7 @@ fn a_missing_track_is_not_in_the_snapshot() {
     insert_tag(&connection, 2, "TITLE", 0, "gone");
     drop(connection);
 
-    let library = Library::open(&tree.database()).expect("the database reopens");
+    let library = Library::open(&tree.database(), silent()).expect("the database reopens");
 
     let tracks = tracks(&library);
     assert_eq!(tracks.len(), 1);
@@ -344,11 +345,11 @@ fn a_missing_track_is_not_in_the_snapshot() {
 #[test]
 fn a_path_that_is_not_utf8_survives_the_round_trip() {
     let tree = Tree::new();
-    drop(Library::open(&tree.database()).expect("a new database opens"));
+    drop(Library::open(&tree.database(), silent()).expect("a new database opens"));
     let bytes: &[u8] = b"\xff\xfe.flac";
     insert_track(&raw(&tree.database()), 1, bytes, 0);
 
-    let library = Library::open(&tree.database()).expect("the database reopens");
+    let library = Library::open(&tree.database(), silent()).expect("the database reopens");
 
     let Source::File(path) = &tracks(&library)[0].source else {
         panic!("a file source");
@@ -359,7 +360,7 @@ fn a_path_that_is_not_utf8_survives_the_round_trip() {
 #[test]
 fn a_property_that_makes_no_sense_is_unknown() {
     let tree = Tree::new();
-    drop(Library::open(&tree.database()).expect("a new database opens"));
+    drop(Library::open(&tree.database(), silent()).expect("a new database opens"));
     let connection = raw(&tree.database());
     insert_track(&connection, 1, b"a.flac", 0);
     connection
@@ -370,7 +371,7 @@ fn a_property_that_makes_no_sense_is_unknown() {
         .expect("the properties are set");
     drop(connection);
 
-    let library = Library::open(&tree.database()).expect("the database reopens");
+    let library = Library::open(&tree.database(), silent()).expect("the database reopens");
 
     assert_eq!(
         tracks(&library)[0].properties,
@@ -381,7 +382,7 @@ fn a_property_that_makes_no_sense_is_unknown() {
 #[test]
 fn a_job_sent_after_the_writer_has_exited_is_an_error_not_a_panic() {
     let tree = Tree::new();
-    let library = Library::open(&tree.database()).expect("a new database opens");
+    let library = Library::open(&tree.database(), silent()).expect("a new database opens");
     let jobs = library.inner.jobs.clone();
 
     drop(library);
@@ -392,7 +393,7 @@ fn a_job_sent_after_the_writer_has_exited_is_an_error_not_a_panic() {
 #[test]
 fn dropping_the_last_handle_joins_the_writer_even_while_a_sender_is_held() {
     let tree = Tree::new();
-    let library = Library::open(&tree.database()).expect("a new database opens");
+    let library = Library::open(&tree.database(), silent()).expect("a new database opens");
     let _held = library.inner.jobs.clone();
     let (done, finished) = channel();
     let dropper = thread::Builder::new()
@@ -413,7 +414,7 @@ fn dropping_the_last_handle_joins_the_writer_even_while_a_sender_is_held() {
 #[test]
 fn a_clone_keeps_the_writer_running_until_the_last_handle_goes() {
     let tree = Tree::new();
-    let library = Library::open(&tree.database()).expect("a new database opens");
+    let library = Library::open(&tree.database(), silent()).expect("a new database opens");
     let clone = library.clone();
     let jobs = library.inner.jobs.clone();
 
@@ -427,7 +428,7 @@ fn a_clone_keeps_the_writer_running_until_the_last_handle_goes() {
 #[test]
 fn the_snapshot_channel_closes_with_the_writer() {
     let tree = Tree::new();
-    let library = Library::open(&tree.database()).expect("a new database opens");
+    let library = Library::open(&tree.database(), silent()).expect("a new database opens");
     let snapshot = library.snapshot();
 
     drop(library);
@@ -438,7 +439,7 @@ fn the_snapshot_channel_closes_with_the_writer() {
 #[test]
 fn the_writer_keeps_running_until_it_is_told_to_stop() {
     let tree = Tree::new();
-    let library = Library::open(&tree.database()).expect("a new database opens");
+    let library = Library::open(&tree.database(), silent()).expect("a new database opens");
     let jobs = library.inner.jobs.clone();
 
     let deadline = std::time::Instant::now() + Duration::from_millis(200);

@@ -1,7 +1,10 @@
 //! A track's tags: an open map from field name to one or more values (ADR 0009, ADR 0031).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
+
+use crate::fold::fold;
 
 /// A field name, normalised to ASCII upper case (ADR 0031). Compared and ordered in that form.
 ///
@@ -40,24 +43,74 @@ impl fmt::Display for FieldName {
     }
 }
 
-/// A track's tags: each field holds one or more values, in the order the file gave them.
+/// A tag value and its folded key (see [`fold`]), which no one can pair with another value's key.
+///
+/// The key is the same allocation as the value when folding changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keyed {
+    value: Arc<str>,
+    key: Arc<str>,
+}
+
+impl Keyed {
+    /// `value` with its key.
+    #[must_use]
+    pub fn new(value: Arc<str>) -> Self {
+        let key = match fold(&value) {
+            Cow::Borrowed(_) => Arc::clone(&value),
+            Cow::Owned(folded) => Arc::from(folded),
+        };
+        Self { value, key }
+    }
+
+    /// The text as the file holds it.
+    #[must_use]
+    pub fn value(&self) -> &Arc<str> {
+        &self.value
+    }
+
+    /// The text folded for matching and sorting.
+    #[must_use]
+    pub fn key(&self) -> &Arc<str> {
+        &self.key
+    }
+}
+
+/// A track's tags: each field holds one or more values, in the order the file gave them, and
+/// the folded key of each.
 ///
 /// Fields are kept sorted by name, so a lookup is a binary search with no hashing and no
 /// allocation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tags(Box<[Field]>);
 
-/// One field and all its values.
-type Field = (FieldName, Box<[Arc<str>]>);
+/// One field, its values, and their keys, index for index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Field {
+    name: FieldName,
+    values: Box<[Arc<str>]>,
+    keys: Box<[Arc<str>]>,
+}
 
 impl Tags {
+    fn field(&self, name: &str) -> Option<&Field> {
+        let wanted = || name.bytes().map(|byte| byte.to_ascii_uppercase());
+        self.0
+            .binary_search_by(|field| field.name.as_str().bytes().cmp(wanted()))
+            .ok()
+            .map(|index| &self.0[index])
+    }
+
     /// Every value of `name`, matched case-insensitively. Empty when the field is absent.
     #[must_use]
     pub fn get(&self, name: &str) -> &[Arc<str>] {
-        let wanted = || name.bytes().map(|byte| byte.to_ascii_uppercase());
-        self.0
-            .binary_search_by(|(field, _)| field.as_str().bytes().cmp(wanted()))
-            .map_or(&[], |index| self.0[index].1.as_ref())
+        self.field(name).map_or(&[], |field| &field.values)
+    }
+
+    /// The folded key of each value of `name`, index for index with [`get`](Self::get).
+    #[must_use]
+    pub fn folded(&self, name: &str) -> &[Arc<str>] {
+        self.field(name).map_or(&[], |field| &field.keys)
     }
 
     /// The first value of `name`, matched case-insensitively.
@@ -68,7 +121,7 @@ impl Tags {
 
     /// Every field with its values, in name order.
     pub fn iter(&self) -> impl Iterator<Item = (&FieldName, &[Arc<str>])> {
-        self.0.iter().map(|(field, values)| (field, &**values))
+        self.0.iter().map(|field| (&field.name, &*field.values))
     }
 
     /// The first `TITLE`.
@@ -97,23 +150,38 @@ impl Tags {
 }
 
 impl FromIterator<(FieldName, Arc<str>)> for Tags {
-    /// Sorts by field name and groups each field's values, which keep their input order.
+    /// Folds each value, then collects as for keyed values. A caller that holds the same values
+    /// many times over should keep their [`Keyed`] and collect those, which folds nothing.
     fn from_iter<I: IntoIterator<Item = (FieldName, Arc<str>)>>(pairs: I) -> Self {
+        pairs
+            .into_iter()
+            .map(|(name, value)| (name, Keyed::new(value)))
+            .collect()
+    }
+}
+
+impl FromIterator<(FieldName, Keyed)> for Tags {
+    /// Sorts by field name and groups each field's values, which keep their input order.
+    fn from_iter<I: IntoIterator<Item = (FieldName, Keyed)>>(pairs: I) -> Self {
         let mut pairs: Vec<_> = pairs.into_iter().collect();
         pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
 
-        let mut fields: Vec<(FieldName, Vec<Arc<str>>)> = Vec::new();
-        for (name, value) in pairs {
+        let mut fields: Vec<(FieldName, Vec<Keyed>)> = Vec::new();
+        for (name, keyed) in pairs {
             match fields.last_mut() {
-                Some((last, values)) if *last == name => values.push(value),
-                _ => fields.push((name, vec![value])),
+                Some((last, values)) if *last == name => values.push(keyed),
+                _ => fields.push((name, vec![keyed])),
             }
         }
 
         Self(
             fields
                 .into_iter()
-                .map(|(name, values)| (name, values.into_boxed_slice()))
+                .map(|(name, keyed)| Field {
+                    name,
+                    values: keyed.iter().map(|each| Arc::clone(&each.value)).collect(),
+                    keys: keyed.iter().map(|each| Arc::clone(&each.key)).collect(),
+                })
                 .collect(),
         )
     }
@@ -233,7 +301,69 @@ mod tests {
         assert_eq!(Tags::default().album_artist(), None);
     }
 
+    #[test]
+    fn keys_are_the_folded_values_index_for_index() {
+        let tags = tags([
+            ("ARTIST", "Mgła"),
+            ("ARTIST", "Motörhead"),
+            ("TITLE", "Song"),
+        ]);
+
+        let keys: Vec<&str> = tags.folded("artist").iter().map(|key| &**key).collect();
+
+        assert_eq!(keys, ["mgla", "motorhead"]);
+        assert_eq!(tags.folded("ARTIST").len(), tags.get("ARTIST").len());
+        assert_eq!(&*tags.folded("TITLE")[0], "song");
+        assert_eq!(values(&tags, "ALBUM"), NONE);
+        assert_eq!(tags.folded("ALBUM").len(), 0);
+    }
+
+    #[test]
+    fn a_key_shares_the_value_when_folding_changes_nothing() {
+        let value: Arc<str> = Arc::from("already folded");
+
+        let keyed = Keyed::new(Arc::clone(&value));
+
+        assert!(Arc::ptr_eq(keyed.key(), &value));
+        assert!(Arc::ptr_eq(keyed.value(), &value));
+        let changed = Keyed::new(Arc::from("Changed"));
+        assert_eq!(&**changed.value(), "Changed");
+        assert_eq!(&**changed.key(), "changed");
+    }
+
+    #[test]
+    fn keyed_values_collect_to_the_same_tags_as_plain_ones() {
+        let plain = tags([("ARTIST", "Ænima"), ("TITLE", "t")]);
+
+        let keyed: Tags = [("ARTIST", "Ænima"), ("TITLE", "t")]
+            .into_iter()
+            .map(|(name, value)| (FieldName::from(name), Keyed::new(Arc::from(value))))
+            .collect();
+
+        assert_eq!(keyed, plain);
+    }
+
     proptest! {
+        #[test]
+        fn every_value_has_the_key_that_folding_it_gives(
+            pairs in prop::collection::vec((0_usize..3, "\\PC{0,6}"), 0..12),
+        ) {
+            const NAMES: [&str; 3] = ["TITLE", "ARTIST", "X Y"];
+            let tags: Tags = pairs
+                .iter()
+                .map(|(field, value)| (FieldName::from(NAMES[*field]), Arc::<str>::from(value.as_str())))
+                .collect();
+
+            for name in NAMES {
+                let values = tags.get(name);
+                let keys = tags.folded(name);
+                prop_assert_eq!(values.len(), keys.len());
+                for (value, key) in values.iter().zip(keys) {
+                    prop_assert_eq!(&**key, &*fold(value));
+                }
+            }
+        }
+
         #[test]
         fn interleaving_fields_differently_collects_to_the_same_tags(
             pairs in prop::collection::vec((0_usize..4, "[a-z]{0,3}"), 0..24),

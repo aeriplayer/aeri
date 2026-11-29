@@ -13,6 +13,11 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub(crate) database: Option<PathBuf>,
 
+    /// The settings file. By default it is `config.toml` in the per-user configuration directory,
+    /// written with the defaults when it does not exist.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub(crate) config: Option<PathBuf>,
+
     #[command(subcommand)]
     pub(crate) command: Command,
 }
@@ -37,6 +42,32 @@ pub(crate) enum Command {
         /// Which `ReplayGain` value to apply. Albums by default.
         #[arg(long, value_enum)]
         replaygain: Option<Gain>,
+
+        /// How each track is named when it starts, as a format such as `{artist} - {title}`.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+    },
+
+    /// Print the tracks of the library that a query matches, one to a line.
+    Search {
+        /// The query, quoted so the shell passes it as one argument: `"radiohead -live sort:date"`.
+        #[arg(value_name = "QUERY")]
+        query: String,
+
+        /// How each track is printed, as a format. By default `[{artist} — ]{title}`.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+    },
+
+    /// Make a playlist that a query fills and keeps current, and make it the one `play` plays.
+    Autoplaylist {
+        /// The playlist's name.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// The query, quoted so the shell passes it as one argument.
+        #[arg(value_name = "QUERY")]
+        query: String,
     },
 
     /// Add a directory to the library, reading the tags of what is new or has changed.
@@ -138,6 +169,7 @@ mod tests {
                 order,
                 volume,
                 replaygain,
+                ..
             } => (paths, order, volume, replaygain),
             other => panic!("not play: {other:?}"),
         })
@@ -237,6 +269,23 @@ mod tests {
     }
 
     #[test]
+    fn the_config_flag_comes_before_or_after_the_command() {
+        for line in [
+            ["--config", "/x/config.toml", "scan", "/music"],
+            ["scan", "/music", "--config", "/x/config.toml"],
+        ] {
+            let cli = parsed(&line).expect("parses");
+
+            assert_eq!(
+                cli.config,
+                Some(PathBuf::from("/x/config.toml")),
+                "{line:?}"
+            );
+        }
+        assert_eq!(parsed(&["scan", "/music"]).expect("parses").config, None);
+    }
+
+    #[test]
     fn the_database_flag_comes_before_or_after_the_command() {
         for line in [
             ["--database", "/x/lib.db", "scan", "/music"],
@@ -277,6 +326,27 @@ mod tests {
         for line in [&["scan"][..], &["import"], &["export", "x"], &[]] {
             assert!(parsed(line).is_err(), "{line:?}");
         }
+    }
+
+    #[test]
+    fn search_and_autoplaylist_take_a_query_and_search_and_play_a_format() {
+        let search = parsed(&["search", "a b", "--format", "{title}"]).expect("parses");
+        assert!(matches!(
+            search.command,
+            Command::Search { query, format: Some(format) } if query == "a b" && format == "{title}"
+        ));
+        let auto = parsed(&["autoplaylist", "Mine", "artist:x"]).expect("parses");
+        assert!(matches!(
+            auto.command,
+            Command::Autoplaylist { name, query } if name == "Mine" && query == "artist:x"
+        ));
+        let play = parsed(&["play", "--format", "{title}", "a.flac"]).expect("parses");
+        assert!(matches!(
+            play.command,
+            Command::Play { format: Some(format), .. } if format == "{title}"
+        ));
+        assert!(parsed(&["search"]).is_err());
+        assert!(parsed(&["autoplaylist", "only-a-name"]).is_err());
     }
 
     #[test]

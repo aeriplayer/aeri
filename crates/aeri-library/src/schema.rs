@@ -11,6 +11,7 @@ use crate::error::LibraryError;
 const STEPS: &[M<'static>] = &[
     M::up(include_str!("migrations/0001_tracks_and_playlists.sql")),
     M::up(include_str!("migrations/0002_player_state.sql")),
+    M::up(include_str!("migrations/0003_autoplaylists.sql")),
 ];
 
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
@@ -62,6 +63,31 @@ mod tests {
 
     #[test]
     fn the_schema_version_is_the_number_of_migrations() {
-        assert_eq!(STEPS.len(), 2);
+        assert_eq!(STEPS.len(), 3);
+    }
+
+    #[test]
+    fn a_playlist_stored_before_autoplaylists_is_an_ordinary_playlist_after_the_migration() {
+        let mut connection = Connection::open_in_memory().expect("opens");
+        MIGRATIONS
+            .to_version(&mut connection, 2)
+            .expect("the first two migrations apply");
+        connection
+            .execute(
+                "INSERT INTO playlist (id, name, position) VALUES (1, 'old', 0)",
+                [],
+            )
+            .expect("the playlist is inserted");
+
+        MIGRATIONS
+            .to_latest(&mut connection)
+            .expect("the rest apply");
+
+        let query: Option<String> = connection
+            .query_row("SELECT query FROM playlist WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .expect("the row is there");
+        assert_eq!(query, None);
     }
 }

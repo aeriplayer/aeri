@@ -25,7 +25,8 @@ impl World {
     pub(crate) fn new() -> Self {
         let directory = tempfile::tempdir().expect("the temporary directory is created");
         fs_err::create_dir(directory.path().join("music")).expect("the music directory is made");
-        let library = Library::open(&directory.path().join("library.db")).expect("it opens");
+        let library =
+            Library::open(&directory.path().join("library.db"), silent()).expect("it opens");
         Self { directory, library }
     }
 
@@ -54,11 +55,17 @@ impl World {
     pub(crate) fn reopened(self) -> Self {
         let Self { directory, library } = self;
         drop(library);
-        let library = Library::open(&directory.path().join("library.db")).expect("it reopens");
+        let library =
+            Library::open(&directory.path().join("library.db"), silent()).expect("it reopens");
         Self { directory, library }
     }
 
     pub(crate) fn snapshot(&self) -> Vec<Arc<Track>> {
         self.library.snapshot().borrow().tracks().to_vec()
     }
+}
+
+/// A channel for the events nobody in the test reads.
+pub(crate) fn silent() -> tokio::sync::mpsc::UnboundedSender<crate::LibraryEvent> {
+    tokio::sync::mpsc::unbounded_channel().0
 }

@@ -19,7 +19,11 @@ fn open_100k_tracks(bencher: Bencher) {
     generate::generate_database(&path, 100_000).expect("the database is generated");
 
     bencher.bench_local(|| {
-        let library = Library::open(&path).expect("the library opens");
+        let library = Library::open(
+            &path,
+            tokio::sync::mpsc::unbounded_channel::<aeri_library::LibraryEvent>().0,
+        )
+        .expect("the library opens");
         assert_eq!(library.snapshot().borrow().tracks().len(), 100_000);
         library
     });

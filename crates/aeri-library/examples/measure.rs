@@ -36,7 +36,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let before = resident_kilobytes().unwrap_or(0);
     let started = Instant::now();
-    let library = Library::open(&database)?;
+    let library = Library::open(
+        &database,
+        tokio::sync::mpsc::unbounded_channel::<aeri_library::LibraryEvent>().0,
+    )?;
     let load = started.elapsed();
     let after = resident_kilobytes().unwrap_or(0);
     writeln!(
@@ -58,7 +61,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         started.elapsed()
     )?;
 
-    let scanned = Library::open(&root.join("scan.db"))?;
+    let scanned = Library::open(
+        &root.join("scan.db"),
+        tokio::sync::mpsc::unbounded_channel::<aeri_library::LibraryEvent>().0,
+    )?;
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     for pass in ["first scan", "second scan"] {
         let started = Instant::now();

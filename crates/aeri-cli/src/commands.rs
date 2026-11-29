@@ -7,6 +7,7 @@ use aeri_player::{PlayerError, PlaylistId};
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::output;
+use crate::script;
 
 pub(crate) async fn scan(player: &aeri_player::Player, directory: &Path) -> Result<()> {
     let report = player
@@ -14,6 +15,55 @@ pub(crate) async fn scan(player: &aeri_player::Player, directory: &Path) -> Resu
         .await
         .with_context(|| format!("cannot scan {}", directory.display()))?;
     writeln!(io::stdout(), "{}", output::scan_report(&report))?;
+    Ok(())
+}
+
+/// Prints each track the query matches, rendered by `format`, in the query's order.
+pub(crate) fn search(
+    player: &aeri_player::Player,
+    query: &str,
+    format: Option<&str>,
+) -> Result<()> {
+    let fallbacks = player.fallbacks();
+    let query = script::query(query, &fallbacks)?;
+    let format = script::format(format.unwrap_or(script::DEFAULT_FORMAT), &fallbacks)?;
+    let snapshot = player.library().borrow().clone();
+    let mut stdout = io::stdout().lock();
+    for track in aeri_script::search(&query, snapshot.tracks()) {
+        writeln!(stdout, "{}", format.render(&track))?;
+    }
+    Ok(())
+}
+
+/// Makes the autoplaylist and the playlist `play` plays.
+pub(crate) async fn autoplaylist(
+    player: &aeri_player::Player,
+    name: &str,
+    query: &str,
+) -> Result<()> {
+    let query = script::query(query, &player.fallbacks())?;
+    if player
+        .subscribe()
+        .borrow()
+        .playlists
+        .iter()
+        .any(|list| list.name() == name)
+    {
+        bail!("a playlist named {name:?} already exists");
+    }
+    let playlist = player
+        .create_autoplaylist(name.to_owned(), query)
+        .await
+        .with_context(|| format!("cannot make the autoplaylist {name:?}"))?;
+    player.set_active(playlist).await?;
+    let count = player
+        .subscribe()
+        .borrow()
+        .playlists
+        .iter()
+        .find(|list| list.id() == playlist)
+        .map_or(0, |list| list.len());
+    writeln!(io::stdout(), "{}", output::autoplaylist(count, name))?;
     Ok(())
 }
 

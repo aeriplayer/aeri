@@ -13,6 +13,7 @@ use super::*;
 use crate::Library;
 use crate::scan::ScanReport;
 use crate::snapshot::Snapshot;
+use crate::testing::silent;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -245,8 +246,9 @@ impl World {
     fn new() -> Self {
         let directory = tempfile::tempdir().expect("the temporary directory is created");
         fs_err::create_dir(directory.path().join("music")).expect("the music directory is made");
-        let library = Library::open_quiet(&Self::database_in(&directory), QUIET_FOR_TESTS)
-            .expect("the library opens");
+        let library =
+            Library::open_quiet(&Self::database_in(&directory), QUIET_FOR_TESTS, silent())
+                .expect("the library opens");
         Self { directory, library }
     }
 
@@ -358,7 +360,7 @@ async fn a_root_the_database_remembers_is_watched_after_a_restart() {
     let World { directory, library } = world;
     drop(library);
 
-    let library = Library::open_quiet(&database, QUIET_FOR_TESTS).expect("it reopens");
+    let library = Library::open_quiet(&database, QUIET_FOR_TESTS, silent()).expect("it reopens");
     let world = World { directory, library };
     let path = world.put("no-tags.flac", "after.flac");
 
@@ -374,7 +376,8 @@ async fn a_root_that_has_gone_does_not_stop_the_library() {
     drop(library);
     fs_err::remove_dir_all(directory.path().join("music")).expect("the root is removed");
 
-    let library = Library::open_quiet(&database, QUIET_FOR_TESTS).expect("it still opens");
+    let library =
+        Library::open_quiet(&database, QUIET_FOR_TESTS, silent()).expect("it still opens");
 
     let other = directory.path().join("other");
     fs_err::create_dir(&other).expect("the directory is made");

@@ -23,14 +23,24 @@
 # - `document-features`, `bindgen`, `cfg_aliases`, `pkg-config` and `vcpkg` at these versions are
 #   also covered by audits published by Google, Mozilla and others (checked with `cargo vet`
 #   on 2026-11-27, not adopted: ADR 0034).
+#
+# Added on 2026-11-28 with the Unicode text-folding crates (`icu_*`), the same scan of the source:
+# `displaydoc`, `yoke-derive`, `zerofrom-derive` and `zerovec-derive` use no process, network,
+# file, or environment API, and read nothing but the item they are applied to. Their `unsafe` sites
+# are all inside `quote!` blocks, so they are code generated into the `icu_*` crates, not code the
+# macro runs. They are not covered by a published audit that was checked.
 proc-macros = [
     "clap_derive@4.6.7",
     "codspeed-divan-compat-macros@6.0.0",
+    "displaydoc@0.2.7",
     "divan-macros@0.1.17",
     "document-features@0.2.12",
     "serde_derive@1.0.229",
     "thiserror-impl@2.0.21",
     "tokio-macros@2.7.2",
+    "yoke-derive@0.8.4",
+    "zerofrom-derive@0.1.8",
+    "zerovec-derive@0.11.7",
 ]
 build-dependencies = [
     "autocfg@1.5.1",

@@ -55,6 +55,7 @@ fn harness(files: &[&str]) -> Harness {
     let observer = sink.observer();
     observer.hold();
     let (inbox, receiver) = mpsc::unbounded_channel();
+    let inbox_for_search = inbox.clone();
     let engine = Engine::spawn_with(Box::new(sink), inbox, Box::new(aeri_engine::fake_open))
         .expect("the engine starts");
     let mut sequence = Sequence::new(1);
@@ -73,7 +74,11 @@ fn harness(files: &[&str]) -> Harness {
         ReplayGainMode::default(),
     ));
     let directory = tempfile::tempdir().expect("the temporary directory is created");
-    let library = Library::open(&directory.path().join("library.db")).expect("the library opens");
+    let library = Library::open(
+        &directory.path().join("library.db"),
+        mpsc::unbounded_channel::<Message>().0,
+    )
+    .expect("the library opens");
     Harness {
         _directory: directory,
         actor: Actor::new(
@@ -86,6 +91,7 @@ fn harness(files: &[&str]) -> Harness {
             engine,
             publisher,
             library,
+            Searcher::spawn(inbox_for_search).expect("the search thread starts"),
         ),
         observer,
         list,
@@ -404,4 +410,42 @@ fn once_as_many_slots_have_failed_as_the_playlist_has_entries_the_slot_is_left_e
     assert_eq!(harness.actor.failures, 2);
     assert_eq!(harness.actor.in_slot, None);
     assert!(harness.actor.offers.is_empty());
+}
+
+// ---- autoplaylist searches ----
+
+#[test]
+fn only_the_newest_search_answer_for_a_playlist_is_applied() {
+    let mut harness = harness(&[]);
+    let list = harness.list;
+    let query = Query::parse("", &aeri_script::Fallbacks::default()).expect("parses");
+    harness
+        .actor
+        .sequence
+        .set_fill(list, Some(Fill::Query(query)))
+        .expect("the playlist exists");
+    harness.actor.search(list);
+    harness.actor.search(list);
+    let entries = |harness: &Harness| harness.actor.sequence.playlist(list).map(|list| list.len());
+
+    harness.actor.searched(Found {
+        playlist: list,
+        version: 0,
+        tracks: vec![track("sine.flac", "stale")],
+    });
+    assert_eq!(entries(&harness), Some(0), "the older answer is ignored");
+
+    harness.actor.searched(Found {
+        playlist: list,
+        version: 1,
+        tracks: vec![track("sine.flac", "current")],
+    });
+    assert_eq!(entries(&harness), Some(1), "the newest answer is applied");
+
+    harness.actor.searched(Found {
+        playlist: list,
+        version: 1,
+        tracks: Vec::new(),
+    });
+    assert_eq!(entries(&harness), Some(1), "an answer is applied once");
 }

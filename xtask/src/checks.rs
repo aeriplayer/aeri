@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use crate::{cargo, run, workspace_root};
 
 /// Coverage floors, as `cargo llvm-cov` arguments: one test run, then a report per floor.
-const COVERAGE_STEPS: [&[&str]; 4] = [
+const COVERAGE_STEPS: [&[&str]; 5] = [
     &[
         "llvm-cov",
         "nextest",
@@ -41,25 +41,36 @@ const COVERAGE_STEPS: [&[&str]; 4] = [
         "--fail-under-lines",
         "100",
     ],
+    &[
+        "llvm-cov",
+        "report",
+        "--package",
+        "aeri-script",
+        "--fail-under-lines",
+        "100",
+    ],
 ];
 
 /// The packages Miri leaves out (ADR 0029): `xtask` has no `unsafe`, and the engine, the player and
 /// the CLI contain neither `unsafe` nor floating-point arithmetic, so Miri has nothing to find
 /// there, and it would cost about a minute per test that plays audio. The library has neither
 /// either, and most of its tests open a SQLite database, which is C code that Miri cannot run
-/// (ADR 0032); revisit if it gains `unsafe` or floating-point arithmetic.
-const MIRI_EXCLUDED: [&str; 5] = [
+/// (ADR 0032); revisit if it gains `unsafe` or floating-point arithmetic. The script language has
+/// neither, and its property tests would be slow under Miri for nothing to find (ADR 0042).
+const MIRI_EXCLUDED: [&str; 6] = [
     "xtask",
     "aeri-engine",
     "aeri-player",
     "aeri-cli",
     "aeri-library",
+    "aeri-script",
 ];
 
 /// Fuzz targets with the directory of seed inputs each starts from, relative to `fuzz/`.
-const FUZZ_TARGETS: [(&str, &str); 3] = [
+const FUZZ_TARGETS: [(&str, &str); 4] = [
     ("decode", "../crates/aeri-decode/tests/fixtures"),
     ("m3u", "../crates/aeri-player/tests/fixtures"),
+    ("script", "../crates/aeri-script/tests/fixtures"),
     ("tags", "../crates/aeri-library/tests/fixtures"),
 ];
 
@@ -230,7 +241,7 @@ mod tests {
     #[test]
     fn every_coverage_step_is_a_llvm_cov_command() {
         assert!(COVERAGE_STEPS.iter().all(|step| step[0] == "llvm-cov"));
-        assert_eq!(COVERAGE_STEPS.len(), 4);
+        assert_eq!(COVERAGE_STEPS.len(), 5);
     }
 
     #[test]

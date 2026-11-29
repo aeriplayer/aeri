@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::num::{NonZeroU8, NonZeroU32};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::stream::{Channels, SampleRate};
@@ -14,6 +14,16 @@ use crate::tags::Tags;
 pub enum Source {
     /// A file on the local filesystem.
     File(PathBuf),
+}
+
+impl Source {
+    /// The file this source reads, if it reads one.
+    #[must_use]
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            Self::File(path) => Some(path),
+        }
+    }
 }
 
 impl fmt::Display for Source {
@@ -37,6 +47,15 @@ pub enum Codec {
 impl Codec {
     /// Every codec aeri decodes.
     pub const ALL: [Self; 2] = [Self::Flac, Self::Mp3];
+
+    /// The codec's name as a person writes it: `FLAC`, `MP3`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Flac => "FLAC",
+            Self::Mp3 => "MP3",
+        }
+    }
 
     /// The file extensions this codec is stored under: lowercase, without the dot.
     #[must_use]
@@ -103,6 +122,19 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_source_names_its_file() {
+        let source = Source::File(PathBuf::from("music/song.flac"));
+
+        assert_eq!(source.file(), Some(Path::new("music/song.flac")));
+    }
+
+    #[test]
+    fn a_codec_is_named_as_a_person_writes_it() {
+        assert_eq!(Codec::Flac.name(), "FLAC");
+        assert_eq!(Codec::Mp3.name(), "MP3");
+    }
 
     #[test]
     fn a_file_source_displays_as_its_path() {
