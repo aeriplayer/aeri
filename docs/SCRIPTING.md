@@ -96,13 +96,13 @@ A function that tests something returns an empty text when true and nothing (mis
 | Tags | `raw(field)` |
 
 - `eq` compares text without regard to case, accents or letter variants, as search does. `gt` and `lt` compare numbers.
-- `caps` makes the first letter of each word upper case and the rest lower case. `strip_prefix` and `swap_prefix` default to the prefixes `A` and `The`: `swap_prefix("The Wall")` is `Wall, The`.
+- **A word** is a run of letters and digits, so `Spider-Man` and `AC/DC` are two words each. An apostrophe between two letters or digits stays in the word: `don't` is one. `caps` makes the first letter of each word upper case and the rest lower case (`DON'T STOP` is `Don't Stop`), and leaves what is between words alone. `strip_prefix` and `swap_prefix` default to the prefixes `A` and `The`: `swap_prefix("The Wall")` is `Wall, The`.
 - Lengths and positions count characters, not bytes, so a letter and its combining mark are two.
 - **A function whose argument is missing gives nothing**, except `if`, `and`, `or` and `not`, which ask whether an argument is present. `if` evaluates only the branch it takes, and gives nothing when that branch is missing.
 - **Widths are limited.** `pad`, `pad_left` and `num` give nothing for a width above 4096. A negative width or count is zero.
 - `length` is a number of seconds that displays as `m:ss`, so `gt(length, 300)` works. Text read as a number uses its leading integer; several values count as the first.
 - `left`, `right` and `len` count characters; `replace` is literal and case-sensitive, and an empty `from` changes nothing. `num(-5, 3)` is `-05`: the width includes the sign. `mod` takes the sign of its first argument, as Rust's `%` does.
-- `strip_prefix` and `swap_prefix` look at the first word only, ignoring case and accents, and only when something follows it. `abbr` takes the first letter of each word, keeps a word that starts with a digit whole (`Blink 182` is `B182`), and skips a word that starts with a symbol. These follow foobar2000's descriptions in spirit; they were not checked against its source.
+- `strip_prefix` and `swap_prefix` look at the first word only, ignoring case and accents, and only when something follows it. `abbr` takes the first letter of each word and the whole number of a word that starts with a digit: `Blink 182` is `B182`, `AC/DC` is `AD`, `3rd Eye` is `3E`. `caps` and `abbr` use the words above, and neither was modelled on foobar2000, whose `$abbr` and `$caps` take a word to be whatever is between spaces.
 - `pad`'s fill is the first character of its argument, or a space when it is empty.
 
 ## Queries

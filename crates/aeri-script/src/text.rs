@@ -24,35 +24,71 @@ pub(crate) fn leading_integer(text: &str) -> Option<i64> {
     })
 }
 
-/// The first letter of each word upper case and every other letter lower case. A word is a run of
-/// characters between white space, so `o'neil` is `O'neil`.
+/// Whether `c` is an apostrophe, which stays inside a word when letters are on both sides.
+const fn is_apostrophe(c: char) -> bool {
+    matches!(c, '\'' | '\u{2019}')
+}
+
+/// `text` cut into alternating runs, each marked as a word or not, that together are all of it.
+/// A word is a run of letters and digits, so `Spider-Man` and `AC/DC` are two words each. An
+/// apostrophe with a letter or digit on both sides belongs to the word, so `don't` is one.
+fn segments(text: &str) -> Vec<(bool, &str)> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut current: Option<bool> = None;
+    for (index, &(at, c)) in chars.iter().enumerate() {
+        let inside = c.is_alphanumeric()
+            || (is_apostrophe(c)
+                && index > 0
+                && chars[index - 1].1.is_alphanumeric()
+                && chars
+                    .get(index + 1)
+                    .is_some_and(|next| next.1.is_alphanumeric()));
+        if current != Some(inside) {
+            if let Some(word) = current {
+                out.push((word, &text[start..at]));
+            }
+            start = at;
+            current = Some(inside);
+        }
+    }
+    if let Some(word) = current {
+        out.push((word, &text[start..]));
+    }
+    out
+}
+
+/// The first letter of each word upper case and every other letter lower case, so `spider-man`
+/// is `Spider-Man` and `DON'T` is `Don't`. What is between words is left as it is.
 pub(crate) fn caps(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut at_start = true;
-    for character in text.chars() {
-        if character.is_whitespace() {
-            at_start = true;
-            out.push(character);
-        } else if at_start {
-            at_start = false;
-            out.extend(character.to_uppercase());
-        } else {
-            out.extend(character.to_lowercase());
+    for (word, run) in segments(text) {
+        if !word {
+            out.push_str(run);
+            continue;
+        }
+        for (index, character) in run.char_indices() {
+            if index == 0 {
+                out.extend(character.to_uppercase());
+            } else {
+                out.extend(character.to_lowercase());
+            }
         }
     }
     out
 }
 
-/// The first letter of each word, and a word that starts with a digit whole, so
-/// `Dream Theater` is `DT` and `Blink 182` is `B182`. A word that starts with anything else, such
-/// as `&`, is left out.
+/// The first letter of each word, and the whole number of a word that starts with a digit, so
+/// `Dream Theater` is `DT`, `Blink 182` is `B182` and `AC/DC` is `AD`.
 pub(crate) fn abbr(text: &str) -> String {
     let mut out = String::new();
-    for word in text.split_whitespace() {
-        match word.chars().next() {
-            Some(first) if first.is_alphabetic() => out.push(first),
-            Some(first) if first.is_numeric() => out.push_str(word),
-            _ => {}
+    for (_, run) in segments(text).into_iter().filter(|(word, _)| *word) {
+        let number: String = run.chars().take_while(|c| c.is_numeric()).collect();
+        if number.is_empty() {
+            out.extend(run.chars().take(1));
+        } else {
+            out.push_str(&number);
         }
     }
     out
@@ -176,11 +212,32 @@ mod tests {
     }
 
     #[test]
+    fn an_apostrophe_belongs_to_a_word_only_between_two_letters_or_digits() {
+        assert_eq!(
+            segments("rock' n'roll 'x"),
+            [
+                (true, "rock"),
+                (false, "' "),
+                (true, "n'roll"),
+                (false, " '"),
+                (true, "x")
+            ]
+        );
+        assert_eq!(segments(""), []);
+    }
+
+    #[test]
     fn caps_capitalises_each_word_and_lowers_the_rest() {
         let cases = [
             ("dream theater", "Dream Theater"),
             ("DREAM THEATER", "Dream Theater"),
             ("o'neil", "O'neil"),
+            ("DON'T STOP", "Don't Stop"),
+            ("spider-man", "Spider-Man"),
+            ("rock_n_roll", "Rock_N_Roll"),
+            ("it\u{2019}s", "It\u{2019}s"),
+            ("'quoted' 'x", "'Quoted' 'X"),
+            ("3RD", "3rd"),
             ("  two  spaces ", "  Two  Spaces "),
             ("ǆ", "Ǆ"),
             ("éCOLE", "École"),
@@ -204,6 +261,15 @@ mod tests {
             ("", ""),
             ("& - ?", ""),
             ("東京 事変", "東事"),
+            ("Spider-Man", "SM"),
+            ("AC/DC", "AD"),
+            ("R.E.M.", "REM"),
+            ("Don't Stop", "DS"),
+            ("3rd Eye", "3E"),
+            (
+                "This is a Long Title (12-inch version) [needs tags]",
+                "TiaLT12ivnt",
+            ),
         ];
 
         for (text, expected) in cases {
