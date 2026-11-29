@@ -7,7 +7,7 @@ Use your real library, a build from `phase-6` (`cargo build --release -p aeri-cl
 ## 0. Setup
 
 - [ ] `aeri scan <your music directory>` finishes. Note the counts: _____
-- [ ] The first run wrote `config.toml` (macOS: `~/Library/Application Support/aeri/config.toml`). It lists four fallbacks.
+- [ ] The first run wrote `config.toml` (`~/.config/aeri/config.toml`; if you already have one in `~/Library/Application Support/aeri/`, move it). It lists four fallbacks.
 
 ## 1. Search finds what you know is there
 

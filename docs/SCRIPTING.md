@@ -39,7 +39,7 @@ A field name is ASCII letters, digits and underscores, starting with a letter or
 {`musicbrainz album id`}
 ```
 
-**Fallbacks.** A bare field name may stand for a chain: if `artist` is missing, aeri tries `albumartist`, then `composer`, then `performer`. The chains are in your `config.toml`: `~/Library/Application Support/aeri/config.toml` on macOS, `$XDG_CONFIG_HOME/aeri/config.toml` (or `~/.config/aeri/config.toml`) on Linux, or the file `--config` names. aeri writes it on first run with foobar2000's remappings and never writes it again, so what you edit or delete stays that way, and deleting the file brings the defaults back. A file aeri cannot read stops it, with the line. Changes take effect at the next start. Edit or delete any of them:
+**Fallbacks.** A bare field name may stand for a chain: if `artist` is missing, aeri tries `albumartist`, then `composer`, then `performer`. The chains are in your `config.toml`: `$XDG_CONFIG_HOME/aeri/config.toml`, or `~/.config/aeri/config.toml` when that is unset, on macOS and Linux alike, or the file `--config` names. aeri writes it on first run with foobar2000's remappings and never writes it again, so what you edit or delete stays that way, and deleting the file brings the defaults back. A file aeri cannot read stops it, with the line. Changes take effect at the next start. Edit or delete any of them:
 
 ```toml
 [fallbacks]

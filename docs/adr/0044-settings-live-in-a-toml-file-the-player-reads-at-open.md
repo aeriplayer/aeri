@@ -11,7 +11,7 @@ Checked on 2026-11-29: `toml` 1.2.1 (`parse`, `serde` and `std` features, which 
 
 ## Decision
 
-- **One file, `config.toml`,** in the per-user configuration directory: `~/Library/Application Support/aeri/` on macOS, `$XDG_CONFIG_HOME/aeri/` on Linux, falling back to `~/.config/aeri/` when that is unset or not an absolute path. `aeri-cli` resolves the path as it resolves the database's, and `--config <path>` overrides it. This phase it holds one table, `[fallbacks]`, from a field name to the list of fields to try.
+- **One file, `config.toml`,** in `$XDG_CONFIG_HOME/aeri/`, falling back to `~/.config/aeri/` when that is unset or not an absolute path, on macOS and Linux alike: a file meant to be edited by hand goes where people look for one, and the database, which nobody edits, stays in each platform's data directory. `aeri-cli` resolves the path from the environment, as it resolves the database's, and `--config <path>` overrides it. This phase it holds one table, `[fallbacks]`, from a field name to the list of fields to try.
 - **`aeri-player` reads it when it opens,** through `PlayerConfig::settings` (a change to a constructor of the `Player` handle, which `new` now takes in a second argument), and hands the result out as `Player::fallbacks()`. A frontend parses with that table. The player depends on `aeri-script` for it, and on `toml` and `serde`.
 - **The file is written once and never again.** When there is none, the player creates the directory and writes the defaults with `create_new`, so a file that appears in between is left as it is. The defaults are written out in full, not merged from code at load, so the file is the whole truth: an entry the user deletes stays deleted, and deleting the file brings the defaults back.
 - **A file that cannot be used stops `open`** with an error naming the path and, for text that is not valid, the line and what is wrong: `/path/config.toml:3: …; fix the file, or delete it to get the defaults back`. Unknown keys are errors, so a misspelt `[fallback]` is not silently ignored. An empty name is an error. aeri does not start on a guess.
@@ -22,6 +22,8 @@ Checked on 2026-11-29: `toml` 1.2.1 (`parse`, `serde` and `std` features, which 
 - **The settings in the library's database.** One store, but a user could not read or edit it with an editor, and the file is meant to be edited by hand.
 - **The defaults in code, the file only for overrides.** Smaller file, but "delete an entry to switch it off" would need a second syntax for "none", and the file would not say what aeri does.
 - **Serialising the table with `toml`'s writer.** It would add a feature to the dependency, and could not carry the comments that tell the user how to change the file. The text is written by hand and a property test reads it back.
+- **macOS's `~/Library/Application Support/aeri/`.** It is the platform's place for state an application manages, hidden from the Finder and long to type, which is wrong for a file the user edits.
+- **`~/.aeri/`.** A dotdir in the home directory is the older convention, and would hold the config beside data that is not meant to be edited or backed up as dotfiles.
 - **A file in the music folder.** Settings are the user's, not the library's.
 
 ## Consequences
