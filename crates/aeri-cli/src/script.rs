@@ -25,8 +25,20 @@ pub(crate) fn format(source: &str, fallbacks: &Fallbacks) -> Result<Format, Reje
     Format::parse(source, fallbacks).map_err(|error| Rejected(caret(source, &error)))
 }
 
+/// The order of a query that names none: by artist, then album, disc and track number, then title.
+/// Digits compare as numbers, so track 2 comes before track 10.
+const DEFAULT_SORT: &str = "sort:artist sort:album sort:discnumber sort:tracknumber sort:title";
+
+/// Parses a query. One with no `sort:` gets [`DEFAULT_SORT`] added, so that a result is always in
+/// an order a person can read, and the stored query of an autoplaylist says which.
 pub(crate) fn query(source: &str, fallbacks: &Fallbacks) -> Result<Query, Rejected> {
-    Query::parse(source, fallbacks).map_err(|error| Rejected(caret(source, &error)))
+    let parse = |text: &str| Query::parse(text, fallbacks);
+    let query = parse(source).map_err(|error| Rejected(caret(source, &error)))?;
+    if query.is_sorted() {
+        return Ok(query);
+    }
+    let sorted = format!("{source} {DEFAULT_SORT}");
+    parse(&sorted).map_err(|error| Rejected(caret(&sorted, &error)))
 }
 
 /// The error, then the line of `source` it is in, with a run of carets under its span:
@@ -144,6 +156,26 @@ mod tests {
                 .nth(2)
                 .is_some_and(|marks| marks.contains('^'))
         );
+    }
+
+    #[test]
+    fn a_query_with_no_sort_is_given_the_default_and_one_with_a_sort_is_left_alone() {
+        let table = Fallbacks::default();
+
+        let plain = query("artist:x", &table).expect("it parses");
+        let own = query("artist:x sort:-date", &table).expect("it parses");
+
+        assert_eq!(plain.source(), format!("artist:x {DEFAULT_SORT}"));
+        assert_eq!(own.source(), "artist:x sort:-date");
+    }
+
+    #[test]
+    fn the_default_sort_parses_after_any_query_that_parses() {
+        let table = Fallbacks::default();
+
+        for source in ["", "limit:5", "a OR b", "-(a b) limit:2", "\"x y\""] {
+            assert!(query(source, &table).is_ok(), "{source}");
+        }
     }
 
     #[test]

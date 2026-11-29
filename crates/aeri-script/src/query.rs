@@ -243,6 +243,12 @@ impl Query {
     pub fn source(&self) -> &str {
         &self.source
     }
+
+    /// Whether the query has a `sort:` directive, so that it orders its result itself.
+    #[must_use]
+    pub const fn is_sorted(&self) -> bool {
+        !self.sorts.is_empty()
+    }
 }
 
 impl fmt::Display for Query {

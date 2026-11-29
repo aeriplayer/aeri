@@ -376,4 +376,16 @@ mod tests {
             2
         );
     }
+
+    #[test]
+    fn a_query_with_no_sort_is_listed_by_artist_and_a_sort_of_its_own_wins() {
+        let world = furnished();
+
+        let by_default = world.stdout(&["search", ""]);
+        let by_title = world.stdout(&["search", "sort:-title"]);
+
+        assert_eq!(by_default, "A, B, C — Trio\nBjörk — Café Ünïcode ♪\na\n");
+        assert_eq!(by_title.lines().next(), Some("A, B, C — Trio"));
+        assert_eq!(by_title.lines().last(), Some("a"));
+    }
 }

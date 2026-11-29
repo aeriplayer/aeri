@@ -611,3 +611,13 @@ proptest! {
         prop_assert_eq!(again.matches(&song), parsed.matches(&song));
     }
 }
+
+#[test]
+fn a_query_is_sorted_when_it_has_a_sort_directive_anywhere_at_the_top_level() {
+    let parse = |source: &str| Query::parse(source, &Fallbacks::default()).expect("it parses");
+
+    assert!(!parse("").is_sorted());
+    assert!(!parse("a limit:3").is_sorted());
+    assert!(parse("a sort:title").is_sorted());
+    assert!(parse("sort:-title a").is_sorted());
+}
