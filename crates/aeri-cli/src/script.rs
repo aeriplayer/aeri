@@ -25,9 +25,10 @@ pub(crate) fn format(source: &str, fallbacks: &Fallbacks) -> Result<Format, Reje
     Format::parse(source, fallbacks).map_err(|error| Rejected(caret(source, &error)))
 }
 
-/// The order of a query that names none: by artist, then album, disc and track number, then title.
+/// The order of a query that names none: by artist, then date, album, disc and track number, then title.
 /// Digits compare as numbers, so track 2 comes before track 10.
-const DEFAULT_SORT: &str = "sort:artist sort:album sort:discnumber sort:tracknumber sort:title";
+const DEFAULT_SORT: &str =
+    "sort:artist sort:date sort:album sort:discnumber sort:tracknumber sort:title";
 
 /// Parses a query. One with no `sort:` gets [`DEFAULT_SORT`] added, so that a result is always in
 /// an order a person can read, and the stored query of an autoplaylist says which.
