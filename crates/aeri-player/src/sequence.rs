@@ -1,14 +1,15 @@
 //! What plays next, decided in one place from plain data (ADR 0024).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
 
-use aeri_core::{PlaybackOrder, Track};
+use aeri_core::{PlaybackOrder, Source, Track};
 use fastrand::Rng;
 
 use crate::error::SequenceError;
 use crate::ids::{EntryId, Ids, PlaylistId, Position};
-use crate::playlist::{Entry, Playlist};
+use crate::playlist::{Entry, Fill, Playlist};
 use crate::shuffle::Shuffle;
 
 #[cfg(test)]
@@ -38,6 +39,24 @@ pub struct Sequence {
 
 fn find(playlists: &[Arc<Playlist>], id: PlaylistId) -> Option<&Arc<Playlist>> {
     playlists.iter().find(|playlist| playlist.id() == id)
+}
+
+/// One place in a refreshed autoplaylist: an entry that stays, or a track that needs one.
+enum Wanted {
+    Kept(Entry),
+    New(Arc<Track>),
+}
+
+/// What a refresh changed in an autoplaylist, in the terms of the edits that store it.
+#[derive(Debug, Default)]
+pub(crate) struct Refresh {
+    /// The entries taken out.
+    pub(crate) removed: Vec<EntryId>,
+    /// The entries added, at the end, and the tracks they are for.
+    pub(crate) added: Vec<EntryId>,
+    pub(crate) tracks: Vec<Arc<Track>>,
+    /// The order of every entry, when it is not the old entries followed by the added ones.
+    pub(crate) order: Option<Vec<EntryId>>,
 }
 
 /// What a stored session holds, in the player's own types.
@@ -391,6 +410,104 @@ impl Sequence {
                 .as_ref()
                 .map_or(predecessor, Shuffle::last_taken);
         }
+    }
+
+    /// Makes `playlist` an autoplaylist filled by `fill`, or an ordinary one when it is `None`.
+    /// Its entries are not touched: [`refresh`](Self::refresh) does that.
+    pub(crate) fn set_fill(
+        &mut self,
+        playlist: PlaylistId,
+        fill: Option<Fill>,
+    ) -> Result<(), SequenceError> {
+        self.require(playlist)?;
+        if let Some(list) = self
+            .playlists
+            .iter_mut()
+            .find(|candidate| candidate.id() == playlist)
+        {
+            Arc::make_mut(list).set_fill(fill);
+        }
+        Ok(())
+    }
+
+    /// Makes the entries of `playlist` the files of `tracks`, in that order. An entry whose file
+    /// is still there keeps its id and takes the newer track; the others are removed, and a file
+    /// with no entry gets a new one.
+    ///
+    /// # Errors
+    ///
+    /// [`SequenceError::UnknownPlaylist`] when it does not exist.
+    pub(crate) fn refresh(
+        &mut self,
+        playlist: PlaylistId,
+        tracks: Vec<Arc<Track>>,
+    ) -> Result<Refresh, SequenceError> {
+        let list = self.require(playlist)?;
+        let before: Vec<EntryId> = list.entries().iter().map(|entry| entry.id).collect();
+        let mut by_file: HashMap<&Path, EntryId> = HashMap::new();
+        for entry in list.entries() {
+            if let Source::File(path) = &entry.track.source {
+                by_file.entry(path.as_path()).or_insert(entry.id);
+            }
+        }
+        let mut claimed = HashSet::new();
+        let plan: Vec<Wanted> = tracks
+            .into_iter()
+            .map(|track| {
+                let id = match &track.source {
+                    Source::File(path) => by_file.get(path.as_path()).copied(),
+                    _ => None,
+                };
+                match id {
+                    Some(id) if claimed.insert(id) => Wanted::Kept(Entry { id, track }),
+                    _ => Wanted::New(track),
+                }
+            })
+            .collect();
+        let removed: Vec<EntryId> = before
+            .iter()
+            .copied()
+            .filter(|id| !claimed.contains(id))
+            .collect();
+        let fresh: Vec<Arc<Track>> = plan
+            .iter()
+            .filter_map(|slot| match slot {
+                Wanted::New(track) => Some(Arc::clone(track)),
+                Wanted::Kept(_) => None,
+            })
+            .collect();
+
+        self.remove(playlist, &removed)?;
+        let added = self.append(playlist, fresh.clone())?;
+
+        let mut new_ids = added.iter().copied();
+        let entries: Vec<Entry> = plan
+            .into_iter()
+            .filter_map(|slot| match slot {
+                Wanted::Kept(entry) => Some(entry),
+                Wanted::New(track) => new_ids.next().map(|id| Entry { id, track }),
+            })
+            .collect();
+        let order: Vec<EntryId> = entries.iter().map(|entry| entry.id).collect();
+        let natural: Vec<EntryId> = before
+            .iter()
+            .copied()
+            .filter(|id| claimed.contains(id))
+            .chain(added.iter().copied())
+            .collect();
+        if let Some(list) = self
+            .playlists
+            .iter_mut()
+            .find(|candidate| candidate.id() == playlist)
+        {
+            Arc::make_mut(list).set_entries(entries);
+        }
+        Ok(Refresh {
+            removed,
+            added,
+            tracks: fresh,
+            order: (order != natural).then_some(order),
+        })
     }
 
     /// Removes every entry from the playlist and from the queue.

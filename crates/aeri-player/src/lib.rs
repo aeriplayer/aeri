@@ -29,7 +29,7 @@ pub use aeri_core::PlaybackOrder;
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
 pub use aeri_library::{LibraryError, ScanReport, Snapshot};
-pub use aeri_script::Fallbacks;
+pub use aeri_script::{Fallbacks, Query};
 pub use error::{PlayerError, SequenceError};
 pub use ids::{EntryId, PlaylistId, Position};
 pub use m3u::{M3uExport, parse_m3u, write_m3u};

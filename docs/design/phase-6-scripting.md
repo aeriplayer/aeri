@@ -406,6 +406,17 @@ impl Player {
 
 Done when, against `FakeSink`: an autoplaylist fills on create, follows a scan that adds and removes matching files, keeps the ids of entries that still match, survives drop-and-reopen with the same ids and query, refuses hand edits, and keeps playing its current entry across a refresh that keeps that entry. The event test waits on the state channel, never on a sleep.
 
+As built (ADR 0045):
+
+- The ADR is 0045. **10a** is the library: `Library::open(path, events)` with `E: From<LibraryEvent>`, migration 3 (`playlist.query`), `Edit::SetQuery` and `Edit::Reorder`, and `StoredPlaylist::query`. **10b** is the player.
+- **The event is sent after any job that published a snapshot,** not only after a scan: the writer counts publishes around each job. A scan that changed nothing sends nothing, a scan that stopped part-way after committing batches does, and so does a `tracks` call that read a file the library had not seen. This is wider than D9's wording and is what keeps an autoplaylist right.
+- **`Edit::Reorder` is new.** The brief had no edit for a changed order, and one move per entry does not scale, so a refresh stores `Remove`, `Append` and one `Reorder` carrying the whole order, the last only when the order is not the kept entries followed by the new ones.
+- **Two new errors, not one:** `PlayerError::ReadOnly(PlaylistId)` for a hand edit, and `PlayerError::NotAnAutoplaylist(PlaylistId)` for `set_query` on an ordinary playlist, which would otherwise delete the entries the user placed there.
+- `Playlist::is_autoplaylist()` and `Playlist::query_source()` show a playlist's kind and the query's text. A stored query that no longer parses is kept as text: the playlist stays an autoplaylist with its entries and is not refreshed. `Query` is re-exported by `aeri-player`.
+- A kept entry takes the library's newer `Arc<Track>`, so a retag shows in the playlist without a new id.
+- A refresh runs on the player thread (about 30 ms for a three-term query over 100,000 tracks), once per autoplaylist, for each event. An autoplaylist also refreshes once when the player starts.
+- **Not tested:** that a refresh during real playback of the removed entry stops or advances the engine (the queue and current-entry paths are the same as a hand `remove`, which has its own tests); a refresh over a very large library on the player thread.
+
 ## Step 11 — `aeri-cli`
 
 - **`aeri search <query> [--format <format>]`** prints each match, rendered, one per line, in `search`'s order.

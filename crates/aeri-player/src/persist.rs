@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use aeri_core::{PlaybackOrder, ReplayGainMode, Source, Track, Volume};
 use aeri_library::{Edit, Resume, Session, State};
+use aeri_script::{Fallbacks, Query};
 
 use crate::ids::{EntryId, PlaylistId, Position};
-use crate::playlist::{Entry, Playlist};
+use crate::playlist::{Entry, Fill, Playlist};
 use crate::sequence::{Parts, Sequence};
 use crate::state::ResumePoint;
 
@@ -20,8 +21,9 @@ pub(crate) struct Restored {
 }
 
 /// A sequence, volume, gain and resume point from what was stored. Anything stored that does not
-/// name something that exists is left out.
-pub(crate) fn restore(seed: u64, session: Session) -> Restored {
+/// name something that exists is left out. A stored query is parsed with `fallbacks`; one that no
+/// longer parses is kept as text, with a warning, and its playlist keeps its entries (ADR 0045).
+pub(crate) fn restore(seed: u64, session: Session, fallbacks: &Fallbacks) -> Restored {
     let mut playlists = Vec::with_capacity(session.playlists.len());
     let mut homes: HashMap<EntryId, PlaylistId> = HashMap::new();
     for stored in session.playlists {
@@ -32,7 +34,14 @@ pub(crate) fn restore(seed: u64, session: Session) -> Restored {
             );
             continue;
         };
-        let mut list = Playlist::new(id, stored.name);
+        let fill = stored.query.map(|source| match Query::parse(&source, fallbacks) {
+            Ok(query) => Fill::Query(query),
+            Err(error) => {
+                tracing::warn!(playlist = %stored.name, %error, "the stored query of this autoplaylist no longer parses, so it keeps its entries until the query is replaced");
+                Fill::Stale(source)
+            }
+        });
+        let mut list = Playlist::new(id, stored.name).filled_by(fill);
         for entry in stored.entries {
             let Some(entry_id) = EntryId::from_stored(entry.id) else {
                 tracing::warn!(id = entry.id, "ignoring a stored entry with no valid id");
@@ -125,6 +134,20 @@ pub(crate) fn move_before(playlist: PlaylistId, entry: EntryId, before: Option<E
         playlist: playlist.get(),
         entry: entry.get(),
         before: before.map(EntryId::get),
+    }
+}
+
+pub(crate) fn set_query(playlist: PlaylistId, query: Option<&Query>) -> Edit {
+    Edit::SetQuery {
+        playlist: playlist.get(),
+        query: query.map(|query| query.source().to_owned()),
+    }
+}
+
+pub(crate) fn reorder(playlist: PlaylistId, order: &[EntryId]) -> Edit {
+    Edit::Reorder {
+        playlist: playlist.get(),
+        entries: order.iter().map(|entry| entry.get()).collect(),
     }
 }
 

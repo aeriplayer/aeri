@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use aeri_core::{PlaybackOrder, ReplayGainMode, Track, Volume};
 use aeri_engine::EngineEvent;
+use aeri_library::LibraryEvent;
+use aeri_script::Query;
 use tokio::sync::oneshot;
 
 use crate::error::PlayerError;
@@ -18,6 +20,7 @@ pub(crate) type Reply<T> = oneshot::Sender<Result<T, PlayerError>>;
 pub(crate) enum Message {
     Command(Command),
     Engine(EngineEvent),
+    Library(LibraryEvent),
     /// Sent when the last handle is dropped. The engine holds a sender to the inbox too, so
     /// closing the handles' side alone would not close it.
     Shutdown,
@@ -29,8 +32,24 @@ impl From<EngineEvent> for Message {
     }
 }
 
+impl From<LibraryEvent> for Message {
+    fn from(event: LibraryEvent) -> Self {
+        Self::Library(event)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Command {
+    CreateAutoplaylist {
+        name: String,
+        query: Query,
+        reply: Reply<PlaylistId>,
+    },
+    SetQuery {
+        playlist: PlaylistId,
+        query: Query,
+        reply: Reply<()>,
+    },
     CreatePlaylist {
         name: String,
         reply: Reply<PlaylistId>,

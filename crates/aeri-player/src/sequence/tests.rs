@@ -1294,3 +1294,153 @@ fn a_sequence_made_from_parts_in_shuffle_order_has_a_pass_that_counts_the_curren
     assert!(rest.iter().all(|position| position.entry != ids[1]));
     check(&sequence);
 }
+
+fn files_of(sequence: &Sequence, list: PlaylistId) -> Vec<String> {
+    sequence
+        .playlist(list)
+        .expect("the playlist exists")
+        .entries()
+        .iter()
+        .map(|entry| entry.track.tags.title().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_refresh_keeps_the_ids_of_the_files_that_remain_and_removes_and_adds_the_rest() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
+
+    let change = sequence
+        .refresh(list, tracks(&["c", "d", "a"]))
+        .expect("the playlist exists");
+
+    assert_eq!(files_of(&sequence, list), ["c", "d", "a"]);
+    assert_eq!(change.removed, [ids[1]]);
+    assert_eq!(change.tracks.len(), 1);
+    let now: Vec<EntryId> = sequence
+        .playlist(list)
+        .expect("exists")
+        .entries()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!([now[0], now[2]], [ids[2], ids[0]]);
+    assert_eq!(change.added, [now[1]]);
+    assert_eq!(change.order, Some(now));
+}
+
+#[test]
+fn a_refresh_that_only_removes_and_appends_reports_no_new_order() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Default, &["a", "b", "c"]);
+
+    let change = sequence
+        .refresh(list, tracks(&["a", "c", "d"]))
+        .expect("the playlist exists");
+
+    assert_eq!(change.order, None);
+    assert_eq!(files_of(&sequence, list), ["a", "c", "d"]);
+}
+
+#[test]
+fn a_refresh_that_changes_nothing_reports_nothing() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Default, &["a", "b"]);
+
+    let change = sequence
+        .refresh(list, tracks(&["a", "b"]))
+        .expect("the playlist exists");
+
+    assert_eq!(change.removed.len(), 0);
+    assert_eq!(change.added.len(), 0);
+    assert_eq!(change.order, None);
+}
+
+#[test]
+fn a_refresh_takes_the_newer_track_for_an_entry_it_keeps() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Default, &["a"]);
+    let newer = Arc::new(Track {
+        tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from("renamed"))]),
+        ..Track::new(Source::File("a.flac".into()))
+    });
+
+    sequence
+        .refresh(list, vec![Arc::clone(&newer)])
+        .expect("the playlist exists");
+
+    let kept = &sequence.playlist(list).expect("exists").entries()[0].track;
+    assert!(Arc::ptr_eq(kept, &newer));
+}
+
+#[test]
+fn a_refresh_gives_a_file_listed_twice_one_entry() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Default, &["a", "a"]);
+
+    sequence
+        .refresh(list, tracks(&["a"]))
+        .expect("the playlist exists");
+
+    assert_eq!(files_of(&sequence, list), ["a"]);
+}
+
+#[test]
+fn a_refresh_of_a_playlist_that_does_not_exist_is_refused() {
+    let elsewhere = Sequence::new(1).create_playlist("elsewhere".to_owned());
+
+    assert_eq!(
+        Sequence::new(2).refresh(elsewhere, Vec::new()).err(),
+        Some(SequenceError::UnknownPlaylist(elsewhere))
+    );
+}
+
+#[test]
+fn a_refresh_that_removes_the_entry_the_order_is_at_lets_it_carry_on_with_the_next() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
+    assert_eq!(sequence.advance(), Some(at(list, ids[0])));
+    assert_eq!(sequence.advance(), Some(at(list, ids[1])));
+
+    sequence
+        .refresh(list, tracks(&["a", "c"]))
+        .expect("the playlist exists");
+
+    assert_eq!(sequence.advance(), Some(at(list, ids[2])));
+}
+
+proptest! {
+    #[test]
+    fn a_refresh_leaves_exactly_the_wanted_files_in_order_and_keeps_every_id_it_can(
+        before in prop::collection::vec(0_u8..8, 0..12),
+        wanted in prop::collection::vec(0_u8..8, 0..12),
+    ) {
+        let name = |n: &u8| format!("t{n}");
+        let before_names: Vec<String> = before.iter().map(name).collect();
+        let (mut sequence, list, ids) = with(
+            PlaybackOrder::Default,
+            &before_names.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let mut unique = Vec::new();
+        for n in &wanted {
+            if !unique.contains(n) {
+                unique.push(*n);
+            }
+        }
+        let wanted_names: Vec<String> = unique.iter().map(name).collect();
+
+        let change = sequence
+            .refresh(list, tracks(&wanted_names.iter().map(String::as_str).collect::<Vec<_>>()))
+            .expect("the playlist exists");
+
+        prop_assert_eq!(&files_of(&sequence, list), &wanted_names);
+        let after: Vec<EntryId> = sequence
+            .playlist(list)
+            .expect("exists")
+            .entries()
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        for (position, file) in wanted_names.iter().enumerate() {
+            if let Some(index) = before_names.iter().position(|old| old == file) {
+                prop_assert_eq!(after[position], ids[index], "{} keeps its id", file);
+            }
+        }
+        prop_assert_eq!(change.removed.len() + (after.len() - change.added.len()), before.len());
+        check(&sequence);
+    }
+}

@@ -7,6 +7,7 @@ use std::time::Duration;
 use aeri_core::{PlaybackState, ReplayGainMode, Track, Transport, Volume};
 use aeri_engine::{Engine, EngineError, EngineEvent};
 use aeri_library::{Edit, Library};
+use aeri_script::{Query, search};
 use tokio::sync::{mpsc, watch};
 
 use crate::block_on::block_on;
@@ -14,6 +15,7 @@ use crate::error::{PlayerError, SequenceError};
 use crate::ids::{EntryId, PlaylistId, Position};
 use crate::message::{Command, Message, Reply};
 use crate::persist::{self, Kept, Restored};
+use crate::playlist::Fill;
 use crate::sequence::Sequence;
 use crate::state::{PlayerState, ResumePoint, Seek};
 
@@ -116,11 +118,17 @@ impl Actor {
 
     /// Runs until shutdown. Dropping `self` then drops the engine, which joins its thread.
     pub(crate) fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Message>) {
+        self.refresh_all();
+        self.publish();
         while let Some(message) = inbox.blocking_recv() {
             match message {
                 Message::Command(command) => self.handle(command),
                 Message::Engine(event) => {
                     self.on_event(event);
+                    self.publish();
+                }
+                Message::Library(_) => {
+                    self.refresh_all();
                     self.publish();
                 }
                 Message::Shutdown => {
@@ -260,7 +268,95 @@ impl Actor {
         self.answer(reply, Ok(id));
     }
 
+    /// Refuses a hand edit of an autoplaylist's entries.
+    fn manual(&self, playlist: PlaylistId) -> Result<(), PlayerError> {
+        if self
+            .sequence
+            .playlist(playlist)
+            .is_some_and(|list| list.is_autoplaylist())
+        {
+            return Err(PlayerError::ReadOnly(playlist));
+        }
+        Ok(())
+    }
+
+    fn create_autoplaylist(&mut self, name: &str, query: Query, reply: Reply<PlaylistId>) {
+        let id = self.sequence.create_playlist(name.to_owned());
+        self.send(persist::create_playlist(id, name));
+        self.fill(id, query);
+        self.answer(reply, Ok(id));
+    }
+
+    fn set_query(&mut self, playlist: PlaylistId, query: Query, reply: Reply<()>) {
+        let result = match self.sequence.playlist(playlist) {
+            None => Err(SequenceError::UnknownPlaylist(playlist).into()),
+            Some(list) if !list.is_autoplaylist() => Err(PlayerError::NotAnAutoplaylist(playlist)),
+            Some(_) => {
+                self.fill(playlist, query);
+                Ok(())
+            }
+        };
+        self.answer(reply, result);
+    }
+
+    /// Makes `playlist` an autoplaylist of `query`, stores that, and fills it.
+    fn fill(&mut self, playlist: PlaylistId, query: Query) {
+        self.send(persist::set_query(playlist, Some(&query)));
+        if self
+            .sequence
+            .set_fill(playlist, Some(Fill::Query(query)))
+            .is_ok()
+        {
+            self.refresh(playlist);
+        }
+    }
+
+    /// Runs every autoplaylist's query again over the library as it is now.
+    fn refresh_all(&mut self) {
+        let lists: Vec<PlaylistId> = self
+            .sequence
+            .playlists()
+            .iter()
+            .filter(|list| matches!(list.fill(), Some(Fill::Query(_))))
+            .map(|list| list.id())
+            .collect();
+        for playlist in lists {
+            self.refresh(playlist);
+        }
+    }
+
+    /// Makes an autoplaylist's entries what its query matches in the library now, storing the
+    /// difference as ordinary edits. A playlist whose query did not parse is left as it is.
+    fn refresh(&mut self, playlist: PlaylistId) {
+        let Some(Fill::Query(query)) = self
+            .sequence
+            .playlist(playlist)
+            .and_then(|list| list.fill())
+        else {
+            return;
+        };
+        let snapshot = Arc::clone(&self.library.snapshot().borrow());
+        let found = search(query, snapshot.tracks());
+        let Ok(change) = self.sequence.refresh(playlist, found) else {
+            return;
+        };
+        if !change.removed.is_empty() {
+            self.send(persist::remove(playlist, &change.removed));
+        }
+        if !change.added.is_empty() {
+            self.send(persist::append(playlist, &change.added, &change.tracks));
+        }
+        if let Some(order) = &change.order {
+            self.send(persist::reorder(playlist, order));
+        }
+        self.prune_resume();
+        self.refill();
+    }
+
     fn append(&mut self, to: PlaylistId, tracks: Vec<Arc<Track>>, reply: Reply<Vec<EntryId>>) {
+        if let Err(error) = self.manual(to) {
+            return self.answer(reply, Err(error));
+        }
         let kept = tracks.clone();
         let result = self.sequence.append(to, tracks);
         if let Ok(ids) = &result {
@@ -271,6 +367,9 @@ impl Actor {
     }
 
     fn remove(&mut self, from: PlaylistId, entries: &[EntryId], reply: Reply<()>) {
+        if let Err(error) = self.manual(from) {
+            return self.answer(reply, Err(error));
+        }
         let result = self.sequence.remove(from, entries);
         if result.is_ok() {
             self.send(persist::remove(from, entries));
@@ -287,6 +386,9 @@ impl Actor {
         before: Option<EntryId>,
         reply: Reply<()>,
     ) {
+        if let Err(error) = self.manual(playlist) {
+            return self.answer(reply, Err(error));
+        }
         let result = self.sequence.move_before(playlist, entry, before);
         if result.is_ok() {
             self.send(persist::move_before(playlist, entry, before));
@@ -302,6 +404,14 @@ impl Actor {
     fn handle(&mut self, command: Command) {
         match command {
             Command::CreatePlaylist { name, reply } => self.create_playlist(&name, reply),
+            Command::CreateAutoplaylist { name, query, reply } => {
+                self.create_autoplaylist(&name, query, reply);
+            }
+            Command::SetQuery {
+                playlist,
+                query,
+                reply,
+            } => self.set_query(playlist, query, reply),
             Command::Append { to, tracks, reply } => self.append(to, tracks, reply),
             Command::Remove {
                 from,

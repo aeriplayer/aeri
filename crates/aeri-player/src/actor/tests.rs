@@ -75,7 +75,7 @@ fn harness(files: &[&str]) -> Harness {
     let directory = tempfile::tempdir().expect("the temporary directory is created");
     let library = Library::open(
         &directory.path().join("library.db"),
-        mpsc::unbounded_channel::<aeri_library::LibraryEvent>().0,
+        mpsc::unbounded_channel::<Message>().0,
     )
     .expect("the library opens");
     Harness {

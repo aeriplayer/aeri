@@ -11,7 +11,7 @@ use aeri_core::Track;
 use aeri_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Volume};
 use aeri_engine::{Engine, EngineError};
 use aeri_library::{Library, ScanReport, Snapshot};
-use aeri_script::Fallbacks;
+use aeri_script::{Fallbacks, Query};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::actor::Actor;
@@ -136,12 +136,9 @@ impl Player {
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
         seed: u64,
     ) -> Result<Self, PlayerError> {
-        let library = Library::open(
-            database,
-            mpsc::unbounded_channel::<aeri_library::LibraryEvent>().0,
-        )?;
-        let restored = persist::restore(seed, library.session()?);
         let (inbox, receiver) = mpsc::unbounded_channel();
+        let library = Library::open(database, inbox.clone())?;
+        let restored = persist::restore(seed, library.session()?, &fallbacks);
         let engine = make_engine(inbox.clone())?;
         let playback = engine.subscribe();
         let (volume, replay_gain, resume) =
@@ -216,6 +213,38 @@ impl Player {
     pub async fn create_playlist(&self, name: String) -> Result<PlaylistId, PlayerError> {
         self.request(|reply| Command::CreatePlaylist { name, reply })
             .await
+    }
+
+    /// Creates a playlist whose entries are what `query` matches in the library, in the query's
+    /// order, and keeps it current as the library changes (ADR 0045). Parse the query with
+    /// [`fallbacks`](Self::fallbacks). Its entries cannot be edited by hand.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Stopped`] if the player thread has exited.
+    pub async fn create_autoplaylist(
+        &self,
+        name: String,
+        query: Query,
+    ) -> Result<PlaylistId, PlayerError> {
+        self.request(|reply| Command::CreateAutoplaylist { name, query, reply })
+            .await
+    }
+
+    /// Replaces the query of an autoplaylist and fills it again. Entries whose files still match
+    /// keep their ids, so the queue and the playing entry survive.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::NotAnAutoplaylist`] if the playlist is an ordinary one, and
+    /// [`PlayerError::Sequence`] if it does not exist.
+    pub async fn set_query(&self, playlist: PlaylistId, query: Query) -> Result<(), PlayerError> {
+        self.request(|reply| Command::SetQuery {
+            playlist,
+            query,
+            reply,
+        })
+        .await
     }
 
     /// Adds an entry for each file at the end of `to` and returns their ids in order. The
