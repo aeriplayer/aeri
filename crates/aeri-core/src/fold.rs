@@ -39,8 +39,13 @@ fn folded(text: &str) -> String {
 
     // Folding can produce characters that decompose again (a dotted capital I folds to an `i`
     // and a combining dot), and decomposing can produce capitals, so each runs after the other.
-    let decomposed = decompose.normalize(text);
-    let cased = CaseMapper::new().fold_string(&decomposed);
+    // Folding runs first as well, because it turns a mark (an iota subscript) into a letter, and
+    // decomposing reorders marks but never letters: a mark folded after that is left where the
+    // input's case happened to put it.
+    let mapper = CaseMapper::new();
+    let first = mapper.fold_string(text);
+    let decomposed = decompose.normalize(&first);
+    let cased = mapper.fold_string(&decomposed);
     let settled = decompose.normalize(&cased);
 
     let mut out = String::with_capacity(settled.len());
@@ -139,6 +144,12 @@ mod tests {
     #[test]
     fn greek_final_sigma_folds_to_the_ordinary_one() {
         assert_eq!(fold("ΟΔΟΣ"), fold("οδος"));
+    }
+
+    #[test]
+    fn a_mark_that_case_folding_turns_into_a_letter_does_not_make_the_key_depend_on_case() {
+        let text = "ᾷ\u{113cf}";
+        assert_eq!(fold(text), fold(&text.to_uppercase()));
     }
 
     #[test]
