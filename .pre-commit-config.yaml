@@ -145,6 +145,15 @@ repos:
         pass_filenames: false
         priority: dependency-policy
 
+      - id: fuzz-lock
+        name: fuzz/Cargo.lock is current (cargo metadata --locked)
+        language: system
+        entry: cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml --quiet
+        files:
+          glob: ["**/Cargo.toml", Cargo.lock, fuzz/Cargo.lock]
+        pass_filenames: false
+        priority: dependency-policy
+
       - id: notices
         name: third-party notices (cargo xtask notices --check)
         language: system
