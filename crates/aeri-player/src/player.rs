@@ -11,6 +11,7 @@ use aeri_core::Track;
 use aeri_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Volume};
 use aeri_engine::{Engine, EngineError};
 use aeri_library::{Library, ScanReport, Snapshot};
+use aeri_script::Fallbacks;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::actor::Actor;
@@ -19,6 +20,7 @@ use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
 use crate::message::{Command, Message, Reply};
 use crate::persist;
+use crate::settings;
 use crate::state::{PlayerState, Seek};
 
 /// A cheap, cloneable handle to the player thread.
@@ -30,6 +32,7 @@ pub struct Player {
     inner: Arc<Inner>,
     state: watch::Receiver<PlayerState>,
     playback: watch::Receiver<PlaybackState>,
+    fallbacks: Arc<Fallbacks>,
     /// Last, so that the library's writer is joined after the player thread has queued its final
     /// writes.
     library: Library,
@@ -46,14 +49,18 @@ pub struct PlayerConfig {
     /// The library's database, created if it does not exist. Playlists, the queue and the
     /// player's state are restored from it.
     pub database: PathBuf,
+    /// The settings file, `config.toml`, written with the defaults when it does not exist
+    /// (ADR 0044).
+    pub settings: PathBuf,
 }
 
 impl PlayerConfig {
-    /// A config for the database at `database`.
+    /// A config for the database at `database` and the settings file at `settings`.
     #[must_use]
-    pub fn new(database: impl Into<PathBuf>) -> Self {
+    pub fn new(database: impl Into<PathBuf>, settings: impl Into<PathBuf>) -> Self {
         Self {
             database: database.into(),
+            settings: settings.into(),
         }
     }
 }
@@ -87,13 +94,16 @@ impl Player {
     ///
     /// # Errors
     ///
+    /// [`PlayerError::Settings`] when the settings file cannot be read, created or understood,
     /// [`PlayerError::Library`] when the database cannot be opened or read,
     /// [`PlayerError::Engine`] when the engine cannot start, [`PlayerError::Spawn`] when the
     /// operating system refuses a thread.
     pub fn open(config: PlayerConfig) -> Result<Self, PlayerError> {
-        let PlayerConfig { database } = config;
+        let PlayerConfig { database, settings } = config;
+        let fallbacks = settings::load(&settings)?;
         Self::start(
             &database,
+            fallbacks,
             Engine::with_default_output,
             RandomState::new().hash_one(()),
         )
@@ -114,6 +124,7 @@ impl Player {
     ) -> Result<Self, PlayerError> {
         Self::start(
             database,
+            Fallbacks::defaults(),
             |events| Engine::spawn_with(Box::new(sink), events, Box::new(aeri_engine::fake_open)),
             seed,
         )
@@ -121,6 +132,7 @@ impl Player {
 
     fn start(
         database: &Path,
+        fallbacks: Fallbacks,
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
         seed: u64,
     ) -> Result<Self, PlayerError> {
@@ -156,6 +168,7 @@ impl Player {
             }),
             state,
             playback,
+            fallbacks: Arc::new(fallbacks),
             library,
         })
     }
@@ -170,6 +183,12 @@ impl Player {
             .send(Message::Command(command(reply)))
             .map_err(|_| PlayerError::Stopped)?;
         response.await.map_err(|_| PlayerError::Stopped)?
+    }
+
+    /// The fallback table the settings define, for frontends to parse formats and queries with.
+    #[must_use]
+    pub fn fallbacks(&self) -> Fallbacks {
+        Fallbacks::clone(&self.fallbacks)
     }
 
     /// Latest-value subscription to everything but playback position. A new subscriber sees

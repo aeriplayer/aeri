@@ -105,3 +105,4 @@ would settle it.
 | [0041](0041-the-players-state-is-stored-as-edits-and-restored-stopped.md) | The player's state is stored as edits and restored stopped |
 | [0042](0042-formats-use-braces-and-queries-use-search-syntax.md) | Formats use braces and queries use search syntax, in one hand-written language |
 | [0043](0043-text-is-compared-by-a-folded-key.md) | Text is compared by a folded key, computed once per distinct value |
+| [0044](0044-settings-live-in-a-toml-file-the-player-reads-at-open.md) | Settings live in a TOML file the player reads at open |

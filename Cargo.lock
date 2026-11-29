@@ -106,12 +106,15 @@ dependencies = [
  "aeri-core",
  "aeri-engine",
  "aeri-library",
+ "aeri-script",
  "fastrand",
  "fs-err",
  "proptest",
+ "serde",
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
 ]
 

@@ -553,4 +553,20 @@ mod tests {
             .expect("the drop returns once every thread has exited");
         dropper.join().expect("the dropper finishes");
     }
+
+    #[test]
+    fn a_player_over_a_fake_sink_hands_out_the_default_fallbacks() {
+        let directory = tempfile::tempdir().expect("a directory");
+
+        let session = open(&database(&directory));
+
+        assert_eq!(
+            session.player.fallbacks(),
+            aeri_player::Fallbacks::defaults()
+        );
+        assert_eq!(
+            session.player.clone().fallbacks(),
+            session.player.fallbacks()
+        );
+    }
 }

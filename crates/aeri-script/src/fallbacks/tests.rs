@@ -307,6 +307,51 @@ fn search_and_facets_follow_the_chain() {
 }
 
 #[test]
+fn entries_list_the_table_in_lower_case_by_name() {
+    let entries: Vec<_> = Fallbacks::defaults().entries().collect();
+
+    assert_eq!(
+        entries,
+        [
+            ("album".to_owned(), vec!["venue".to_owned()]),
+            (
+                "albumartist".to_owned(),
+                ["artist", "composer", "performer"]
+                    .map(str::to_owned)
+                    .to_vec()
+            ),
+            (
+                "artist".to_owned(),
+                ["albumartist", "composer", "performer"]
+                    .map(str::to_owned)
+                    .to_vec()
+            ),
+            ("title".to_owned(), vec!["filename".to_owned()]),
+        ]
+    );
+    assert_eq!(Fallbacks::default().entries().count(), 0);
+}
+
+proptest! {
+    #[test]
+    fn a_table_is_rebuilt_from_its_entries(
+        entry in prop::collection::vec((names(), prop::collection::vec(names(), 0..4)), 0..5),
+    ) {
+        let mut table = Fallbacks::default();
+        for (name, chain) in &entry {
+            table.insert(name, chain);
+        }
+
+        let mut rebuilt = Fallbacks::default();
+        for (name, chain) in table.entries() {
+            rebuilt.insert(&name, &chain);
+        }
+
+        prop_assert_eq!(rebuilt, table);
+    }
+}
+
+#[test]
 fn a_chain_inside_an_alternative_joins_it() {
     let defaults = Fallbacks::defaults();
     let nested = Format::parse("{title ?? raw(x)}", &defaults).expect("it parses");

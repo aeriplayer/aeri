@@ -373,6 +373,15 @@ title       = ["filename"]
 - **`PlayerConfig` gains `settings`.** It is `#[non_exhaustive]`, and its constructor gains the path. That is a change to an existing part of the `Player` handle: the ADR records it. `aeri-cli` resolves the default path by D11 and takes `--config <path>`. Tests pass a temporary path.
 - `aeri-player` gains `aeri-script` as a dependency here. Update the dependency rules in `ARCHITECTURE.md`.
 
+As built (ADR 0044):
+
+- The ADR is 0044. `aeri_player::settings` (private) loads and writes the file; `PlayerConfig::new(database, settings)` and `Player::fallbacks()` are public, and `Fallbacks` and `SettingsError` are re-exported so a frontend needs no second dependency.
+- `Fallbacks::entries()` (aeri-script) lists a table in lower case by name, which is how the default file is generated, so the defaults exist in one place in code. Entries are sorted by name, not in the order of the example above.
+- A path that cannot be read at all (a directory, or a file where a directory should be) is a `Read` error naming the path; a file missing in a directory that cannot be made is a `Create` error. An empty field name is `EmptyName`.
+- `aeri-cli` resolves `config.toml` in `config.rs`, a pure function of the platform and environment with the same shape as the database's, and takes `--config`.
+- **Gap:** a default remapping added in a later version never reaches a user whose file exists (ADR 0044, Consequences).
+- `Player::open` is not exercised by a test, because it opens the real output device; the file logic is tested on `settings::load`, and `Player::fallbacks` over the fake sink, which uses the defaults. Joining the two is owed to a run by hand: `aeri --config <path> scan <dir>` on a clean path writes the file.
+
 Done when: tests cover first run (the file is written with the defaults and the language uses them), an edited file, a deleted entry, an unreadable file (an error naming the path and line), and a file created between the check and the write, which is left as it is. The path resolution is a pure function of the environment, with unit tests for both platforms.
 
 ## Step 10 — autoplaylists

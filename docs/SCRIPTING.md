@@ -2,7 +2,7 @@
 
 aeri has one small language with two forms. A **format** turns a track into text: a playlist column, a status line, the line `aeri search` prints. A **query** picks tracks and puts them in order: a search box, a library filter, an autoplaylist. Both read the same fields.
 
-> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function) and report their mistakes. Queries parse, match, sort and facet. The fallback table is built; the `config.toml` that holds it is not, so for now a program passes the table in.
+> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function) and report their mistakes. Queries parse, match, sort and facet. The fallback table lives in `config.toml`, which the player reads when it starts.
 
 ## Formats
 
@@ -39,7 +39,7 @@ A field name is ASCII letters, digits and underscores, starting with a letter or
 {`musicbrainz album id`}
 ```
 
-**Fallbacks.** A bare field name may stand for a chain: if `artist` is missing, aeri tries `albumartist`, then `composer`, then `performer`. The chains are in your `config.toml`, which aeri writes on first run with foobar2000's remappings. Edit or delete any of them:
+**Fallbacks.** A bare field name may stand for a chain: if `artist` is missing, aeri tries `albumartist`, then `composer`, then `performer`. The chains are in your `config.toml`: `~/Library/Application Support/aeri/config.toml` on macOS, `$XDG_CONFIG_HOME/aeri/config.toml` (or `~/.config/aeri/config.toml`) on Linux, or the file `--config` names. aeri writes it on first run with foobar2000's remappings and never writes it again, so what you edit or delete stays that way, and deleting the file brings the defaults back. A file aeri cannot read stops it, with the line. Changes take effect at the next start. Edit or delete any of them:
 
 ```toml
 [fallbacks]

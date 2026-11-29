@@ -46,6 +46,10 @@ pub enum PlayerError {
     #[error("the library failed")]
     Library(#[from] aeri_library::LibraryError),
 
+    /// The settings file could not be used.
+    #[error("the settings file cannot be used")]
+    Settings(#[from] crate::settings::SettingsError),
+
     /// The playback engine refused the command.
     #[error("playback failed")]
     Engine(#[from] aeri_engine::EngineError),

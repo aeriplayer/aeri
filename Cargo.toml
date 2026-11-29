@@ -29,6 +29,7 @@ aeri-decode  = { path = "crates/aeri-decode" }
 aeri-dsp     = { path = "crates/aeri-dsp" }
 aeri-engine  = { path = "crates/aeri-engine" }
 aeri-library = { path = "crates/aeri-library" }
+aeri-script  = { path = "crates/aeri-script" }
 aeri-player  = { path = "crates/aeri-player" }
 
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }

@@ -58,7 +58,7 @@ The split below the engine was drawn before any audio flowed and is provisional:
 ### Dependency rules
 
 - `aeri-core` has **no** dependencies on other workspace crates.
-- `aeri-script` depends only on `aeri-core`. It does no I/O.
+- `aeri-script` depends only on `aeri-core`. It does no I/O. `aeri-player` depends on it, to read the fallback table from the settings file ([ADR 0044](adr/0044-settings-live-in-a-toml-file-the-player-reads-at-open.md)).
 - `aeri-library` depends only on `aeri-core` among workspace crates.
 - Only `aeri-engine` depends on `aeri-audio`, `aeri-decode`, and `aeri-dsp`.
 - Only `aeri-player` depends on `aeri-engine` and `aeri-library`.
@@ -289,7 +289,6 @@ Resolve each before the crate that depends on it is written.
 
 - **GPUI verification.** Large tables, a deserialised splitter tree, accessibility, Linux requirements. Start of the GUI phase (ADR 0011).
 - **Layout file format.** Start of the GUI phase.
-- **Settings storage.** One store for application settings, widget settings, and DSP chains: SQLite or a file. Decide when the first setting exists.
 - **Controlling a running instance.** `aeri pause` from a shell needs a way to reach the running player. MPRIS covers Linux. Decide before the CLI grows beyond `play`.
 - **GUI visual language.** Typography, spacing, colour. During the GUI phase.
 - **Third-party notices.** How each release artefact ships dependency licences and points to MPL source. Before the first release (ADR 0014).
@@ -340,3 +339,4 @@ Resolve each before the crate that depends on it is written.
 | Persisted player state | One edit per change to the library's writer; restore stopped with a resume point | [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md) |
 | Text matching | Case, accents and letter variants are folded away in a key computed once per distinct value; other scripts are not transliterated | [ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md) |
 | Library watching | `notify` reports hints; a root is rescanned whole once it has been quiet | [ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md) |
+| Settings storage | One TOML file, `config.toml`, read by the player at open and written once with the defaults | [ADR 0044](adr/0044-settings-live-in-a-toml-file-the-player-reads-at-open.md) |

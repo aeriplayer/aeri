@@ -13,6 +13,11 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub(crate) database: Option<PathBuf>,
 
+    /// The settings file. By default it is `config.toml` in the per-user configuration directory,
+    /// written with the defaults when it does not exist.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub(crate) config: Option<PathBuf>,
+
     #[command(subcommand)]
     pub(crate) command: Command,
 }
@@ -234,6 +239,23 @@ mod tests {
         let mut line = vec!["aeri"];
         line.extend(arguments);
         Cli::try_parse_from(line)
+    }
+
+    #[test]
+    fn the_config_flag_comes_before_or_after_the_command() {
+        for line in [
+            ["--config", "/x/config.toml", "scan", "/music"],
+            ["scan", "/music", "--config", "/x/config.toml"],
+        ] {
+            let cli = parsed(&line).expect("parses");
+
+            assert_eq!(
+                cli.config,
+                Some(PathBuf::from("/x/config.toml")),
+                "{line:?}"
+            );
+        }
+        assert_eq!(parsed(&["scan", "/music"]).expect("parses").config, None);
     }
 
     #[test]

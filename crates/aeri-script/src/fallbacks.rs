@@ -46,6 +46,20 @@ impl Fallbacks {
         }
     }
 
+    /// Each entry as its name and chain, lower case and sorted by name, for writing the table out.
+    pub fn entries(&self) -> impl Iterator<Item = (String, Vec<String>)> + '_ {
+        self.0.iter().map(|(name, chain)| {
+            let chain = chain
+                .iter()
+                .map(|field| match field {
+                    Field::Tag(tag) => tag.as_str().to_lowercase(),
+                    Field::Property(property) => property.name().to_owned(),
+                })
+                .collect();
+            (name.as_str().to_lowercase(), chain)
+        })
+    }
+
     /// What the name `name` stands for: a property, or a tag with its chain, or a tag alone.
     pub(crate) fn resolve(&self, name: &str) -> Expr {
         match Field::resolve(name) {

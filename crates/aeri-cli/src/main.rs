@@ -2,6 +2,7 @@
 
 mod args;
 mod commands;
+mod config;
 mod controls;
 mod database;
 mod keys;
@@ -41,26 +42,41 @@ async fn main() -> Result<()> {
         } => {
             // Report a bad path before opening the library or the audio device.
             let files = paths::expand(&paths)?;
-            let player = open(cli.database)?;
+            let player = open(cli.database, cli.config.clone())?;
             play(&player, files, order, volume, replaygain).await
         }
-        Command::Scan { directory } => commands::scan(&open(cli.database)?, &directory).await,
-        Command::Import { file } => commands::import(&open(cli.database)?, &file).await,
+        Command::Scan { directory } => {
+            commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
+        }
+        Command::Import { file } => {
+            commands::import(&open(cli.database, cli.config.clone())?, &file).await
+        }
         Command::Export {
             playlist,
             file,
             force,
-        } => commands::export(&open(cli.database)?, &playlist, &file, force),
+        } => commands::export(
+            &open(cli.database, cli.config.clone())?,
+            &playlist,
+            &file,
+            force,
+        ),
     }
 }
 
-/// A player on the library at `database`, or at the default place.
-fn open(database: Option<PathBuf>) -> Result<Player> {
-    let path = match database {
+/// A player on the library at `database` with the settings at `config`, each at its default place
+/// when not given.
+fn open(database: Option<PathBuf>, config: Option<PathBuf>) -> Result<Player> {
+    let database = match database {
         Some(path) => path,
         None => database::locate()?,
     };
-    Player::open(PlayerConfig::new(database::prepare(path)?)).context("cannot start the player")
+    let config = match config {
+        Some(path) => path,
+        None => config::locate()?,
+    };
+    Player::open(PlayerConfig::new(database::prepare(database)?, config))
+        .context("cannot start the player")
 }
 
 /// Playback is over when the engine is stopped and the player has nothing current. The engine
