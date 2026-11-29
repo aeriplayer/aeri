@@ -116,11 +116,11 @@ Lengths and positions count Unicode scalar values (`char`s), not bytes. Left out
 query      = { clause }
 clause     = directive | filter
 directive  = "sort:" [ "-" ] key | "limit:" integer
-filter     = or
-or         = and { "OR" and }
-and        = unary { unary }
+filter     = and
+and        = or { or }
+or         = unary { "OR" unary }
 unary      = [ "-" ] atom
-atom       = "(" or ")" | key ":" match | word | string
+atom       = "(" and ")" | key ":" match | word | string
 key        = field | property | "{" expr "}" | "has"
 match      = [ "=" | ">" | ">=" | "<" | "<=" ] value | value ".." value
 value      = word | string
@@ -269,6 +269,15 @@ impl Query {
 - Keys reuse Step 3's field and expression parser. A key in braces is a format expression.
 - **Matching compares folded keys** (D6). Each query value is folded once, when it is parsed. Tag values come with their keys from Step 2. Properties (`path` among the default fields) are folded per match. Step 7's benchmark says whether that is within D8's budget.
 - `sort:` and `limit:` are parsed and stored here, and applied in Step 7.
+
+As built:
+
+- **The grammar above was inverted.** It had `OR` looser than the space, and the prose under it (and `SCRIPTING.md`) says `OR` binds tighter. The grammar now matches the prose.
+- `Query` equals another when the conditions, sorts and limit are equal, not the source text. `Display` is the canonical text and the test oracle, as for `Format`; a bare word prints quoted and folded (`"motorhead"`), a key prints in braces with its name in upper case (`{ARTIST}:"x"`).
+- **A key resolves like a format name**, so a bare `artist:` is `{artist}`. Comparisons use the value's number (a `length` is its seconds) and folded matching uses `Tags::folded` without allocating for a plain tag.
+- **Repeated `limit:` is an error** (the brief left it open); `limit:0` and a needle that folds to nothing (`"\u{301}"`) are errors. A `sort:` or `limit:` inside parentheses, after `-` or beside `OR` is `DirectiveNotAllowed`.
+- Parentheses nest at most 64 deep, which bounds the recursive descent. Nested `And`s and `Or`s are flattened when parsed.
+- Matching is evaluated, not benchmarked: Step 7 measures it at 100,000 tracks.
 
 Done when: unit tests cover each operator, `OR` and juxtaposition, negation, parentheses, a directive in an illegal place, a multi-value field, and every name in the D6 probe found by its ASCII spelling. Property tests show that `a b` matches exactly when `a` and `b` both match, that `a OR b` matches when either does, that `-a` matches exactly when `a` does not, that `-has:x` matches exactly when `has:x` does not, and that changing the case of a track's values never changes whether it matches. The fuzz target parses queries too.
 

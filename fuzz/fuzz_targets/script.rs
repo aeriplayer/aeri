@@ -1,9 +1,9 @@
-//! Arbitrary text through the format parser must never panic, hang, or exhaust memory, and a
-//! format that parses must print as text that parses to the same format.
+//! Arbitrary text through the format and query parsers must never panic, hang, or exhaust memory,
+//! and one that parses must print as text that parses to the same value.
 
 #![no_main]
 
-use aeri_script::Format;
+use aeri_script::{Format, Query};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -12,6 +12,13 @@ fuzz_target!(|data: &[u8]| {
         Ok(format) => {
             let shown = format.to_string();
             assert_eq!(shown.parse::<Format>().as_ref(), Ok(&format), "{shown:?}");
+        }
+        Err(error) => assert!(text.get(error.span.clone()).is_some(), "{error}"),
+    }
+    match text.parse::<Query>() {
+        Ok(query) => {
+            let shown = query.to_string();
+            assert_eq!(shown.parse::<Query>().as_ref(), Ok(&query), "{shown:?}");
         }
         Err(error) => assert!(text.get(error.span.clone()).is_some(), "{error}"),
     }

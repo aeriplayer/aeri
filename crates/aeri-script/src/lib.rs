@@ -4,6 +4,9 @@
 //! never panics, whatever the text, and reports what is wrong with a byte span a search box or a
 //! terminal can underline.
 //!
+//! A query, parsed once with `"…".parse::<Query>()`, picks the tracks it matches with
+//! [`Query::matches`].
+//!
 //! This crate depends only on `aeri-core` and does no I/O.
 
 mod error;
@@ -11,6 +14,7 @@ mod eval;
 mod format;
 mod function;
 mod parser;
+mod query;
 mod render;
 mod text;
 mod tree;
@@ -18,6 +22,7 @@ mod value;
 
 pub use error::{ParseError, ParseErrorKind};
 pub use format::Format;
+pub use query::Query;
 
 /// How deeply sections may nest. The limit keeps the tree, and everything that walks it, shallow
 /// whatever the input.

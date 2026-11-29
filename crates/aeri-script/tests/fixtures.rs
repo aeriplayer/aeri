@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 mod tests {
-    use aeri_script::{Format, ParseErrorKind};
+    use aeri_script::{Format, ParseErrorKind, Query};
 
     fn fixture(contents: &str) -> &str {
         contents.strip_suffix('\n').unwrap_or(contents)
@@ -33,6 +33,49 @@ mod tests {
         quoted_names_and_numbers_parse => "quoted-and-numbers.format",
         unicode_parses => "unicode.format",
         functions_parse => "functions.format",
+    }
+
+    macro_rules! valid_queries {
+        ($($name:ident => $file:literal),+ $(,)?) => {
+            $(
+                #[test]
+                fn $name() {
+                    let source = fixture(include_str!(concat!("fixtures/", $file)));
+                    let query: Query = source.parse().expect("the fixture parses");
+
+                    let again: Query =
+                        query.to_string().parse().expect("its canonical text parses");
+
+                    assert_eq!(again, query);
+                    assert_eq!(query.source(), source);
+                }
+            )+
+        };
+    }
+
+    valid_queries! {
+        a_search_box_query_parses => "search-box.query",
+        a_grouped_query_parses => "grouped.query",
+        a_query_with_braced_keys_parses => "braces.query",
+        a_query_in_other_letters_parses => "unicode.query",
+    }
+
+    #[test]
+    fn a_directive_in_a_group_is_refused() {
+        let error = fixture(include_str!("fixtures/invalid-directive-in-group.query"))
+            .parse::<Query>()
+            .expect_err("the fixture does not parse");
+
+        assert_eq!(error.kind, ParseErrorKind::DirectiveNotAllowed);
+    }
+
+    #[test]
+    fn an_unclosed_group_is_reported() {
+        let error = fixture(include_str!("fixtures/invalid-unclosed-group.query"))
+            .parse::<Query>()
+            .expect_err("the fixture does not parse");
+
+        assert_eq!(error.kind, ParseErrorKind::UnclosedParenthesis);
     }
 
     fn kind(contents: &str) -> ParseErrorKind {

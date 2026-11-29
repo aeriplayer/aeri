@@ -61,6 +61,17 @@ pub enum ParseErrorKind {
     /// A `(` with no `)` after it.
     #[error("`(` is never closed")]
     UnclosedParenthesis,
+    /// A `)` with no `(` before it.
+    #[error("`)` has no `(` before it")]
+    UnmatchedCloseParenthesis,
+    /// `sort:` or `limit:` inside parentheses, after `-`, or beside `OR`.
+    #[error(
+        "`sort:` and `limit:` apply to the whole query: write them at the top level, outside parentheses and not after `-` or `OR`"
+    )]
+    DirectiveNotAllowed,
+    /// A second `limit:`.
+    #[error("the query already has a `limit:`")]
+    DuplicateLimit,
     /// A function called with too few or too many arguments.
     #[error("`{function}` takes {}, not {found}", takes(*.min, *.max))]
     Arity {

@@ -64,7 +64,7 @@ fn write_text(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
     Ok(())
 }
 
-fn write_expr(f: &mut fmt::Formatter<'_>, expr: &Expr) -> fmt::Result {
+pub(crate) fn write_expr(f: &mut fmt::Formatter<'_>, expr: &Expr) -> fmt::Result {
     match expr {
         Expr::Field(Field::Property(property)) => f.write_str(property.name()),
         Expr::Field(Field::Tag(name)) => write_name(f, name.as_str()),

@@ -214,7 +214,7 @@ fn several_sections_in_a_row_stay_separate() {
 #[test]
 fn an_error_names_the_bytes_it_is_about() {
     use ParseErrorKind::*;
-    let cases: [(&str, Range<usize>, ParseErrorKind); 45] = [
+    let cases: [(&str, Range<usize>, ParseErrorKind); 46] = [
         ("a {b", 2..3, UnclosedBrace),
         ("{a ??", 0..1, UnclosedBrace),
         ("{", 0..1, UnclosedBrace),
@@ -267,6 +267,7 @@ fn an_error_names_the_bytes_it_is_about() {
             7..8,
             Expected("a field, a string or a number"),
         ),
+        ("{upper(aé)}", 8..10, Expected("`,`, `)` or `??`")),
         ("{upper (a)}", 7..8, Expected("`}` or `??`")),
     ];
 

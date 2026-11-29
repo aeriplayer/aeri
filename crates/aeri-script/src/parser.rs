@@ -25,6 +25,15 @@ pub(crate) fn parse(source: &str) -> Result<Box<[Node]>, ParseError> {
     .format()
 }
 
+pub(crate) fn parse_query(source: &str) -> Result<crate::query::Parsed, ParseError> {
+    Parser {
+        source,
+        pos: 0,
+        calls: 0,
+    }
+    .query()
+}
+
 /// A section that has been opened and not yet closed.
 struct Open {
     /// Where its `[` is.
@@ -231,13 +240,19 @@ impl Parser<'_> {
     }
 
     fn string(&mut self) -> Result<Expr, ParseError> {
+        self.string_text()
+            .map(|text| Expr::Text(text.into_boxed_str()))
+    }
+
+    /// A string literal's text, with its escapes resolved.
+    fn string_text(&mut self) -> Result<String, ParseError> {
         let open = self.pos;
         self.bump();
         let mut value = String::new();
         loop {
             match self.bump() {
                 None => return Err(self.error_at(open, ParseErrorKind::UnclosedString)),
-                Some('"') => return Ok(Expr::Text(value.into_boxed_str())),
+                Some('"') => return Ok(value),
                 Some('\\') => {
                     let backslash = self.pos - 1;
                     match self.bump() {
@@ -324,11 +339,11 @@ impl Parser<'_> {
                 }
                 args.push(self.alternatives(open)?);
                 self.skip_whitespace();
+                let at = self.pos;
                 match self.bump() {
                     Some(',') => self.skip_whitespace(),
                     Some(')') => break,
                     Some(_) => {
-                        let at = self.pos - 1;
                         return Err(self.error_at(at, ParseErrorKind::Expected(AN_ARGUMENT_END)));
                     }
                     None => return Err(self.error_at(paren, ParseErrorKind::UnclosedParenthesis)),
@@ -358,6 +373,8 @@ fn flush(text: &mut String, nodes: &mut Vec<Node>) {
         nodes.push(Node::Text(mem::take(text).into_boxed_str()));
     }
 }
+
+mod query;
 
 #[cfg(test)]
 mod tests;

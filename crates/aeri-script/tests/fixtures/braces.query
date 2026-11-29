@@ -1,0 +1,1 @@
+{year(date)}:<1970 {upper(codec)}:=flac has:{raw_name} sort:-{length_seconds}

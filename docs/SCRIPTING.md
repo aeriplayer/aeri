@@ -2,7 +2,7 @@
 
 aeri has one small language with two forms. A **format** turns a track into text: a playlist column, a status line, the line `aeri search` prints. A **query** picks tracks and puts them in order: a search box, a library filter, an autoplaylist. Both read the same fields.
 
-> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function but `raw`) and report their mistakes. Queries are not built, and `raw` waits for the fallback table, so it is reported as an unknown function.
+> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function but `raw`) and report their mistakes. Queries parse and match (`sort:` and `limit:` are parsed and kept, and applied when search arrives), and `raw` waits for the fallback table, so it is reported as an unknown function.
 
 ## Formats
 
@@ -131,6 +131,11 @@ motorhead has:rating limit:25
 - **Matching ignores case, accents and letter variants.** `motorhead` finds `Motörhead`, `dodheimsgard` finds `Dødheimsgard`, and `mgla` finds `Mgła`. Other scripts are not transliterated: `arkona` does not find `Аркона`.
 - **A field in a query is the same name as in a format**, chain and all. `{raw(artist)}:metallica` uses the tag alone. Any key may be a format expression in braces: `{year(date)}:<1970`.
 - **A directive** (`sort:` or `limit:`) may appear anywhere at the top level, and not inside parentheses or after `-`.
+- **A bare word** looks in the artist, title, album, album artist, performer, composer, genre and comment tags and in the path. A word may contain a colon (`12:30`) unless what is before it is a plain name (`artist:`).
+- **`key:a..b`** needs two whole numbers. Anything else, such as `title:wait..what`, is text to find. A quoted value is always text, and so is a word after `=`.
+- **A comparison reads each value's leading integer**, and `length` as its seconds, so `length:>300` finds tracks over five minutes. Several values match when any one does.
+- **A word cannot start with `-`**: a `-` before a word, phrase, `key:value` or group negates it. Search for text with a leading dash by quoting it.
+- **`OR`, `sort:` and `limit:` are keywords** only in the spelling shown (`OR` upper case; `sort:` and `limit:` in any case, as the key of a pair). `limit:` may appear once. A `limit:` of 0 is refused.
 - **The empty query** matches every track.
 - **Sorting** compares text without regard to case or accents, and compares runs of digits as numbers, so `2` sorts before `10`. A track without the key sorts last, ascending or descending. Tracks that tie stay in library order.
 
