@@ -108,3 +108,4 @@ would settle it.
 | [0044](0044-settings-live-in-a-toml-file-the-player-reads-at-open.md) | Settings live in a TOML file the player reads at open |
 | [0045](0045-an-autoplaylist-is-a-playlist-with-a-stored-query-the-player-refreshes.md) | An autoplaylist is a playlist with a stored query that the player refreshes |
 | [0046](0046-a-missing-settings-section-takes-its-defaults.md) | A section missing from `config.toml` takes its defaults; a section present is the whole truth |
+| [0047](0047-gpui-comes-from-gpui-kit-pinned-exactly.md) | GPUI comes from `gpui-kit`, pinned exactly and kept current |
