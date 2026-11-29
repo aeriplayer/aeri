@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 mod tests {
-    use aeri_script::{Format, ParseErrorKind, Query};
+    use aeri_script::{Fallbacks, Format, ParseErrorKind, Query};
 
     fn fixture(contents: &str) -> &str {
         contents.strip_suffix('\n').unwrap_or(contents)
@@ -14,10 +14,10 @@ mod tests {
                 #[test]
                 fn $name() {
                     let source = fixture(include_str!(concat!("fixtures/", $file)));
-                    let format: Format = source.parse().expect("the fixture parses");
+                    let format: Format = Format::parse(source, &Fallbacks::default()).expect("the fixture parses");
 
-                    let again: Format =
-                        format.to_string().parse().expect("its canonical text parses");
+                    let again = Format::parse(&format.to_string(), &Fallbacks::default())
+                        .expect("its canonical text parses");
 
                     assert_eq!(again, format);
                 }
@@ -41,10 +41,10 @@ mod tests {
                 #[test]
                 fn $name() {
                     let source = fixture(include_str!(concat!("fixtures/", $file)));
-                    let query: Query = source.parse().expect("the fixture parses");
+                    let query: Query = Query::parse(source, &Fallbacks::default()).expect("the fixture parses");
 
-                    let again: Query =
-                        query.to_string().parse().expect("its canonical text parses");
+                    let again = Query::parse(&query.to_string(), &Fallbacks::default())
+                        .expect("its canonical text parses");
 
                     assert_eq!(again, query);
                     assert_eq!(query.source(), source);
@@ -62,25 +62,28 @@ mod tests {
 
     #[test]
     fn a_directive_in_a_group_is_refused() {
-        let error = fixture(include_str!("fixtures/invalid-directive-in-group.query"))
-            .parse::<Query>()
-            .expect_err("the fixture does not parse");
+        let error = Query::parse(
+            fixture(include_str!("fixtures/invalid-directive-in-group.query")),
+            &Fallbacks::default(),
+        )
+        .expect_err("the fixture does not parse");
 
         assert_eq!(error.kind, ParseErrorKind::DirectiveNotAllowed);
     }
 
     #[test]
     fn an_unclosed_group_is_reported() {
-        let error = fixture(include_str!("fixtures/invalid-unclosed-group.query"))
-            .parse::<Query>()
-            .expect_err("the fixture does not parse");
+        let error = Query::parse(
+            fixture(include_str!("fixtures/invalid-unclosed-group.query")),
+            &Fallbacks::default(),
+        )
+        .expect_err("the fixture does not parse");
 
         assert_eq!(error.kind, ParseErrorKind::UnclosedParenthesis);
     }
 
     fn kind(contents: &str) -> ParseErrorKind {
-        fixture(contents)
-            .parse::<Format>()
+        Format::parse(fixture(contents), &Fallbacks::default())
             .expect_err("the fixture does not parse")
             .kind
     }
@@ -137,7 +140,9 @@ mod tests {
         let source = fixture(include_str!("fixtures/escapes.format"));
 
         assert_eq!(
-            source.parse::<Format>().expect("it parses").to_string(),
+            Format::parse(source, &Fallbacks::default())
+                .expect("it parses")
+                .to_string(),
             source
         );
     }

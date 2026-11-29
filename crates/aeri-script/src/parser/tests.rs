@@ -2,9 +2,15 @@ use aeri_core::FieldName;
 use proptest::prelude::*;
 
 use super::*;
+use crate::fallbacks::Fallbacks;
 use crate::format::Format;
 use crate::function::Function;
 use crate::tree::Property;
+
+/// Parses with the empty fallback table.
+fn parse(source: &str) -> Result<Box<[Node]>, ParseError> {
+    super::parse(source, &Fallbacks::default())
+}
 
 fn nodes(source: &str) -> Vec<Node> {
     parse(source).expect("the format parses").into_vec()
@@ -243,7 +249,7 @@ fn an_error_names_the_bytes_it_is_about() {
         ("{99999999999999999999}", 1..21, NumberTooLarge),
         ("{-9223372036854775809}", 1..21, NumberTooLarge),
         ("{shout(title)}", 1..6, UnknownFunction("shout".into())),
-        ("{raw(title)}", 1..4, UnknownFunction("raw".into())),
+        ("{rawr(title)}", 1..5, UnknownFunction("rawr".into())),
         ("{upper()}", 1..8, arity("upper", 1, Some(1), 0)),
         ("{upper(a, b)}", 1..12, arity("upper", 1, Some(1), 2)),
         ("{if(a)}", 1..6, arity("if", 2, Some(3), 1)),
@@ -367,22 +373,26 @@ fn long_input_parses() {
 }
 
 fn canonical(source: &str) -> Option<String> {
-    Some(source.parse::<Format>().ok()?.to_string())
+    Some(
+        Format::parse(source, &Fallbacks::default())
+            .ok()?
+            .to_string(),
+    )
 }
 
 #[test]
 fn the_canonical_form_spells_every_construct_one_way() {
     let cases = [
-        ("{ title  ??album }", "{TITLE ?? ALBUM}"),
+        ("{ title  ??album }", "{raw(TITLE) ?? raw(ALBUM)}"),
         ("{Length}", "{length}"),
-        ("{`été`}", "{`éTé`}"),
-        ("{`a b`} {`ok`}", "{`A B`} {OK}"),
-        ("{_x} {`_y`} {`1z`}", "{_X} {_Y} {`1Z`}"),
-        ("{`a``b`}", "{`A``B`}"),
+        ("{`été`}", "{raw(`éTé`)}"),
+        ("{`a b`} {`ok`}", "{raw(`A B`)} {raw(OK)}"),
+        ("{_x} {`_y`} {`1z`}", "{raw(_X)} {raw(_Y)} {raw(`1Z`)}"),
+        ("{`a``b`}", "{raw(`A``B`)}"),
         (r#"{"a\"b\\c"}"#, r#"{"a\"b\\c"}"#),
         ("{007} {-0}", "{7} {0}"),
         ("a{{b}}[[c]]", "a{{b}}[[c]]"),
-        ("[{a}[ ({b})]]", "[{A}[ ({B})]]"),
+        ("[{a}[ ({b})]]", "[{raw(A)}[ ({raw(B)})]]"),
         ("", ""),
     ];
 
@@ -426,15 +436,15 @@ proptest! {
 
     #[test]
     fn text_without_delimiters_parses_to_itself(source in "[^{}\\[\\]]{0,48}") {
-        let format = source.parse::<Format>().expect("text parses");
+        let format = Format::parse(&source, &Fallbacks::default()).expect("text parses");
         prop_assert_eq!(format.to_string(), source);
     }
 
     #[test]
     fn a_format_parses_back_from_its_canonical_text(source in prop_oneof![delimited(), "\\PC{0,24}"]) {
-        if let Ok(format) = source.parse::<Format>() {
+        if let Ok(format) = Format::parse(&source, &Fallbacks::default()) {
             let shown = format.to_string();
-            let again = shown.parse::<Format>().expect("the canonical text parses");
+            let again = Format::parse(&shown, &Fallbacks::default()).expect("the canonical text parses");
             prop_assert_eq!(&again, &format);
             prop_assert_eq!(again.to_string(), shown);
         }

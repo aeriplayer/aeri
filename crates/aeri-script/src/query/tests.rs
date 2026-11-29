@@ -7,6 +7,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::error::ParseErrorKind;
+use crate::fallbacks::Fallbacks;
 
 /// A track whose path has none of the letters the tests search for.
 fn track(tags: &[(&str, &str)]) -> Track {
@@ -23,15 +24,12 @@ fn track_at(path: &str, tags: &[(&str, &str)]) -> Track {
 }
 
 fn query(source: &str) -> Query {
-    source
-        .parse()
+    Query::parse(source, &Fallbacks::default())
         .unwrap_or_else(|error| panic!("{source:?} does not parse: {error}"))
 }
 
 fn error(source: &str) -> ParseError {
-    source
-        .parse::<Query>()
-        .expect_err("the query does not parse")
+    Query::parse(source, &Fallbacks::default()).expect_err("the query does not parse")
 }
 
 fn matches(source: &str, tags: &[(&str, &str)]) -> bool {
@@ -159,9 +157,9 @@ fn comparisons_read_the_leading_integer() {
 fn a_key_that_is_an_expression_compares_its_values_as_numbers() {
     let rated = [("RATING", "4"), ("RATING", "9")];
 
-    assert!(matches("{missing ?? rating}:>8", &rated));
-    assert!(matches("{missing ?? rating}:<5", &rated));
-    assert!(!matches("{missing ?? rating}:>9", &rated));
+    assert!(matches("{upper(missing) ?? rating}:>8", &rated));
+    assert!(matches("{upper(missing) ?? rating}:<5", &rated));
+    assert!(!matches("{upper(missing) ?? rating}:>9", &rated));
     assert!(matches("{add(rating, 1)}:5", &[("RATING", "4")]));
     assert!(!matches("{upper(missing)}:>0", &rated));
     assert!(!matches("{upper(missing)}:0..9", &rated));
@@ -341,14 +339,17 @@ fn the_canonical_text_spells_every_construct_one_way() {
     let cases = [
         ("Motörhead", r#""motorhead""#),
         ("  a   b ", r#""a" "b""#),
-        ("artist:Beyoncé", r#"{ARTIST}:"beyonce""#),
-        ("ARTIST:=x", r#"{ARTIST}:="x""#),
+        ("artist:Beyoncé", r#"{raw(ARTIST)}:"beyonce""#),
+        ("ARTIST:=x", r#"{raw(ARTIST)}:="x""#),
         (
             "rating:>=3 rating:<5 rating:>1 rating:<=2",
-            "{RATING}:>=3 {RATING}:<5 {RATING}:>1 {RATING}:<=2",
+            "{raw(RATING)}:>=3 {raw(RATING)}:<5 {raw(RATING)}:>1 {raw(RATING)}:<=2",
         ),
-        ("date:1990..1999", "{DATE}:1990..1999"),
-        ("has:artist -has:{upper(a)}", "has:{ARTIST} -has:{upper(A)}"),
+        ("date:1990..1999", "{raw(DATE)}:1990..1999"),
+        (
+            "has:artist -has:{upper(a)}",
+            "has:{raw(ARTIST)} -has:{upper(raw(A))}",
+        ),
         ("a OR b c", r#""a" OR "b" "c""#),
         ("(a b) OR c", r#"("a" "b") OR "c""#),
         ("a OR (b OR c)", r#""a" OR "b" OR "c""#),
@@ -359,14 +360,14 @@ fn the_canonical_text_spells_every_construct_one_way() {
         ("-a", r#"-"a""#),
         (
             "a sort:-date sort:title limit:25",
-            r#""a" sort:-{DATE} sort:{TITLE} limit:25"#,
+            r#""a" sort:-{raw(DATE)} sort:{raw(TITLE)} limit:25"#,
         ),
         ("limit:3", "limit:3"),
-        ("sort:date", "sort:{DATE}"),
+        ("sort:date", "sort:{raw(DATE)}"),
         (r#""a \"b\" \\""#, r#""a \"b\" \\""#),
         (
             "{`musicbrainz album id`}:x",
-            r#"{`MUSICBRAINZ ALBUM ID`}:"x""#,
+            r#"{raw(`MUSICBRAINZ ALBUM ID`)}:"x""#,
         ),
     ];
 
@@ -482,7 +483,7 @@ fn an_error_reads_as_a_sentence() {
 fn parentheses_may_nest_to_the_limit_and_no_further() {
     let nested = |depth: usize| format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
 
-    assert!(nested(crate::MAX_DEPTH).parse::<Query>().is_ok());
+    assert!(Query::parse(&nested(crate::MAX_DEPTH), &Fallbacks::default()).is_ok());
 
     let found = error(&nested(crate::MAX_DEPTH + 1));
     assert_eq!(found.kind, ParseErrorKind::TooDeep);
@@ -499,7 +500,7 @@ fn a_hundred_thousand_open_parentheses_are_refused_without_overflowing_the_stack
 fn a_long_query_parses() {
     let long = "word artist:x OR (a b) ".repeat(20_000);
 
-    assert!(long.parse::<Query>().is_ok());
+    assert!(Query::parse(&long, &Fallbacks::default()).is_ok());
 }
 
 fn pool() -> impl Strategy<Value = &'static str> {
@@ -544,7 +545,7 @@ fn track_of(tags: &[(&'static str, String)]) -> Track {
 proptest! {
     #[test]
     fn parsing_arbitrary_text_never_panics_and_errors_point_inside_it(text in "\\PC{0,40}") {
-        if let Err(error) = text.parse::<Query>() {
+        if let Err(error) = Query::parse(&text, &Fallbacks::default()) {
             prop_assert!(text.get(error.span.clone()).is_some(), "{error}");
         }
     }

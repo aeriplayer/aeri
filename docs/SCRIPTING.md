@@ -2,7 +2,7 @@
 
 aeri has one small language with two forms. A **format** turns a track into text: a playlist column, a status line, the line `aeri search` prints. A **query** picks tracks and puts them in order: a search box, a library filter, an autoplaylist. Both read the same fields.
 
-> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function but `raw`) and report their mistakes. Queries parse and match (`sort:` and `limit:` are parsed and kept, and applied when search arrives), and `raw` waits for the fallback table, so it is reported as an unknown function.
+> **Status:** being built. This page is the specification that the implementation is held to ([ADR 0042](adr/0042-formats-use-braces-and-queries-use-search-syntax.md)); each step of [Phase 6](design/phase-6-scripting.md) that adds to the language updates it. So far formats parse and render (fields, properties, `??`, sections, strings, numbers, and every function) and report their mistakes. Queries parse, match, sort and facet. The fallback table is built; the `config.toml` that holds it is not, so for now a program passes the table in.
 
 ## Formats
 
@@ -49,7 +49,7 @@ album       = ["venue"]
 title       = ["filename"]
 ```
 
-A chain lists tags and properties and is never expanded further, so it cannot loop. `raw(field)` is the override: exactly the tag, with no chain. Write your own chain with `??`:
+A chain lists tags and properties and is never expanded further, so it cannot loop: with `a = ["b"]` and `b = ["a"]`, `{a}` tries `a`, then `b`, and stops. A chain applies everywhere the name does: formats, query keys, sorts and facets, and a bare word is also looked for in the tags the chains of the default search fields add. `raw(field)` is the override: exactly the tag, with no chain, even when a property has that name. It takes one field name, bare or in backticks, and nothing else. Write your own chain with `??`:
 
 ```text
 {artist}                        the chain from config.toml

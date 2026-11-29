@@ -1,30 +1,29 @@
 //! A parsed format.
 
 use std::fmt::{self, Write as _};
-use std::str::FromStr;
 
 use crate::error::ParseError;
+use crate::fallbacks::Fallbacks;
 use crate::parser;
 use crate::tree::{Expr, Field, Node};
 
 /// A format such as `[{artist} — ]{title}`, parsed once.
 ///
-/// Its [`Display`](fmt::Display) form is its canonical text: it parses back to an equal format.
+/// Its [`Display`](fmt::Display) form is its canonical text: a tag is written `raw(NAME)`, so the
+/// text parses back to an equal format whatever fallback table it is parsed with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Format {
     pub(crate) nodes: Box<[Node]>,
 }
 
-impl FromStr for Format {
-    type Err = ParseError;
-
-    /// Parses `source`.
+impl Format {
+    /// Parses `source`, a bare field name standing for its chain in `fallbacks`.
     ///
     /// # Errors
     ///
     /// [`ParseError`], with the bytes of `source` it is about.
-    fn from_str(source: &str) -> Result<Self, ParseError> {
-        parser::parse(source).map(|nodes| Self { nodes })
+    pub fn parse(source: &str, fallbacks: &Fallbacks) -> Result<Self, ParseError> {
+        parser::parse(source, fallbacks).map(|nodes| Self { nodes })
     }
 }
 
@@ -67,7 +66,11 @@ fn write_text(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
 pub(crate) fn write_expr(f: &mut fmt::Formatter<'_>, expr: &Expr) -> fmt::Result {
     match expr {
         Expr::Field(Field::Property(property)) => f.write_str(property.name()),
-        Expr::Field(Field::Tag(name)) => write_name(f, name.as_str()),
+        Expr::Field(Field::Tag(name)) => {
+            f.write_str("raw(")?;
+            write_name(f, name.as_str())?;
+            f.write_char(')')
+        }
         Expr::Text(text) => {
             f.write_char('"')?;
             for character in text.chars() {

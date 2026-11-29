@@ -9,7 +9,7 @@ use super::Parser;
 use crate::MAX_DEPTH;
 use crate::error::{ParseError, ParseErrorKind};
 use crate::query::{Comparison, Filter, Parsed, Sort};
-use crate::tree::{Expr, Field};
+use crate::tree::Expr;
 
 const A_TERM: &str = "a word, a phrase, `key:value` or a group";
 const A_VALUE: &str = "a value after the colon";
@@ -72,17 +72,6 @@ impl<'a> Parser<'a> {
             return Err(self.error_here(ParseErrorKind::Expected("the end of the key")));
         }
         Ok(key)
-    }
-
-    /// An error at the character here, or an empty span at the end of the text.
-    fn error_here(&self, kind: ParseErrorKind) -> ParseError {
-        if self.peek().is_none() {
-            return ParseError {
-                span: self.pos..self.pos,
-                kind,
-            };
-        }
-        self.error_at(self.pos, kind)
     }
 
     /// The length of the identifier at the cursor: letters, digits and underscores, starting with
@@ -161,7 +150,7 @@ impl<'a> Parser<'a> {
             Some('(') => self.group(depth),
             Some('"') => {
                 let text = self.quoted()?;
-                self.needle(&text, at).map(Filter::Words)
+                self.words(&text, at)
             }
             Some('{') => {
                 self.bump();
@@ -220,7 +209,7 @@ impl<'a> Parser<'a> {
             if name.eq_ignore_ascii_case("has") {
                 return self.key().map(Filter::Has);
             }
-            return self.matcher(Expr::Field(Field::resolve(&name)));
+            return self.matcher(self.fallbacks.resolve(&name));
         }
 
         let word = self.word();
@@ -230,7 +219,7 @@ impl<'a> Parser<'a> {
                 kind: ParseErrorKind::Expected(A_TERM),
             });
         }
-        self.needle(word, start).map(Filter::Words)
+        self.words(word, start)
     }
 
     /// What follows `key:`.
@@ -302,6 +291,14 @@ impl<'a> Parser<'a> {
         self.string_text()
     }
 
+    /// A bare word or phrase: `text` folded, looked for in the search fields.
+    fn words(&self, text: &str, at: usize) -> Result<Filter, ParseError> {
+        Ok(Filter::Words(
+            self.needle(text, at)?,
+            self.fallbacks.search_fields(),
+        ))
+    }
+
     /// `text` as a folded needle, which must have something in it.
     fn needle(&self, text: &str, at: usize) -> Result<Box<str>, ParseError> {
         let folded = fold(text);
@@ -332,9 +329,9 @@ impl<'a> Parser<'a> {
         let Some(name) = self.rest().get(..length).filter(|name| !name.is_empty()) else {
             return Err(self.error_here(ParseErrorKind::Expected(A_FIELD)));
         };
-        let field = Field::resolve(name);
+        let key = self.fallbacks.resolve(name);
         self.pos += length;
-        Ok(Expr::Field(field))
+        Ok(key)
     }
 
     /// What follows `sort:`.

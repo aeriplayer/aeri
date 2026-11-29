@@ -332,6 +332,15 @@ impl Query {
 - **`raw(name)`** parses to the tag alone, bypassing both the chain and any property of that name.
 - `Fallbacks` is plain data with no I/O. Step 9 reads it from the settings file.
 
+As built:
+
+- **`FromStr` is gone** from `Format`, `Query` and `Key`; each has `parse(source, &Fallbacks)`. A tag name resolves to the same tree as `{raw(name) ?? c1 ?? c2 …}`, so there is no new kind of node and the property in the brief's "Done when" holds by construction.
+- **`Display` prints a tag as `raw(NAME)`.** A printed tree has already been resolved, so printing a chain bare would expand it a second time under a non-empty table. `{raw(ARTIST) ?? raw(ALBUMARTIST) …}` is the canonical form of `{artist}` under foobar2000's table, and it parses back to an equal format under any table.
+- **`Fallbacks` has `defaults()`, `Default` (empty) and `insert(name, chain)`**; an empty chain deletes the entry, and a chain never lists its own name. Step 9 adds the iteration it needs to write the file.
+- **`raw(name)` is parsed, not a function:** it takes one field name (bare or in backticks), because an expression there would have no meaning.
+- **A bare word searches the default fields and the tags their chains add**; a chain's properties need no entry, since the path is always searched.
+- A chain key takes the general evaluation path, not the allocation-free one a single tag has. I tried a fast path for chains of tags, found it saved only 6 ms on a facet by artist (21 ms to 15 ms) and nothing elsewhere, and removed it. With foobar2000's table the Step 7 benchmark stays within budget: three-term query 30 ms, facet by artist 21 ms, sort by three tags 106 ms.
+
 Done when: unit tests cover each default chain, a chain to a property, `raw` beside a chain, and a table with an entry deleted. Property tests show that for any table, `{f}` renders as `{raw(f) ?? c1 ?? c2 …}` does, and that the empty table makes `{f}` and `{raw(f)}` identical.
 
 ## Step 9 — settings: `config.toml`

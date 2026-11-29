@@ -2,13 +2,13 @@
 
 use std::fmt::{self, Write as _};
 use std::num::NonZeroUsize;
-use std::str::FromStr;
 use std::sync::Arc;
 
-use aeri_core::{Track, fold};
+use aeri_core::{FieldName, Track, fold};
 
 use crate::error::ParseError;
 use crate::eval::eval;
+use crate::fallbacks::Fallbacks;
 use crate::format::write_expr;
 use crate::parser;
 use crate::text::leading_integer;
@@ -16,7 +16,7 @@ use crate::tree::{Expr, Field};
 use crate::value::Value;
 
 /// The tags a bare word is looked for in, besides the path.
-const DEFAULT_FIELDS: [&str; 8] = [
+pub(crate) const DEFAULT_FIELDS: [&str; 8] = [
     "artist",
     "title",
     "album",
@@ -52,8 +52,8 @@ pub(crate) struct Parsed {
 pub(crate) enum Filter {
     /// The empty query.
     All,
-    /// A bare word or phrase, looked for in the default fields and the path.
-    Words(Box<str>),
+    /// A bare word or phrase, looked for in these tags and the path.
+    Words(Box<str>, Box<[FieldName]>),
     /// `key:text`: some value of the key contains the text.
     Contains(Expr, Box<str>),
     /// `key:=text`: some value of the key is the text.
@@ -107,11 +107,11 @@ impl Filter {
     pub(crate) fn holds(&self, track: &Track) -> bool {
         match self {
             Self::All => true,
-            Self::Words(needle) => {
-                DEFAULT_FIELDS.iter().any(|field| {
+            Self::Words(needle, fields) => {
+                fields.iter().any(|field| {
                     track
                         .tags
-                        .folded(field)
+                        .folded(field.as_str())
                         .iter()
                         .any(|key| key.contains(&**needle))
                 }) || track
@@ -200,20 +200,18 @@ pub(crate) struct Sort {
     pub(crate) descending: bool,
 }
 
-impl FromStr for Query {
-    type Err = ParseError;
-
-    /// Parses `source`.
+impl Query {
+    /// Parses `source`, a bare field name standing for its chain in `fallbacks`.
     ///
     /// # Errors
     ///
     /// [`ParseError`], with the bytes of `source` it is about.
-    fn from_str(source: &str) -> Result<Self, ParseError> {
+    pub fn parse(source: &str, fallbacks: &Fallbacks) -> Result<Self, ParseError> {
         let Parsed {
             filter,
             sorts,
             limit,
-        } = parser::parse_query(source)?;
+        } = parser::parse_query(source, fallbacks)?;
         Ok(Self {
             source: source.into(),
             filter,
@@ -239,7 +237,8 @@ impl Query {
         self.filter.holds(track)
     }
 
-    /// The text this query was parsed from, for storing it.
+    /// The text this query was parsed from, for storing it. Parse it again with the same table to
+    /// get the same query back.
     #[must_use]
     pub fn source(&self) -> &str {
         &self.source
@@ -272,7 +271,7 @@ impl fmt::Display for Query {
 fn write_filter(f: &mut fmt::Formatter<'_>, filter: &Filter) -> fmt::Result {
     match filter {
         Filter::All => Ok(()),
-        Filter::Words(needle) => write_quoted(f, needle),
+        Filter::Words(needle, _) => write_quoted(f, needle),
         Filter::Contains(key, needle) => {
             write_key(f, key)?;
             f.write_char(':')?;

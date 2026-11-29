@@ -9,36 +9,47 @@ use std::ops::Range;
 
 use crate::MAX_DEPTH;
 use crate::error::{ParseError, ParseErrorKind};
+use crate::fallbacks::Fallbacks;
 use crate::function::Function;
+use aeri_core::FieldName;
+
 use crate::tree::{Expr, Field, Node};
 
 const A_TERM: &str = "a field, a string or a number";
+const A_TAG_NAME: &str = "a field name";
+const AFTER_TAG_NAME: &str = "`)` after the field name";
 const AN_END: &str = "`}` or `??`";
 const AN_ARGUMENT_END: &str = "`,`, `)` or `??`";
 
-pub(crate) fn parse(source: &str) -> Result<Box<[Node]>, ParseError> {
+pub(crate) fn parse(source: &str, fallbacks: &Fallbacks) -> Result<Box<[Node]>, ParseError> {
     Parser {
         source,
         pos: 0,
         calls: 0,
+        fallbacks,
     }
     .format()
 }
 
-pub(crate) fn parse_key(source: &str) -> Result<Expr, ParseError> {
+pub(crate) fn parse_key(source: &str, fallbacks: &Fallbacks) -> Result<Expr, ParseError> {
     Parser {
         source,
         pos: 0,
         calls: 0,
+        fallbacks,
     }
     .whole_key()
 }
 
-pub(crate) fn parse_query(source: &str) -> Result<crate::query::Parsed, ParseError> {
+pub(crate) fn parse_query(
+    source: &str,
+    fallbacks: &Fallbacks,
+) -> Result<crate::query::Parsed, ParseError> {
     Parser {
         source,
         pos: 0,
         calls: 0,
+        fallbacks,
     }
     .query()
 }
@@ -56,6 +67,7 @@ struct Parser<'a> {
     pos: usize,
     /// How many calls enclose the position.
     calls: usize,
+    fallbacks: &'a Fallbacks,
 }
 
 impl Parser<'_> {
@@ -87,6 +99,17 @@ impl Parser<'_> {
             .and_then(|rest| rest.chars().next())
             .map_or(1, char::len_utf8);
         at..at + width
+    }
+
+    /// An error at the character here, or an empty span at the end of the text.
+    fn error_here(&self, kind: ParseErrorKind) -> ParseError {
+        if self.peek().is_none() {
+            return ParseError {
+                span: self.pos..self.pos,
+                kind,
+            };
+        }
+        self.error_at(self.pos, kind)
     }
 
     fn error_at(&self, at: usize, kind: ParseErrorKind) -> ParseError {
@@ -201,7 +224,7 @@ impl Parser<'_> {
         }
         match <[Expr; 1]>::try_from(terms) {
             Ok([only]) => Ok(only),
-            Err(terms) => Ok(Expr::Or(terms.into_boxed_slice())),
+            Err(terms) => Ok(Expr::Or(flatten(terms))),
         }
     }
 
@@ -280,7 +303,7 @@ impl Parser<'_> {
         }
     }
 
-    fn quoted_name(&mut self) -> Result<Expr, ParseError> {
+    fn quoted_name_text(&mut self) -> Result<String, ParseError> {
         let open = self.pos;
         self.bump();
         let mut name = String::new();
@@ -301,7 +324,12 @@ impl Parser<'_> {
                 kind: ParseErrorKind::EmptyFieldName,
             });
         }
-        Ok(Expr::Field(Field::resolve(&name)))
+        Ok(name)
+    }
+
+    fn quoted_name(&mut self) -> Result<Expr, ParseError> {
+        let name = self.quoted_name_text()?;
+        Ok(self.fallbacks.resolve(&name))
     }
 
     /// A bare name, or a call.
@@ -315,7 +343,10 @@ impl Parser<'_> {
         }
         let name = self.source.get(start..self.pos).unwrap_or_default();
         if self.peek() != Some('(') {
-            return Ok(Expr::Field(Field::resolve(name)));
+            return Ok(self.fallbacks.resolve(name));
+        }
+        if name.eq_ignore_ascii_case("raw") {
+            return self.raw();
         }
         let Some(function) = Function::from_name(name) else {
             return Err(ParseError {
@@ -324,6 +355,36 @@ impl Parser<'_> {
             });
         };
         self.call(function, start, open)
+    }
+
+    /// `raw(name)`: exactly the tag called `name`, whatever chain or property the name has. The
+    /// cursor is at the `(`.
+    fn raw(&mut self) -> Result<Expr, ParseError> {
+        self.bump();
+        self.skip_whitespace();
+        let name = match self.peek() {
+            Some('`') => self.quoted_name_text()?,
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                let start = self.pos;
+                while self
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    self.bump();
+                }
+                self.source
+                    .get(start..self.pos)
+                    .unwrap_or_default()
+                    .to_owned()
+            }
+            _ => return Err(self.error_here(ParseErrorKind::Expected(A_TAG_NAME))),
+        };
+        self.skip_whitespace();
+        if self.peek() != Some(')') {
+            return Err(self.error_here(ParseErrorKind::Expected(AFTER_TAG_NAME)));
+        }
+        self.bump();
+        Ok(Expr::Field(Field::Tag(FieldName::from(name.as_str()))))
     }
 
     /// The arguments of a call to `function`, whose name begins at `start` and whose `(` is next.
@@ -374,6 +435,19 @@ impl Parser<'_> {
         }
         Ok(Expr::Call(function, args.into_boxed_slice()))
     }
+}
+
+/// `terms` with any alternative that is itself a chain of alternatives (a name with a fallback
+/// chain) spliced in: `??` is associative, and printing the result must parse back to it.
+fn flatten(terms: Vec<Expr>) -> Box<[Expr]> {
+    let mut flat = Vec::with_capacity(terms.len());
+    for term in terms {
+        match term {
+            Expr::Or(inner) => flat.extend(inner),
+            other => flat.push(other),
+        }
+    }
+    flat.into_boxed_slice()
 }
 
 /// Moves the literal text gathered so far into `nodes`.

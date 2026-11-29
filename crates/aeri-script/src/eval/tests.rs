@@ -6,6 +6,7 @@ use std::time::Duration;
 use aeri_core::{Codec, FieldName, Source, Track};
 use proptest::prelude::*;
 
+use crate::fallbacks::Fallbacks;
 use crate::format::Format;
 use crate::function::Function;
 
@@ -21,8 +22,7 @@ fn track(tags: &[(&str, &str)]) -> Track {
 }
 
 fn run(source: &str, track: &Track) -> String {
-    source
-        .parse::<Format>()
+    Format::parse(source, &Fallbacks::default())
         .unwrap_or_else(|error| panic!("{source:?} does not parse: {error}"))
         .render(track)
 }
@@ -536,7 +536,10 @@ fn every_function_has_a_documented_signature_that_parses() {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        assert!(call.parse::<Format>().is_ok(), "{call}");
+        assert!(
+            Format::parse(&call, &Fallbacks::default()).is_ok(),
+            "{call}"
+        );
     }
 }
 
@@ -579,7 +582,7 @@ proptest! {
         let mut song = track(&[("A", "x"), ("A", "42"), ("TITLE", "The Wall"), ("DATE", "1995-03-01"), ("ARTIST", "é")]);
         song.properties.duration = Some(Duration::from_millis(61_500));
 
-        let format: Format = source.parse().expect("the arity is respected");
+        let format: Format = Format::parse(&source, &Fallbacks::default()).expect("the arity is respected");
 
         prop_assert!(format.render(&song).len() <= 8_192 + 64 * 64);
     }

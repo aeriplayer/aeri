@@ -5,6 +5,7 @@ use aeri_core::{FieldName, Source, Track};
 use proptest::prelude::*;
 
 use super::*;
+use crate::fallbacks::Fallbacks;
 
 /// A track whose `ID` tag is `id`, with the other tags given.
 fn track(id: usize, tags: &[(&str, &str)]) -> Arc<Track> {
@@ -29,7 +30,7 @@ fn library(rows: &[&[(&str, &str)]]) -> Vec<Arc<Track>> {
 }
 
 fn query(source: &str) -> Query {
-    source.parse().expect("the query parses")
+    Query::parse(source, &Fallbacks::default()).expect("the query parses")
 }
 
 fn id_of(track: &Arc<Track>) -> usize {
@@ -203,7 +204,7 @@ fn facets_count_the_tracks_with_each_value() {
         &[],
         &[("GENRE", "Rock"), ("GENRE", "Rock")],
     ]);
-    let key: Key = "genre".parse().expect("the key parses");
+    let key: Key = Key::parse("genre", &Fallbacks::default()).expect("the key parses");
 
     let facets = facet(&key, &tracks);
 
@@ -223,7 +224,7 @@ fn a_facet_may_group_by_an_expression_and_orders_numbers_naturally() {
         &[("DATE", "99")],
         &[("DATE", "later")],
     ]);
-    let key: Key = "{year(date)}".parse().expect("the key parses");
+    let key: Key = Key::parse("{year(date)}", &Fallbacks::default()).expect("the key parses");
 
     let shown: Vec<_> = facet(&key, &tracks)
         .into_iter()
@@ -242,7 +243,7 @@ fn facets_are_listed_by_folded_key_with_digits_as_numbers() {
         &[("DISC", "Écu")],
         &[("DISC", "eclat")],
     ]);
-    let key: Key = "disc".parse().expect("the key parses");
+    let key: Key = Key::parse("disc", &Fallbacks::default()).expect("the key parses");
 
     let shown: Vec<_> = facet(&key, &tracks)
         .into_iter()
@@ -255,7 +256,7 @@ fn facets_are_listed_by_folded_key_with_digits_as_numbers() {
 #[test]
 fn facet_values_that_order_alike_are_listed_by_spelling() {
     let tracks = library(&[&[("DISC", "1")], &[("DISC", "01")], &[("DISC", "001")]]);
-    let key: Key = "disc".parse().expect("the key parses");
+    let key: Key = Key::parse("disc", &Fallbacks::default()).expect("the key parses");
 
     let shown: Vec<_> = facet(&key, &tracks)
         .into_iter()
@@ -275,15 +276,15 @@ fn facet_values_that_order_alike_are_listed_by_spelling() {
 #[test]
 fn a_key_parses_and_prints_canonically() {
     let cases = [
-        ("genre", "{GENRE}"),
-        ("  Genre ", "{GENRE}"),
-        ("{year(date)}", "{year(DATE)}"),
-        ("{ `a b` }", "{`A B`}"),
+        ("genre", "{raw(GENRE)}"),
+        ("  Genre ", "{raw(GENRE)}"),
+        ("{year(date)}", "{year(raw(DATE))}"),
+        ("{ `a b` }", "{raw(`A B`)}"),
         ("length", "{length}"),
     ];
 
     for (source, canonical) in cases {
-        let key: Key = source.parse().expect("the key parses");
+        let key: Key = Key::parse(source, &Fallbacks::default()).expect("the key parses");
         assert_eq!(key.to_string(), canonical, "{source:?}");
     }
 }
@@ -302,7 +303,7 @@ fn a_key_with_anything_else_is_refused() {
     ];
 
     for (source, span) in cases {
-        let error = source.parse::<Key>().expect_err("the key does not parse");
+        let error = Key::parse(source, &Fallbacks::default()).expect_err("the key does not parse");
         assert_eq!(error.span, span, "{source:?}");
     }
 }
@@ -380,7 +381,7 @@ proptest! {
 
     #[test]
     fn facet_counts_add_up_to_the_distinct_values_of_each_track(tracks in many()) {
-        let key: Key = "genre".parse().expect("the key parses");
+        let key: Key = Key::parse("genre", &Fallbacks::default()).expect("the key parses");
         let expected: usize = tracks
             .iter()
             .map(|track| {

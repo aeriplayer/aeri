@@ -93,7 +93,7 @@ The budgets of [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-
 
 ## Search at 100,000 tracks
 
-The budgets of the Phase 6 brief (D8), on one thread. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo bench -p aeri-script`, over 100,000 tracks generated in memory: twelve tags each, 2,000 artists (a quarter of them with accented names), 8,000 albums, folded keys included. Median of ten samples.
+The budgets of the Phase 6 brief (D8), on one thread. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo bench -p aeri-script`, over 100,000 tracks generated in memory: twelve tags each, 2,000 artists (a quarter of them with accented names), 8,000 albums, folded keys included. Median of ten samples. Re-measured the same day with foobar2000's fallback table in place (Step 8), so `artist` is a chain of four tags: 30 ms, 6 ms, 12 ms, 106 ms, 27 ms, 33 ms and 21 ms in the order of the table.
 
 | Measure | Budget | Result |
 | --- | --- | --- |

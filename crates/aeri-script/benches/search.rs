@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use aeri_core::{Codec, FieldName, Keyed, Source, Track};
-use aeri_script::{Format, Key, Query, facet, search};
+use aeri_script::{Fallbacks, Format, Key, Query, facet, search};
 use divan::{Bencher, black_box};
 
 const TRACKS: usize = 100_000;
@@ -162,7 +162,7 @@ fn library() -> &'static [Arc<Track>] {
 }
 
 fn query(source: &str) -> Query {
-    source.parse().expect("the query parses")
+    Query::parse(source, &Fallbacks::defaults()).expect("the query parses")
 }
 
 #[divan::bench(sample_count = 10)]
@@ -192,7 +192,8 @@ fn a_word_that_matches_nothing(bencher: Bencher) {
 #[divan::bench(sample_count = 10)]
 fn render_a_two_field_format_for_every_track(bencher: Bencher) {
     let tracks = library();
-    let format: Format = "[{artist} — ]{title}".parse().expect("the format parses");
+    let format: Format =
+        Format::parse("[{artist} — ]{title}", &Fallbacks::defaults()).expect("the format parses");
 
     bencher.bench_local(|| {
         let mut out = String::new();
@@ -225,7 +226,7 @@ fn sort_by_a_format(bencher: Bencher) {
 #[divan::bench(sample_count = 10)]
 fn facet_by_artist(bencher: Bencher) {
     let tracks = library();
-    let key: Key = "artist".parse().expect("the key parses");
+    let key: Key = Key::parse("artist", &Fallbacks::defaults()).expect("the key parses");
 
     bencher.bench_local(|| black_box(facet(&key, black_box(tracks))).len());
 }

@@ -6,13 +6,13 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use aeri_core::{Track, fold};
 
 use crate::error::ParseError;
 use crate::eval::eval;
+use crate::fallbacks::Fallbacks;
 use crate::parser;
 use crate::query::{Query, Sort, write_key};
 use crate::tree::{Expr, Field};
@@ -24,16 +24,14 @@ use crate::tree::{Expr, Field};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key(Expr);
 
-impl FromStr for Key {
-    type Err = ParseError;
-
-    /// Parses `source`.
+impl Key {
+    /// Parses `source`, a bare field name standing for its chain in `fallbacks`.
     ///
     /// # Errors
     ///
     /// [`ParseError`], with the bytes of `source` it is about.
-    fn from_str(source: &str) -> Result<Self, ParseError> {
-        parser::parse_key(source).map(Self)
+    pub fn parse(source: &str, fallbacks: &Fallbacks) -> Result<Self, ParseError> {
+        parser::parse_key(source, fallbacks).map(Self)
     }
 }
 

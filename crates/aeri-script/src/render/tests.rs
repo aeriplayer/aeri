@@ -9,6 +9,7 @@ use aeri_core::{Channels, Codec, FieldName, SampleRate, Source, Track};
 use proptest::prelude::*;
 
 use super::*;
+use crate::fallbacks::Fallbacks;
 
 const SONG: &str = "/music/Artist/Album/01 Song.FLAC";
 
@@ -26,8 +27,7 @@ fn at(path: &str) -> Track {
 }
 
 fn render(format: &str, track: &Track) -> String {
-    format
-        .parse::<Format>()
+    Format::parse(format, &Fallbacks::default())
         .expect("the format parses")
         .render(track)
 }
@@ -264,7 +264,8 @@ fn a_nested_section_shows_without_the_outer_needing_its_fields() {
 
 #[test]
 fn rendering_appends_to_the_buffer_it_is_given() {
-    let format: Format = "[{title}]!".parse().expect("the format parses");
+    let format: Format =
+        Format::parse("[{title}]!", &Fallbacks::default()).expect("the format parses");
     let tagged = track(&[("TITLE", "Song")]);
     let mut out = String::from("row: ");
 
@@ -336,8 +337,8 @@ proptest! {
         }
         let pairs: Vec<(&str, &str)> = tags.iter().map(|(n, v)| (*n, v.as_str())).collect();
         let source = pieces.concat();
-        if let Ok(format) = source.parse::<Format>() {
-            let again: Format = format.to_string().parse().expect("the canonical text parses");
+        if let Ok(format) = Format::parse(&source, &Fallbacks::default()) {
+            let again: Format = Format::parse(&format.to_string(), &Fallbacks::default()).expect("the canonical text parses");
 
             let song = track(&pairs);
 
