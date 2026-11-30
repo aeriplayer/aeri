@@ -68,6 +68,10 @@ pub enum PlayerError {
         source: std::io::Error,
     },
 
+    /// The cover of a track could not be looked for.
+    #[error("cannot look for the cover")]
+    Cover(#[from] aeri_library::CoverError),
+
     /// The library failed.
     #[error("the library failed")]
     Library(#[from] aeri_library::LibraryError),

@@ -25,6 +25,8 @@ python3 -I generate.py "$BASE/base.flac" "$BASE/base.mp3" .
 | `truncated-tag.mp3` | An ID3v2.4 tag cut short, with no audio after it; the file is corrupt |
 | `flac-repeated-artist.flac` | Repeated `ARTIST` comments, mixed-case keys, and both spellings of the album artist and of the track total |
 | `custom-field.flac` | A repeated custom field, a custom field with a space, and a mixed-case ReplayGain key |
+| `cover-embedded.flac`, `cover-embedded.mp3` | A 2x2 red PNG as the front cover (a FLAC `PICTURE` block, an ID3v2.3 `APIC` frame) |
+| `cover-back-only.flac` | The same PNG, marked as the back cover |
 | `invalid-utf8.flac` | One comment whose value is not UTF-8, between two that are; the bad bytes read as U+FFFD |
 
 The ReplayGain fixtures of `aeri-decode` (`sine-rg.flac`, `sine-rg.mp3`, `sine-rg-bad.flac`) and its `not-audio.flac` are read from there, so the two readers are pinned against the same files.

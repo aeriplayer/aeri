@@ -4,6 +4,7 @@
 //! This crate depends on `aeri-core` only. `aeri-player` owns a [`Library`] on behalf of
 //! every frontend.
 
+mod cover;
 mod error;
 mod intern;
 mod library;
@@ -18,6 +19,7 @@ mod testing;
 mod tracks;
 mod watch;
 
+pub use cover::{Cover, CoverError, CoverFormat, MAX_COVER_BYTES, cover};
 pub use error::{DatabaseError, LibraryError};
 pub use library::{Library, LibraryEvent};
 #[cfg(fuzzing)]
