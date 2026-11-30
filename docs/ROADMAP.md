@@ -120,7 +120,7 @@ Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with
 - [x] Create `aeri-gui`: application shell, widget trait and registry, layout tree loaded from a file
 - [x] Playlist view: scripted columns, grouping, sorting, selection, drag to reorder
 - [x] Playlist tabs
-- [ ] Transport controls, seekbar, volume
+- [x] Transport controls, seekbar, volume
 - [ ] Library tree and filter widgets; search box
 - [ ] Cover art; status bar
 - [ ] Keyboard shortcuts

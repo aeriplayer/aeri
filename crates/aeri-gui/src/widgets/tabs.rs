@@ -79,13 +79,7 @@ impl Widget for PlaylistTabs {
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {
-        table.keys().next().map_or(Ok(()), |key| {
-            Err(SettingsError::Shape(
-                <toml::de::Error as serde::de::Error>::custom(format!(
-                    "unknown key `{key}`: playlist-tabs has no settings"
-                )),
-            ))
-        })
+        super::no_settings(Self::ID, table)
     }
 
     fn new((): (), models: &Models, window: &mut Window, cx: &mut Context<Self>) -> Self {

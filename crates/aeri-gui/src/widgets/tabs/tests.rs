@@ -1,70 +1,43 @@
 //! The tabs in a headless window: clicks and drags in, commands out.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
+use aeri_core::PlaybackState;
 use aeri_player::{PlayerState, PlaylistId};
-use aeri_script::{Fallbacks, Query};
+use aeri_script::Query;
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
 };
 
 use super::{PlaylistTabs, What};
-use crate::commands::{Command, Commands};
-use crate::models::{Models, Viewed};
-use crate::testing::{block_on, click, press, redraw, seed};
-use crate::tokens;
+use crate::commands::Command;
+use crate::models::Viewed;
+use crate::testing::{Rig, block_on, click, press, redraw, rig, seed};
 use crate::widget::Widget as _;
 
 struct Harness {
+    rig: Rig,
     view: Entity<PlaylistTabs>,
-    session: Entity<PlayerState>,
-    viewed: Entity<Viewed>,
-    sent: Rc<RefCell<Vec<Command>>>,
 }
 
-impl Harness {
-    fn sent(&self) -> Vec<Command> {
-        self.sent.borrow().clone()
-    }
+impl std::ops::Deref for Harness {
+    type Target = Rig;
 
-    fn viewed(&self, cx: &VisualTestContext) -> Option<PlaylistId> {
-        cx.read_entity(&self.viewed, |viewed, _| viewed.0)
+    fn deref(&self) -> &Rig {
+        &self.rig
     }
 }
 
 fn harness(app: &mut TestAppContext, state: PlayerState) -> (Harness, &mut VisualTestContext) {
-    app.update(|cx| {
-        gpui_kit::init(cx);
-        tokens::install(cx);
-    });
-    let sent = Rc::new(RefCell::new(Vec::new()));
-    let log = Rc::clone(&sent);
-    let (session, viewed, error) = app.update(|cx| {
-        (
-            cx.new(|_| state),
-            cx.new(|_| Viewed::default()),
-            cx.new(|_| None),
-        )
-    });
-    let models = Models {
-        session: session.clone(),
-        viewed: viewed.clone(),
-        fallbacks: Fallbacks::default(),
-        commands: Commands::recorded_by(move |command| log.borrow_mut().push(command)),
-        error,
-    };
+    let rig = rig(app, state, PlaybackState::Stopped);
+    let models = rig.models.clone();
     let (view, cx) = app.add_window_view(|window, cx| PlaylistTabs::new((), &models, window, cx));
     redraw(cx);
-    (
-        Harness {
-            view,
-            session,
-            viewed,
-            sent,
-        },
-        cx,
-    )
+    (Harness { rig, view }, cx)
+}
+
+impl Harness {
+    fn viewed(&self, cx: &VisualTestContext) -> Option<PlaylistId> {
+        cx.read_entity(&self.viewed, |viewed, _| viewed.0)
+    }
 }
 
 /// A state with the seeded playlist, then `names` made after it, and the ids in tab order.
@@ -302,7 +275,7 @@ fn the_view_falls_back_when_the_chosen_playlist_is_gone() {
 fn tabs_take_no_settings() {
     let read = |source: &str| {
         let table: toml::Table = source.parse().expect("TOML");
-        PlaylistTabs::settings(&table, &Fallbacks::default())
+        PlaylistTabs::settings(&table, &aeri_script::Fallbacks::default())
             .err()
             .map(|error| error.to_string())
     };

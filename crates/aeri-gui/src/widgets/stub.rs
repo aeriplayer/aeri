@@ -9,16 +9,7 @@ use crate::widget::{SettingsError, Widget};
 
 /// The ids of the widgets that are not built yet, in the order of the default layout. `Stub<N>`
 /// stands in for `IDS[N]`, and a number past the end does not compile.
-const IDS: [&str; 8] = [
-    "library-tree",
-    "filter",
-    "search",
-    "cover",
-    "transport",
-    "seekbar",
-    "volume",
-    "status",
-];
+const IDS: [&str; 5] = ["library-tree", "filter", "search", "cover", "status"];
 
 pub(crate) struct Stub<const N: usize> {
     settings: usize,

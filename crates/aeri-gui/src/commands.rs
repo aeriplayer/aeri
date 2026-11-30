@@ -7,7 +7,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aeri_player::{EntryId, Player, PlayerError, PlaylistId};
+use aeri_core::Volume;
+use aeri_player::{EntryId, PlaybackOrder, Player, PlayerError, PlaylistId, Seek};
 use aeri_script::{Query, SortKey};
 use gpui_kit::{App, Entity, SharedString};
 
@@ -35,6 +36,24 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         keys: Vec<SortKey>,
     },
+    /// Start playing where the player left off.
+    Play,
+    /// Pause when playing, resume when paused.
+    TogglePause,
+    /// Stop and unload.
+    Stop,
+    /// Skip to the next entry.
+    Next,
+    /// Skip to the previous entry.
+    Previous,
+    /// Move within the track that is playing.
+    Seek(Seek),
+    /// Change how the active playlist is played through.
+    SetOrder(PlaybackOrder),
+    /// Stop, or not, when the current entry ends.
+    SetStopAfterCurrent(bool),
+    /// Set the output volume.
+    SetVolume(Volume),
     /// Make an empty playlist.
     CreatePlaylist { name: String },
     /// Give a playlist another name.
@@ -121,6 +140,15 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
             before,
         } => player.move_entries_before(playlist, entries, before).await,
         Command::Sort { playlist, keys } => player.sort(playlist, keys).await,
+        Command::Play => player.play().await,
+        Command::TogglePause => player.toggle_pause().await,
+        Command::Stop => player.stop().await,
+        Command::Next => player.next().await,
+        Command::Previous => player.previous().await,
+        Command::Seek(seek) => player.seek(seek).await,
+        Command::SetOrder(order) => player.set_order(order).await,
+        Command::SetStopAfterCurrent(stop) => player.set_stop_after_current(stop).await,
+        Command::SetVolume(volume) => player.set_volume(volume).await,
         Command::CreatePlaylist { name } => player.create_playlist(name).await.map(drop),
         Command::RenamePlaylist { playlist, name } => player.rename_playlist(playlist, name).await,
         Command::DeletePlaylist { playlist } => player.delete_playlist(playlist).await,

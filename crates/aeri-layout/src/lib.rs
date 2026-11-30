@@ -5,6 +5,7 @@
 //! tree, or to a [`LayoutError`] with the line it is about. This crate does no I/O and names no
 //! toolkit.
 
+mod clock;
 mod error;
 mod parse;
 mod rows;
@@ -12,6 +13,7 @@ mod selection;
 mod shares;
 mod tree;
 
+pub use clock::clock;
 pub use error::LayoutError;
 pub use rows::{Row, row_of, rows, ungrouped};
 pub use selection::{Drop, Selection};
