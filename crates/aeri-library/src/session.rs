@@ -23,6 +23,25 @@ pub enum Edit {
         /// Its name.
         name: String,
     },
+    /// A playlist's new name.
+    RenamePlaylist {
+        /// The playlist.
+        playlist: u64,
+        /// Its new name.
+        name: String,
+    },
+    /// A playlist taken away with its entries, and their places in the queue.
+    DeletePlaylist {
+        /// The playlist.
+        playlist: u64,
+    },
+    /// A playlist moved to just before another, or to the end.
+    MovePlaylistBefore {
+        /// The playlist to move.
+        playlist: u64,
+        /// The playlist it goes before; `None` for the end.
+        before: Option<u64>,
+    },
     /// Entries at the end of a playlist, each an id and the path of its track.
     Append {
         /// The playlist.
@@ -94,7 +113,7 @@ pub struct Resume {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct Session {
-    /// The playlists, in the order they were created.
+    /// The playlists, in tab order.
     pub playlists: Vec<StoredPlaylist>,
     /// The queue, front first.
     pub queue: Vec<u64>,
@@ -150,6 +169,18 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
                  VALUES (?1, ?2, (SELECT COALESCE(MAX(position) + 1, 0) FROM playlist))",
                 params![row(*id)?, name],
             )?;
+        }
+        Edit::RenamePlaylist { playlist, name } => {
+            transaction.execute(
+                "UPDATE playlist SET name = ?1 WHERE id = ?2",
+                params![name, row(*playlist)?],
+            )?;
+        }
+        Edit::DeletePlaylist { playlist } => {
+            transaction.execute("DELETE FROM playlist WHERE id = ?1", [row(*playlist)?])?;
+        }
+        Edit::MovePlaylistBefore { playlist, before } => {
+            move_playlist_before(&transaction, row(*playlist)?, before.map(row).transpose()?)?;
         }
         Edit::Append { playlist, entries } => append(&transaction, row(*playlist)?, entries)?,
         Edit::Remove { playlist, entries } => {
@@ -269,6 +300,34 @@ fn move_before(
     transaction.execute(
         "UPDATE playlist_entry SET position = ?1 WHERE id = ?2 AND playlist_id = ?3",
         [target, entry, playlist],
+    )?;
+    Ok(())
+}
+
+fn move_playlist_before(
+    transaction: &Transaction<'_>,
+    playlist: i64,
+    before: Option<i64>,
+) -> rusqlite::Result<()> {
+    let target = match before {
+        Some(before) => transaction.query_row(
+            "SELECT position FROM playlist WHERE id = ?1",
+            [before],
+            |row| row.get::<_, i64>(0),
+        )?,
+        None => transaction.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist",
+            [],
+            |row| row.get(0),
+        )?,
+    };
+    transaction.execute(
+        "UPDATE playlist SET position = position + 1 WHERE position >= ?1",
+        [target],
+    )?;
+    transaction.execute(
+        "UPDATE playlist SET position = ?1 WHERE id = ?2",
+        [target, playlist],
     )?;
     Ok(())
 }

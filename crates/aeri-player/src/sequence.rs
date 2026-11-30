@@ -129,7 +129,7 @@ impl Sequence {
         }
     }
 
-    /// Every playlist, in the order they were created.
+    /// Every playlist, in tab order: the order they were created, until one is moved.
     #[must_use]
     pub fn playlists(&self) -> &[Arc<Playlist>] {
         &self.playlists
@@ -326,6 +326,82 @@ impl Sequence {
             self.rebuild_shuffle();
         }
         id
+    }
+
+    /// Gives a playlist a new name.
+    ///
+    /// # Errors
+    ///
+    /// [`SequenceError::UnknownPlaylist`] when it does not exist.
+    pub fn rename_playlist(
+        &mut self,
+        playlist: PlaylistId,
+        name: String,
+    ) -> Result<(), SequenceError> {
+        self.require(playlist)?;
+        if let Some(list) = self
+            .playlists
+            .iter_mut()
+            .find(|candidate| candidate.id() == playlist)
+        {
+            Arc::make_mut(list).rename(name);
+        }
+        Ok(())
+    }
+
+    /// Takes a playlist away, with its entries and their places in the queue. Deleting the active
+    /// playlist leaves none active. The current entry is left as it is, as when its entry is
+    /// removed: it plays on, and nothing follows it from the deleted playlist.
+    ///
+    /// # Errors
+    ///
+    /// [`SequenceError::UnknownPlaylist`] when it does not exist.
+    pub fn delete_playlist(&mut self, playlist: PlaylistId) -> Result<(), SequenceError> {
+        self.require(playlist)?;
+        self.playlists
+            .retain(|candidate| candidate.id() != playlist);
+        self.queue.retain(|queued| queued.playlist != playlist);
+        if self.active == Some(playlist) {
+            self.active = None;
+            self.cursor = None;
+            self.rebuild_shuffle();
+        }
+        Ok(())
+    }
+
+    /// Moves `playlist` to just before `before`, or to the end when `before` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`SequenceError::UnknownPlaylist`] when either does not exist.
+    pub fn move_playlist_before(
+        &mut self,
+        playlist: PlaylistId,
+        before: Option<PlaylistId>,
+    ) -> Result<(), SequenceError> {
+        self.require(playlist)?;
+        if let Some(before) = before {
+            self.require(before)?;
+            if before == playlist {
+                return Ok(());
+            }
+        }
+        if let Some(from) = self
+            .playlists
+            .iter()
+            .position(|candidate| candidate.id() == playlist)
+        {
+            let moved = self.playlists.remove(from);
+            let to = before
+                .and_then(|before| {
+                    self.playlists
+                        .iter()
+                        .position(|candidate| candidate.id() == before)
+                })
+                .unwrap_or(self.playlists.len());
+            self.playlists.insert(to, moved);
+        }
+        Ok(())
     }
 
     /// Adds an entry for each track, at the end, and returns their ids in order.

@@ -43,36 +43,8 @@ impl From<LibraryEvent> for Message {
 
 #[derive(Debug)]
 pub(crate) enum Command {
-    CreateAutoplaylist {
-        name: String,
-        query: Query,
-        reply: Reply<PlaylistId>,
-    },
-    SetQuery {
-        playlist: PlaylistId,
-        query: Query,
-        reply: Reply<()>,
-    },
-    CreatePlaylist {
-        name: String,
-        reply: Reply<PlaylistId>,
-    },
-    Append {
-        to: PlaylistId,
-        tracks: Vec<Arc<Track>>,
-        reply: Reply<Vec<EntryId>>,
-    },
-    Remove {
-        from: PlaylistId,
-        entries: Vec<EntryId>,
-        reply: Reply<()>,
-    },
-    MoveBefore {
-        playlist: PlaylistId,
-        entry: EntryId,
-        before: Option<EntryId>,
-        reply: Reply<()>,
-    },
+    /// Changes to the playlists and their entries.
+    Playlist(PlaylistCommand),
     SetActive {
         playlist: PlaylistId,
         reply: Reply<()>,
@@ -112,4 +84,58 @@ pub(crate) enum Command {
         mode: ReplayGainMode,
         reply: Reply<()>,
     },
+}
+
+#[derive(Debug)]
+pub(crate) enum PlaylistCommand {
+    CreateAutoplaylist {
+        name: String,
+        query: Query,
+        reply: Reply<PlaylistId>,
+    },
+    SetQuery {
+        playlist: PlaylistId,
+        query: Query,
+        reply: Reply<()>,
+    },
+    CreatePlaylist {
+        name: String,
+        reply: Reply<PlaylistId>,
+    },
+    RenamePlaylist {
+        playlist: PlaylistId,
+        name: String,
+        reply: Reply<()>,
+    },
+    DeletePlaylist {
+        playlist: PlaylistId,
+        reply: Reply<()>,
+    },
+    MovePlaylistBefore {
+        playlist: PlaylistId,
+        before: Option<PlaylistId>,
+        reply: Reply<()>,
+    },
+    Append {
+        to: PlaylistId,
+        tracks: Vec<Arc<Track>>,
+        reply: Reply<Vec<EntryId>>,
+    },
+    Remove {
+        from: PlaylistId,
+        entries: Vec<EntryId>,
+        reply: Reply<()>,
+    },
+    MoveBefore {
+        playlist: PlaylistId,
+        entry: EntryId,
+        before: Option<EntryId>,
+        reply: Reply<()>,
+    },
+}
+
+impl From<PlaylistCommand> for Command {
+    fn from(command: PlaylistCommand) -> Self {
+        Self::Playlist(command)
+    }
 }

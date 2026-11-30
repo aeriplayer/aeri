@@ -19,7 +19,7 @@ use crate::block_on::block_on;
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
 use crate::lock::DatabaseLock;
-use crate::message::{Command, Message, Reply};
+use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::persist;
 use crate::searcher::Searcher;
 use crate::settings;
@@ -181,14 +181,14 @@ impl Player {
         })
     }
 
-    async fn request<T>(
+    async fn request<T, C: Into<Command>>(
         &self,
-        command: impl FnOnce(Reply<T>) -> Command,
+        command: impl FnOnce(Reply<T>) -> C,
     ) -> Result<T, PlayerError> {
         let (reply, response) = oneshot::channel();
         self.inner
             .inbox
-            .send(Message::Command(command(reply)))
+            .send(Message::Command(command(reply).into()))
             .map_err(|_| PlayerError::Stopped)?;
         response.await.map_err(|_| PlayerError::Stopped)?
     }
@@ -219,8 +219,56 @@ impl Player {
     /// [`PlayerError::Stopped`] if the player thread has exited. This applies to every
     /// command below.
     pub async fn create_playlist(&self, name: String) -> Result<PlaylistId, PlayerError> {
-        self.request(|reply| Command::CreatePlaylist { name, reply })
+        self.request(|reply| PlaylistCommand::CreatePlaylist { name, reply })
             .await
+    }
+
+    /// Gives a playlist a new name.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Sequence`] if the playlist does not exist.
+    pub async fn rename_playlist(
+        &self,
+        playlist: PlaylistId,
+        name: String,
+    ) -> Result<(), PlayerError> {
+        self.request(|reply| PlaylistCommand::RenamePlaylist {
+            playlist,
+            name,
+            reply,
+        })
+        .await
+    }
+
+    /// Deletes a playlist, its entries, and their places in the queue. Nothing undoes it.
+    /// Deleting the active playlist leaves none active. What is playing from it plays on.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Sequence`] if the playlist does not exist.
+    pub async fn delete_playlist(&self, playlist: PlaylistId) -> Result<(), PlayerError> {
+        self.request(|reply| PlaylistCommand::DeletePlaylist { playlist, reply })
+            .await
+    }
+
+    /// Moves a playlist to just before `before`, or to the end when `before` is `None`, which
+    /// changes the order of [`PlayerState::playlists`].
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Sequence`] if either playlist does not exist.
+    pub async fn move_playlist_before(
+        &self,
+        playlist: PlaylistId,
+        before: Option<PlaylistId>,
+    ) -> Result<(), PlayerError> {
+        self.request(|reply| PlaylistCommand::MovePlaylistBefore {
+            playlist,
+            before,
+            reply,
+        })
+        .await
     }
 
     /// Creates a playlist whose entries are what `query` matches in the library, in the query's
@@ -235,7 +283,7 @@ impl Player {
         name: String,
         query: Query,
     ) -> Result<PlaylistId, PlayerError> {
-        self.request(|reply| Command::CreateAutoplaylist { name, query, reply })
+        self.request(|reply| PlaylistCommand::CreateAutoplaylist { name, query, reply })
             .await
     }
 
@@ -247,7 +295,7 @@ impl Player {
     /// [`PlayerError::NotAnAutoplaylist`] if the playlist is an ordinary one, and
     /// [`PlayerError::Sequence`] if it does not exist.
     pub async fn set_query(&self, playlist: PlaylistId, query: Query) -> Result<(), PlayerError> {
-        self.request(|reply| Command::SetQuery {
+        self.request(|reply| PlaylistCommand::SetQuery {
             playlist,
             query,
             reply,
@@ -269,7 +317,7 @@ impl Player {
         paths: Vec<PathBuf>,
     ) -> Result<Vec<EntryId>, PlayerError> {
         let tracks = self.library.tracks(paths).await?;
-        self.request(|reply| Command::Append { to, tracks, reply })
+        self.request(|reply| PlaylistCommand::Append { to, tracks, reply })
             .await
     }
 
@@ -286,7 +334,7 @@ impl Player {
         to: PlaylistId,
         tracks: Vec<Arc<Track>>,
     ) -> Result<Vec<EntryId>, PlayerError> {
-        self.request(|reply| Command::Append { to, tracks, reply })
+        self.request(|reply| PlaylistCommand::Append { to, tracks, reply })
             .await
     }
 
@@ -312,7 +360,7 @@ impl Player {
     ///
     /// [`PlayerError::Sequence`] if the playlist or any entry does not exist.
     pub async fn remove(&self, from: PlaylistId, entries: Vec<EntryId>) -> Result<(), PlayerError> {
-        self.request(|reply| Command::Remove {
+        self.request(|reply| PlaylistCommand::Remove {
             from,
             entries,
             reply,
@@ -331,7 +379,7 @@ impl Player {
         entry: EntryId,
         before: Option<EntryId>,
     ) -> Result<(), PlayerError> {
-        self.request(|reply| Command::MoveBefore {
+        self.request(|reply| PlaylistCommand::MoveBefore {
             playlist,
             entry,
             before,

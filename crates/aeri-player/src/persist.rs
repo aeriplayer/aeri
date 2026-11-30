@@ -106,6 +106,24 @@ pub(crate) fn create_playlist(id: PlaylistId, name: &str) -> Edit {
     }
 }
 
+pub(crate) fn rename_playlist(id: PlaylistId, name: &str) -> Edit {
+    Edit::RenamePlaylist {
+        playlist: id.get(),
+        name: name.to_owned(),
+    }
+}
+
+pub(crate) fn delete_playlist(id: PlaylistId) -> Edit {
+    Edit::DeletePlaylist { playlist: id.get() }
+}
+
+pub(crate) fn move_playlist_before(id: PlaylistId, before: Option<PlaylistId>) -> Edit {
+    Edit::MovePlaylistBefore {
+        playlist: id.get(),
+        before: before.map(PlaylistId::get),
+    }
+}
+
 /// The entries added, each with the file its track is: a track that is not a file is not stored.
 pub(crate) fn append(playlist: PlaylistId, ids: &[EntryId], tracks: &[Arc<Track>]) -> Edit {
     let entries = ids
