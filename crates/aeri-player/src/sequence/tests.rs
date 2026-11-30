@@ -1563,3 +1563,202 @@ fn a_tab_edit_naming_an_unknown_playlist_is_an_error_and_changes_nothing() {
     );
     assert_eq!(names(&sequence), ["b"]);
 }
+
+// ---- moving a selection and sorting ----
+
+fn five() -> (Sequence, PlaylistId, Vec<EntryId>) {
+    with(PlaybackOrder::Default, &["a", "b", "c", "d", "e"])
+}
+
+fn titles_of(sequence: &Sequence, list: PlaylistId) -> Vec<String> {
+    sequence
+        .playlist(list)
+        .expect("the playlist exists")
+        .entries()
+        .iter()
+        .filter_map(|entry| entry.track.tags.title().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_selection_moves_together_in_its_own_order_to_just_before_the_target() {
+    let (mut sequence, list, ids) = five();
+
+    let order = sequence
+        .move_entries_before(list, &[ids[4], ids[1]], Some(ids[3]))
+        .expect("they exist");
+
+    assert_eq!(titles_of(&sequence, list), ["a", "c", "b", "e", "d"]);
+    assert_eq!(order, ids_of(&sequence, list));
+    check(&sequence);
+}
+
+#[test]
+fn a_selection_moved_to_none_goes_to_the_end() {
+    let (mut sequence, list, ids) = five();
+
+    sequence
+        .move_entries_before(list, &[ids[0], ids[2]], None)
+        .expect("they exist");
+
+    assert_eq!(titles_of(&sequence, list), ["b", "d", "e", "a", "c"]);
+}
+
+#[test]
+fn a_selection_dropped_among_itself_gathers_before_the_next_entry_that_stays() {
+    let (mut sequence, list, ids) = five();
+
+    sequence
+        .move_entries_before(list, &[ids[1], ids[3]], Some(ids[3]))
+        .expect("they exist");
+
+    assert_eq!(titles_of(&sequence, list), ["a", "c", "b", "d", "e"]);
+}
+
+#[test]
+fn a_selection_naming_something_gone_changes_nothing() {
+    let (mut sequence, list, ids) = five();
+    sequence.remove(list, &[ids[3]]).expect("it exists");
+
+    assert_eq!(
+        sequence.move_entries_before(list, &[ids[0], ids[3]], None),
+        Err(SequenceError::UnknownEntry(ids[3]))
+    );
+    assert_eq!(
+        sequence.move_entries_before(list, &[ids[0]], Some(ids[3])),
+        Err(SequenceError::UnknownEntry(ids[3]))
+    );
+    assert_eq!(titles_of(&sequence, list), ["a", "b", "c", "e"]);
+}
+
+#[test]
+fn moving_entries_other_than_the_current_one_leaves_what_follows_it_alone() {
+    let (mut sequence, list, ids) = five();
+    sequence.advance();
+    sequence.advance();
+
+    sequence
+        .move_entries_before(list, &[ids[3]], None)
+        .expect("it exists");
+
+    assert_eq!(sequence.peek_next(), Some(at(list, ids[2])));
+    check(&sequence);
+}
+
+#[test]
+fn a_sort_orders_the_playlist_stably_and_by_each_key_in_turn() {
+    let mut sequence = Sequence::new(7);
+    let list = sequence.create_playlist("list".to_owned());
+    sequence
+        .append(
+            list,
+            ["b", "a", "c", "a"]
+                .iter()
+                .enumerate()
+                .map(|(n, title)| {
+                    Arc::new(Track {
+                        tags: Tags::from_iter([
+                            (FieldName::from("TITLE"), Arc::<str>::from(*title)),
+                            (FieldName::from("N"), Arc::<str>::from(n.to_string())),
+                        ]),
+                        ..Track::new(Source::File(format!("{n}.flac").into()))
+                    })
+                })
+                .collect(),
+        )
+        .expect("it exists");
+    let key = |name: &str| {
+        aeri_script::Key::parse(name, &aeri_script::Fallbacks::default()).expect("a key")
+    };
+    let numbers = |sequence: &Sequence| -> Vec<String> {
+        sequence
+            .playlist(list)
+            .expect("it exists")
+            .entries()
+            .iter()
+            .filter_map(|entry| entry.track.tags.first("N").map(str::to_owned))
+            .collect()
+    };
+
+    sequence
+        .sort(
+            list,
+            &[SortKey::new(
+                key("title"),
+                aeri_script::Direction::Ascending,
+            )],
+        )
+        .expect("it exists");
+    assert_eq!(numbers(&sequence), ["1", "3", "0", "2"]);
+
+    sequence
+        .sort(
+            list,
+            &[
+                SortKey::new(key("title"), aeri_script::Direction::Ascending),
+                SortKey::new(key("n"), aeri_script::Direction::Descending),
+            ],
+        )
+        .expect("it exists");
+    assert_eq!(numbers(&sequence), ["3", "1", "0", "2"]);
+
+    sequence.sort(list, &[]).expect("it exists");
+    assert_eq!(
+        numbers(&sequence),
+        ["3", "1", "0", "2"],
+        "no keys, no change"
+    );
+    check(&sequence);
+}
+
+#[test]
+fn sorting_an_unknown_playlist_is_an_error() {
+    let mut sequence = Sequence::new(7);
+    let list = sequence.create_playlist("list".to_owned());
+    sequence.delete_playlist(list).expect("it exists");
+
+    assert_eq!(
+        sequence.sort(list, &[]),
+        Err(SequenceError::UnknownPlaylist(list))
+    );
+}
+
+proptest! {
+    #[test]
+    fn moving_a_selection_keeps_every_entry_once_and_the_relative_orders(
+        size in 0usize..12,
+        picks in prop::collection::vec(0usize..12, 0..8),
+        target in prop::option::of(0usize..12),
+    ) {
+        let current: Vec<EntryId> = {
+            let mut ids = Ids::new();
+            (0..size).map(|_| ids.next_entry()).collect()
+        };
+        let moving: HashSet<EntryId> = picks.iter().filter_map(|&p| current.get(p)).copied().collect();
+        let before = target.and_then(|t| current.get(t)).copied();
+
+        let order = order_after_move(&current, &moving, before);
+
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        let mut expected = current.clone();
+        expected.sort_unstable();
+        prop_assert_eq!(sorted, expected);
+        let in_order = |wanted: bool| -> Vec<EntryId> {
+            current.iter().copied().filter(|id| moving.contains(id) == wanted).collect()
+        };
+        let seen = |wanted: bool| -> Vec<EntryId> {
+            order.iter().copied().filter(|id| moving.contains(id) == wanted).collect()
+        };
+        prop_assert_eq!(seen(true), in_order(true));
+        prop_assert_eq!(seen(false), in_order(false));
+        if !moving.is_empty() {
+            let first = order.iter().position(|id| moving.contains(id)).expect("some move");
+            prop_assert!(order[first..first + moving.len()].iter().all(|id| moving.contains(id)));
+            if let Some(before) = before.filter(|b| !moving.contains(b)) {
+                let at = order.iter().position(|id| *id == before).expect("it is there");
+                prop_assert_eq!(at, first + moving.len());
+            }
+        }
+    }
+}

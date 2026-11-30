@@ -7,7 +7,7 @@ use std::time::Duration;
 use aeri_core::{PlaybackState, ReplayGainMode, Track, Transport, Volume};
 use aeri_engine::{Engine, EngineError, EngineEvent};
 use aeri_library::{Edit, Library};
-use aeri_script::Query;
+use aeri_script::{Query, SortKey};
 use tokio::sync::{mpsc, watch};
 
 use crate::block_on::block_on;
@@ -509,6 +509,36 @@ impl Actor {
         self.answer(reply, result.map_err(PlayerError::from));
     }
 
+    fn move_entries_before(
+        &mut self,
+        playlist: PlaylistId,
+        entries: &[EntryId],
+        before: Option<EntryId>,
+        reply: Reply<()>,
+    ) {
+        if let Err(error) = self.manual(playlist) {
+            return self.answer(reply, Err(error));
+        }
+        let result = self.sequence.move_entries_before(playlist, entries, before);
+        if let Ok(order) = &result {
+            self.send(persist::reorder(playlist, order));
+        }
+        self.refill();
+        self.answer(reply, result.map(|_| ()).map_err(PlayerError::from));
+    }
+
+    fn sort(&mut self, playlist: PlaylistId, keys: &[SortKey], reply: Reply<()>) {
+        if let Err(error) = self.manual(playlist) {
+            return self.answer(reply, Err(error));
+        }
+        let result = self.sequence.sort(playlist, keys);
+        if let Ok(order) = &result {
+            self.send(persist::reorder(playlist, order));
+        }
+        self.refill();
+        self.answer(reply, result.map(|_| ()).map_err(PlayerError::from));
+    }
+
     fn begin_or_nothing(&mut self, target: Option<Position>) -> Result<(), PlayerError> {
         target.map_or(Ok(()), |position| self.begin(position, false))
     }
@@ -549,6 +579,17 @@ impl Actor {
                 before,
                 reply,
             } => self.move_before(playlist, entry, before, reply),
+            PlaylistCommand::MoveEntriesBefore {
+                playlist,
+                entries,
+                before,
+                reply,
+            } => self.move_entries_before(playlist, &entries, before, reply),
+            PlaylistCommand::Sort {
+                playlist,
+                keys,
+                reply,
+            } => self.sort(playlist, &keys, reply),
         }
     }
 

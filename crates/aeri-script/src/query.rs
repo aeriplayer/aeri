@@ -72,11 +72,13 @@ pub(crate) enum Filter {
 }
 
 impl Filter {
-    /// All of `items`, flattened, and the item itself when there is only one.
+    /// All of `items`, flattened, without the conditions that match everything, and the item
+    /// itself when there is only one.
     pub(crate) fn and(items: Vec<Self>) -> Self {
         let mut flat = Vec::with_capacity(items.len());
         for item in items {
             match item {
+                Self::All => {}
                 Self::And(inner) => flat.extend(inner),
                 other => flat.push(other),
             }
@@ -242,6 +244,28 @@ impl Query {
     #[must_use]
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    /// The query that matches what both `self` and `other` match, so a tree selection, a filter
+    /// and a search box combine without building text. The sorts are `self`'s followed by
+    /// `other`'s, and the limit is the smaller of the two. Its [`source`](Self::source) is its
+    /// canonical text, which parses back to an equal query.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        let mut sorts = self.sorts.into_vec();
+        sorts.extend(other.sorts.into_vec());
+        let limit = match (self.limit, other.limit) {
+            (Some(first), Some(second)) => Some(first.min(second)),
+            (first, second) => first.or(second),
+        };
+        let mut combined = Self {
+            source: Box::default(),
+            filter: Filter::and(vec![self.filter, other.filter]),
+            sorts: sorts.into_boxed_slice(),
+            limit,
+        };
+        combined.source = combined.to_string().into();
+        combined
     }
 
     /// Whether the query has a `sort:` directive, so that it orders its result itself.

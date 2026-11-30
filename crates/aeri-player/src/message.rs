@@ -5,7 +5,7 @@ use std::sync::Arc;
 use aeri_core::{PlaybackOrder, ReplayGainMode, Track, Volume};
 use aeri_engine::EngineEvent;
 use aeri_library::LibraryEvent;
-use aeri_script::Query;
+use aeri_script::{Query, SortKey};
 use tokio::sync::oneshot;
 
 use crate::error::PlayerError;
@@ -130,6 +130,17 @@ pub(crate) enum PlaylistCommand {
         playlist: PlaylistId,
         entry: EntryId,
         before: Option<EntryId>,
+        reply: Reply<()>,
+    },
+    MoveEntriesBefore {
+        playlist: PlaylistId,
+        entries: Vec<EntryId>,
+        before: Option<EntryId>,
+        reply: Reply<()>,
+    },
+    Sort {
+        playlist: PlaylistId,
+        keys: Vec<SortKey>,
         reply: Reply<()>,
     },
 }

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackOrder, Source, Track};
+use aeri_script::SortKey;
 use fastrand::Rng;
 
 use crate::error::SequenceError;
@@ -35,6 +36,38 @@ pub struct Sequence {
     /// Present exactly when the order is shuffle and there is an active playlist.
     shuffle: Option<Shuffle>,
     rng: Rng,
+}
+
+/// `current` with the entries in `moving` taken out and put back side by side, in the order they
+/// had, just before `before`, or at the end when `before` is `None`. When `before` is one of
+/// the moving entries, the block goes before the first staying entry that follows it.
+fn order_after_move(
+    current: &[EntryId],
+    moving: &HashSet<EntryId>,
+    before: Option<EntryId>,
+) -> Vec<EntryId> {
+    let block: Vec<EntryId> = current
+        .iter()
+        .copied()
+        .filter(|id| moving.contains(id))
+        .collect();
+    let mut staying: Vec<EntryId> = current
+        .iter()
+        .copied()
+        .filter(|id| !moving.contains(id))
+        .collect();
+    let anchor = before.and_then(|before| {
+        let at = current.iter().position(|id| *id == before)?;
+        current[at..]
+            .iter()
+            .find(|id| !moving.contains(id))
+            .copied()
+    });
+    let at = anchor
+        .and_then(|anchor| staying.iter().position(|id| *id == anchor))
+        .unwrap_or(staying.len());
+    staying.splice(at..at, block);
+    staying
 }
 
 fn find(playlists: &[Arc<Playlist>], id: PlaylistId) -> Option<&Arc<Playlist>> {
@@ -634,6 +667,68 @@ impl Sequence {
             Arc::make_mut(list).move_before(entry, before);
         }
         Ok(())
+    }
+
+    /// Moves a selection to just before `before`, or to the end when `before` is `None`, as one
+    /// edit. The moved entries keep the order they had in the playlist and end up side by side.
+    /// When `before` is itself among them, they gather where the first entry that stays at or
+    /// after it is. Returns the playlist's new order, for storing.
+    ///
+    /// # Errors
+    ///
+    /// [`SequenceError`] when the playlist, an entry, or `before` does not exist; nothing moves.
+    pub fn move_entries_before(
+        &mut self,
+        playlist: PlaylistId,
+        entries: &[EntryId],
+        before: Option<EntryId>,
+    ) -> Result<Vec<EntryId>, SequenceError> {
+        let list = self.require(playlist)?;
+        for &id in entries.iter().chain(&before) {
+            if !list.contains(id) {
+                return Err(SequenceError::UnknownEntry(id));
+            }
+        }
+        let current: Vec<EntryId> = list.entries().iter().map(|entry| entry.id).collect();
+        let moving: HashSet<EntryId> = entries.iter().copied().collect();
+        let order = order_after_move(&current, &moving, before);
+        self.set_order_of(playlist, &order);
+        Ok(order)
+    }
+
+    /// Sorts a playlist by `keys`, stably, as one edit (ADR 0050). Returns the new order, for
+    /// storing. With no keys nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// [`SequenceError::UnknownPlaylist`] when it does not exist.
+    pub fn sort(
+        &mut self,
+        playlist: PlaylistId,
+        keys: &[SortKey],
+    ) -> Result<Vec<EntryId>, SequenceError> {
+        let list = self.require(playlist)?;
+        let entries = list.entries();
+        let tracks: Vec<Arc<Track>> = entries
+            .iter()
+            .map(|entry| Arc::clone(&entry.track))
+            .collect();
+        let order: Vec<EntryId> = aeri_script::sort(keys, &tracks)
+            .into_iter()
+            .filter_map(|at| entries.get(at).map(|entry| entry.id))
+            .collect();
+        self.set_order_of(playlist, &order);
+        Ok(order)
+    }
+
+    fn set_order_of(&mut self, playlist: PlaylistId, order: &[EntryId]) {
+        if let Some(list) = self
+            .playlists
+            .iter_mut()
+            .find(|candidate| candidate.id() == playlist)
+        {
+            Arc::make_mut(list).reorder(order);
+        }
     }
 
     /// Makes `playlist` the one the order is read from, starting from its beginning.

@@ -621,3 +621,67 @@ fn a_query_is_sorted_when_it_has_a_sort_directive_anywhere_at_the_top_level() {
     assert!(parse("a sort:title").is_sorted());
     assert!(parse("sort:-title a").is_sorted());
 }
+
+// ---- combining queries ----
+
+#[test]
+fn combining_two_queries_matches_what_both_match() {
+    let pairs = [
+        ("artist:a", "genre:b"),
+        ("artist:a OR artist:b", "genre:c"),
+        ("-artist:a", "has:genre"),
+        ("", "genre:b"),
+    ];
+    let rows: [&[(&str, &str)]; 5] = [
+        &[("ARTIST", "a"), ("GENRE", "b")],
+        &[("ARTIST", "b"), ("GENRE", "c")],
+        &[("ARTIST", "a"), ("GENRE", "c")],
+        &[("GENRE", "b")],
+        &[],
+    ];
+
+    for (first, second) in pairs {
+        let both = query(first).and(query(second));
+        for row in rows {
+            let track = track(row);
+            assert_eq!(
+                both.matches(&track),
+                query(first).matches(&track) && query(second).matches(&track),
+                "{first:?} and {second:?} over {row:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn combining_keeps_the_sorts_in_order_and_the_smaller_limit() {
+    let combined = query("sort:title limit:50").and(query("sort:-date limit:20"));
+
+    assert_eq!(combined, query("sort:title sort:-date limit:20"));
+    assert_eq!(
+        query("limit:7").and(query("")),
+        query("limit:7"),
+        "a limit on one side stays"
+    );
+}
+
+#[test]
+fn a_combined_query_prints_and_parses_back_to_itself() {
+    let pairs = [
+        ("artist:a OR artist:b", "genre:c"),
+        ("artist:a", "genre:b OR genre:c sort:title"),
+        ("-(artist:a OR title:x)", "limit:5"),
+        ("", ""),
+    ];
+
+    for (first, second) in pairs {
+        let combined = query(first).and(query(second));
+
+        assert_eq!(
+            query(&combined.to_string()),
+            combined,
+            "{first:?} {second:?}"
+        );
+        assert_eq!(query(combined.source()), combined, "{first:?} {second:?}");
+    }
+}
