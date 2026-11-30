@@ -1,0 +1,115 @@
+//! `search`: a query typed as a search (the Phase 7 brief's Step 9). A query that does not
+//! parse changes nothing and shows where it goes wrong.
+
+use std::ops::Range;
+
+use aeri_script::{Fallbacks, ParseError, Query};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Window, div,
+};
+
+use crate::browse::{Browse, Part};
+use crate::models::Models;
+use crate::tokens;
+use crate::widget::{SettingsError, Widget};
+
+/// Why what was typed is not a query, and which part of it.
+struct Failure {
+    bad: SharedString,
+    message: SharedString,
+}
+
+impl Failure {
+    fn of(text: &str, error: &ParseError) -> Self {
+        let Range { start, end } = error.span.clone();
+        Self {
+            bad: text.get(start..end).unwrap_or_default().to_owned().into(),
+            message: error.kind.to_string().into(),
+        }
+    }
+}
+
+pub(crate) struct Search {
+    input: Entity<InputState>,
+    browse: Entity<Browse>,
+    fallbacks: Fallbacks,
+    failure: Option<Failure>,
+}
+
+impl Widget for Search {
+    const ID: &'static str = "search";
+    type Settings = ();
+
+    fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {
+        super::no_settings(Self::ID, table)
+    }
+
+    fn new((): (), models: &Models, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search the library"));
+        cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                this.typed(&text, cx);
+            }
+        })
+        .detach();
+        Self {
+            input,
+            browse: models.browse.clone(),
+            fallbacks: models.fallbacks.clone(),
+            failure: None,
+        }
+    }
+}
+
+impl Search {
+    /// Makes `text` the search, when it is a query; nothing typed is no search.
+    fn typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            self.failure = None;
+            self.browse
+                .update(cx, |browse, cx| browse.set(Part::Search, None, cx));
+        } else {
+            match Query::parse(text, &self.fallbacks) {
+                Ok(query) => {
+                    self.failure = None;
+                    self.browse
+                        .update(cx, |browse, cx| browse.set(Part::Search, Some(query), cx));
+                }
+                Err(error) => self.failure = Some(Failure::of(text, &error)),
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for Search {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let danger = cx.theme().danger;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_2)
+            .p(tokens::SPACE_2)
+            .child(Input::new(&self.input))
+            .when_some(self.failure.as_ref(), |column, failure| {
+                column.child(
+                    div()
+                        .flex()
+                        .gap(tokens::SPACE_2)
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(danger)
+                        .child(div().underline().child(failure.bad.clone()))
+                        .child(failure.message.clone()),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests;

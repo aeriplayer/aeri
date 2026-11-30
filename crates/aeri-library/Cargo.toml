@@ -12,6 +12,9 @@ description            = "The music library: SQLite persistence and the in-memor
 [lints]
 workspace = true
 
+[features]
+test-util = []
+
 [dependencies]
 aeri-core.workspace          = true
 fs-err.workspace             = true

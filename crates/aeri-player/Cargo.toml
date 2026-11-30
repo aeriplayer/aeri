@@ -13,7 +13,7 @@ description            = "Playlists, the queue, and playback order: what plays n
 workspace = true
 
 [features]
-test-util = ["aeri-engine/test-util"]
+test-util = ["aeri-engine/test-util", "aeri-library/test-util"]
 
 [dependencies]
 aeri-core.workspace    = true

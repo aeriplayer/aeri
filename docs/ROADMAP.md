@@ -121,7 +121,7 @@ Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with
 - [x] Playlist view: scripted columns, grouping, sorting, selection, drag to reorder
 - [x] Playlist tabs
 - [x] Transport controls, seekbar, volume
-- [ ] Library tree and filter widgets; search box
+- [x] Library tree and filter widgets; search box
 - [ ] Cover art; status bar
 - [ ] Keyboard shortcuts
 - [x] Visual language decision: typography, spacing, colour

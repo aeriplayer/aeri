@@ -198,6 +198,8 @@ dependencies = [
 name = "aeri-layout"
 version = "0.1.0"
 dependencies = [
+ "aeri-core",
+ "aeri-script",
  "proptest",
  "serde",
  "thiserror 2.0.21",

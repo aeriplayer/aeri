@@ -1,5 +1,6 @@
 //! The graphical interface: a window drawn from a layout file (ADR 0052, ADR 0054).
 
+mod browse;
 mod commands;
 mod failure;
 mod load;

@@ -6,8 +6,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use aeri_core::Volume;
+use aeri_core::{Track, Volume};
 use aeri_player::{EntryId, PlaybackOrder, Player, PlayerError, PlaylistId, Seek};
 use aeri_script::{Query, SortKey};
 use gpui_kit::{App, Entity, SharedString};
@@ -54,6 +55,12 @@ pub(crate) enum Command {
     SetStopAfterCurrent(bool),
     /// Set the output volume.
     SetVolume(Volume),
+    /// Make a playlist of these tracks, and play from the one at `play`, if any.
+    SendToNewPlaylist {
+        name: String,
+        tracks: Arc<[Arc<Track>]>,
+        play: Option<usize>,
+    },
     /// Make an empty playlist.
     CreatePlaylist { name: String },
     /// Give a playlist another name.
@@ -149,6 +156,18 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
         Command::SetOrder(order) => player.set_order(order).await,
         Command::SetStopAfterCurrent(stop) => player.set_stop_after_current(stop).await,
         Command::SetVolume(volume) => player.set_volume(volume).await,
+        Command::SendToNewPlaylist { name, tracks, play } => {
+            let playlist = player.create_playlist(name).await?;
+            let paths = tracks
+                .iter()
+                .filter_map(|track| track.source.file().map(std::path::Path::to_path_buf))
+                .collect();
+            let entries = player.append(playlist, paths).await?;
+            match play.and_then(|at| entries.get(at)) {
+                Some(entry) => player.play_entry(playlist, *entry).await,
+                None => Ok(()),
+            }
+        }
         Command::CreatePlaylist { name } => player.create_playlist(name).await.map(drop),
         Command::RenamePlaylist { playlist, name } => player.rename_playlist(playlist, name).await,
         Command::DeletePlaylist { playlist } => player.delete_playlist(playlist).await,

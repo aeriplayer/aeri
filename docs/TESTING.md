@@ -122,3 +122,19 @@ The budgets of the Phase 7 brief (Step 6). Measured on 2026-11-29 on an Apple M5
 
 - **The frame times leave out the GPU and the display.** The headless window does the layout and the paint's CPU side, as ADR 0047's spike did, so they show that a frame is cheap to build, not that a frame reaches the screen in time. Scrolling by trackpad on the owner's Mac is owed.
 - **Regrouping runs on the UI thread.** It is a tenth of its budget, so it stays there.
+
+## Browsing at 100,000 tracks
+
+The search budget of the Phase 7 brief (Step 9): under 100 ms from keystroke to redrawn selection. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, in a release test build, on one thread, over 100,000 generated tracks (seven tags each, 2,000 artists, 8,000 albums, 25 genres). The measuring test was thrown away after the run, so these numbers are not repeated by any command in the repository.
+
+| Measure | Budget | Result |
+| --- | --- | --- |
+| A search that picks 20,000 tracks (`date:1990..1999`), then ordered by artist, album, disc and track | under 100 ms | 8.6 ms, ordered 18.1 ms |
+| A search that picks 64,000 tracks (a bare word in a genre), ordered | under 100 ms | 29.5 ms, ordered 68.7 ms |
+| A search that picks 84,000 tracks, ordered | under 100 ms | 14.6 ms, ordered 64.7 ms |
+| A search that picks all 100,000 tracks, ordered | under 100 ms | 9.5 ms, ordered 70.0 ms |
+| A search that picks nothing | under 100 ms | 4.6 ms |
+| The values of one key over all 100,000 tracks (a filter panel or the first tree level) | none | 10.9 ms |
+
+- **The ordering is the larger part**: sorting what is chosen by four keys costs up to 60 ms of the 70. It runs on the background executor and a newer search replaces it, so a keystroke never waits for it; the numbers show a result still arrives inside the budget in the worst case, which is everything chosen.
+- **The times are the searches alone.** The redraw of the playlist view after them was measured at under a millisecond for 50,000 rows (see the playlist view above); a repaint on screen is owed to the owner's use.

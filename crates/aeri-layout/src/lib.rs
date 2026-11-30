@@ -5,6 +5,7 @@
 //! tree, or to a [`LayoutError`] with the line it is about. This crate does no I/O and names no
 //! toolkit.
 
+mod browse;
 mod clock;
 mod error;
 mod parse;
@@ -12,13 +13,16 @@ mod rows;
 mod selection;
 mod shares;
 mod tree;
+mod tree_rows;
 
+pub use browse::{combine, counts, path_query};
 pub use clock::clock;
 pub use error::LayoutError;
 pub use rows::{Row, row_of, rows, ungrouped};
 pub use selection::{Drop, Selection};
 pub use shares::shares;
 pub use tree::{Axis, Layout, Node, Page, Pane, Settings, Split, Tabs, Widget, Window};
+pub use tree_rows::{Node as TreeNode, Values, visible};
 
 /// The layout aeri writes when there is no layout file, and never writes again.
 pub const DEFAULT_LAYOUT: &str = include_str!("default-layout.toml");

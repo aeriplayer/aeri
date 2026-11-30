@@ -685,3 +685,43 @@ fn a_combined_query_prints_and_parses_back_to_itself() {
         assert_eq!(query(combined.source()), combined, "{first:?} {second:?}");
     }
 }
+
+#[test]
+fn a_chosen_value_matches_that_value_exactly_whatever_its_characters() {
+    let fallbacks = Fallbacks::default();
+    let key = Key::parse("album", &fallbacks).expect("a key");
+    for value in [
+        "Plain",
+        "Don't Stop",
+        "say \"hi\"",
+        "back\\slash",
+        "  padded  ",
+        "Mötley Crüe — 日本語",
+        "-dash",
+        "a:b c",
+    ] {
+        let chosen = Query::equals(&key, value);
+
+        assert!(
+            chosen.matches(&track(&[("ALBUM", value)])),
+            "{value:?} matches itself"
+        );
+        assert!(
+            !chosen.matches(&track(&[("ALBUM", &format!("{value} more"))])),
+            "{value:?} does not match a longer value"
+        );
+        assert_eq!(
+            Query::parse(chosen.source(), &fallbacks).expect("its text parses"),
+            chosen,
+            "{value:?} survives its own text"
+        );
+    }
+}
+
+#[test]
+fn a_chosen_value_is_compared_without_case_or_accents() {
+    let key = Key::parse("artist", &Fallbacks::default()).expect("a key");
+
+    assert!(Query::equals(&key, "BEYONCE").matches(&track(&[("ARTIST", "Beyoncé")])));
+    assert!(!Query::equals(&key, "Beyonce").matches(&track(&[("ALBUM", "Beyoncé")])));
+}

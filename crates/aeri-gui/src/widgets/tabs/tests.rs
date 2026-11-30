@@ -36,7 +36,10 @@ fn harness(app: &mut TestAppContext, state: PlayerState) -> (Harness, &mut Visua
 
 impl Harness {
     fn viewed(&self, cx: &VisualTestContext) -> Option<PlaylistId> {
-        cx.read_entity(&self.viewed, |viewed, _| viewed.0)
+        cx.read_entity(&self.viewed, |viewed, _| match viewed {
+            Viewed::Playlist(chosen) => *chosen,
+            Viewed::Selection => None,
+        })
     }
 }
 
@@ -266,7 +269,7 @@ fn the_view_falls_back_when_the_chosen_playlist_is_gone() {
     let (short, short_ids) = state_with(&[]);
     drop(long);
 
-    let shown = crate::models::shown_playlist(&short, Viewed(Some(long_ids[3])));
+    let shown = crate::models::shown_playlist(&short, Viewed::Playlist(Some(long_ids[3])));
 
     assert_eq!(shown, Some(short_ids[0]), "the first playlist");
 }

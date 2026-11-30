@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
 use aeri_player::{EntryId, PlayerState, PlaylistId};
 use aeri_script::{Direction, Fallbacks, Format, Key, SortKey};
@@ -19,6 +20,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
+use crate::browse::Browse;
 use crate::commands::{Command, Commands};
 use crate::models::{Models, Viewed, shown_playlist};
 use crate::tokens;
@@ -52,6 +54,9 @@ pub(crate) struct ExtendNext;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = playlist)]
 pub(crate) struct ExtendPrevious;
+
+/// What a playlist made from the selection is called.
+const SELECTION_NAME: &str = "Selection";
 
 /// The keymap context the playlist's bindings apply in.
 const CONTEXT: &str = "Playlist";
@@ -158,15 +163,67 @@ struct Place {
     marked: bool,
 }
 
+/// What the rows are of: a playlist, or the tracks the library browser chose.
+#[derive(Clone)]
+enum Source {
+    Playlist(Arc<aeri_player::Playlist>),
+    Selection(Arc<[Arc<Track>]>),
+}
+
+impl Source {
+    fn len(&self) -> usize {
+        match self {
+            Self::Playlist(playlist) => playlist.len(),
+            Self::Selection(tracks) => tracks.len(),
+        }
+    }
+
+    fn track(&self, at: usize) -> Option<&Arc<Track>> {
+        match self {
+            Self::Playlist(playlist) => playlist.entries().get(at).map(|entry| &entry.track),
+            Self::Selection(tracks) => tracks.get(at),
+        }
+    }
+
+    fn playlist(&self) -> Option<&Arc<aeri_player::Playlist>> {
+        match self {
+            Self::Playlist(playlist) => Some(playlist),
+            Self::Selection(_) => None,
+        }
+    }
+
+    /// Whether the entries can be moved, sorted and removed: only a playlist that is not filled
+    /// by a query.
+    fn is_editable(&self) -> bool {
+        self.playlist()
+            .is_some_and(|playlist| !playlist.is_autoplaylist())
+    }
+
+    fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Playlist(a), Self::Playlist(b)) => Arc::ptr_eq(a, b),
+            (Self::Selection(a), Self::Selection(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 struct Shown {
-    playlist: Arc<aeri_player::Playlist>,
+    source: Source,
     rows: Vec<Row>,
+}
+
+impl Shown {
+    fn playlist(&self) -> Option<&Arc<aeri_player::Playlist>> {
+        self.source.playlist()
+    }
 }
 
 pub(crate) struct PlaylistView {
     settings: Settings,
     session: Entity<PlayerState>,
     viewed: Entity<Viewed>,
+    browse: Entity<Browse>,
     commands: Commands,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -215,10 +272,12 @@ impl Widget for PlaylistView {
     fn new(settings: Settings, models: &Models, _: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.viewed, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.browse, |_, _, cx| cx.notify()).detach();
         Self {
             settings,
             session: models.session.clone(),
             viewed: models.viewed.clone(),
+            browse: models.browse.clone(),
             commands: models.commands.clone(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -231,39 +290,49 @@ impl Widget for PlaylistView {
 }
 
 impl PlaylistView {
-    fn playlist_to_show(&self, cx: &App) -> Option<Arc<aeri_player::Playlist>> {
+    /// What to show: the selection while that is chosen, else the playlist chosen, else the
+    /// active one, else the first.
+    fn source_to_show(&self, cx: &App) -> Option<Source> {
+        let viewed = *self.viewed.read(cx);
+        if viewed == Viewed::Selection {
+            return self
+                .browse
+                .read(cx)
+                .chosen()
+                .map(|tracks| Source::Selection(Arc::clone(tracks)));
+        }
         let state = self.session.read(cx);
-        let id = shown_playlist(state, *self.viewed.read(cx))?;
+        let id = shown_playlist(state, viewed)?;
         state
             .playlists
             .iter()
             .find(|playlist| playlist.id() == id)
             .cloned()
+            .map(Source::Playlist)
     }
 
-    /// Makes what is shown the playlist to show, grouping it again only when it is not the same
+    /// Makes what is shown what there is to show, grouping it again only when it is not the same
     /// `Arc` as before (the brief's D5), and keeping the selection on the entries it was on.
     fn sync(&mut self, cx: &App) {
-        let now = self.playlist_to_show(cx);
+        let now = self.source_to_show(cx);
         let unchanged = match (&self.shown, &now) {
-            (Some(shown), Some(now)) => Arc::ptr_eq(&shown.playlist, now),
+            (Some(shown), Some(now)) => shown.source.same_as(now),
             (None, None) => true,
             _ => false,
         };
         if unchanged {
             return;
         }
-        match (self.shown.as_ref(), now.as_ref()) {
-            (Some(was), Some(now)) if was.playlist.id() == now.id() => {
+        match (self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
+            (Some(Source::Playlist(was)), Some(Source::Playlist(now))) if was.id() == now.id() => {
                 let places: HashMap<EntryId, usize> = now
                     .entries()
                     .iter()
                     .enumerate()
                     .map(|(at, entry)| (entry.id, at))
                     .collect();
-                let before = &was.playlist;
                 self.selection.remap(|at| {
-                    let entry = before.entries().get(at)?;
+                    let entry = was.entries().get(at)?;
                     places.get(&entry.id).copied()
                 });
             }
@@ -272,33 +341,32 @@ impl PlaylistView {
                 self.sorted = None;
             }
         }
-        self.shown = now.map(|playlist| {
-            let rows = self.rows_of(&playlist);
-            Shown { playlist, rows }
+        self.shown = now.map(|source| {
+            let rows = self.rows_of(&source);
+            Shown { source, rows }
         });
     }
 
-    fn rows_of(&self, playlist: &aeri_player::Playlist) -> Vec<Row> {
+    fn rows_of(&self, source: &Source) -> Vec<Row> {
         self.settings.group.as_ref().map_or_else(
-            || ungrouped(playlist.len()),
+            || ungrouped(source.len()),
             |group| {
-                rows(playlist.len(), |at, out| {
-                    group.render_into(&playlist.entries()[at].track, out);
+                rows(source.len(), |at, out| {
+                    if let Some(track) = source.track(at) {
+                        group.render_into(track, out);
+                    }
                 })
             },
         )
     }
 
     fn len(&self) -> usize {
-        self.shown.as_ref().map_or(0, |shown| shown.playlist.len())
+        self.shown.as_ref().map_or(0, |shown| shown.source.len())
     }
 
     fn entry_at(&self, position: usize) -> Option<(PlaylistId, EntryId)> {
-        let shown = self.shown.as_ref()?;
-        Some((
-            shown.playlist.id(),
-            shown.playlist.entries().get(position)?.id,
-        ))
+        let playlist = self.shown.as_ref()?.playlist()?;
+        Some((playlist.id(), playlist.entries().get(position)?.id))
     }
 
     fn selected_entries(&self) -> Vec<EntryId> {
@@ -308,16 +376,30 @@ impl PlaylistView {
             .collect()
     }
 
-    fn is_autoplaylist(&self) -> bool {
+    fn is_editable(&self) -> bool {
         self.shown
             .as_ref()
-            .is_some_and(|shown| shown.playlist.is_autoplaylist())
+            .is_some_and(|shown| shown.source.is_editable())
     }
 
+    /// Plays the row: the entry, or for the selection, a new playlist of all of it from there.
     fn activate_at(&self, position: usize, cx: &mut App) {
-        if let Some((playlist, entry)) = self.entry_at(position) {
-            self.commands
-                .send(Command::PlayEntry { playlist, entry }, cx);
+        match self.shown.as_ref().map(|shown| &shown.source) {
+            Some(Source::Playlist(_)) => {
+                if let Some((playlist, entry)) = self.entry_at(position) {
+                    self.commands
+                        .send(Command::PlayEntry { playlist, entry }, cx);
+                }
+            }
+            Some(Source::Selection(tracks)) => self.commands.send(
+                Command::SendToNewPlaylist {
+                    name: SELECTION_NAME.to_owned(),
+                    tracks: Arc::clone(tracks),
+                    play: Some(position),
+                },
+                cx,
+            ),
+            None => {}
         }
     }
 
@@ -331,10 +413,10 @@ impl PlaylistView {
     fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
         self.sync(cx);
         let entries = self.selected_entries();
-        if let Some(shown) = &self.shown
+        if let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist)
             && !entries.is_empty()
         {
-            let playlist = shown.playlist.id();
+            let playlist = playlist.id();
             self.commands
                 .send(Command::Remove { playlist, entries }, cx);
         }
@@ -414,7 +496,14 @@ impl PlaylistView {
 
     fn sort_by(&mut self, column: usize, cx: &mut Context<Self>) {
         self.sync(cx);
-        let Some(shown) = &self.shown else { return };
+        let Some(playlist) = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.source.is_editable())
+            .and_then(Shown::playlist)
+        else {
+            return;
+        };
         let Some(key) = self
             .settings
             .columns
@@ -423,9 +512,6 @@ impl PlaylistView {
         else {
             return;
         };
-        if shown.playlist.is_autoplaylist() {
-            return;
-        }
         let direction = match self.sorted {
             Some((sorted, direction)) if sorted == column => direction.reversed(),
             _ => Direction::Ascending,
@@ -433,7 +519,7 @@ impl PlaylistView {
         self.sorted = Some((column, direction));
         self.commands.send(
             Command::Sort {
-                playlist: shown.playlist.id(),
+                playlist: playlist.id(),
                 keys: vec![SortKey::new(key, direction)],
             },
             cx,
@@ -444,18 +530,21 @@ impl PlaylistView {
     /// The selection dropped just before the entry at `at`, which is the length for the end.
     fn dropped(&mut self, drag: &Drag, at: usize, cx: &mut Context<Self>) {
         self.sync(cx);
-        let Some(shown) = &self.shown else { return };
-        if shown.playlist.id() != drag.playlist {
+        let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist) else {
+            return;
+        };
+        if playlist.id() != drag.playlist {
             return;
         }
-        let before = match self.selection.drop_before(at, shown.playlist.len()) {
+        let before = match self.selection.drop_before(at, playlist.len()) {
             Drop::Nothing => return,
-            Drop::Before(at) => Some(shown.playlist.entries()[at].id),
+            Drop::Before(at) => Some(playlist.entries()[at].id),
             Drop::End => None,
         };
+        let playlist = playlist.id();
         self.sorted = None;
         let command = Command::MoveEntriesBefore {
-            playlist: shown.playlist.id(),
+            playlist,
             entries: self.selected_entries(),
             before,
         };
@@ -470,7 +559,7 @@ impl PlaylistView {
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let sortable = !self.is_autoplaylist();
+        let sortable = self.is_editable();
         let cells = self
             .settings
             .columns
@@ -513,7 +602,7 @@ impl PlaylistView {
         let Some(shown) = self.shown.as_ref() else {
             return Vec::new();
         };
-        let playlist = Arc::clone(&shown.playlist);
+        let source = shown.source.clone();
         // `None` is the zone after the last row, where a drag can drop to move to the end.
         let places: Vec<Option<Row>> = range
             .clone()
@@ -523,17 +612,19 @@ impl PlaylistView {
         let mut elements = Vec::with_capacity(places.len());
         for (index, place) in range.zip(places) {
             let element = match place {
-                None => Self::end_zone(index, playlist.len(), cx),
-                Some(Row::Header(first)) => self.group_row(index, first, &playlist, cx),
+                None => Self::end_zone(index, source.len(), cx),
+                Some(Row::Header(first)) => self.group_row(index, first, &source, cx),
                 Some(Row::Entry(at)) => {
                     let marked = current.is_some_and(|position| {
-                        position.playlist == playlist.id()
-                            && playlist
-                                .entries()
-                                .get(at)
-                                .is_some_and(|entry| entry.id == position.entry)
+                        source.playlist().is_some_and(|playlist| {
+                            position.playlist == playlist.id()
+                                && playlist
+                                    .entries()
+                                    .get(at)
+                                    .is_some_and(|entry| entry.id == position.entry)
+                        })
                     });
-                    self.entry_row(Place { index, at, marked }, &playlist, cx)
+                    self.entry_row(Place { index, at, marked }, &source, cx)
                 }
             };
             elements.push(element);
@@ -554,12 +645,12 @@ impl PlaylistView {
         &mut self,
         index: usize,
         first: usize,
-        playlist: &aeri_player::Playlist,
+        source: &Source,
         cx: &Context<Self>,
     ) -> AnyElement {
         self.scratch.clear();
-        if let (Some(group), Some(entry)) = (&self.settings.group, playlist.entries().get(first)) {
-            group.render_into(&entry.track, &mut self.scratch);
+        if let (Some(group), Some(track)) = (&self.settings.group, source.track(first)) {
+            group.render_into(track, &mut self.scratch);
         }
         let theme = cx.theme();
         let row = div()
@@ -577,21 +668,15 @@ impl PlaylistView {
         Self::drop_zone(row, first, cx).into_any_element()
     }
 
-    fn entry_row(
-        &mut self,
-        place: Place,
-        playlist: &aeri_player::Playlist,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn entry_row(&mut self, place: Place, source: &Source, cx: &Context<Self>) -> AnyElement {
         let Place { index, at, marked } = place;
-        let draggable = !playlist.is_autoplaylist();
-        let Some(entry) = playlist.entries().get(at) else {
+        let Some(track) = source.track(at) else {
             return div().into_any_element();
         };
         let mut cells = Vec::with_capacity(self.settings.columns.len());
         for column in &self.settings.columns {
             self.scratch.clear();
-            column.format.render_into(&entry.track, &mut self.scratch);
+            column.format.render_into(track, &mut self.scratch);
             cells.push(cell(column).child(SharedString::from(self.scratch.clone())));
         }
         let theme = cx.theme();
@@ -625,7 +710,7 @@ impl PlaylistView {
         if marked {
             row = row.font_weight(FontWeight::SEMIBOLD);
         }
-        if draggable {
+        if let Some(playlist) = source.playlist().filter(|_| source.is_editable()) {
             let playlist = playlist.id();
             let view = cx.entity();
             row = row.on_drag(Drag { playlist }, move |_, _, _, cx| {

@@ -27,6 +27,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// A snapshot of `tracks`, in that order, for tests of what reads a snapshot: the library
+    /// publishes the real ones.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn from_tracks(tracks: Vec<Arc<Track>>) -> Self {
+        Self {
+            tracks: tracks.into(),
+            by_path: OnceLock::new(),
+        }
+    }
+
     /// The tracks, in the order they were first added to the library.
     #[must_use]
     pub fn tracks(&self) -> &[Arc<Track>] {
@@ -220,6 +231,19 @@ mod tests {
             catalogue.insert(i64::try_from(id).expect("small"), track(path));
         }
         catalogue.snapshot()
+    }
+
+    #[cfg(feature = "test-util")]
+    #[test]
+    fn a_snapshot_made_from_tracks_holds_them_in_order() {
+        let snapshot = Snapshot::from_tracks(vec![track("/m/b.flac"), track("/m/a.flac")]);
+
+        assert_eq!(snapshot.tracks().len(), 2);
+        assert_eq!(
+            snapshot.tracks()[0].source,
+            Source::File(PathBuf::from("/m/b.flac"))
+        );
+        assert!(snapshot.get(Path::new("/m/a.flac")).is_some());
     }
 
     #[test]
