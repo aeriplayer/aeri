@@ -344,3 +344,4 @@ Resolve each before the crate that depends on it is written.
 | Build-time code from a trusted set | Pinned by hash and name but not read, for `gpui-kit`'s crates only; native code and flagged scripts are read; each bump reads the delta | [ADR 0048](adr/0048-build-time-code-from-a-trusted-set-is-pinned-and-diffed-not-read.md) |
 | One player per database | `Player::open` takes an exclusive lock on `<database>.lock`; a second gets `InUse` | [ADR 0049](adr/0049-one-player-per-database-held-by-a-lock-file.md) |
 | Sorting a playlist | A column sort reorders the playlist itself, as one stored edit; an autoplaylist refuses | [ADR 0050](adr/0050-a-column-sort-reorders-the-playlist-itself.md) |
+| Cover art | Read on demand from the embedded front cover or a `cover`/`folder`/`front` file, never stored; format read from the bytes | [ADR 0051](adr/0051-cover-art-is-read-on-demand-and-never-stored.md) |
