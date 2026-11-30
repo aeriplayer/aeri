@@ -113,3 +113,6 @@ would settle it.
 | [0049](0049-one-player-per-database-held-by-a-lock-file.md) | One player per database, held by an exclusive lock on `<database>.lock` |
 | [0050](0050-a-column-sort-reorders-the-playlist-itself.md) | A column sort reorders the playlist itself |
 | [0051](0051-cover-art-is-read-on-demand-and-never-stored.md) | Cover art is read on demand and never stored |
+| [0052](0052-the-layout-is-a-toml-file-read-in-two-passes.md) | The layout is a TOML file, read in two passes |
+| [0053](0053-widgets-are-a-trait-with-typed-settings-and-a-registry.md) | Widgets are a trait with typed settings and a registry of ids |
+| [0054](0054-gpui-free-layout-code-lives-in-aeri-layout.md) | GPUI-free layout code lives in `aeri-layout`, and `aeri-gui` builds its own binary |
