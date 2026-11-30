@@ -13,6 +13,7 @@ description            = "The graphical interface: a window drawn from a layout 
 workspace = true
 
 [dependencies]
+aeri-core.workspace   = true
 aeri-layout.workspace = true
 aeri-player.workspace = true
 aeri-script.workspace = true
@@ -24,7 +25,6 @@ tokio.workspace       = true
 toml.workspace        = true
 
 [dev-dependencies]
-aeri-core          = { workspace = true }
 aeri-player        = { workspace = true, features = ["test-util"] }
 gpui-kit           = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

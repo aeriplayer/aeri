@@ -3,13 +3,21 @@
 //! GPUI's test scheduler cannot wait on the player, so the player only seeds a state, and what a
 //! widget asks of it is recorded instead of carried out.
 
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use aeri_core::{Source, Track};
+use aeri_core::{PlaybackState, Source, Track};
 use aeri_player::{EntryId, FakeSink, Player, PlayerState, PlaylistId};
+use aeri_script::Fallbacks;
+
+use crate::commands::{Command, Commands};
+use crate::models::{Models, Viewed};
+use crate::tokens;
 use gpui_kit::{
-    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, VisualTestContext,
+    AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    TestAppContext, VisualTestContext,
 };
 
 /// A player with one playlist of five tracks in two albums, and a state that has them.
@@ -101,4 +109,66 @@ pub(crate) fn press(
 
 pub(crate) fn click(cx: &mut VisualTestContext, at: Point<Pixels>) {
     press(cx, at, Modifiers::none(), 1);
+}
+
+/// The models a widget reads, the entities behind them, and what the widget has sent.
+pub(crate) struct Rig {
+    pub(crate) models: Models,
+    pub(crate) session: Entity<PlayerState>,
+    pub(crate) playback: Entity<PlaybackState>,
+    pub(crate) viewed: Entity<Viewed>,
+    sent: Rc<RefCell<Vec<Command>>>,
+}
+
+impl Rig {
+    /// Every command sent so far, in order.
+    pub(crate) fn sent(&self) -> Vec<Command> {
+        self.sent.borrow().clone()
+    }
+}
+
+/// An app set up as aeri sets it up, with models holding `state` and `playback` and commands
+/// that are recorded and not carried out.
+pub(crate) fn rig(app: &TestAppContext, state: PlayerState, playback: PlaybackState) -> Rig {
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        tokens::install(cx);
+    });
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&sent);
+    let (session, playback, viewed, error) = app.update(|cx| {
+        (
+            cx.new(|_| state),
+            cx.new(|_| playback),
+            cx.new(|_| Viewed::default()),
+            cx.new(|_| None),
+        )
+    });
+    let models = Models {
+        session: session.clone(),
+        playback: playback.clone(),
+        viewed: viewed.clone(),
+        fallbacks: Fallbacks::default(),
+        commands: Commands::recorded_by(move |command| log.borrow_mut().push(command)),
+        error,
+    };
+    Rig {
+        models,
+        session,
+        playback,
+        viewed,
+        sent,
+    }
+}
+
+/// A track of `length` seconds playing, `position` seconds in.
+pub(crate) fn playing(position: u64, length: u64) -> PlaybackState {
+    let mut track = Track::new(Source::File("playing.flac".into()));
+    track.properties.duration = Some(std::time::Duration::from_secs(length));
+    PlaybackState::Active {
+        track: Arc::new(track),
+        transport: aeri_core::Transport::Playing,
+        position: std::time::Duration::from_secs(position),
+        output: None,
+    }
 }

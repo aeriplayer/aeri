@@ -3,9 +3,7 @@
 //! GPUI's test scheduler cannot wait on the player, so the player only seeds a state, and what
 //! the view asks of it is recorded instead of carried out.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
+use aeri_core::PlaybackState;
 use aeri_player::PlayerState;
 use aeri_script::{Direction, Fallbacks, Key, SortKey};
 use gpui_kit::{
@@ -14,10 +12,9 @@ use gpui_kit::{
 };
 
 use super::{PlaylistView, bind_keys};
-use crate::commands::{Command, Commands};
-use crate::models::{Models, Viewed};
-use crate::testing::{block_on, click, press, redraw, seed};
-use crate::tokens;
+use crate::commands::Command;
+use crate::models::Viewed;
+use crate::testing::{Rig, block_on, click, press, redraw, rig, seed};
 use crate::widget::Widget as _;
 
 const SETTINGS: &str = r#"
@@ -31,10 +28,16 @@ const SETTINGS: &str = r#"
 
 /// The view in a window, and what it sent.
 struct Harness {
+    rig: Rig,
     view: Entity<PlaylistView>,
-    session: Entity<PlayerState>,
-    viewed: Entity<Viewed>,
-    sent: Rc<RefCell<Vec<Command>>>,
+}
+
+impl std::ops::Deref for Harness {
+    type Target = Rig;
+
+    fn deref(&self) -> &Rig {
+        &self.rig
+    }
 }
 
 fn harness<'a>(
@@ -42,50 +45,20 @@ fn harness<'a>(
     state: PlayerState,
     settings: &str,
 ) -> (Harness, &'a mut VisualTestContext) {
-    app.update(|cx| {
-        gpui_kit::init(cx);
-        tokens::install(cx);
-        bind_keys(cx);
-    });
+    let rig = rig(app, state, PlaybackState::Stopped);
+    app.update(bind_keys);
     let table: toml::Table = settings.parse().expect("the settings are TOML");
     let settings = PlaylistView::settings(&table, &Fallbacks::default()).expect("they read");
-    let sent = Rc::new(RefCell::new(Vec::new()));
-    let log = Rc::clone(&sent);
-    let (session, viewed, error) = app.update(|cx| {
-        (
-            cx.new(|_| state),
-            cx.new(|_| Viewed::default()),
-            cx.new(|_| None),
-        )
-    });
-    let models = Models {
-        session: session.clone(),
-        viewed: viewed.clone(),
-        fallbacks: Fallbacks::default(),
-        commands: Commands::recorded_by(move |command| log.borrow_mut().push(command)),
-        error,
-    };
+    let models = rig.models.clone();
     let (view, cx) =
         app.add_window_view(|window, cx| PlaylistView::new(settings, &models, window, cx));
     cx.run_until_parked();
-    (
-        Harness {
-            view,
-            session,
-            viewed,
-            sent,
-        },
-        cx,
-    )
+    (Harness { rig, view }, cx)
 }
 
 impl Harness {
     fn selected(&self, cx: &VisualTestContext) -> Vec<usize> {
         cx.read_entity(&self.view, |view, _| view.selection.positions().collect())
-    }
-
-    fn sent(&self) -> Vec<Command> {
-        self.sent.borrow().clone()
     }
 }
 

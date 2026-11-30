@@ -3,6 +3,7 @@
 //! A widget observes only the models it reads, so a change it does not read does not redraw it.
 //! The playback and library models arrive with the first widget that reads them.
 
+use aeri_core::PlaybackState;
 use aeri_player::{Player, PlayerState, PlaylistId};
 use aeri_script::Fallbacks;
 use gpui_kit::{App, AppContext as _, Entity};
@@ -15,6 +16,9 @@ use crate::commands::{Commands, LastError};
 pub(crate) struct Models {
     /// Everything but playback position.
     pub(crate) session: Entity<PlayerState>,
+    /// What the engine is doing, with the position in the track: it changes ten times a second
+    /// while playing, so only what reads it should observe it.
+    pub(crate) playback: Entity<PlaybackState>,
     /// The playlist the playlist view shows, when it is not the active one.
     pub(crate) viewed: Entity<Viewed>,
     /// Where widgets send what they ask of the player.
@@ -47,6 +51,7 @@ impl Models {
         Self {
             fallbacks: player.fallbacks(),
             session: fed(player.subscribe(), cx),
+            playback: fed(player.playback(), cx),
             viewed: cx.new(|_| Viewed::default()),
             commands: Commands::to(player, error.clone()),
             error,
