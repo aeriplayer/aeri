@@ -706,3 +706,25 @@ fn shift_up_extends_the_selection_upward(app: &mut TestAppContext) {
 
     assert_eq!(harness.selected(cx), [1, 2]);
 }
+
+#[gpui_kit::test]
+fn the_view_is_editable_only_while_it_shows_a_playlist_that_is_not_an_autoplaylist(
+    app: &mut TestAppContext,
+) {
+    let seed = seed();
+    let query = aeri_player::Query::parse("title:a", &seed.player.fallbacks()).expect("parses");
+    block_on(seed.player.create_autoplaylist("auto".to_owned(), query)).expect("made");
+    let state = seed.player.subscribe().borrow().clone();
+    let auto = state.playlists.last().expect("the autoplaylist").id();
+    let (harness, cx) = harness(app, state, SETTINGS);
+    let editable = |cx: &VisualTestContext| cx.read_entity(&harness.view, |v, _| v.is_editable());
+    redraw(cx);
+    assert!(editable(cx), "the first playlist is a plain one");
+
+    harness
+        .viewed
+        .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(auto)));
+    redraw(cx);
+
+    assert!(!editable(cx));
+}
