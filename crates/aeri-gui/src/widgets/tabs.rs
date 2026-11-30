@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use crate::commands::{Command, Commands};
-use crate::models::{Models, Viewed, shown_playlist};
+use crate::models::{Models, Request, Viewed, shown_playlist};
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
 
@@ -86,6 +86,12 @@ impl Widget for PlaylistTabs {
         cx.observe(&models.viewed, |_, _, cx| cx.notify()).detach();
         cx.observe_in(&models.session, window, |this, _, window, cx| {
             this.session_changed(window, cx);
+        })
+        .detach();
+        cx.observe(&models.requests, |this, requests, cx| {
+            if requests.read(cx).0 == Some(Request::NewPlaylist) {
+                this.add(cx);
+            }
         })
         .detach();
         Self {

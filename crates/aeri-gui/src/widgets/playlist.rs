@@ -4,83 +4,40 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
-use aeri_player::{EntryId, PlayerState, PlaylistId};
+use aeri_player::{EntryId, PlayerState, PlaylistId, Seek};
 use aeri_script::{Direction, Fallbacks, Format, Key, SortKey};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div, px,
-    uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use serde::Deserialize;
 
+use crate::actions::{
+    Activate, ExtendNext, ExtendPrevious, RemoveSelected, SeekBack, SeekForward, SelectAll,
+    SelectNext, SelectPrevious,
+};
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
 use crate::models::{Models, Viewed, shown_playlist};
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
-/// The playlist's commands, each an action with a stable id (the Phase 7 brief's Step 12).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
-#[action(namespace = playlist)]
-pub(crate) struct Activate;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
-#[action(namespace = playlist)]
-pub(crate) struct RemoveSelected;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
-#[action(namespace = playlist)]
-pub(crate) struct SelectAll;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
-#[action(namespace = playlist)]
-pub(crate) struct SelectNext;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
-#[action(namespace = playlist)]
-pub(crate) struct SelectPrevious;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
-#[action(namespace = playlist)]
-pub(crate) struct ExtendNext;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
-#[action(namespace = playlist)]
-pub(crate) struct ExtendPrevious;
-
 /// What a playlist made from the selection is called.
 const SELECTION_NAME: &str = "Selection";
 
 /// The keymap context the playlist's bindings apply in.
-const CONTEXT: &str = "Playlist";
+pub(crate) const CONTEXT: &str = "Playlist";
 
-/// Select all, with the platform's secondary modifier until the keymap file (Step 12) names it.
-const SELECT_ALL: &str = if cfg!(target_os = "macos") {
-    "cmd-a"
-} else {
-    "ctrl-a"
-};
-
-/// Binds the playlist's default keys.
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("enter", Activate, Some(CONTEXT)),
-        KeyBinding::new("delete", RemoveSelected, Some(CONTEXT)),
-        KeyBinding::new("backspace", RemoveSelected, Some(CONTEXT)),
-        KeyBinding::new(SELECT_ALL, SelectAll, Some(CONTEXT)),
-        KeyBinding::new("down", SelectNext, Some(CONTEXT)),
-        KeyBinding::new("up", SelectPrevious, Some(CONTEXT)),
-        KeyBinding::new("shift-down", ExtendNext, Some(CONTEXT)),
-        KeyBinding::new("shift-up", ExtendPrevious, Some(CONTEXT)),
-    ]);
-}
+/// How far the arrow keys seek.
+const SEEK_STEP: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize, Clone, Copy, Default)]
 #[serde(rename_all = "lowercase")]
@@ -408,6 +365,18 @@ impl PlaylistView {
         if let Some(focus) = self.selection.focus() {
             self.activate_at(focus, cx);
         }
+    }
+
+    fn seek(&self, to: Seek, cx: &mut Context<Self>) {
+        self.commands.send(Command::Seek(to), cx);
+    }
+
+    fn seek_forward(&mut self, _: &SeekForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.seek(Seek::Forward(SEEK_STEP), cx);
+    }
+
+    fn seek_back(&mut self, _: &SeekBack, _: &mut Window, cx: &mut Context<Self>) {
+        self.seek(Seek::Back(SEEK_STEP), cx);
     }
 
     fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
@@ -756,6 +725,8 @@ impl Render for PlaylistView {
             .flex()
             .flex_col()
             .on_action(cx.listener(Self::activate))
+            .on_action(cx.listener(Self::seek_forward))
+            .on_action(cx.listener(Self::seek_back))
             .on_action(cx.listener(Self::remove_selected))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::select_next))

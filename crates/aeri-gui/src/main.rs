@@ -1,8 +1,10 @@
 //! The graphical interface: a window drawn from a layout file (ADR 0052, ADR 0054).
 
+mod actions;
 mod browse;
 mod commands;
 mod failure;
+mod keys;
 mod load;
 mod models;
 mod presentation;
@@ -35,7 +37,6 @@ fn main() {
     application().run(|cx| {
         init(cx);
         tokens::install(cx);
-        widgets::playlist::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -69,12 +70,26 @@ fn pixels(value: NonZeroU32) -> u16 {
 }
 
 fn open_shell(ready: Ready, cx: &mut App) {
-    let Ready { player, loaded } = ready;
+    let Ready {
+        player,
+        loaded,
+        keymap,
+        keys_path,
+    } = ready;
     let extent = Extent {
         width: pixels(loaded.window.width),
         height: pixels(loaded.window.height),
     };
+    if let Err(error) = keys::bind(&keymap, cx) {
+        player_drop(player);
+        open_failure(
+            startup::keys_failure(&keys_path, error.line, error.column, &error.message),
+            cx,
+        );
+        return;
+    }
     let models = Models::new(player, cx);
+    keys::handle(&models, cx);
     // Quitting lets go of the player, which stores where playback was and waits for the library
     // to write it (ADR 0041). The process would otherwise end without running that drop.
     let commands = models.commands.clone();
@@ -105,7 +120,7 @@ fn open_shell(ready: Ready, cx: &mut App) {
                 retitle(window, cx);
             })
             .detach();
-            Shell::new(root, extent)
+            Shell::new(root, extent, window, cx)
         })
     });
     if let Err(error) = opened {
@@ -114,6 +129,11 @@ fn open_shell(ready: Ready, cx: &mut App) {
             cx,
         );
     }
+}
+
+/// Lets go of the player, which stores where playback was before another aeri may open.
+fn player_drop(player: aeri_player::Player) {
+    drop(player);
 }
 
 fn open_failure(failure: Failure, cx: &mut App) {

@@ -6,8 +6,8 @@ use aeri_layout::{Axis, shares};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Styled as _, Window, div, px,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div, px,
 };
 
 use crate::load::BuiltNode;
@@ -27,14 +27,25 @@ pub(crate) struct Shell {
     extent: Extent,
     /// The page each tab stack shows, by its place in the tree.
     pages: HashMap<String, usize>,
+    /// Where focus rests when nothing in the window has it, so that the keys that belong to the
+    /// window (`!Input` in `keys.toml`) have a context to be true of.
+    focus: FocusHandle,
 }
 
 impl Shell {
-    pub(crate) fn new(root: BuiltNode, extent: Extent) -> Self {
+    pub(crate) fn new(
+        root: BuiltNode,
+        extent: Extent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
             root,
             extent,
             pages: HashMap::new(),
+            focus,
         }
     }
 
@@ -116,8 +127,17 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let extent = self.extent;
+        let focus = self.focus.clone();
         div()
+            .id("shell")
             .size_full()
+            .key_context(crate::keys::ROOT_CONTEXT)
+            .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if window.focused(cx).is_none() {
+                    window.focus(&focus, cx);
+                }
+            })
             .child(self.element(&self.root, "root", extent, cx))
     }
 }

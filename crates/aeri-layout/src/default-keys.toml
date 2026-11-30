@@ -1,0 +1,91 @@
+# Written by aeri on first run; aeri never writes this file again. Delete it to get the default
+# keys back.
+#
+# `secondary` is cmd on macOS and ctrl elsewhere. A key is held down together with its modifiers,
+# as in `secondary-shift-f`. The contexts are `global` (anywhere but a text box), `playlist`
+# (the playlist view has focus) and `text` (a text box has focus).
+
+[[binding]]
+key     = "space"
+action  = "toggle-pause"
+context = "global"
+
+[[binding]]
+key     = "secondary-right"
+action  = "next"
+context = "global"
+
+[[binding]]
+key     = "secondary-left"
+action  = "previous"
+context = "global"
+
+[[binding]]
+key     = "secondary-up"
+action  = "volume-up"
+context = "global"
+
+[[binding]]
+key     = "secondary-down"
+action  = "volume-down"
+context = "global"
+
+[[binding]]
+key     = "secondary-f"
+action  = "focus-search"
+context = "global"
+
+[[binding]]
+key     = "secondary-t"
+action  = "new-playlist"
+context = "global"
+
+[[binding]]
+key     = "right"
+action  = "seek-forward"
+context = "playlist"
+
+[[binding]]
+key     = "left"
+action  = "seek-back"
+context = "playlist"
+
+[[binding]]
+key     = "enter"
+action  = "activate"
+context = "playlist"
+
+[[binding]]
+key     = "delete"
+action  = "remove-selected"
+context = "playlist"
+
+[[binding]]
+key     = "backspace"
+action  = "remove-selected"
+context = "playlist"
+
+[[binding]]
+key     = "secondary-a"
+action  = "select-all"
+context = "playlist"
+
+[[binding]]
+key     = "down"
+action  = "select-next"
+context = "playlist"
+
+[[binding]]
+key     = "up"
+action  = "select-previous"
+context = "playlist"
+
+[[binding]]
+key     = "shift-down"
+action  = "extend-next"
+context = "playlist"
+
+[[binding]]
+key     = "shift-up"
+action  = "extend-previous"
+context = "playlist"
