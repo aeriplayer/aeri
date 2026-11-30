@@ -65,8 +65,10 @@ const COVERAGE_STEPS: [&[&str]; 6] = [
 /// either, and most of its tests open a SQLite database, which is C code that Miri cannot run
 /// (ADR 0032); revisit if it gains `unsafe` or floating-point arithmetic. The script language has
 /// neither, and its property tests would be slow under Miri for nothing to find (ADR 0042). The
-/// layout crate is the same: no `unsafe`, no floating point, and property tests (ADR 0054).
-const MIRI_EXCLUDED: [&str; 7] = [
+/// layout crate is the same: no `unsafe`, no floating point, and property tests (ADR 0054). The GUI
+/// has no `unsafe` of its own, and its tests open a GPUI window and seed a player over SQLite, both
+/// C or Objective-C code that Miri cannot run (ADR 0047).
+const MIRI_EXCLUDED: [&str; 8] = [
     "xtask",
     "aeri-engine",
     "aeri-player",
@@ -74,6 +76,7 @@ const MIRI_EXCLUDED: [&str; 7] = [
     "aeri-library",
     "aeri-script",
     "aeri-layout",
+    "aeri-gui",
 ];
 
 /// Fuzz targets with the directory of seed inputs each starts from, relative to `fuzz/`.
