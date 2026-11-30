@@ -112,3 +112,4 @@ would settle it.
 | [0048](0048-build-time-code-from-a-trusted-set-is-pinned-and-diffed-not-read.md) | Build-time code from a trusted set is pinned and diffed, not read |
 | [0049](0049-one-player-per-database-held-by-a-lock-file.md) | One player per database, held by an exclusive lock on `<database>.lock` |
 | [0050](0050-a-column-sort-reorders-the-playlist-itself.md) | A column sort reorders the playlist itself |
+| [0051](0051-cover-art-is-read-on-demand-and-never-stored.md) | Cover art is read on demand and never stored |
