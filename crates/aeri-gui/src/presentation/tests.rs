@@ -1,4 +1,4 @@
-use aeri_core::PlaybackState;
+use aeri_core::{PlaybackState, Transport};
 use aeri_script::{Fallbacks, Format};
 
 use super::{DEFAULT_TITLE, loaded_track, state_word, status_text, track_text, window_title};
@@ -14,6 +14,27 @@ fn nothing_is_loaded_when_stopped() {
     assert!(loaded_track(&playing(1, 60)).is_some());
     assert_eq!(state_word(&PlaybackState::Stopped), "Stopped");
     assert_eq!(state_word(&playing(1, 60)), "Playing");
+}
+
+#[test]
+fn a_paused_track_says_paused_and_a_buffering_one_says_buffering() {
+    let with = |transport| match playing(1, 60) {
+        PlaybackState::Active {
+            track,
+            position,
+            output,
+            ..
+        } => PlaybackState::Active {
+            track,
+            transport,
+            position,
+            output,
+        },
+        _ => unreachable!("playing is active"),
+    };
+
+    assert_eq!(state_word(&with(Transport::Paused)), "Paused");
+    assert_eq!(state_word(&with(Transport::Buffering)), "Buffering");
 }
 
 #[test]
