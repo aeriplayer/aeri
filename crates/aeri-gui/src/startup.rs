@@ -104,8 +104,11 @@ fn ensure_file(path: &Path, default: &str) -> io::Result<String> {
         .open(path)
     {
         Ok(mut file) => file.write_all(default.as_bytes())?,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
+        Err(error) => {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
     }
     fs_err::read_to_string(path)
 }
