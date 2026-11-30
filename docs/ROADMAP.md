@@ -119,7 +119,7 @@ Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with
 - [ ] GPUI verification before any screen: 50,000-row scripted table, deserialised splitter tree, accessibility, Linux requirements ([ADR 0011](adr/0011-gpui-and-layout-as-data.md)). Decided in [ADR 0047](adr/0047-gpui-comes-from-gpui-kit-pinned-exactly.md); still owed: VoiceOver, a Linux build, frame times in a real window
 - [x] Create `aeri-gui`: application shell, widget trait and registry, layout tree loaded from a file
 - [x] Playlist view: scripted columns, grouping, sorting, selection, drag to reorder
-- [ ] Playlist tabs
+- [x] Playlist tabs
 - [ ] Transport controls, seekbar, volume
 - [ ] Library tree and filter widgets; search box
 - [ ] Cover art; status bar

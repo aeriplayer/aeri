@@ -4,21 +4,19 @@
 //! the view asks of it is recorded instead of carried out.
 
 use std::cell::RefCell;
-use std::num::NonZeroUsize;
 use std::rc::Rc;
-use std::sync::Arc;
 
-use aeri_core::{Source, Track};
-use aeri_player::{EntryId, FakeSink, Player, PlayerState, PlaylistId};
+use aeri_player::PlayerState;
 use aeri_script::{Direction, Fallbacks, Key, SortKey};
 use gpui_kit::{
-    AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Point,
-    TestAppContext, VisualTestContext, point, px,
+    AppContext as _, Entity, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext,
+    point, px,
 };
 
 use super::{PlaylistView, bind_keys};
 use crate::commands::{Command, Commands};
 use crate::models::{Models, Viewed};
+use crate::testing::{block_on, click, press, redraw, seed};
 use crate::tokens;
 use crate::widget::Widget as _;
 
@@ -30,66 +28,6 @@ const SETTINGS: &str = r#"
         { title = "Both", format = "{tracknumber} {title}" },
     ]
 "#;
-
-/// A player with one playlist of five tracks in two albums, and a state that has them.
-struct Seed {
-    player: Player,
-    _directory: tempfile::TempDir,
-    playlist: PlaylistId,
-    entries: Vec<EntryId>,
-    state: PlayerState,
-}
-
-fn track(title: &str, album: &str, number: &str) -> Arc<Track> {
-    let mut track = Track::new(Source::File(format!("{title}.flac").into()));
-    track.tags = [("TITLE", title), ("ALBUM", album), ("TRACKNUMBER", number)]
-        .into_iter()
-        .map(|(name, value)| (name.into(), Arc::from(value)))
-        .collect();
-    Arc::new(track)
-}
-
-fn block_on<T>(future: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("a runtime")
-        .block_on(future)
-}
-
-fn seed() -> Seed {
-    let directory = tempfile::tempdir().expect("a directory");
-    let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
-    let player = Player::with_fake_sink(sink, 7, &directory.path().join("library.db"))
-        .expect("the player opens");
-    let (playlist, entries) = block_on(async {
-        let playlist = player
-            .create_playlist("list".to_owned())
-            .await
-            .expect("made");
-        let entries = player
-            .append_tracks(
-                playlist,
-                vec![
-                    track("c", "A", "1"),
-                    track("a", "A", "2"),
-                    track("b", "A", "3"),
-                    track("e", "B", "1"),
-                    track("d", "B", "2"),
-                ],
-            )
-            .await
-            .expect("added");
-        (playlist, entries)
-    });
-    let state = player.subscribe().borrow().clone();
-    Seed {
-        player,
-        _directory: directory,
-        playlist,
-        entries,
-        state,
-    }
-}
 
 /// The view in a window, and what it sent.
 struct Harness {
@@ -123,6 +61,7 @@ fn harness<'a>(
     let models = Models {
         session: session.clone(),
         viewed: viewed.clone(),
+        fallbacks: Fallbacks::default(),
         commands: Commands::recorded_by(move |command| log.borrow_mut().push(command)),
         error,
     };
@@ -150,12 +89,6 @@ impl Harness {
     }
 }
 
-/// Draws the window, which is when the view catches up with the models.
-fn redraw(cx: &mut VisualTestContext) {
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-}
-
 const ROW: f32 = 22.0;
 
 /// The middle of the row at `index` under the column headers, counting group headers.
@@ -170,31 +103,6 @@ const fn entry_row(position: u8) -> u8 {
     } else {
         position + 2
     }
-}
-
-fn press(
-    cx: &mut VisualTestContext,
-    at: Point<gpui_kit::Pixels>,
-    modifiers: Modifiers,
-    click_count: usize,
-) {
-    cx.simulate_event(MouseDownEvent {
-        position: at,
-        modifiers,
-        button: MouseButton::Left,
-        click_count,
-        first_mouse: false,
-    });
-    cx.simulate_event(MouseUpEvent {
-        position: at,
-        modifiers,
-        button: MouseButton::Left,
-        click_count,
-    });
-}
-
-fn click(cx: &mut VisualTestContext, at: Point<gpui_kit::Pixels>) {
-    press(cx, at, Modifiers::none(), 1);
 }
 
 #[gpui_kit::test]

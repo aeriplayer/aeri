@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aeri_player::{EntryId, Player, PlayerError, PlaylistId};
-use aeri_script::SortKey;
+use aeri_script::{Query, SortKey};
 use gpui_kit::{App, Entity, SharedString};
 
 /// One request to the player.
@@ -35,6 +35,19 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         keys: Vec<SortKey>,
     },
+    /// Make an empty playlist.
+    CreatePlaylist { name: String },
+    /// Give a playlist another name.
+    RenamePlaylist { playlist: PlaylistId, name: String },
+    /// Delete a playlist, which nothing undoes.
+    DeletePlaylist { playlist: PlaylistId },
+    /// Move a playlist's tab to just before `before`, or to the end.
+    MovePlaylistBefore {
+        playlist: PlaylistId,
+        before: Option<PlaylistId>,
+    },
+    /// Replace the query that fills an autoplaylist.
+    SetQuery { playlist: PlaylistId, query: Query },
 }
 
 /// The last command's error, or `None` when it succeeded.
@@ -108,5 +121,12 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
             before,
         } => player.move_entries_before(playlist, entries, before).await,
         Command::Sort { playlist, keys } => player.sort(playlist, keys).await,
+        Command::CreatePlaylist { name } => player.create_playlist(name).await.map(drop),
+        Command::RenamePlaylist { playlist, name } => player.rename_playlist(playlist, name).await,
+        Command::DeletePlaylist { playlist } => player.delete_playlist(playlist).await,
+        Command::MovePlaylistBefore { playlist, before } => {
+            player.move_playlist_before(playlist, before).await
+        }
+        Command::SetQuery { playlist, query } => player.set_query(playlist, query).await,
     }
 }

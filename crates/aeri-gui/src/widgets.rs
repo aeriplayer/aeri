@@ -5,6 +5,7 @@ use stub::Stub;
 
 pub(crate) mod playlist;
 mod stub;
+mod tabs;
 pub(crate) mod text;
 
 /// The widgets a layout may name. A `Stub` stands in for a widget that a later step builds, and is
@@ -12,6 +13,7 @@ pub(crate) mod text;
 pub(crate) static REGISTRY: &[WidgetEntry] = &[
     WidgetEntry::of::<text::Text>(),
     WidgetEntry::of::<playlist::PlaylistView>(),
+    WidgetEntry::of::<tabs::PlaylistTabs>(),
     WidgetEntry::of::<Stub<0>>(),
     WidgetEntry::of::<Stub<1>>(),
     WidgetEntry::of::<Stub<2>>(),
@@ -20,7 +22,6 @@ pub(crate) static REGISTRY: &[WidgetEntry] = &[
     WidgetEntry::of::<Stub<5>>(),
     WidgetEntry::of::<Stub<6>>(),
     WidgetEntry::of::<Stub<7>>(),
-    WidgetEntry::of::<Stub<8>>(),
 ];
 
 #[cfg(test)]

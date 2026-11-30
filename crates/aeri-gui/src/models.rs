@@ -4,6 +4,7 @@
 //! The playback and library models arrive with the first widget that reads them.
 
 use aeri_player::{Player, PlayerState, PlaylistId};
+use aeri_script::Fallbacks;
 use gpui_kit::{App, AppContext as _, Entity};
 use tokio::sync::watch;
 
@@ -18,6 +19,8 @@ pub(crate) struct Models {
     pub(crate) viewed: Entity<Viewed>,
     /// Where widgets send what they ask of the player.
     pub(crate) commands: Commands,
+    /// The player's fallback table, for parsing what the user types.
+    pub(crate) fallbacks: Fallbacks,
     /// The error of the last command, until the next one succeeds.
     pub(crate) error: Entity<LastError>,
 }
@@ -26,11 +29,23 @@ pub(crate) struct Models {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Viewed(pub(crate) Option<PlaylistId>);
 
+/// The playlist the playlist view shows: the one chosen if it still exists, else the active
+/// one, else the first.
+pub(crate) fn shown_playlist(state: &PlayerState, viewed: Viewed) -> Option<PlaylistId> {
+    let exists = |id: &PlaylistId| state.playlists.iter().any(|playlist| playlist.id() == *id);
+    viewed
+        .0
+        .filter(exists)
+        .or_else(|| state.active.filter(exists))
+        .or_else(|| state.playlists.first().map(|playlist| playlist.id()))
+}
+
 impl Models {
     /// Models holding what `player` holds now, kept current for as long as the app runs.
     pub(crate) fn new(player: Player, cx: &mut App) -> Self {
         let error = cx.new(|_| None);
         Self {
+            fallbacks: player.fallbacks(),
             session: fed(player.subscribe(), cx),
             viewed: cx.new(|_| Viewed::default()),
             commands: Commands::to(player, error.clone()),

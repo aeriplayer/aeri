@@ -113,4 +113,6 @@ fn open_failure(failure: Failure, cx: &mut App) {
 }
 
 #[cfg(test)]
+mod testing;
+#[cfg(test)]
 mod tests;
