@@ -110,3 +110,4 @@ would settle it.
 | [0046](0046-a-missing-settings-section-takes-its-defaults.md) | A section missing from `config.toml` takes its defaults; a section present is the whole truth |
 | [0047](0047-gpui-comes-from-gpui-kit-pinned-exactly.md) | GPUI comes from `gpui-kit`, pinned exactly and kept current |
 | [0048](0048-build-time-code-from-a-trusted-set-is-pinned-and-diffed-not-read.md) | Build-time code from a trusted set is pinned and diffed, not read |
+| [0049](0049-one-player-per-database-held-by-a-lock-file.md) | One player per database, held by an exclusive lock on `<database>.lock` |
