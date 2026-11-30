@@ -90,10 +90,14 @@ impl Playlist {
         self.id
     }
 
-    /// The name it was created with.
+    /// Its name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn rename(&mut self, name: String) {
+        self.name = name;
     }
 
     /// The entries, in order.

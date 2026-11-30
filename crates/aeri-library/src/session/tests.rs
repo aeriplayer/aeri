@@ -485,3 +485,85 @@ async fn a_reorder_rewrites_the_order_of_the_entries() {
 
     assert_eq!(ids(&world, 0), [13, 11, 10, 12]);
 }
+
+#[test]
+fn renaming_a_playlist_changes_its_name_and_nothing_else() {
+    let world = World::new();
+    playlist(&world, 7, "first");
+    playlist(&world, 3, "second");
+
+    world
+        .library
+        .edit(Edit::RenamePlaylist {
+            playlist: 3,
+            name: "renamed".to_owned(),
+        })
+        .expect("queued");
+
+    let session = world.library.session().expect("loads");
+    let found: Vec<_> = session
+        .playlists
+        .iter()
+        .map(|list| (list.id, list.name.as_str()))
+        .collect();
+    assert_eq!(found, [(7, "first"), (3, "renamed")]);
+}
+
+#[tokio::test]
+async fn deleting_a_playlist_takes_its_entries_its_queue_places_and_its_hold_on_the_state() {
+    let (world, paths) = four_entries().await;
+    playlist(&world, 2, "other");
+    append(&world, 2, &[(20, &paths[1])]);
+    world
+        .library
+        .edit(Edit::SetQueue(vec![10, 20, 11]))
+        .expect("queued");
+    world.library.edit(Edit::SetState(state())).expect("queued");
+
+    world
+        .library
+        .edit(Edit::DeletePlaylist { playlist: 1 })
+        .expect("queued");
+
+    let session = world.library.session().expect("loads");
+    assert_eq!(session.playlists.len(), 1);
+    assert_eq!(session.playlists[0].id, 2);
+    assert_eq!(ids(&world, 0), [20]);
+    assert_eq!(session.queue, [20]);
+    let kept = session.state.expect("the state is still stored");
+    assert_eq!(kept.active, None);
+    assert_eq!(kept.resume, None);
+}
+
+#[test]
+fn a_playlist_moved_before_another_comes_back_there() {
+    let world = World::new();
+    playlist(&world, 1, "a");
+    playlist(&world, 2, "b");
+    playlist(&world, 3, "c");
+    let order = |world: &World| -> Vec<u64> {
+        world
+            .library
+            .session()
+            .expect("loads")
+            .playlists
+            .iter()
+            .map(|list| list.id)
+            .collect()
+    };
+    let move_before = |playlist: u64, before: Option<u64>| {
+        world
+            .library
+            .edit(Edit::MovePlaylistBefore { playlist, before })
+            .expect("queued");
+    };
+
+    move_before(3, Some(1));
+    assert_eq!(order(&world), [3, 1, 2]);
+
+    move_before(3, None);
+    assert_eq!(order(&world), [1, 2, 3]);
+
+    move_before(1, Some(3));
+    assert_eq!(order(&world), [2, 1, 3]);
+}

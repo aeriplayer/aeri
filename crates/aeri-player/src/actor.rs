@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, watch};
 use crate::block_on::block_on;
 use crate::error::{PlayerError, SequenceError};
 use crate::ids::{EntryId, PlaylistId, Position};
-use crate::message::{Command, Message, Reply};
+use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::persist::{self, Kept, Restored};
 use crate::playlist::Fill;
 use crate::searcher::{Found, Request, Searcher};
@@ -196,12 +196,16 @@ impl Actor {
 
     /// The state to keep: the playing entry and how far in, or else where a restore left off.
     fn kept(&self, at: Option<Duration>) -> Kept {
-        let resume = self.playing.as_ref().map_or(self.resume, |offer| {
-            Some(ResumePoint {
-                position: offer.position,
-                at: at.unwrap_or_else(|| self.offset()),
+        let resume = self
+            .playing
+            .as_ref()
+            .map_or(self.resume, |offer| {
+                Some(ResumePoint {
+                    position: offer.position,
+                    at: at.unwrap_or_else(|| self.offset()),
+                })
             })
-        });
+            .filter(|resume| self.track_at(resume.position).is_some());
         Kept {
             active: self.sequence.active(),
             resume,
@@ -281,6 +285,41 @@ impl Actor {
         let id = self.sequence.create_playlist(name.to_owned());
         self.send(persist::create_playlist(id, name));
         self.answer(reply, Ok(id));
+    }
+
+    fn rename_playlist(&mut self, playlist: PlaylistId, name: &str, reply: Reply<()>) {
+        let result = self.sequence.rename_playlist(playlist, name.to_owned());
+        if result.is_ok() {
+            self.send(persist::rename_playlist(playlist, name));
+        }
+        self.answer(reply, result.map_err(PlayerError::from));
+    }
+
+    fn delete_playlist(&mut self, playlist: PlaylistId, reply: Reply<()>) {
+        let result = self.sequence.delete_playlist(playlist);
+        if result.is_ok() {
+            self.send(persist::delete_playlist(playlist));
+            self.searching.remove(&playlist);
+        }
+        self.prune_resume();
+        self.refill();
+        self.answer(reply, result.map_err(PlayerError::from));
+        for done in self.waiting.remove(&playlist).unwrap_or_default() {
+            done();
+        }
+    }
+
+    fn move_playlist_before(
+        &mut self,
+        playlist: PlaylistId,
+        before: Option<PlaylistId>,
+        reply: Reply<()>,
+    ) {
+        let result = self.sequence.move_playlist_before(playlist, before);
+        if result.is_ok() {
+            self.send(persist::move_playlist_before(playlist, before));
+        }
+        self.answer(reply, result.map_err(PlayerError::from));
     }
 
     /// Refuses a hand edit of an autoplaylist's entries.
@@ -474,29 +513,48 @@ impl Actor {
         target.map_or(Ok(()), |position| self.begin(position, false))
     }
 
-    fn handle(&mut self, command: Command) {
+    fn handle_playlist(&mut self, command: PlaylistCommand) {
         match command {
-            Command::CreatePlaylist { name, reply } => self.create_playlist(&name, reply),
-            Command::CreateAutoplaylist { name, query, reply } => {
+            PlaylistCommand::CreatePlaylist { name, reply } => self.create_playlist(&name, reply),
+            PlaylistCommand::CreateAutoplaylist { name, query, reply } => {
                 self.create_autoplaylist(&name, query, reply);
             }
-            Command::SetQuery {
+            PlaylistCommand::SetQuery {
                 playlist,
                 query,
                 reply,
             } => self.set_query(playlist, query, reply),
-            Command::Append { to, tracks, reply } => self.append(to, tracks, reply),
-            Command::Remove {
+            PlaylistCommand::RenamePlaylist {
+                playlist,
+                name,
+                reply,
+            } => self.rename_playlist(playlist, &name, reply),
+            PlaylistCommand::DeletePlaylist { playlist, reply } => {
+                self.delete_playlist(playlist, reply);
+            }
+            PlaylistCommand::MovePlaylistBefore {
+                playlist,
+                before,
+                reply,
+            } => self.move_playlist_before(playlist, before, reply),
+            PlaylistCommand::Append { to, tracks, reply } => self.append(to, tracks, reply),
+            PlaylistCommand::Remove {
                 from,
                 entries,
                 reply,
             } => self.remove(from, &entries, reply),
-            Command::MoveBefore {
+            PlaylistCommand::MoveBefore {
                 playlist,
                 entry,
                 before,
                 reply,
             } => self.move_before(playlist, entry, before, reply),
+        }
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Playlist(command) => self.handle_playlist(command),
             Command::SetActive { playlist, reply } => {
                 self.edited(reply, |sequence| sequence.set_active(playlist));
             }

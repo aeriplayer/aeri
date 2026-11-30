@@ -313,6 +313,132 @@ mod tests {
         assert_eq!(state(&session.player).resume, None);
     }
 
+    #[tokio::test]
+    async fn a_renamed_playlist_keeps_its_new_name_after_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, _) = furnished(&database(&directory)).await;
+        session
+            .player
+            .rename_playlist(lists[1], "renamed".to_owned())
+            .await
+            .expect("exists");
+        assert_eq!(state(&session.player).playlists[1].name(), "renamed");
+        drop(session);
+
+        let session = open(&database(&directory));
+        let after = state(&session.player);
+
+        assert_eq!(after.playlists[0].name(), "first");
+        assert_eq!(after.playlists[1].name(), "renamed");
+    }
+
+    #[tokio::test]
+    async fn moving_a_playlist_changes_the_tab_order_and_it_survives_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, _) = furnished(&database(&directory)).await;
+        let third = session
+            .player
+            .create_playlist("third".to_owned())
+            .await
+            .expect("runs");
+        let order = |state: &PlayerState| -> Vec<PlaylistId> {
+            state.playlists.iter().map(|list| list.id()).collect()
+        };
+
+        session
+            .player
+            .move_playlist_before(third, Some(lists[0]))
+            .await
+            .expect("exists");
+        assert_eq!(order(&state(&session.player)), [third, lists[0], lists[1]]);
+        session
+            .player
+            .move_playlist_before(lists[0], None)
+            .await
+            .expect("exists");
+        assert_eq!(order(&state(&session.player)), [third, lists[1], lists[0]]);
+        drop(session);
+
+        let session = open(&database(&directory));
+
+        assert_eq!(order(&state(&session.player)), [third, lists[1], lists[0]]);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_playlist_does_not_come_back_and_takes_its_queue_places() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let player = &session.player;
+        player.enqueue(lists[0], entries[1]).await.expect("exists");
+        player.enqueue(lists[1], entries[3]).await.expect("exists");
+
+        player.delete_playlist(lists[0]).await.expect("exists");
+
+        let now = state(player);
+        assert_eq!(now.playlists.len(), 1);
+        assert_eq!(
+            now.queue.iter().map(|at| at.entry).collect::<Vec<_>>(),
+            [entries[3]]
+        );
+        assert!(matches!(
+            player.delete_playlist(lists[0]).await,
+            Err(aeri_player::PlayerError::Sequence(_))
+        ));
+        drop(session);
+
+        let session = open(&database(&directory));
+        let after = state(&session.player);
+
+        assert_eq!(after.playlists.len(), 1);
+        assert_eq!(after.playlists[0].id(), lists[1]);
+        assert_eq!(after.queue.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_the_active_playlist_leaves_none_active() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, _) = furnished(&database(&directory)).await;
+        assert_eq!(state(&session.player).active, Some(lists[0]));
+
+        session
+            .player
+            .delete_playlist(lists[0])
+            .await
+            .expect("exists");
+
+        assert_eq!(state(&session.player).active, None);
+    }
+
+    #[tokio::test]
+    async fn deleting_the_playlist_that_holds_the_current_entry_keeps_it_playing() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let player = &session.player;
+        let mut playback = player.playback();
+        player
+            .play_entry(lists[0], entries[0])
+            .await
+            .expect("plays");
+        until_active(&mut playback).await;
+
+        player.delete_playlist(lists[0]).await.expect("exists");
+
+        assert!(matches!(*playback.borrow(), PlaybackState::Active { .. }));
+        let now = state(player);
+        assert_eq!(
+            now.current,
+            Some(Position {
+                playlist: lists[0],
+                entry: entries[0]
+            })
+        );
+        assert_eq!(now.playlists.len(), 1);
+        drop(session);
+
+        let session = open(&database(&directory));
+        assert_eq!(state(&session.player).resume, None);
+    }
+
     /// The loudest sample of `entry` played through to the end.
     async fn loudest(session: &Session, list: PlaylistId, entry: EntryId) -> f32 {
         let mut playback = session.player.playback();

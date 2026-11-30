@@ -36,7 +36,7 @@ pub struct ResumePoint {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct PlayerState {
-    /// Every playlist, in the order they were created.
+    /// Every playlist, in tab order: the order they were created, until one is moved.
     pub playlists: Arc<[Arc<Playlist>]>,
     /// The playlist the playback order is read from.
     pub active: Option<PlaylistId>,

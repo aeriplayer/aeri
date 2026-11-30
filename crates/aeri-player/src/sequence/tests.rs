@@ -1444,3 +1444,122 @@ proptest! {
         check(&sequence);
     }
 }
+
+// ---- tabs: renaming, deleting and moving playlists ----
+
+fn names(sequence: &Sequence) -> Vec<&str> {
+    sequence
+        .playlists()
+        .iter()
+        .map(|list| list.name())
+        .collect()
+}
+
+#[test]
+fn renaming_a_playlist_changes_only_its_name() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
+
+    sequence
+        .rename_playlist(list, "renamed".to_owned())
+        .expect("it exists");
+
+    assert_eq!(names(&sequence), ["renamed"]);
+    assert_eq!(ids_of(&sequence, list), ids);
+    check(&sequence);
+}
+
+#[test]
+fn deleting_the_active_playlist_clears_the_queue_of_its_entries_and_leaves_none_active() {
+    for order in [PlaybackOrder::Default, PlaybackOrder::Shuffle] {
+        let (mut sequence, list, ids) = with(order, &["a", "b", "c"]);
+        let other = sequence.create_playlist("other".to_owned());
+        let kept = sequence
+            .append(other, tracks(&["x"]))
+            .expect("it exists")
+            .remove(0);
+        sequence.enqueue(at(list, ids[1])).expect("it exists");
+        sequence.enqueue(at(other, kept)).expect("it exists");
+        sequence.advance();
+
+        sequence.delete_playlist(list).expect("it exists");
+
+        assert_eq!(names(&sequence), ["other"], "{order:?}");
+        assert_eq!(sequence.active(), None, "{order:?}");
+        assert_eq!(sequence.queue().collect::<Vec<_>>(), [at(other, kept)]);
+        check(&sequence);
+    }
+}
+
+#[test]
+fn deleting_another_playlist_leaves_the_active_one_and_its_place_in_it() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
+    let other = sequence.create_playlist("other".to_owned());
+    sequence.advance();
+
+    sequence.delete_playlist(other).expect("it exists");
+
+    assert_eq!(sequence.active(), Some(list));
+    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
+    check(&sequence);
+}
+
+#[test]
+fn the_current_entry_of_a_deleted_playlist_stays_current_and_nothing_follows_from_there() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
+    sequence.advance();
+
+    sequence.delete_playlist(list).expect("it exists");
+
+    assert_eq!(sequence.current(), Some(at(list, ids[0])));
+    assert_eq!(sequence.peek_next(), None);
+    check(&sequence);
+}
+
+#[test]
+fn moving_a_playlist_places_it_before_another_or_at_the_end() {
+    let mut sequence = Sequence::new(7);
+    let a = sequence.create_playlist("a".to_owned());
+    let b = sequence.create_playlist("b".to_owned());
+    let c = sequence.create_playlist("c".to_owned());
+
+    sequence
+        .move_playlist_before(c, Some(a))
+        .expect("they exist");
+    assert_eq!(names(&sequence), ["c", "a", "b"]);
+
+    sequence.move_playlist_before(c, None).expect("it exists");
+    assert_eq!(names(&sequence), ["a", "b", "c"]);
+
+    sequence
+        .move_playlist_before(a, Some(c))
+        .expect("they exist");
+    assert_eq!(names(&sequence), ["b", "a", "c"]);
+
+    sequence
+        .move_playlist_before(b, Some(b))
+        .expect("they exist");
+    assert_eq!(names(&sequence), ["b", "a", "c"]);
+    check(&sequence);
+}
+
+#[test]
+fn a_tab_edit_naming_an_unknown_playlist_is_an_error_and_changes_nothing() {
+    let mut sequence = Sequence::new(7);
+    let a = sequence.create_playlist("a".to_owned());
+    sequence.delete_playlist(a).expect("it exists");
+    let b = sequence.create_playlist("b".to_owned());
+
+    assert_eq!(
+        sequence.rename_playlist(a, "x".to_owned()),
+        Err(SequenceError::UnknownPlaylist(a))
+    );
+    assert_eq!(
+        sequence.delete_playlist(a),
+        Err(SequenceError::UnknownPlaylist(a))
+    );
+    assert_eq!(
+        sequence.move_playlist_before(b, Some(a)),
+        Err(SequenceError::UnknownPlaylist(a))
+    );
+    assert_eq!(names(&sequence), ["b"]);
+}
