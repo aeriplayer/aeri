@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::browse::{Browse, Part};
-use crate::models::Models;
+use crate::models::{Models, Request};
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
 
@@ -34,7 +34,7 @@ impl Failure {
 }
 
 pub(crate) struct Search {
-    input: Entity<InputState>,
+    pub(crate) input: Entity<InputState>,
     browse: Entity<Browse>,
     fallbacks: Fallbacks,
     failure: Option<Failure>,
@@ -54,6 +54,12 @@ impl Widget for Search {
             if matches!(event, InputEvent::Change) {
                 let text = input.read(cx).value().to_string();
                 this.typed(&text, cx);
+            }
+        })
+        .detach();
+        cx.observe_in(&models.requests, window, |this, requests, window, cx| {
+            if requests.read(cx).0 == Some(Request::FocusSearch) {
+                this.input.update(cx, |input, cx| input.focus(window, cx));
             }
         })
         .detach();

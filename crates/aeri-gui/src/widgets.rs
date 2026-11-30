@@ -6,12 +6,12 @@ mod cover;
 mod filter;
 mod library_tree;
 pub(crate) mod playlist;
-mod search;
+pub(crate) mod search;
 mod seekbar;
 mod status;
-mod tabs;
+pub(crate) mod tabs;
 pub(crate) mod text;
-mod transport;
+pub(crate) mod transport;
 mod volume;
 
 /// A settings table that has the right shape but says something that cannot be used.

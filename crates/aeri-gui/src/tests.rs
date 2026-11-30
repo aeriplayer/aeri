@@ -47,13 +47,15 @@ fn the_default_layout_builds_and_draws_in_a_window(cx: &mut TestAppContext) {
             cx,
             |window, cx| {
                 let root = loaded.root.build(&models, window, cx);
-                cx.new(|_| {
+                cx.new(|cx| {
                     Shell::new(
                         root,
                         Extent {
                             width: 1400,
                             height: 900,
                         },
+                        window,
+                        cx,
                     )
                 })
             },

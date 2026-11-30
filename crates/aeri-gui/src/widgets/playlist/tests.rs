@@ -11,7 +11,7 @@ use gpui_kit::{
     point, px,
 };
 
-use super::{PlaylistView, bind_keys};
+use super::PlaylistView;
 use crate::commands::Command;
 use crate::models::Viewed;
 use crate::testing::{Rig, block_on, browse_rig, click, press, redraw, rig, seed};
@@ -46,7 +46,7 @@ fn harness<'a>(
     settings: &str,
 ) -> (Harness, &'a mut VisualTestContext) {
     let rig = rig(app, state, PlaybackState::Stopped);
-    app.update(bind_keys);
+    crate::testing::bind_default_keys(app);
     let table: toml::Table = settings.parse().expect("the settings are TOML");
     let settings = PlaylistView::settings(&table, &Fallbacks::default()).expect("they read");
     let models = rig.models.clone();
@@ -446,7 +446,7 @@ fn settings_that_are_wrong_say_what_and_where() {
 /// The view showing what the browser chose: Cher's three tracks, in two albums.
 fn selection_harness(app: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
     let rig = browse_rig(app);
-    app.update(bind_keys);
+    crate::testing::bind_default_keys(app);
     let table: toml::Table = SETTINGS.parse().expect("the settings are TOML");
     let settings = PlaylistView::settings(&table, &Fallbacks::default()).expect("they read");
     let cher = aeri_layout::path_query(
@@ -518,4 +518,26 @@ fn the_selection_cannot_be_removed_from_dragged_or_sorted(app: &mut TestAppConte
     click(cx, point(px(20.0), px(ROW / 2.0)));
 
     assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
+fn the_arrows_seek_five_seconds_in_the_playlist_and_space_still_pauses(app: &mut TestAppContext) {
+    let seed = seed();
+    let (harness, cx) = harness(app, seed.state, SETTINGS);
+    let models = harness.models.clone();
+    cx.update(|_, app| crate::keys::handle(&models, app));
+    click(cx, row(entry_row(0)));
+
+    cx.simulate_keystrokes("right left space");
+
+    assert_eq!(
+        harness.sent(),
+        [
+            Command::Seek(aeri_player::Seek::Forward(std::time::Duration::from_secs(
+                5
+            ))),
+            Command::Seek(aeri_player::Seek::Back(std::time::Duration::from_secs(5))),
+            Command::Play,
+        ]
+    );
 }

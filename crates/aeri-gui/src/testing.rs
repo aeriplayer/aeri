@@ -14,7 +14,7 @@ use aeri_script::Fallbacks;
 
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
-use crate::models::{Models, Viewed};
+use crate::models::{Models, Requests, Viewed};
 use crate::tokens;
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
@@ -120,6 +120,7 @@ pub(crate) struct Rig {
     pub(crate) viewed: Entity<Viewed>,
     pub(crate) library: Entity<Arc<Snapshot>>,
     pub(crate) browse: Entity<Browse>,
+    pub(crate) requests: Entity<Requests>,
     sent: Rc<RefCell<Vec<Command>>>,
 }
 
@@ -194,9 +195,11 @@ pub(crate) fn rig_with_library(
         let (library, viewed) = (library.clone(), viewed.clone());
         cx.new(|cx| Browse::new(library, viewed, &Fallbacks::default(), cx))
     });
+    let requests = app.update(|cx| cx.new(|_| Requests::default()));
     let models = Models {
         library: library.clone(),
         browse: browse.clone(),
+        requests: requests.clone(),
         session: session.clone(),
         playback: playback.clone(),
         viewed: viewed.clone(),
@@ -211,6 +214,7 @@ pub(crate) fn rig_with_library(
         viewed,
         library,
         browse,
+        requests,
         sent,
     }
 }
@@ -230,4 +234,49 @@ pub(crate) fn playing(position: u64, length: u64) -> PlaybackState {
 /// As [`rig`], with the library of [`catalogue`].
 pub(crate) fn browse_rig(app: &TestAppContext) -> Rig {
     rig_with_library(app, seed().state, PlaybackState::Stopped, catalogue())
+}
+
+/// Binds the keys of the default keymap, as aeri starts.
+pub(crate) fn bind_default_keys(app: &TestAppContext) {
+    let keymap = aeri_layout::Keymap::parse(
+        aeri_layout::DEFAULT_KEYS,
+        &crate::actions::ids(),
+        &crate::keys::CONTEXTS,
+    )
+    .expect("the default keys parse");
+    app.update(|cx| crate::keys::bind(&keymap, cx).expect("the default keys are spelt right"));
+}
+
+/// A window root with the context and the resting focus the whole window has, holding `view`.
+pub(crate) struct Rooted {
+    view: gpui_kit::AnyView,
+    focus: gpui_kit::FocusHandle,
+}
+
+impl Rooted {
+    pub(crate) fn new(
+        view: gpui_kit::AnyView,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self { view, focus }
+    }
+}
+
+impl gpui_kit::Render for Rooted {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+        gpui_kit::div()
+            .id("rooted")
+            .size_full()
+            .key_context(crate::keys::ROOT_CONTEXT)
+            .track_focus(&self.focus)
+            .child(self.view.clone())
+    }
 }

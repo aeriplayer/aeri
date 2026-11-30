@@ -3,7 +3,7 @@
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use aeri_layout::DEFAULT_LAYOUT;
+use aeri_layout::{DEFAULT_KEYS, DEFAULT_LAYOUT, Keymap};
 use aeri_player::{
     LocationError, Player, PlayerConfig, PlayerError, default_database, default_settings,
     prepare_database,
@@ -15,6 +15,7 @@ use crate::load::{LoadError, Loaded, load};
 use crate::widget::WidgetEntry;
 
 const LAYOUT_FILE: &str = "layout.toml";
+const KEYS_FILE: &str = "keys.toml";
 
 /// Where aeri's files are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub(crate) struct Locations {
     pub(crate) database: PathBuf,
     pub(crate) settings: PathBuf,
     pub(crate) layout: PathBuf,
+    pub(crate) keys: PathBuf,
 }
 
 impl Locations {
@@ -31,6 +33,7 @@ impl Locations {
         Ok(Self {
             database: default_database()?,
             layout: settings.with_file_name(LAYOUT_FILE),
+            keys: settings.with_file_name(KEYS_FILE),
             settings,
         })
     }
@@ -40,6 +43,8 @@ impl Locations {
 pub(crate) struct Ready {
     pub(crate) player: Player,
     pub(crate) loaded: Loaded,
+    pub(crate) keymap: Keymap,
+    pub(crate) keys_path: PathBuf,
 }
 
 /// Opens the player and reads the layout, or says why not.
@@ -49,7 +54,13 @@ pub(crate) fn prepare(locations: &Locations, registry: &[WidgetEntry]) -> Result
     let player = Player::open(PlayerConfig::new(database, locations.settings.clone()))
         .map_err(|error| player_failure(&error, locations))?;
     let loaded = read_layout(&locations.layout, registry, &player.fallbacks())?;
-    Ok(Ready { player, loaded })
+    let keymap = read_keymap(&locations.keys)?;
+    Ok(Ready {
+        player,
+        loaded,
+        keymap,
+        keys_path: locations.keys.clone(),
+    })
 }
 
 /// Reads the layout file at `path`, writing the default there first when there is none, and
@@ -59,7 +70,7 @@ pub(crate) fn read_layout(
     registry: &[WidgetEntry],
     fallbacks: &Fallbacks,
 ) -> Result<Loaded, Failure> {
-    let source = ensure_layout_file(path).map_err(|error| {
+    let source = ensure_file(path, DEFAULT_LAYOUT).map_err(|error| {
         Failure::new(
             "The layout file cannot be read",
             format!("{}: {error}", path.display()),
@@ -68,9 +79,22 @@ pub(crate) fn read_layout(
     load(&source, registry, fallbacks).map_err(|error| layout_failure(path, &error))
 }
 
-/// The text of the layout file, which is written first, once, with the default layout when it does
-/// not exist (ADR 0052). aeri never writes it again.
-fn ensure_layout_file(path: &Path) -> io::Result<String> {
+/// Reads the keymap file at `path`, writing the default there first when there is none, and checks
+/// that every action and context in it is one aeri has.
+pub(crate) fn read_keymap(path: &Path) -> Result<Keymap, Failure> {
+    let source = ensure_file(path, DEFAULT_KEYS).map_err(|error| {
+        Failure::new(
+            "The keys file cannot be read",
+            format!("{}: {error}", path.display()),
+        )
+    })?;
+    Keymap::parse(&source, &crate::actions::ids(), &crate::keys::CONTEXTS)
+        .map_err(|error| keys_failure(path, error.line, error.column, &error.message))
+}
+
+/// The text of the file at `path`, which is written first, once, with `default` when it does not
+/// exist (ADR 0052, ADR 0057). aeri never writes it again.
+fn ensure_file(path: &Path, default: &str) -> io::Result<String> {
     if let Some(directory) = path.parent() {
         fs_err::create_dir_all(directory)?;
     }
@@ -79,7 +103,7 @@ fn ensure_layout_file(path: &Path) -> io::Result<String> {
         .create_new(true)
         .open(path)
     {
-        Ok(mut file) => file.write_all(DEFAULT_LAYOUT.as_bytes())?,
+        Ok(mut file) => file.write_all(default.as_bytes())?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
@@ -95,6 +119,17 @@ fn layout_failure(path: &Path, error: &LoadError) -> Failure {
             error.line,
             error.column,
             error.message
+        ),
+    )
+}
+
+/// The failure for a keys file that cannot be used, at `line` and `column` of it.
+pub(crate) fn keys_failure(path: &Path, line: usize, column: usize, message: &str) -> Failure {
+    Failure::new(
+        "The keys file cannot be used",
+        format!(
+            "{}:{line}:{column}: {message}\n\nFix the file, or delete it to get the default keys back.",
+            path.display()
         ),
     )
 }

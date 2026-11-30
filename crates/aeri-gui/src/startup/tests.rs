@@ -141,9 +141,11 @@ fn the_layout_sits_beside_the_settings() {
         database: PathBuf::from("/data/aeri/library.db"),
         settings: PathBuf::from("/config/aeri/config.toml"),
         layout: PathBuf::from("/config/aeri/config.toml").with_file_name(LAYOUT_FILE),
+        keys: PathBuf::from("/config/aeri/config.toml").with_file_name(KEYS_FILE),
     };
 
     assert_eq!(locations.layout, PathBuf::from("/config/aeri/layout.toml"));
+    assert_eq!(locations.keys, PathBuf::from("/config/aeri/keys.toml"));
 }
 
 #[test]
@@ -152,6 +154,7 @@ fn another_aeri_holding_the_database_is_said_in_plain_words_with_its_path() {
         database: PathBuf::from("/data/aeri/library.db"),
         settings: PathBuf::from("/config/aeri/config.toml"),
         layout: PathBuf::from("/config/aeri/layout.toml"),
+        keys: PathBuf::from("/config/aeri/keys.toml"),
     };
 
     let failure = player_failure(
@@ -175,6 +178,7 @@ fn any_other_player_error_is_shown_with_its_causes_and_the_settings_path() {
         database: PathBuf::from("/data/aeri/library.db"),
         settings: PathBuf::from("/config/aeri/config.toml"),
         layout: PathBuf::from("/config/aeri/layout.toml"),
+        keys: PathBuf::from("/config/aeri/keys.toml"),
     };
     let error = PlayerError::Io(io::Error::other("the disk is full"));
 
@@ -191,4 +195,42 @@ fn any_other_player_error_is_shown_with_its_causes_and_the_settings_path() {
         "{}",
         failure.detail
     );
+}
+
+#[test]
+fn the_keys_file_is_written_once_with_the_default_keys_and_then_left_alone() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("aeri").join("keys.toml");
+
+    let first = read_keymap(&path).expect("the default keys are used");
+    assert_eq!(
+        fs_err::read_to_string(&path).expect("written"),
+        DEFAULT_KEYS
+    );
+    fs_err::write(&path, "").expect("emptied by the user");
+    let second = read_keymap(&path).expect("an empty file is no bindings");
+
+    assert_ne!(first.bindings.len(), 0);
+    assert_eq!(second.bindings.len(), 0, "aeri never writes it again");
+}
+
+#[test]
+fn a_keys_file_with_an_unknown_action_is_a_failure_naming_file_line_and_column() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("keys.toml");
+    fs_err::write(
+        &path,
+        "[[binding]]\nkey = \"x\"\naction = \"fly\"\ncontext = \"global\"\n",
+    )
+    .expect("written");
+
+    let failure = read_keymap(&path).expect_err("a failure");
+
+    assert_eq!(failure.headline, "The keys file cannot be used");
+    assert!(
+        failure.detail.contains("keys.toml:3:"),
+        "{}",
+        failure.detail
+    );
+    assert!(failure.detail.contains("fly"), "{}", failure.detail);
 }

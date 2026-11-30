@@ -8,6 +8,7 @@
 mod browse;
 mod clock;
 mod error;
+mod keymap;
 mod parse;
 mod rows;
 mod selection;
@@ -18,6 +19,7 @@ mod tree_rows;
 pub use browse::{combine, counts, path_query};
 pub use clock::clock;
 pub use error::LayoutError;
+pub use keymap::{Binding, DEFAULT_KEYS, Keymap};
 pub use rows::{Row, row_of, rows, ungrouped};
 pub use selection::{Drop, Selection};
 pub use shares::shares;

@@ -28,6 +28,8 @@ pub(crate) struct Models {
     pub(crate) viewed: Entity<Viewed>,
     /// What the tree, the filters and the search box choose.
     pub(crate) browse: Entity<Browse>,
+    /// What the keys that belong to no widget ask of the ones that can do it.
+    pub(crate) requests: Entity<Requests>,
     /// Where widgets send what they ask of the player.
     pub(crate) commands: Commands,
     /// The player's fallback table, for parsing what the user types.
@@ -35,6 +37,19 @@ pub(crate) struct Models {
     /// The error of the last command, until the next one succeeds.
     pub(crate) error: Entity<LastError>,
 }
+
+/// What a key asks of a widget that has to be in the window to do it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Request {
+    /// Put the cursor in the search box.
+    FocusSearch,
+    /// Make a playlist.
+    NewPlaylist,
+}
+
+/// The last thing a key asked of the widgets; a widget that can do it observes this.
+#[derive(Debug, Default)]
+pub(crate) struct Requests(pub(crate) Option<Request>);
 
 /// What the playlist view shows (the Phase 7 brief's D8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +93,7 @@ impl Models {
         Self {
             library,
             browse,
+            requests: cx.new(|_| Requests::default()),
             fallbacks: player.fallbacks(),
             session: fed(player.subscribe(), cx),
             playback: fed(player.playback(), cx),
