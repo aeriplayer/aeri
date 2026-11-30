@@ -396,13 +396,27 @@ impl PlaylistTabs {
 }
 
 /// Where a tab is, and how it stands.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tab {
     index: usize,
     /// The playlist the playlist view shows.
     shown: bool,
     /// The playlist whose order plays next.
     active: bool,
+}
+
+/// How each playlist's tab stands: which one the playlist view shows, and which one plays next.
+fn tab_states(state: &PlayerState, shown: Option<PlaylistId>) -> Vec<Tab> {
+    state
+        .playlists
+        .iter()
+        .enumerate()
+        .map(|(index, playlist)| Tab {
+            index,
+            shown: shown == Some(playlist.id()),
+            active: state.active == Some(playlist.id()),
+        })
+        .collect()
 }
 
 /// The context menu of the tab of `playlist`.
@@ -445,15 +459,8 @@ impl Render for PlaylistTabs {
         let tabs: Vec<_> = state
             .playlists
             .iter()
-            .enumerate()
-            .map(|(index, playlist)| {
-                let tab = Tab {
-                    index,
-                    shown: shown == Some(playlist.id()),
-                    active: state.active == Some(playlist.id()),
-                };
-                self.tab(tab, playlist, cx)
-            })
+            .zip(tab_states(&state, shown))
+            .map(|(playlist, tab)| self.tab(tab, playlist, cx))
             .collect();
         let theme = cx.theme();
         let count = tabs.len();

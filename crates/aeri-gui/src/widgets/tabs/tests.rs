@@ -3,11 +3,12 @@
 use aeri_core::PlaybackState;
 use aeri_player::{PlayerState, PlaylistId};
 use aeri_script::Query;
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
 };
 
-use super::{PlaylistTabs, What};
+use super::{PlaylistTabs, Tab, What, tab_states};
 use crate::commands::Command;
 use crate::models::Viewed;
 use crate::testing::{Rig, block_on, click, press, redraw, rig, seed};
@@ -285,4 +286,71 @@ fn tabs_take_no_settings() {
 
     assert!(read("").is_none());
     assert!(read("size = 3").expect("an error").contains("size"));
+}
+
+#[test]
+fn each_tab_knows_whether_it_is_shown_and_whether_it_plays_next() {
+    let (mut state, ids) = state_with(&["second"]);
+    state.active = Some(ids[0]);
+
+    assert_eq!(
+        tab_states(&state, Some(ids[1])),
+        [
+            Tab {
+                index: 0,
+                shown: false,
+                active: true
+            },
+            Tab {
+                index: 1,
+                shown: true,
+                active: false
+            },
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_confirmation_ends_when_its_playlist_is_gone_and_not_before(app: &mut TestAppContext) {
+    let (state, ids) = state_with(&["second"]);
+    let mut without = state.clone();
+    without.playlists = state.playlists.iter().take(1).cloned().collect();
+    let (harness, cx) = harness(app, state.clone());
+    cx.update_entity(&harness.view, |view, _| view.confirming = Some(ids[1]));
+    let confirming = |cx: &VisualTestContext| cx.read_entity(&harness.view, |v, _| v.confirming);
+
+    harness.session.update(cx, |session, cx| {
+        *session = state;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(confirming(cx), Some(ids[1]), "its playlist is still there");
+
+    harness.session.update(cx, |session, cx| {
+        *session = without;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(confirming(cx), None);
+}
+
+#[gpui_kit::test]
+fn losing_focus_ends_an_edit_and_a_cancel_for_another_playlist_does_not(app: &mut TestAppContext) {
+    let (state, ids) = state_with(&["second"]);
+    let (harness, cx) = harness(app, state);
+    let at = tab_at(cx, 1);
+    press(cx, at, Modifiers::none(), 2);
+    let editing =
+        |cx: &VisualTestContext| cx.read_entity(&harness.view, |view, _| view.editing.is_some());
+    assert!(editing(cx), "the name is open for editing");
+
+    cx.update_entity(&harness.view, |view, cx| view.cancel(ids[0], cx));
+    assert!(editing(cx), "another playlist's cancel leaves it open");
+
+    let input = cx.read_entity(&harness.view, |view, _| {
+        view.editing.as_ref().expect("editing").input.clone()
+    });
+    input.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+    cx.run_until_parked();
+    assert!(!editing(cx), "losing focus ends the edit");
 }
