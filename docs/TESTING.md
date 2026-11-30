@@ -52,7 +52,7 @@ Install the tools once with `cargo xtask install-tools`.
 | The engine | Integration tests against `FakeSink` | Deterministic; no device, no timing |
 | Device sinks | Manual listening, plus the above for their callback | CI runners have no audio hardware |
 | The layout file and its pixel arithmetic (`aeri-layout`) | Unit tests, property tests, and the default file parsed in a test | Pure, so it carries a 100% line floor ([ADR 0054](adr/0054-gpui-free-layout-code-lives-in-aeri-layout.md)); the default file cannot ship broken |
-| GUI views (`aeri-gui`) | Pure tests for startup and loading; GPUI's headless test context for the shell and the models, no window server | The scheduler is deterministic and refuses to run beside the player's thread, so a model is tested against a plain channel and not a live player; no coverage floor until the first measurement, set with the owner. What the window looks like is checked by use |
+| GUI views (`aeri-gui`) | Pure tests for startup and loading; GPUI's headless test context for the shell and the models, no window server | The scheduler is deterministic and refuses to run beside the player's thread, so a model is tested against a plain channel and not a live player, and a widget's commands are recorded and not carried out; no coverage floor until the first measurement, set with the owner. What the window looks like is checked by use |
 | Hot paths (decode throughput, DSP nodes, library load and scan) | Benchmarks (`cargo bench -p aeri-dsp`, run in CI under CodSpeed; `cargo bench -p aeri-library` and its `measure` example, run by hand) | A regression needs a number to be noticed |
 
 ## Standards
@@ -110,3 +110,15 @@ The budgets of the Phase 6 brief (D8), on one thread. Measured on 2026-11-29 on 
 - **The first run missed the query budget** (58 ms): the path of every track was folded through ICU on each search. An ASCII fast path in `fold` halved it. See [ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md).
 - **Sorting by three tags is the slowest case** and is under the sort budget, but not by much; the cost is rendering and folding three keys per track and comparing them.
 - The names are mostly ASCII, so these numbers understate a library of non-ASCII names, which take ICU's slow path.
+
+## Playlist view at 50,000 entries
+
+The budgets of the Phase 7 brief (Step 6). Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, in a release test build, in GPUI's headless test window, over a playlist of 50,000 generated entries (six tags each, 12 tracks to an album, 2,000 artists) with five columns and the group `[{albumartist} — ][{date} — ]{album}`. The measuring test was thrown away after the run, so these numbers are not repeated by any command in the repository.
+
+| Measure | Budget | Result |
+| --- | --- | --- |
+| Regroup after an edit (render the group format for every entry, compare, find the rows) | under 50 ms | 4.7 ms median of ten (4.4 to 5.1) |
+| One frame of layout and paint after a jump of the scroll position | no frame over 16 ms | p50 0.51 ms, p99 0.59 ms, max 0.63 ms over 600 jumps |
+
+- **The frame times leave out the GPU and the display.** The headless window does the layout and the paint's CPU side, as ADR 0047's spike did, so they show that a frame is cheap to build, not that a frame reaches the screen in time. Scrolling by trackpad on the owner's Mac is owed.
+- **Regrouping runs on the UI thread.** It is a tenth of its budget, so it stays there.

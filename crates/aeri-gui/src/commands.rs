@@ -1,0 +1,112 @@
+//! What a widget asks the player to do (the Phase 7 brief's D5).
+//!
+//! A widget sends a [`Command`] and does not wait: the player's answer arrives as a new state on
+//! the models. A command that fails leaves its error in [`Models::error`](crate::models::Models),
+//! until the next command succeeds.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use aeri_player::{EntryId, Player, PlayerError, PlaylistId};
+use aeri_script::SortKey;
+use gpui_kit::{App, Entity, SharedString};
+
+/// One request to the player.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Command {
+    /// Play this entry now.
+    PlayEntry {
+        playlist: PlaylistId,
+        entry: EntryId,
+    },
+    /// Take these entries out of a playlist.
+    Remove {
+        playlist: PlaylistId,
+        entries: Vec<EntryId>,
+    },
+    /// Move these entries together to just before `before`, or to the end.
+    MoveEntriesBefore {
+        playlist: PlaylistId,
+        entries: Vec<EntryId>,
+        before: Option<EntryId>,
+    },
+    /// Reorder a playlist by these keys.
+    Sort {
+        playlist: PlaylistId,
+        keys: Vec<SortKey>,
+    },
+}
+
+/// The last command's error, or `None` when it succeeded.
+pub(crate) type LastError = Option<SharedString>;
+
+type Sender = Rc<dyn Fn(Command, &mut App)>;
+
+/// Where widgets send commands, and the one handle on the player that the window keeps.
+///
+/// The handle is held here and nowhere else, so that [`release`](Self::release) is the last drop
+/// of the [`Player`], which stores where playback was and waits for the library to write it
+/// (ADR 0041).
+#[derive(Clone)]
+pub(crate) struct Commands {
+    send: Sender,
+    player: Rc<RefCell<Option<Player>>>,
+}
+
+impl Commands {
+    /// Commands that `player` carries out on GPUI's executor, recording each outcome in `error`.
+    pub(crate) fn to(player: Player, error: Entity<LastError>) -> Self {
+        let held = Rc::new(RefCell::new(Some(player)));
+        let source = Rc::clone(&held);
+        Self {
+            send: Rc::new(move |command, cx| {
+                let Some(player) = source.borrow().clone() else {
+                    return;
+                };
+                let error = error.clone();
+                cx.spawn(async move |cx| {
+                    let outcome = carry_out(&player, command).await;
+                    let message = outcome.err().map(|error| format!("{error}").into());
+                    error.update(cx, |error, cx| {
+                        *error = message;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }),
+            player: held,
+        }
+    }
+
+    /// Commands that `record` receives, for a test.
+    #[cfg(test)]
+    pub(crate) fn recorded_by(record: impl Fn(Command) + 'static) -> Self {
+        Self {
+            send: Rc::new(move |command, _| record(command)),
+            player: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    /// Sends `command`, which does nothing after [`release`](Self::release).
+    pub(crate) fn send(&self, command: Command, cx: &mut App) {
+        (self.send)(command, cx);
+    }
+
+    /// Lets go of the player, so that it stops once the commands in flight have finished.
+    pub(crate) fn release(&self) {
+        drop(self.player.borrow_mut().take());
+    }
+}
+
+async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError> {
+    match command {
+        Command::PlayEntry { playlist, entry } => player.play_entry(playlist, entry).await,
+        Command::Remove { playlist, entries } => player.remove(playlist, entries).await,
+        Command::MoveEntriesBefore {
+            playlist,
+            entries,
+            before,
+        } => player.move_entries_before(playlist, entries, before).await,
+        Command::Sort { playlist, keys } => player.sort(playlist, keys).await,
+    }
+}

@@ -1,0 +1,403 @@
+//! Which entries of a playlist view are selected, and what moving them somewhere means.
+
+use std::collections::BTreeSet;
+
+/// Where a drag of the selection lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drop {
+    /// The selection would stay where it is, so nothing is sent.
+    Nothing,
+    /// Just before the entry at this position.
+    Before(usize),
+    /// After the last entry.
+    End,
+}
+
+/// The selected entries, by position in the playlist. A selection belongs to a view and is not
+/// stored.
+///
+/// The anchor is where a shift-click or shift-arrow range starts, and the focus is where the
+/// keyboard goes on from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    anchor: usize,
+    focus: usize,
+    picked: BTreeSet<usize>,
+}
+
+impl Selection {
+    /// Whether the entry at `position` is selected.
+    #[must_use]
+    pub fn contains(&self, position: usize) -> bool {
+        self.picked.contains(&position)
+    }
+
+    /// Whether nothing is selected.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.picked.is_empty()
+    }
+
+    /// How many entries are selected.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.picked.len()
+    }
+
+    /// The selected positions, lowest first.
+    pub fn positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.picked.iter().copied()
+    }
+
+    /// The position the keyboard goes on from, when something is selected.
+    #[must_use]
+    pub fn focus(&self) -> Option<usize> {
+        (!self.picked.is_empty()).then_some(self.focus)
+    }
+
+    /// Selects the entry at `position` alone.
+    pub fn click(&mut self, position: usize) {
+        self.picked.clear();
+        self.picked.insert(position);
+        self.anchor = position;
+        self.focus = position;
+    }
+
+    /// Adds the entry at `position`, or takes it out when it is selected.
+    pub fn toggle(&mut self, position: usize) {
+        if !self.picked.remove(&position) {
+            self.picked.insert(position);
+        }
+        self.anchor = position;
+        self.focus = position;
+    }
+
+    /// Selects everything from the anchor to `position`; with nothing selected, `position`
+    /// alone.
+    pub fn extend(&mut self, position: usize) {
+        if self.picked.is_empty() {
+            self.click(position);
+            return;
+        }
+        let (low, high) = (self.anchor.min(position), self.anchor.max(position));
+        self.picked = (low..=high).collect();
+        self.focus = position;
+    }
+
+    /// Selects all of `len` entries.
+    pub fn all(&mut self, len: usize) {
+        self.picked = (0..len).collect();
+        self.anchor = 0;
+        self.focus = len.saturating_sub(1);
+    }
+
+    /// Selects nothing.
+    pub fn clear(&mut self) {
+        self.picked.clear();
+    }
+
+    /// Moves the focus by `delta` entries among `len`, stopping at the ends, and selects it
+    /// alone, or with everything from the anchor when `extend` is set. With nothing selected,
+    /// down goes to the first entry and up to the last. Returns the new focus, or `None` when
+    /// there are no entries.
+    pub fn step(&mut self, delta: isize, extend: bool, len: usize) -> Option<usize> {
+        let last = len.checked_sub(1)?;
+        let to = match self.focus() {
+            Some(focus) => focus.saturating_add_signed(delta).min(last),
+            None if delta < 0 => last,
+            None => 0,
+        };
+        if extend {
+            self.extend(to);
+        } else {
+            self.click(to);
+        }
+        Some(to)
+    }
+
+    /// Keeps the selected entries that `map` still places, at the positions it gives them: for
+    /// when the playlist has changed under the view.
+    pub fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        let picked: BTreeSet<usize> = self.picked.iter().filter_map(|at| map(*at)).collect();
+        self.anchor = map(self.anchor)
+            .or_else(|| picked.first().copied())
+            .unwrap_or_default();
+        self.focus = map(self.focus)
+            .or_else(|| picked.last().copied())
+            .unwrap_or_default();
+        self.picked = picked;
+    }
+
+    /// What dropping the selection just before the entry at `at` among `len` does; `at` equal
+    /// to `len` is the end. A drop that leaves the order as it is is [`Drop::Nothing`].
+    #[must_use]
+    pub fn drop_before(&self, at: usize, len: usize) -> Drop {
+        let (Some(low), Some(high)) = (self.picked.first(), self.picked.last()) else {
+            return Drop::Nothing;
+        };
+        let together = high - low + 1 == self.picked.len();
+        if together && (*low..=*high + 1).contains(&at) {
+            Drop::Nothing
+        } else if at < len {
+            Drop::Before(at)
+        } else {
+            Drop::End
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn selecting(positions: &[usize]) -> Selection {
+        let mut selection = Selection::default();
+        for position in positions {
+            selection.toggle(*position);
+        }
+        selection
+    }
+
+    fn selected(selection: &Selection) -> Vec<usize> {
+        selection.positions().collect()
+    }
+
+    #[test]
+    fn nothing_is_selected_at_first() {
+        let selection = Selection::default();
+
+        assert!(selection.is_empty());
+        assert_eq!(selection.focus(), None);
+        assert_eq!(selection.len(), 0);
+    }
+
+    #[test]
+    fn something_selected_is_not_empty_and_has_a_length() {
+        let selection = selecting(&[1, 4]);
+
+        assert!(!selection.is_empty());
+        assert_eq!(selection.len(), 2);
+    }
+
+    #[test]
+    fn a_step_of_nothing_with_nothing_selected_goes_to_the_first_entry() {
+        assert_eq!(Selection::default().step(0, false, 4), Some(0));
+    }
+
+    #[test]
+    fn a_click_selects_that_entry_alone() {
+        let mut selection = selecting(&[1, 2]);
+
+        selection.click(5);
+
+        assert_eq!(selected(&selection), [5]);
+        assert_eq!(selection.focus(), Some(5));
+        assert!(selection.contains(5));
+        assert!(!selection.contains(1));
+    }
+
+    #[test]
+    fn a_toggle_adds_an_entry_and_a_second_takes_it_out() {
+        let mut selection = selecting(&[1]);
+
+        selection.toggle(4);
+        assert_eq!(selected(&selection), [1, 4]);
+
+        selection.toggle(4);
+        assert_eq!(selected(&selection), [1]);
+    }
+
+    #[test]
+    fn extending_selects_from_the_anchor_in_either_direction() {
+        let mut selection = Selection::default();
+        selection.click(3);
+
+        selection.extend(6);
+        assert_eq!(selected(&selection), [3, 4, 5, 6]);
+
+        selection.extend(1);
+        assert_eq!(selected(&selection), [1, 2, 3]);
+        assert_eq!(selection.focus(), Some(1));
+    }
+
+    #[test]
+    fn extending_with_nothing_selected_selects_that_entry() {
+        let mut selection = Selection::default();
+
+        selection.extend(2);
+
+        assert_eq!(selected(&selection), [2]);
+    }
+
+    #[test]
+    fn all_selects_every_entry_and_none_when_there_are_none() {
+        let mut selection = Selection::default();
+
+        selection.all(3);
+        assert_eq!(selected(&selection), [0, 1, 2]);
+        assert_eq!(selection.focus(), Some(2));
+
+        selection.all(0);
+        assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn clearing_selects_nothing() {
+        let mut selection = selecting(&[1, 2]);
+
+        selection.clear();
+
+        assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn an_arrow_moves_the_selection_one_entry_and_stops_at_the_ends() {
+        let mut selection = Selection::default();
+        selection.click(1);
+
+        assert_eq!(selection.step(1, false, 3), Some(2));
+        assert_eq!(selection.step(1, false, 3), Some(2));
+        assert_eq!(selected(&selection), [2]);
+        assert_eq!(selection.step(-5, false, 3), Some(0));
+        assert_eq!(selected(&selection), [0]);
+    }
+
+    #[test]
+    fn an_arrow_with_nothing_selected_goes_to_the_nearer_end_of_its_direction() {
+        let mut down = Selection::default();
+        let mut up = Selection::default();
+
+        assert_eq!(down.step(1, false, 4), Some(0));
+        assert_eq!(up.step(-1, false, 4), Some(3));
+    }
+
+    #[test]
+    fn a_shift_arrow_grows_the_selection_from_the_anchor() {
+        let mut selection = Selection::default();
+        selection.click(2);
+
+        selection.step(1, true, 9);
+        selection.step(1, true, 9);
+        assert_eq!(selected(&selection), [2, 3, 4]);
+
+        selection.step(-1, true, 9);
+        assert_eq!(selected(&selection), [2, 3]);
+    }
+
+    #[test]
+    fn an_arrow_with_no_entries_does_nothing() {
+        let mut selection = Selection::default();
+
+        assert_eq!(selection.step(1, false, 0), None);
+        assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn remapping_keeps_what_is_still_there_where_it_now_is() {
+        let mut selection = selecting(&[1, 3, 5]);
+        selection.click(1);
+        selection.toggle(3);
+        selection.toggle(5);
+
+        selection.remap(|at| (at != 3).then_some(at - 1));
+
+        assert_eq!(selected(&selection), [0, 4]);
+        assert_eq!(selection.focus(), Some(4));
+    }
+
+    #[test]
+    fn remapping_when_the_anchor_and_focus_are_gone_falls_back_to_the_ends_of_what_is_left() {
+        let mut selection = Selection::default();
+        selection.click(2);
+        selection.extend(8);
+
+        selection.remap(|at| (at != 2 && at != 8).then_some(at));
+
+        assert_eq!(selected(&selection), [3, 4, 5, 6, 7]);
+        assert_eq!(selection.focus(), Some(7));
+        selection.extend(1);
+        assert_eq!(
+            selected(&selection),
+            [1, 2, 3],
+            "the anchor is now the first left"
+        );
+    }
+
+    #[test]
+    fn remapping_everything_away_leaves_nothing() {
+        let mut selection = selecting(&[1]);
+
+        selection.remap(|_| None);
+
+        assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn dropping_with_nothing_selected_does_nothing() {
+        assert_eq!(Selection::default().drop_before(1, 4), Drop::Nothing);
+    }
+
+    #[test]
+    fn dropping_a_block_on_or_beside_itself_does_nothing() {
+        let mut selection = Selection::default();
+        selection.click(2);
+        selection.extend(3);
+
+        for at in 2..=4 {
+            assert_eq!(selection.drop_before(at, 6), Drop::Nothing, "{at}");
+        }
+        assert_eq!(selection.drop_before(1, 6), Drop::Before(1));
+        assert_eq!(selection.drop_before(5, 6), Drop::Before(5));
+    }
+
+    #[test]
+    fn dropping_past_the_last_entry_is_the_end() {
+        let selection = selecting(&[1]);
+
+        assert_eq!(selection.drop_before(4, 4), Drop::End);
+    }
+
+    #[test]
+    fn scattered_entries_move_together_even_onto_one_of_themselves() {
+        let selection = selecting(&[1, 3]);
+
+        assert_eq!(selection.drop_before(2, 5), Drop::Before(2));
+        assert_eq!(selection.drop_before(1, 5), Drop::Before(1));
+    }
+
+    /// The order of `len` positions after the picked ones move to just before `at`, as the
+    /// player does it (ADR 0050).
+    fn moved(picked: &Selection, at: usize, len: usize) -> Vec<usize> {
+        let block: Vec<usize> = picked.positions().collect();
+        let mut staying: Vec<usize> = (0..len).filter(|p| !picked.contains(*p)).collect();
+        let anchor = (at..len).find(|p| !picked.contains(*p));
+        let to = anchor
+            .and_then(|anchor| staying.iter().position(|p| *p == anchor))
+            .unwrap_or(staying.len());
+        staying.splice(to..to, block);
+        staying
+    }
+
+    proptest! {
+        #[test]
+        fn a_drop_does_nothing_exactly_when_the_order_would_not_change(
+            len in 1usize..12,
+            picks in proptest::collection::vec(0usize..12, 1..6),
+            at in 0usize..13,
+        ) {
+            let picks: Vec<usize> = picks.into_iter().filter(|p| *p < len).collect();
+            prop_assume!(!picks.is_empty());
+            let mut selection = Selection::default();
+            for pick in &picks {
+                selection.picked.insert(*pick);
+            }
+            let at = at.min(len);
+
+            let unchanged = moved(&selection, at, len) == (0..len).collect::<Vec<_>>();
+
+            prop_assert_eq!(selection.drop_before(at, len) == Drop::Nothing, unchanged);
+        }
+    }
+}

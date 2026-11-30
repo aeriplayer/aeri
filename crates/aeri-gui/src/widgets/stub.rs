@@ -9,12 +9,11 @@ use crate::widget::{SettingsError, Widget};
 
 /// The ids of the widgets that are not built yet, in the order of the default layout. `Stub<N>`
 /// stands in for `IDS[N]`, and a number past the end does not compile.
-const IDS: [&str; 10] = [
+const IDS: [&str; 9] = [
     "library-tree",
     "filter",
     "search",
     "playlist-tabs",
-    "playlist",
     "cover",
     "transport",
     "seekbar",
