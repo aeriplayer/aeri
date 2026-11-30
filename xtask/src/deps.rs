@@ -74,14 +74,16 @@ pub(crate) fn check() -> Result<()> {
         .with_context(|| format!("could not parse {}", deny_path.display()))?;
 
     let mut declared = BTreeSet::new();
-    let mut with_build_scripts = BTreeSet::new();
     let mut build_time_code = build_time::Observed::default();
     for target in &deny.graph.targets {
         let metadata = metadata_for(root, target)?;
         declared.extend(declared_dependencies(&metadata));
-        with_build_scripts.extend(build_script_crates(&metadata));
         build_time_code.extend(&metadata);
     }
+    // cargo-deny reads the graph without combining platforms: a macOS-only crate under a
+    // Linux-only dependency is in its graph, so a bypass entry for it is needed and not stale.
+    let with_build_scripts: BTreeSet<String> =
+        build_script_crates(&metadata_everywhere(root)?).collect();
 
     let allowed_by_name = allowed_by_name(&deny.bans.build.allow_build_scripts);
     let stale = stale_entries(&deny.bans.build.bypass, &with_build_scripts).map(|name| {
@@ -109,6 +111,16 @@ pub(crate) fn check() -> Result<()> {
         return Ok(());
     }
     bail!("dependency policy violated:\n  {}", problems.join("\n  "));
+}
+
+/// The resolved graph for every platform at once, with every feature on.
+fn metadata_everywhere(root: &Path) -> Result<Metadata> {
+    MetadataCommand::new()
+        .current_dir(root)
+        .features(CargoOpt::AllFeatures)
+        .other_options(["--locked"].map(String::from))
+        .exec()
+        .context("cargo metadata failed for the whole graph")
 }
 
 /// The resolved graph for one platform, with every feature on, as cargo-deny sees it.
@@ -174,7 +186,8 @@ fn allowed_by_name(allowed: &[toml::Value]) -> impl Iterator<Item = String> {
         .into_iter()
 }
 
-/// Bypass entries that name no crate with a build script.
+/// Bypass entries that name no crate with a build script. An entry may carry a version, as
+/// `name@1`, when two versions of a crate have scripts that differ.
 fn stale_entries<'a>(
     bypass: &'a [Bypass],
     with_build_scripts: &'a BTreeSet<String>,
@@ -182,7 +195,7 @@ fn stale_entries<'a>(
     bypass
         .iter()
         .map(|entry| entry.name.as_str())
-        .filter(|name| !with_build_scripts.contains(*name))
+        .filter(|name| !with_build_scripts.contains(name.split_once('@').map_or(*name, |(n, _)| n)))
 }
 
 #[cfg(test)]
@@ -221,6 +234,16 @@ mod tests {
         assert_eq!(
             stale_entries(&entries, &present).collect::<Vec<_>>(),
             ["gone"]
+        );
+    }
+
+    #[test]
+    fn a_bypass_entry_with_a_version_is_stale_only_when_its_crate_has_no_build_script() {
+        let present = BTreeSet::from(["heavy".to_owned()]);
+        let entries = [bypass("heavy@1"), bypass("gone@2")];
+        assert_eq!(
+            stale_entries(&entries, &present).collect::<Vec<_>>(),
+            ["gone@2"]
         );
     }
 

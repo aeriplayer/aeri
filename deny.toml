@@ -7,6 +7,18 @@ all-features = true
 [advisories]
 version = 2
 yanked  = "deny"
+# ADR 0055: unmaintained notices, none of them a vulnerability, on crates that only `gpui-kit`
+# reaches. Each is deleted when a `gpui-kit` bump drops its crate.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; reached through gpui-kit only (ADR 0055)" },
+    { id = "RUSTSEC-2024-0384", reason = "instant is unmaintained; reached through gpui-kit only (ADR 0055)" },
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; reached through gpui-kit only (ADR 0055)" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained; reached through gpui-kit only (ADR 0055)" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; reached through gpui-kit only (ADR 0055)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained, folded into zbus 6; reached through gpui-kit only (ADR 0055)" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained, folded into zbus 6; reached through gpui-kit only (ADR 0055)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained, folded into zbus 6; reached through gpui-kit only (ADR 0055)" },
+]
 
 [licenses]
 version              = 2
@@ -30,14 +42,34 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
-# ADR 0014: MPL-2.0, a file-level copyleft, for symphonia only.
+# ADR 0014: MPL-2.0, a file-level copyleft, for symphonia, and ADR 0047 for two GPUI crates.
 exceptions = [
-    { crate = "symphonia", allow = ["MPL-2.0"] },
-    { crate = "symphonia-bundle-flac", allow = ["MPL-2.0"] },
-    { crate = "symphonia-bundle-mp3", allow = ["MPL-2.0"] },
-    { crate = "symphonia-common", allow = ["MPL-2.0"] },
-    { crate = "symphonia-core", allow = ["MPL-2.0"] },
-    { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
+    { crate = "symphonia", allow = [
+        "MPL-2.0",
+    ] },
+    { crate = "symphonia-bundle-flac", allow = [
+        "MPL-2.0",
+    ] },
+    { crate = "symphonia-bundle-mp3", allow = [
+        "MPL-2.0",
+    ] },
+    { crate = "symphonia-common", allow = [
+        "MPL-2.0",
+    ] },
+    { crate = "symphonia-core", allow = [
+        "MPL-2.0",
+    ] },
+    { crate = "symphonia-metadata", allow = [
+        "MPL-2.0",
+    ] },
+    # ADR 0047: MPL-2.0 for two crates of the GPUI set. `cbindgen` is a build tool of `gpui-pre-apple`
+    # and is never linked; `option-ext` is a small linked crate. aeri modifies neither.
+    { crate = "cbindgen", allow = [
+        "MPL-2.0",
+    ] },
+    { crate = "option-ext", allow = [
+        "MPL-2.0",
+    ] },
 ]
 
 [bans]
@@ -47,11 +79,209 @@ allow-wildcard-paths = true
 
 # The crate graph from docs/ARCHITECTURE.md.
 deny = [
-    { crate = "aeri-engine", wrappers = ["aeri-player"] },
-    { crate = "aeri-audio", wrappers = ["aeri-engine"] },
-    { crate = "aeri-decode", wrappers = ["aeri-engine"] },
-    { crate = "aeri-dsp", wrappers = ["aeri-engine"] },
-    { crate = "aeri-library", wrappers = ["aeri-player"] },
+    { crate = "aeri-engine", wrappers = [
+        "aeri-player",
+    ] },
+    { crate = "aeri-audio", wrappers = [
+        "aeri-engine",
+    ] },
+    { crate = "aeri-decode", wrappers = [
+        "aeri-engine",
+    ] },
+    { crate = "aeri-dsp", wrappers = [
+        "aeri-engine",
+    ] },
+    { crate = "aeri-library", wrappers = [
+        "aeri-player",
+    ] },
+    { crate = "aeri-layout", wrappers = [
+        "aeri-gui",
+    ] },
+    # ADR 0054: only `aeri-gui` names GPUI, and only through `gpui-kit`; the rest of the set may be
+    # named by `gpui-kit` and by each other.
+    { crate = "gpui-base", wrappers = [
+        "gpui-component",
+        "gpui-kit",
+    ] },
+    { crate = "gpui-component", wrappers = [
+        "gpui-kit",
+    ] },
+    { crate = "gpui-component-macros", wrappers = [
+        "gpui-component",
+    ] },
+    { crate = "gpui-fast", wrappers = [
+        "gpui-base",
+        "gpui-component",
+        "gpui-fast-apple",
+        "gpui-fast-linux",
+        "gpui-fast-macos",
+        "gpui-fast-platform",
+        "gpui-fast-web",
+        "gpui-fast-wgpu",
+        "gpui-fast-windows",
+        "gpui-kit",
+    ] },
+    { crate = "gpui-fast-apple", wrappers = [
+        "gpui-fast-macos",
+    ] },
+    { crate = "gpui-fast-linux", wrappers = [
+        "gpui-fast-platform",
+    ] },
+    { crate = "gpui-fast-macos", wrappers = [
+        "gpui-fast-platform",
+    ] },
+    { crate = "gpui-fast-macros", wrappers = [
+        "gpui-fast",
+    ] },
+    { crate = "gpui-fast-platform", wrappers = [
+        "gpui-kit",
+    ] },
+    { crate = "gpui-fast-scheduler", wrappers = [
+        "gpui-fast",
+        "gpui-fast-macos",
+        "gpui-fast-web",
+        "gpui-fast-windows",
+    ] },
+    { crate = "gpui-fast-web", wrappers = [
+        "gpui-fast-platform",
+    ] },
+    { crate = "gpui-fast-wgpu", wrappers = [
+        "gpui-fast-linux",
+        "gpui-fast-platform",
+        "gpui-fast-web",
+    ] },
+    { crate = "gpui-fast-windows", wrappers = [
+        "gpui-fast-platform",
+    ] },
+    { crate = "gpui-kit", wrappers = [
+        "aeri-gui",
+    ] },
+    { crate = "gpui-kit-assets", wrappers = [
+        "gpui-component",
+        "gpui-kit",
+    ] },
+    { crate = "gpui-pre", wrappers = [
+        "gpui-base",
+        "gpui-component",
+        "gpui-kit",
+        "gpui-kit-assets",
+        "gpui-pre-apple",
+        "gpui-pre-ios",
+        "gpui-pre-linux",
+        "gpui-pre-macos",
+        "gpui-pre-platform",
+        "gpui-pre-web",
+        "gpui-pre-wgpu",
+        "gpui-pre-windows",
+    ] },
+    { crate = "gpui-pre-apple", wrappers = [
+        "gpui-pre-ios",
+        "gpui-pre-macos",
+    ] },
+    { crate = "gpui-pre-bench-metrics", wrappers = [
+        "gpui-fast",
+        "gpui-pre",
+    ] },
+    { crate = "gpui-pre-collections", wrappers = [
+        "gpui-fast",
+        "gpui-fast-apple",
+        "gpui-fast-linux",
+        "gpui-fast-macos",
+        "gpui-fast-wgpu",
+        "gpui-fast-windows",
+        "gpui-pre",
+        "gpui-pre-apple",
+        "gpui-pre-linux",
+        "gpui-pre-macos",
+        "gpui-pre-wgpu",
+        "gpui-pre-windows",
+    ] },
+    { crate = "gpui-pre-derive-refineable", wrappers = [
+        "gpui-pre-refineable",
+    ] },
+    { crate = "gpui-pre-http-client", wrappers = [
+        "gpui-fast",
+        "gpui-fast-linux",
+        "gpui-fast-web",
+        "gpui-pre",
+        "gpui-pre-linux",
+        "gpui-pre-web",
+    ] },
+    { crate = "gpui-pre-ios", wrappers = [
+        "gpui-fast-platform",
+        "gpui-pre-platform",
+    ] },
+    { crate = "gpui-pre-linux", wrappers = [
+        "gpui-pre-platform",
+    ] },
+    { crate = "gpui-pre-macos", wrappers = [
+        "gpui-pre-platform",
+    ] },
+    { crate = "gpui-pre-macros", wrappers = [
+        "gpui-base",
+        "gpui-component",
+        "gpui-kit",
+        "gpui-pre",
+    ] },
+    { crate = "gpui-pre-platform", wrappers = [
+        "gpui-kit",
+    ] },
+    { crate = "gpui-pre-refineable", wrappers = [
+        "gpui-fast",
+        "gpui-pre",
+    ] },
+    { crate = "gpui-pre-reqwest", wrappers = [
+        "gpui-kit-assets",
+    ] },
+    { crate = "gpui-pre-scheduler", wrappers = [
+        "gpui-pre",
+        "gpui-pre-macos",
+        "gpui-pre-web",
+        "gpui-pre-windows",
+    ] },
+    { crate = "gpui-pre-shared-string", wrappers = [
+        "gpui-fast",
+        "gpui-pre",
+    ] },
+    { crate = "gpui-pre-sum-tree", wrappers = [
+        "gpui-base",
+        "gpui-component",
+        "gpui-fast",
+        "gpui-pre",
+    ] },
+    { crate = "gpui-pre-util", wrappers = [
+        "gpui-fast",
+        "gpui-fast-apple",
+        "gpui-fast-linux",
+        "gpui-fast-macos",
+        "gpui-fast-wgpu",
+        "gpui-fast-windows",
+        "gpui-pre",
+        "gpui-pre-apple",
+        "gpui-pre-collections",
+        "gpui-pre-linux",
+        "gpui-pre-macos",
+        "gpui-pre-wgpu",
+        "gpui-pre-windows",
+    ] },
+    { crate = "gpui-pre-web", wrappers = [
+        "gpui-kit",
+        "gpui-pre-platform",
+    ] },
+    { crate = "gpui-pre-wgpu", wrappers = [
+        "gpui-pre-linux",
+        "gpui-pre-platform",
+        "gpui-pre-web",
+    ] },
+    { crate = "gpui-pre-windows", wrappers = [
+        "gpui-pre-platform",
+    ] },
+    { crate = "gpui-pre-ztracing", wrappers = [
+        "gpui-pre-sum-tree",
+    ] },
+    { crate = "gpui-pre-ztracing-macro", wrappers = [
+        "gpui-pre-ztracing",
+    ] },
 ]
 
 # A build script runs arbitrary code at compile time. It is allowed only when its SHA-256 is
@@ -69,7 +299,7 @@ build-script = "c389c9c87396d2966977c9fa5933073e3eba788dfeb3e9dc1e99313d0d9085bf
 
 # Sets a cfg under MemorySanitizer.
 [[bans.build.bypass]]
-crate        = "getrandom"
+crate        = "getrandom@0.4"
 build-script = "662faa06d7b2a9c5bea2c17a127a90e00b9f9b31105b0360da516e47cf816e95"
 
 # Defines cfg aliases for OS families through the build-dependency `cfg_aliases` (not read).
@@ -186,7 +416,7 @@ build-script = "678ba872ef2254e8901d6a00536f64d74d375d919f845113bd3ded709b6edb4a
 
 # Compiles `build/probe.rs` with rustc; asks rustc for its version; writes `private.rs` under OUT_DIR.
 [[bans.build.bypass]]
-crate        = "thiserror"
+crate        = "thiserror@2"
 build-script = "ccc38283604f99237ad2333bbe395259e29fdf2ff4e04a60a95de9e4499c09a3"
 
 # Asks rustc for its version; sets cfgs from it and from `OPT_LEVEL`.
@@ -246,6 +476,277 @@ build-script = "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e
 [[bans.build.bypass]]
 crate        = "icu_properties_data"
 build-script = "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+
+# native, read on 2026-11-30 for gpui-kit 0.11.0 (ADR 0048): compiles or links C, runs other
+# programs, or searches the system.
+
+# native: Under feature `asm` assembles its `.asm` or `.S` files with `nasm` or `cc`, and runs
+# `strip` on its own library; hashes its sources to skip a rebuild, writes config files under
+# OUT_DIR, and passes the profile, target features and rustflags to rustc as environment
+# variables.
+[[bans.build.bypass]]
+crate        = "av-scenechange"
+build-script = "ac91ff305fd1b0ab4607c3b6c4ad152b63563bbd8e6e4076aff47c837a9fda3e"
+
+# native: Uses the system FreeType through `pkg-config` when it is 24.3.18 or newer; otherwise
+# compiles the vendored FreeType C sources with `cc`.
+[[bans.build.bypass]]
+crate        = "freetype-sys"
+build-script = "7694051d138070b9711afd0c2ff20018375df13ff06f733ae1f27c1a4c7f7771"
+
+# native: Generates `scene.h` under OUT_DIR from vendored GPUI sources with `cbindgen`, then
+# compiles the Metal shaders with `xcrun metal` and `xcrun metallib` under OUT_DIR, or with
+# feature `runtime_shaders` only stitches the shader source. Reads the vendored sources, which
+# this checksum does not cover.
+[[bans.build.bypass]]
+crate        = "gpui-pre-apple"
+build-script = "6d43379e3a58d1ce79969bf37550be238513af2b91329e1789c95e87896040a7"
+
+# native: Under feature `static` asks `pkg-config` for `egl`; otherwise does nothing.
+[[bans.build.bypass]]
+crate        = "khronos-egl"
+build-script = "d932445d4ed5c9545f2ae99417c97090e842b0ef14d217cdb4cea6b75174b4fd"
+
+# native: On macOS compiles `objc/notify.m` with `cc` and links AppKit.
+[[bans.build.bypass]]
+crate        = "mac-notification-sys"
+build-script = "3e3fddfa8d01f020e86d6eedd1615e4c0e18a73bf4df0ebae33960d7c2d7e17e"
+
+# native: Chooses the Objective-C runtime from the features and the target, prints link and cfg
+# directives, and with feature `unstable-exception` compiles `extern/exception.m` with `cc`.
+[[bans.build.bypass]]
+crate        = "objc-sys"
+build-script = "734d4ef9de0dbfa947788b2a9bb36ce8b8aa1c49fe7774bcdce0fc7135d0943e"
+
+# native: As `av-scenechange`: under feature `asm` assembles its sources with `nasm` or `cc` and
+# runs `strip`; always calls `built::write_built_file`, which writes build information under
+# OUT_DIR.
+[[bans.build.bypass]]
+crate        = "rav1e"
+build-script = "762a52a53ca01a04d5c173619555391ec0d4029377d43e31a177d14bb0562add"
+
+# native: With feature `log` compiles two C shims with `cc`.
+[[bans.build.bypass]]
+crate        = "wayland-backend"
+build-script = "1cfc2d91bcb90aaa03e0ed572ae27efa8e6fcc5e9da0a70ae1885fd964468f5c"
+
+# native: Asks `pkg-config` for the Wayland libraries the enabled features name, unless feature
+# `dlopen` is on.
+[[bans.build.bypass]]
+crate        = "wayland-sys"
+build-script = "11473cb618b53e1fc980c9caf9d3ed8a969a3c33b6243a8e79b5da6fab03ce28"
+
+# native: Asks `pkg-config` for fontconfig, unless it is loaded at run time (`dlopen`).
+[[bans.build.bypass]]
+crate        = "yeslogic-fontconfig-sys"
+build-script = "21e0fd9492c106ed01d263e46ad1e2e8d5b55a5c128990999f337501410c7a62"
+
+# compiler, read on 2026-11-30 for gpui-kit 0.11.0 (ADR 0048): runs `rustc` to probe the
+# toolchain.
+
+# compiler: Runs `rustc --version` and sets a cfg from it.
+[[bans.build.bypass]]
+crate        = "crc32fast"
+build-script = "deb6052c4a586e8875ef677fe2d9e9dcfafebfa949803455ea8eff6e7dbde436"
+
+# compiler: Runs `rustc -vV` and sets cfgs from it.
+[[bans.build.bypass]]
+crate        = "getrandom@0.3"
+build-script = "d542c9c3bbc2f64a26c758eac8af16178aab52464bdd8bf0b9a767ba87665021"
+
+# compiler: Compiles probe snippets with `rustc` into OUT_DIR and sets cfgs from the result.
+[[bans.build.bypass]]
+crate        = "heapless"
+build-script = "8bb1b56df2c231f086314c0e61fa995594b221a4c8b67c1bab2d743bc8e2957c"
+
+# compiler: Runs `rustc --version` and sets a cfg from it.
+[[bans.build.bypass]]
+crate        = "paste"
+build-script = "dba46ae4291317fb644ba2143f44eaf54a8ab946ba1367a33d055d694715f68a"
+
+# compiler: Runs `rustc --version`; writes `private.rs` under OUT_DIR.
+[[bans.build.bypass]]
+crate        = "ref-cast"
+build-script = "095bc1870b75dd5c80a68bddaae03d2de9f817e134b026ebf3f63e0ff81cf5ca"
+
+# compiler: Runs `rustc --version` (through `RUSTC_WRAPPER` when set) and writes `version.expr`
+# under OUT_DIR. Includes `build/rustc.rs`, which this checksum does not cover.
+[[bans.build.bypass]]
+crate        = "rustversion"
+build-script = "4438b108d5b198ca43ef0a78509da89861020674abd05166addd1c3058afbfa6"
+
+# compiler: Compiles a probe with `rustc` into a subdirectory of OUT_DIR, removes it, and sets
+# cfgs from the result.
+[[bans.build.bypass]]
+crate        = "thiserror@1"
+build-script = "275d0ddbb22d5f015fba360f51a48da10b6309410efe8c6ca678412b1e8c9288"
+
+# compiler: Reads its own `Cargo.toml` and runs `rustc --version`; sets cfgs from them.
+[[bans.build.bypass]]
+crate        = "zerocopy"
+build-script = "bfad8fb1a042f31388378428f568260ef3060d3f0998f2858fb5a5dfa2c6efaf"
+
+# probe, read on 2026-11-30 for gpui-kit 0.11.0 (ADR 0048): the flagged scripts, which write
+# generated files under OUT_DIR.
+
+# probe: Lists its own test files and writes `tests.rs` and `depfile_tests.rs` under OUT_DIR. It
+# is a build dependency of `gpui-pre-apple` and is not linked.
+[[bans.build.bypass]]
+crate        = "cbindgen"
+build-script = "f0fa57ad2c0dca5855cc2636a2e95acbadb52fa887609216022bdf71ed996dec"
+
+# probe: Writes the unrolled-loop macros as `lib.rs` under OUT_DIR and sets `CRUNCHY_LIB_SUFFIX`.
+[[bans.build.bypass]]
+crate        = "crunchy"
+build-script = "08bfcfa380ded6870ed262baa4b6e87ec54482306aebffabefbd19c83ad4b6ba"
+
+# probe: Reads `assets/icons` and `default-icons.txt` in its own crate and writes generated Rust
+# (`icon_name.rs`, `default_assets.rs`) under OUT_DIR.
+[[bans.build.bypass]]
+crate        = "gpui-kit-assets"
+build-script = "04792023e99a88319c1224a4f393c6c31dd3cabd67535c1782c06986ac699a90"
+
+# probe: Writes generated Rust (string-cache atoms, a perfect-hash table of named entities) under
+# OUT_DIR from `local_names.txt` and `entities.rs`, the latter not covered by this checksum.
+[[bans.build.bypass]]
+crate        = "markup5ever"
+build-script = "bd7d2c0e564d71953b40504081f934541c60270b78db6b1e59230cad73607462"
+
+# probe: Writes `mime_types_generated.rs` under OUT_DIR from `src/mime_types.rs`, which this
+# checksum does not cover.
+[[bans.build.bypass]]
+crate        = "mime_guess"
+build-script = "bc413487e376b343b65089a9a897f4bb3c9d5fbaa5a6833e87db1d3c18c462d8"
+
+# probe: Reads three data files of its own crate with `include_str!` and writes generated Rust and
+# docs under OUT_DIR from them and from the target's features. The files are not covered by this
+# checksum.
+[[bans.build.bypass]]
+crate        = "target-features"
+build-script = "9650482fd3452168e0b0ade2ea8d2719e0d81e42767fa71ce4d95acbbbf7c126"
+
+# unread: scripts imported with gpui-kit 0.11.0, pinned by hash and not read (ADR 0048). A change
+# fails until it is classified.
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "ahash"
+build-script = "87da58f1dd52cb2e5673fe3d9de52eae4554edd94bac6f743802a932d042c8dc"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "ash"
+build-script = "b0109a1596448fb599af8ca0efdbaaf2dba09bbdded8f07f2b5bab885f9a0d42"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "async-io"
+build-script = "114f314a71b008f860a7f6564971c914206e7a1e2252e9fe7ff675d2f75220b3"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "encoding_rs"
+build-script = "10340f257415e3adf390f894347b8bf7e0a992098200450b8e3ecd818e6550de"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "generic-array"
+build-script = "08fa30c4a2c1ad24fe5f987e721dfb20131f45ea5b5dc3e836dcf88a8e33248c"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "gpui-component"
+build-script = "9e6e1bf5989c5c133f971d2ef7df7a6bffc4d6d0cb05e323e7783c8cd8419d03"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "gpui-pre"
+build-script = "46e0767714a6601546a6ad74094db61495057abdc7d61e2d1b19d86d29ac500b"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "gpui-pre-ztracing"
+build-script = "a98e71800311237cfd568957ec402662848566325af1e6c837840cd28aceb3bd"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "html5ever"
+build-script = "c3aa75b3b3dcea627b2158405b3ed597cab24f5b6220396f1ee9800e9fa40b7d"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "icu_locale_fallback_data"
+build-script = "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "icu_segmenter_data"
+build-script = "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "libm"
+build-script = "85dfa93693f40e282ecf2d9a3115280d8f508f056063862add9e529b8143b71b"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "naga"
+build-script = "b1aa8cfbdb081700515ff506517bba2720705db90c7c8e767100a95df998e705"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "num-bigint-dig"
+build-script = "bf1b914225d60b380be17ef123c023549e0a4924a85852e8830fb0d1c7bcbb36"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "pathfinder_simd"
+build-script = "b515ee342a21c17c65615c6001a90bf1d131e4a46046ae1b0ed92e33d258bb58"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "rust-i18n"
+build-script = "4f4490ba2b16f72f5bd2aef9e5225b6b4038227456c24bae44ea6b1bc8855bdb"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "slotmap"
+build-script = "fa4b3bd978b8f9c9a619b6fd61b4471a9b0a386335dd3b1fc8997daa8a16c4ff"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "tiny-keccak"
+build-script = "c3e63c57ab0d28633f522c4a056c3230e9399fda6e511954da81ebfd00b216b2"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "wayland-client"
+build-script = "410d744cfb89f086db6c5b955e8f5c09fe3dc578acb1aeae9ad0260f105f5ea9"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "wgpu"
+build-script = "18681e37762d3a8e36e04df1b6228a16e93f8b5946f1e1886839c5cab1b034f0"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "wgpu-core"
+build-script = "f3d39c06752630257f6bf5efe76a61e54b32b354704f7c16c76c8e2128fa6b34"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "wgpu-hal"
+build-script = "001414f5b7dcdbebb18939ef47ab03a36aaf98d92deb4b40af61ab8c9e440bf6"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "xim-parser"
+build-script = "1f0823aec218950d9bb66d71cfd791caeb044afc84e9b3b9df8de3a11da10bb6"
+
+# unread: imported with gpui-kit 0.11.0 (ADR 0048).
+[[bans.build.bypass]]
+crate        = "zed-font-kit"
+build-script = "cf3dc1eda0d2f7940c09509f976ca3483732f9623879738d4bd3f974c6e83d4c"
 
 [sources]
 unknown-registry = "deny"

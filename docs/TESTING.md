@@ -51,12 +51,14 @@ Install the tools once with `cargo xtask install-tools`.
 | The real-time callback body | Unit tests under an allocation guard | An allocation on the audio thread is a glitch, not a test failure, unless a test makes it one |
 | The engine | Integration tests against `FakeSink` | Deterministic; no device, no timing |
 | Device sinks | Manual listening, plus the above for their callback | CI runners have no audio hardware |
+| The layout file and its pixel arithmetic (`aeri-layout`) | Unit tests, property tests, and the default file parsed in a test | Pure, so it carries a 100% line floor ([ADR 0054](adr/0054-gpui-free-layout-code-lives-in-aeri-layout.md)); the default file cannot ship broken |
+| GUI views (`aeri-gui`) | Pure tests for startup and loading; GPUI's headless test context for the shell and the models, no window server | The scheduler is deterministic and refuses to run beside the player's thread, so a model is tested against a plain channel and not a live player; no coverage floor until the first measurement, set with the owner. What the window looks like is checked by use |
 | Hot paths (decode throughput, DSP nodes, library load and scan) | Benchmarks (`cargo bench -p aeri-dsp`, run in CI under CodSpeed; `cargo bench -p aeri-library` and its `measure` example, run by hand) | A regression needs a number to be noticed |
 
 ## Standards
 
 - **Mutation testing is the measure of test quality, not coverage.** Coverage says a line ran; a surviving mutant says no test would notice if that line were wrong. Every mutant in changed code must be caught, or explicitly justified in `.cargo/mutants.toml` with a reason.
-- **Coverage is a floor, not a target.** The gate is 85% of lines across the workspace, and 100% for crates that are pure logic with no I/O (`aeri-core`, later `aeri-script`), where every line is reachable from a test. Do not write tests to move the number; write them to pin behaviour, and let the number follow.
+- **Coverage is a floor, not a target.** The gate is 85% of lines across the workspace, and 100% for crates that are pure logic with no I/O (`aeri-core`, `aeri-script`, `aeri-layout`), where every line is reachable from a test. Do not write tests to move the number; write them to pin behaviour, and let the number follow.
 - **No flaky tests.** No retries, no sleeps as synchronisation, no dependence on test order or wall-clock time. A test that fails one run in a hundred is failing.
 - **A bug fix starts with a failing test** that reproduces it.
 - **Property tests commit their regressions.** `proptest` writes failing cases to `proptest-regressions/`; those files are checked in.

@@ -106,18 +106,6 @@ impl SortKey {
     pub const fn new(key: Key, direction: Direction) -> Self {
         Self { key, direction }
     }
-
-    /// The key.
-    #[must_use]
-    pub const fn key(&self) -> &Key {
-        &self.key
-    }
-
-    /// The direction.
-    #[must_use]
-    pub const fn direction(&self) -> Direction {
-        self.direction
-    }
 }
 
 /// The order `tracks` take when sorted by `keys`, as indices into `tracks`.

@@ -29,28 +29,96 @@
 # file, or environment API, and read nothing but the item they are applied to. Their `unsafe` sites
 # are all inside `quote!` blocks, so they are code generated into the `icu_*` crates, not code the
 # macro runs. They are not covered by a published audit that was checked.
+#
+# Added on 2026-11-30 with `gpui-kit` 0.11.0 (ADR 0047, ADR 0048): the proc macros and build
+# dependencies of its set are listed by name and version and were not read, except where
+# `deny.toml` says a build script was. A new crate or a new version fails the check until it is
+# classified, and the Zed diff of ADR 0047 is run again.
 proc-macros = [
+    "arg_enum_proc_macro@0.3.4",
+    "async-recursion@1.2.0",
+    "async-trait@0.1.92",
+    "borsh-derive@1.8.1",
+    "bytemuck_derive@1.12.1",
     "clap_derive@4.6.7",
     "codspeed-divan-compat-macros@6.0.0",
+    "const-random-macro@0.1.18",
+    "derive_more-impl@2.1.1",
     "displaydoc@0.2.7",
     "divan-macros@0.1.17",
     "document-features@0.2.12",
+    "enum-iterator-derive@1.5.0",
+    "enumflags2_derive@0.7.12",
+    "enumn@0.1.14",
+    "equator-macro@0.4.2",
+    "foreign-types-macros@0.2.4",
+    "futures-macro@0.3.34",
+    "gpui-component-macros@0.11.0",
+    "gpui-fast-macros@0.1.19",
+    "gpui-pre-derive-refineable@0.3.14",
+    "gpui-pre-macros@0.3.14",
+    "gpui-pre-ztracing-macro@0.3.14",
+    "jiff-static@1.0.3",
+    "linktime-proc-macro@0.2.3",
+    "multiversion-macros@0.8.1",
+    "multiversion_no_op@1.0.0",
+    "noop_proc_macro@0.3.0",
+    "num-derive@0.4.2",
+    "paste@1.0.15",
+    "pastey@0.1.1",
+    "phf_macros@0.13.1",
+    "pin-project-internal@1.2.0",
+    "profiling-procmacros@1.0.18",
+    "proptest-macro@0.6.0",
+    "ref-cast-impl@1.0.27",
+    "rust-embed-impl@8.14.0",
+    "rust-i18n-macro@4.2.4",
+    "rustversion@1.0.23",
+    "schemars_derive@1.2.3",
     "serde_derive@1.0.229",
+    "serde_repr@0.1.21",
+    "simd_helpers@0.1.1",
+    "strum_macros@0.28.0",
+    "thiserror-impl@1.0.69",
     "thiserror-impl@2.0.21",
     "tokio-macros@2.7.2",
+    "tracing-attributes@0.1.31",
+    "wasm-bindgen-macro@0.2.130",
+    "wayland-scanner@0.31.11",
     "yoke-derive@0.8.4",
+    "zbus-lockstep-macros@0.5.2",
+    "zbus_macros@5.19.0",
+    "zbus_macros@6.5.0",
+    "zerocopy-derive@0.8.66",
     "zerofrom-derive@0.1.8",
+    "zeroize_derive@1.5.0",
     "zerovec-derive@0.11.7",
+    "zvariant_derive@5.15.1",
 ]
 build-dependencies = [
     "autocfg@1.5.1",
     "bindgen@0.72.1",
+    "built@0.8.1",
+    "cbindgen@0.28.0",
     "cc@1.11.1",
     "cfg_aliases@0.2.2",
+    "embed-resource@3.0.12",
     "glob@0.3.4",
+    "globwalk@0.8.1",
+    "phf_codegen@0.11.3",
     "pkg-config@0.3.34",
+    "proc-macro2@1.0.107",
+    "quick-xml@0.41.0",
+    "quote@1.0.47",
+    "regex@1.13.1",
+    "rustc_version@0.4.1",
+    "rustversion@1.0.23",
+    "string_cache_codegen@0.5.4",
+    "syn@2.0.119",
     "system-deps@7.0.8",
+    "unicase@2.10.0",
     "vcpkg@0.2.15",
+    "version_check@0.9.5",
 ]
 
 # A build script that reads other files. `deny.toml` pins `build.rs` only, so each file the compiler
@@ -80,4 +148,76 @@ crate = "crossbeam-utils"
 files = [
     { path = "build-common.rs", sha256 = "502cb7494549bed6fa10ac7bea36e880eeb60290dc69b679ac5c92b376469562" },
     { path = "no_atomic.rs", sha256 = "56db0a11d33cdf136df6f3943ddb554c70aa236d0a5515dab7ffb91fac595ec3" },
+]
+
+# Added on 2026-11-30 with `gpui-kit` 0.11.0 (ADR 0048): files that the build scripts of its set
+# read, which `deny.toml`'s checksum of `build.rs` does not cover.
+[[included]]
+crate = "gpui-fast"
+files = [
+    { path = "src/fast/windows_manifest.rs", sha256 = "e3dc55ca61b752ae8435dc67b3efebcf7c0a10312b61c675e8b18ab94724cf0d" },
+]
+
+[[included]]
+crate = "gpui-fast-apple"
+files = [
+    { path = "src/fast/rounded_clip_shader.rs", sha256 = "750d696b0a07797cf4ec8f3a45e7e4174a7a2353dfe33365be7844932c434ba1" },
+]
+
+[[included]]
+crate = "html5ever"
+files = [
+    { path = "macros/match_token.rs", sha256 = "d4d752a4b22237d22642d6e66f4d77e05c922071a7cb77b2038c506f6931ce45" },
+]
+
+[[included]]
+crate = "libm"
+files = [
+    { path = "configure.rs", sha256 = "884fa9c05c600d03450b15651665848e88b09cf602f86c843e55e5e1ee0a4772" },
+]
+
+[[included]]
+crate = "markup5ever"
+files = [
+    { path = "entities.rs", sha256 = "505c8b6cf175a1f553d2cfc401fee1851d69a763370b85ece5da4fa806f635ad" },
+]
+
+[[included]]
+crate = "mime_guess"
+files = [
+    { path = "src/mime_types.rs", sha256 = "1e89c58024547606d78e71488f0e027b740613fc22ac5877e24e3851e0f0628b" },
+]
+
+[[included]]
+crate = "rustversion"
+files = [
+    { path = "build/rustc.rs", sha256 = "faf67033ec831d968406f5a66c475df337f7221e9d1ab3477fed3a629e1ec5bc" },
+]
+
+[[included]]
+crate = "target-features"
+files = [
+    { path = "rustc-version.txt", sha256 = "1df30fc94f887ab963a25b3211e1fdbed634f8cb43eadbe135bdfb59dffc4077" },
+    { path = "target-cpus.txt", sha256 = "a7cddd37c09713ea38ee5ad7395405d5098888792a5f9d422cd786d7f32b7d4d" },
+    { path = "target-features.txt", sha256 = "2f272546c5a1a35babdd4bc5abe248875292a503058a821b41828e8526fcc041" },
+]
+
+[[included]]
+crate = "xcb"
+files = [
+    { path = "build/cg/doc.rs", sha256 = "519b3bd7b2efd8070608c53b417a414d6be2d74f3af6014b26ecf6d523c2c348" },
+    { path = "build/cg/enum.rs", sha256 = "6126586b76231d9352daf176ecf29888d97fd84039108b964796ba8c5a90e86a" },
+    { path = "build/cg/error.rs", sha256 = "d963b7c8a7dc88cc6d3612a88551042c52de971818b61c20573ed1a26c29b3dd" },
+    { path = "build/cg/event.rs", sha256 = "11b4166dc2d2178319d0d3b94dbb96748ee87d076e784e3340a5273affed5b14" },
+    { path = "build/cg/expr.rs", sha256 = "5dafbe0dc85b95979df52ba756ee1f686b6e4237cd6fecf7b4e089afd96beb2e" },
+    { path = "build/cg/mod.rs", sha256 = "19e54a3aac49bb520b5df28318cc6ab3babf8627996a1ee833db9f37b6c55858" },
+    { path = "build/cg/request.rs", sha256 = "26b00e21e78da7c2db00d543e2fc05cd24c1fd5258e74326a423b04fa0cc559f" },
+    { path = "build/cg/struct.rs", sha256 = "2c9ea2100976dd0f39f08078328d07e0cf90d7c3e1a78a43818f5f8241959724" },
+    { path = "build/cg/switch.rs", sha256 = "264f979371a49495499cad97d39cfd4f8d1ee594156d678333af0ab08c14681f" },
+    { path = "build/cg/union.rs", sha256 = "69152ae177b031e286be8fbb42b6d513aad721ef70018d1be2f0a641343582ca" },
+    { path = "build/cg/util.rs", sha256 = "9bb05454cfdbf42c953df3a92bea01907b05d56b15c65d25363a2cbf70144ec7" },
+    { path = "build/cg/xid.rs", sha256 = "88ece0e4fa1dab777e26c4c8a882057ef18c797f9c023680279cde3f7802075c" },
+    { path = "build/ir.rs", sha256 = "e4a0f46e379a784e949d4552899d35319ef4c0b315fab510fcf7998559a19d24" },
+    { path = "build/output.rs", sha256 = "bc901285265ea5960335f129d6ce6971e6cf8729abc161714103bb212a3e8a80" },
+    { path = "build/parse.rs", sha256 = "af1be225bae13f0b13e31cb1c6a243e988d5ff731c0a41ef8880e440fc6b8b80" },
 ]

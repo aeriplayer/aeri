@@ -7,6 +7,8 @@ members = [
     "crates/aeri-engine",
     "crates/aeri-library",
     "crates/aeri-script",
+    "crates/aeri-layout",
+    "crates/aeri-gui",
     "crates/aeri-player",
     "crates/aeri-cli",
     "xtask",
@@ -28,6 +30,7 @@ aeri-core    = { path = "crates/aeri-core" }
 aeri-decode  = { path = "crates/aeri-decode" }
 aeri-dsp     = { path = "crates/aeri-dsp" }
 aeri-engine  = { path = "crates/aeri-engine" }
+aeri-layout  = { path = "crates/aeri-layout" }
 aeri-library = { path = "crates/aeri-library" }
 aeri-script  = { path = "crates/aeri-script" }
 aeri-player  = { path = "crates/aeri-player" }
@@ -49,6 +52,11 @@ crossterm = { version = "0.29.0", default-features = false, features = ["events"
 divan = { package = "codspeed-divan-compat", version = "6.0.0", default-features = false }
 fastrand = { version = "2.5.0", default-features = false }
 fs-err = { version = "3.3.2", default-features = false }
+gpui-kit = { version = "=0.11.0", default-features = false, features = [
+    "assets",
+    "component",
+    "x11",
+] }
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }

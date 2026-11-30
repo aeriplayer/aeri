@@ -36,6 +36,7 @@ These are load-bearing constraints. Violating them makes the architecture incohe
 aeri-core       domain types; no workspace dependencies
     ↑
 aeri-script     formats and queries (formats so far)
+aeri-layout     the GUI's layout tree and its file; no toolkit
 aeri-audio      OutputSink + CoreAudio / PipeWire sinks + the real-time thread
 aeri-decode     Decoder over symphonia
 aeri-dsp        DspNode + chain + registry
@@ -47,11 +48,11 @@ aeri-player     playlists, queue, order; owns engine and
                 library; the `Player` handle
     ↑
 aeri-platform   MPRIS / macOS Now Playing                   planned · platform
-aeri-gui        binary: GPUI shell, widget registry         planned · GUI
+aeri-gui        binary: GPUI shell, widget registry
 aeri-cli        binary: `aeri`
 ```
 
-**A crate is created in the phase that first needs it.** A stub crate still costs compile time, lockfile entries, and dependency upkeep, and its boundary hardens before any code has tested it. Nine crates exist: `aeri-core`, `aeri-audio`, `aeri-decode`, `aeri-dsp`, `aeri-engine`, `aeri-library`, `aeri-script`, `aeri-player` and `aeri-cli`.
+**A crate is created in the phase that first needs it.** A stub crate still costs compile time, lockfile entries, and dependency upkeep, and its boundary hardens before any code has tested it. Eleven crates exist: `aeri-core`, `aeri-audio`, `aeri-decode`, `aeri-dsp`, `aeri-engine`, `aeri-library`, `aeri-script`, `aeri-layout`, `aeri-player`, `aeri-cli` and `aeri-gui`.
 
 The split below the engine was drawn before any audio flowed and is provisional: expect the first-audio phase to reshape it, and do not contort code to preserve it.
 
@@ -60,6 +61,7 @@ The split below the engine was drawn before any audio flowed and is provisional:
 - `aeri-core` has **no** dependencies on other workspace crates.
 - `aeri-script` depends only on `aeri-core`. It does no I/O. `aeri-player` depends on it, to read the fallback table from the settings file ([ADR 0044](adr/0044-settings-live-in-a-toml-file-the-player-reads-at-open.md)).
 - `aeri-library` depends only on `aeri-core` among workspace crates.
+- `aeri-layout` has no GPUI and no I/O; it depends on `aeri-script` and `aeri-core` when its columns and queries need them, and only `aeri-gui` depends on it ([ADR 0054](adr/0054-gpui-free-layout-code-lives-in-aeri-layout.md)).
 - Only `aeri-engine` depends on `aeri-audio`, `aeri-decode`, and `aeri-dsp`.
 - Only `aeri-player` depends on `aeri-engine` and `aeri-library`.
 - Frontends (`aeri-gui`, `aeri-cli`, `aeri-platform`) depend on `aeri-player`, `aeri-script`, and `aeri-core`, and on nothing beneath.
