@@ -287,7 +287,6 @@ Out of scope permanently: Windows, Intel macOS, PulseAudio, raw ALSA, JACK.
 
 Resolve each before the crate that depends on it is written.
 
-- **Layout file format.** Start of the GUI phase.
 - **Controlling a running instance.** `aeri pause` from a shell needs a way to reach the running player. MPRIS covers Linux. Decide before the CLI grows beyond `play`.
 - **GUI visual language.** Typography, spacing, colour. During the GUI phase.
 - **Third-party notices.** How each release artefact ships dependency licences and points to MPL source. Before the first release (ADR 0014).
@@ -345,3 +344,6 @@ Resolve each before the crate that depends on it is written.
 | One player per database | `Player::open` takes an exclusive lock on `<database>.lock`; a second gets `InUse` | [ADR 0049](adr/0049-one-player-per-database-held-by-a-lock-file.md) |
 | Sorting a playlist | A column sort reorders the playlist itself, as one stored edit; an autoplaylist refuses | [ADR 0050](adr/0050-a-column-sort-reorders-the-playlist-itself.md) |
 | Cover art | Read on demand from the embedded front cover or a `cover`/`folder`/`front` file, never stored; format read from the bytes | [ADR 0051](adr/0051-cover-art-is-read-on-demand-and-never-stored.md) |
+| Layout file | `layout.toml`, three node kinds, read in two passes; a broken file opens an error window | [ADR 0052](adr/0052-the-layout-is-a-toml-file-read-in-two-passes.md) |
+| Widgets | A trait with typed settings, and a compiled-in registry of ids | [ADR 0053](adr/0053-widgets-are-a-trait-with-typed-settings-and-a-registry.md) |
+| GUI crates | GPUI-free layout code in `aeri-layout`; views and the `aeri-gui` binary in `aeri-gui` | [ADR 0054](adr/0054-gpui-free-layout-code-lives-in-aeri-layout.md) |
