@@ -128,8 +128,24 @@ impl Filter {
         }
     }
 
-    fn clicked(&mut self, value: Option<Arc<str>>, event: &ClickEvent, cx: &mut Context<Self>) {
-        if event.click_count() == 2 {
+    /// A click on a value: a double click sends it to a new playlist and plays it, a single one
+    /// chooses it.
+    /// Sends the tracks of `value` to a new playlist, choosing them first when they are not the
+    /// ones chosen.
+    fn send_from(&mut self, value: Option<Arc<str>>, name: &str, cx: &mut Context<Self>) {
+        if self.chosen != value {
+            self.choose(value, cx);
+        }
+        self.send(name, false, cx);
+    }
+
+    /// How many rows the list has: `(all)` and then each value.
+    const fn rows(&self) -> usize {
+        self.values.len() + 1
+    }
+
+    fn clicked(&mut self, value: Option<Arc<str>>, clicks: usize, cx: &mut Context<Self>) {
+        if clicks == 2 {
             self.send(value.as_deref().unwrap_or("Library"), true, cx);
         } else {
             self.choose(value, cx);
@@ -146,7 +162,7 @@ impl Filter {
         let (selected, hover, muted) =
             (theme.list_active, theme.list_hover, theme.muted_foreground);
         let key = value.as_ref().map(|(value, _)| Arc::clone(value));
-        let is_chosen = self.chosen.is_some() && self.chosen == key;
+        let is_chosen = is_chosen(self.chosen.as_ref(), key.as_ref());
         let (label, count) = value.map_or_else(
             || ("(all)".into(), None),
             |(value, count)| (SharedString::from(value.to_string()), Some(count)),
@@ -173,8 +189,8 @@ impl Filter {
                         .child(count.to_string()),
                 )
             })
-            .on_click(cx.listener(move |this, event, _, cx| {
-                this.clicked(choose.clone(), event, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.clicked(choose.clone(), event.click_count(), cx);
             }))
             .context_menu(move |menu, _, _| {
                 let view = view.clone();
@@ -182,13 +198,8 @@ impl Filter {
                 let send = key.clone();
                 menu.item(
                     PopupMenuItem::new("Send to new playlist").on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| {
-                            if this.chosen != send {
-                                this.choose(send.clone(), cx);
-                            }
-                            this.send(&name, false, cx);
-                        })
-                        .ok();
+                        view.update(cx, |this, cx| this.send_from(send.clone(), &name, cx))
+                            .ok();
                     }),
                 )
             })
@@ -196,9 +207,14 @@ impl Filter {
     }
 }
 
+/// Whether a row for `key` is the chosen one. `(all)`, which has no key, is never shown chosen.
+fn is_chosen(chosen: Option<&Arc<str>>, key: Option<&Arc<str>>) -> bool {
+    chosen.is_some() && chosen == key
+}
+
 impl Render for Filter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.values.len() + 1;
+        let count = self.rows();
         div().size_full().child(
             uniform_list(
                 "filter-values",
