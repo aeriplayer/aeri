@@ -1,0 +1,224 @@
+//! `filter`: the values of a key as a list; choosing one narrows what the other parts choose (the
+//! Phase 7 brief's Step 9).
+
+use std::sync::Arc;
+
+use aeri_layout::counts;
+use aeri_player::Snapshot;
+use aeri_script::{Fallbacks, Key, Query};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    UniformListScrollHandle, Window, div, uniform_list,
+};
+use serde::Deserialize;
+
+use crate::browse::{Browse, Part};
+use crate::commands::{Command, Commands};
+use crate::models::Models;
+use crate::tokens;
+use crate::widget::{self, SettingsError, Widget};
+
+type Counts = Vec<(Arc<str>, usize)>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    key: String,
+}
+
+pub(crate) struct Filter {
+    key: Key,
+    browse: Entity<Browse>,
+    library: Entity<Arc<Snapshot>>,
+    commands: Commands,
+    scroll: UniformListScrollHandle,
+    values: Counts,
+    /// What `values` was counted in, so that a change of the other parts is the only recount.
+    counted_in: Option<(Arc<Snapshot>, Option<Query>)>,
+    chosen: Option<Arc<str>>,
+    counting: Option<Task<()>>,
+}
+
+impl Widget for Filter {
+    const ID: &'static str = "filter";
+    type Settings = Key;
+
+    fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Key, SettingsError> {
+        let File { key } = widget::read(table)?;
+        Key::parse(&key, fallbacks).map_err(|source| SettingsError::Script { key: "key", source })
+    }
+
+    fn new(key: Key, models: &Models, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&models.browse, |this, _, cx| this.recount(cx))
+            .detach();
+        cx.observe(&models.library, |this, _, cx| this.recount(cx))
+            .detach();
+        let mut this = Self {
+            key,
+            browse: models.browse.clone(),
+            library: models.library.clone(),
+            commands: models.commands.clone(),
+            scroll: UniformListScrollHandle::new(),
+            values: Vec::new(),
+            counted_in: None,
+            chosen: None,
+            counting: None,
+        };
+        this.recount(cx);
+        this
+    }
+}
+
+impl Filter {
+    fn me(cx: &Context<Self>) -> Part {
+        Part::Filter(cx.entity_id())
+    }
+
+    /// Counts the values again on the background executor, when what they are counted in has
+    /// changed.
+    fn recount(&mut self, cx: &Context<Self>) {
+        let scope = self.browse.read(cx).scope_without(Self::me(cx));
+        let library = Arc::clone(self.library.read(cx));
+        if let Some((was, was_scope)) = &self.counted_in
+            && Arc::ptr_eq(was, &library)
+            && *was_scope == scope
+        {
+            return;
+        }
+        self.counted_in = Some((Arc::clone(&library), scope.clone()));
+        let key = self.key.clone();
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let counted = cx
+                .background_spawn(async move { counts(library.tracks(), scope.as_ref(), &key) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.values = counted;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Chooses `value`, or nothing when it is `None` or already chosen.
+    fn choose(&mut self, value: Option<Arc<str>>, cx: &mut Context<Self>) {
+        self.chosen = value.filter(|value| self.chosen.as_ref() != Some(value));
+        let query = self
+            .chosen
+            .as_ref()
+            .map(|value| Query::equals(&self.key, value));
+        let part = Self::me(cx);
+        self.browse
+            .update(cx, |browse, cx| browse.set(part, query, cx));
+        cx.notify();
+    }
+
+    /// Sends the chosen tracks to a new playlist, and plays them when `play` is set.
+    fn send(&self, name: &str, play: bool, cx: &mut Context<Self>) {
+        if let Some(tracks) = self.browse.read(cx).chosen() {
+            let command = Command::SendToNewPlaylist {
+                name: name.to_owned(),
+                tracks: Arc::clone(tracks),
+                play: play.then_some(0),
+            };
+            self.commands.send(command, cx);
+        }
+    }
+
+    fn clicked(&mut self, value: Option<Arc<str>>, event: &ClickEvent, cx: &mut Context<Self>) {
+        if event.click_count() == 2 {
+            self.send(value.as_deref().unwrap_or("Library"), true, cx);
+        } else {
+            self.choose(value, cx);
+        }
+    }
+
+    fn row(
+        &self,
+        index: usize,
+        value: Option<(Arc<str>, usize)>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (selected, hover, muted) =
+            (theme.list_active, theme.list_hover, theme.muted_foreground);
+        let key = value.as_ref().map(|(value, _)| Arc::clone(value));
+        let is_chosen = self.chosen.is_some() && self.chosen == key;
+        let (label, count) = value.map_or_else(
+            || ("(all)".into(), None),
+            |(value, count)| (SharedString::from(value.to_string()), Some(count)),
+        );
+        let name = label.to_string();
+        let view = cx.entity().downgrade();
+        let choose = key.clone();
+        div()
+            .id(("value", index))
+            .w_full()
+            .h(tokens::ROW_HEIGHT)
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(tokens::SPACE_2)
+            .when(is_chosen, |row| row.bg(selected))
+            .hover(move |style| style.bg(hover))
+            .child(div().overflow_hidden().text_ellipsis().child(label))
+            .when_some(count, |row, count| {
+                row.child(
+                    div()
+                        .text_color(muted)
+                        .text_size(tokens::TEXT_SMALL)
+                        .child(count.to_string()),
+                )
+            })
+            .on_click(cx.listener(move |this, event, _, cx| {
+                this.clicked(choose.clone(), event, cx);
+            }))
+            .context_menu(move |menu, _, _| {
+                let view = view.clone();
+                let name = name.clone();
+                let send = key.clone();
+                menu.item(
+                    PopupMenuItem::new("Send to new playlist").on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            if this.chosen != send {
+                                this.choose(send.clone(), cx);
+                            }
+                            this.send(&name, false, cx);
+                        })
+                        .ok();
+                    }),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for Filter {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.values.len() + 1;
+        div().size_full().child(
+            uniform_list(
+                "filter-values",
+                count,
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|index| {
+                            let value = index
+                                .checked_sub(1)
+                                .and_then(|at| this.values.get(at).cloned());
+                            this.row(index, value, cx)
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

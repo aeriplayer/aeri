@@ -14,7 +14,7 @@ use gpui_kit::{
 use super::{PlaylistView, bind_keys};
 use crate::commands::Command;
 use crate::models::Viewed;
-use crate::testing::{Rig, block_on, click, press, redraw, rig, seed};
+use crate::testing::{Rig, block_on, browse_rig, click, press, redraw, rig, seed};
 use crate::widget::Widget as _;
 
 const SETTINGS: &str = r#"
@@ -331,7 +331,7 @@ fn an_autoplaylist_has_no_drag_and_no_sort(app: &mut TestAppContext) {
     let (harness, cx) = harness(app, state, SETTINGS);
     harness
         .viewed
-        .update(cx, |viewed, _| *viewed = Viewed(Some(auto)));
+        .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(auto)));
     redraw(cx);
     let from = row(1);
     let to = row(2);
@@ -356,7 +356,9 @@ fn the_view_shows_the_viewed_playlist_else_the_active_one_else_the_first(app: &m
     let state = seed.player.subscribe().borrow().clone();
     let shown = |harness: &Harness, cx: &VisualTestContext| {
         cx.read_entity(&harness.view, |view, _| {
-            view.shown.as_ref().map(|shown| shown.playlist.id())
+            view.shown
+                .as_ref()
+                .map(|shown| shown.playlist().expect("a playlist").id())
         })
     };
     let (harness, cx) = harness(app, state, SETTINGS);
@@ -368,9 +370,9 @@ fn the_view_shows_the_viewed_playlist_else_the_active_one_else_the_first(app: &m
     redraw(cx);
     assert_eq!(shown(&harness, cx), Some(other), "the active one");
 
-    harness
-        .viewed
-        .update(cx, |viewed, _| *viewed = Viewed(Some(seed.playlist)));
+    harness.viewed.update(cx, |viewed, _| {
+        *viewed = Viewed::Playlist(Some(seed.playlist));
+    });
     redraw(cx);
     assert_eq!(shown(&harness, cx), Some(seed.playlist), "the one chosen");
 }
@@ -403,7 +405,7 @@ fn the_selection_is_dropped_when_another_playlist_is_shown(app: &mut TestAppCont
 
     harness
         .viewed
-        .update(cx, |viewed, _| *viewed = Viewed(Some(other)));
+        .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(other)));
     redraw(cx);
 
     assert_eq!(harness.selected(cx), Vec::<usize>::new());
@@ -439,4 +441,81 @@ fn settings_that_are_wrong_say_what_and_where() {
             .starts_with("`sort` does not parse")
     );
     assert!(read("group = '{album}'\ncolumns = []").is_none());
+}
+
+/// The view showing what the browser chose: Cher's three tracks, in two albums.
+fn selection_harness(app: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+    let rig = browse_rig(app);
+    app.update(bind_keys);
+    let table: toml::Table = SETTINGS.parse().expect("the settings are TOML");
+    let settings = PlaylistView::settings(&table, &Fallbacks::default()).expect("they read");
+    let cher = aeri_layout::path_query(
+        &[Key::parse("albumartist", &Fallbacks::default()).expect("a key")],
+        &["Cher".into()],
+    );
+    rig.browse.update(app, |browse, cx| {
+        browse.set(crate::browse::Part::Tree, cher, cx);
+    });
+    app.run_until_parked();
+    let models = rig.models.clone();
+    let (view, cx) =
+        app.add_window_view(|window, cx| PlaylistView::new(settings, &models, window, cx));
+    redraw(cx);
+    (Harness { rig, view }, cx)
+}
+
+#[gpui_kit::test]
+fn the_view_shows_what_the_browser_chose_grouped_like_a_playlist(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+
+    let rows = cx.read_entity(&harness.view, |view, _| {
+        view.shown
+            .as_ref()
+            .map(|shown| (shown.source.len(), shown.rows.len()))
+    });
+
+    assert_eq!(
+        rows,
+        Some((3, 5)),
+        "three tracks and a header for each of two albums"
+    );
+}
+
+#[gpui_kit::test]
+fn playing_a_row_of_the_selection_sends_all_of_it_to_a_new_playlist_from_that_row(
+    app: &mut TestAppContext,
+) {
+    let (harness, cx) = selection_harness(app);
+
+    click(cx, row(4));
+    press(cx, row(4), Modifiers::none(), 2);
+
+    let sent = harness.sent();
+    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(name, "Selection");
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(*play, Some(2));
+}
+
+#[gpui_kit::test]
+fn the_selection_cannot_be_removed_from_dragged_or_sorted(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+    let from = row(entry_row(0));
+    let to = row(entry_row(2));
+
+    click(cx, from);
+    cx.simulate_keystrokes("delete");
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        point(from.x, from.y + px(6.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    click(cx, point(px(20.0), px(ROW / 2.0)));
+
+    assert_eq!(harness.sent(), []);
 }

@@ -13,9 +13,11 @@ description            = "The GUI's layout: the tree of splits, tabs and widgets
 workspace = true
 
 [dependencies]
-serde.workspace     = true
-thiserror.workspace = true
-toml.workspace      = true
+aeri-core.workspace   = true
+aeri-script.workspace = true
+serde.workspace       = true
+thiserror.workspace   = true
+toml.workspace        = true
 
 [dev-dependencies]
 proptest.workspace = true

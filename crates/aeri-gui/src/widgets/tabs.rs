@@ -120,7 +120,7 @@ impl PlaylistTabs {
         {
             self.creating = None;
             self.viewed
-                .update(cx, |viewed, _| *viewed = Viewed(Some(new)));
+                .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(new)));
             self.start_editing(new, What::Name, window, cx);
         }
         if self
@@ -271,7 +271,7 @@ impl PlaylistTabs {
             self.start_editing(playlist, What::Name, window, cx);
         } else {
             self.viewed
-                .update(cx, |viewed, _| *viewed = Viewed(Some(playlist)));
+                .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(playlist)));
         }
     }
 

@@ -1,0 +1,183 @@
+use aeri_core::Track;
+use aeri_layout::path_query;
+use aeri_script::{Fallbacks, Key, Query};
+use gpui_kit::{AppContext as _, TestAppContext};
+
+use super::Part;
+use crate::models::Viewed;
+use crate::testing::{browse_rig, catalogue};
+
+fn key(source: &str) -> Key {
+    Key::parse(source, &Fallbacks::default()).expect("a key")
+}
+
+fn query(source: &str) -> Query {
+    Query::parse(source, &Fallbacks::default()).expect("a query")
+}
+
+fn titles(tracks: &[std::sync::Arc<Track>]) -> Vec<String> {
+    tracks
+        .iter()
+        .map(|track| track.tags.title().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn album(name: &str) -> Option<Query> {
+    path_query(&[key("album")], &[name.into()])
+}
+
+#[gpui_kit::test]
+fn nothing_is_chosen_until_a_part_chooses(app: &TestAppContext) {
+    let rig = browse_rig(app);
+
+    assert!(app.read_entity(&rig.browse, |browse, _| browse.chosen().is_none()));
+    assert_eq!(
+        app.read_entity(&rig.viewed, |viewed, _| *viewed),
+        Viewed::default()
+    );
+}
+
+#[gpui_kit::test]
+fn a_part_chooses_the_tracks_it_matches_in_album_order_and_the_view_shows_them(
+    app: &mut TestAppContext,
+) {
+    let rig = browse_rig(app);
+    let cher = path_query(&[key("albumartist")], &["Cher".into()]);
+
+    rig.browse
+        .update(app, |browse, cx| browse.set(Part::Tree, cher, cx));
+    app.run_until_parked();
+
+    let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
+    assert_eq!(
+        titles(&chosen.expect("chosen")),
+        ["Believe", "Love", "Hate"]
+    );
+    assert_eq!(
+        app.read_entity(&rig.viewed, |viewed, _| *viewed),
+        Viewed::Selection
+    );
+}
+
+#[gpui_kit::test]
+fn choosing_nothing_again_returns_the_view_to_the_playlist(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Search, Some(query("love")), cx);
+    });
+    app.run_until_parked();
+
+    rig.browse
+        .update(app, |browse, cx| browse.set(Part::Search, None, cx));
+
+    assert!(app.read_entity(&rig.browse, |browse, _| browse.chosen().is_none()));
+    assert_eq!(
+        app.read_entity(&rig.viewed, |viewed, _| *viewed),
+        Viewed::default()
+    );
+}
+
+#[gpui_kit::test]
+fn a_view_the_user_moved_to_a_playlist_is_left_there(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Search, Some(query("love")), cx);
+    });
+    app.run_until_parked();
+    let elsewhere = Viewed::Playlist(rig.session.read_with(app, |state, _| state.active));
+    rig.viewed.update(app, |viewed, _| *viewed = elsewhere);
+
+    rig.browse
+        .update(app, |browse, cx| browse.set(Part::Search, None, cx));
+
+    assert_eq!(app.read_entity(&rig.viewed, |viewed, _| *viewed), elsewhere);
+}
+
+#[gpui_kit::test]
+fn the_tree_a_filter_and_the_search_must_all_hold(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let filter = Part::Filter(rig.browse.entity_id());
+
+    rig.browse.update(app, |browse, cx| {
+        browse.set(
+            Part::Tree,
+            path_query(&[key("albumartist")], &["Cher".into()]),
+            cx,
+        );
+        browse.set(filter, Some(Query::equals(&key("genre"), "Pop")), cx);
+        browse.set(Part::Search, Some(query("title:love")), cx);
+    });
+    app.run_until_parked();
+
+    let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
+    assert_eq!(titles(&chosen.expect("chosen")), ["Love"]);
+}
+
+#[gpui_kit::test]
+fn the_newest_answer_wins(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Tree, album("Believe"), cx);
+        browse.set(Part::Tree, album("Abandon"), cx);
+    });
+    app.run_until_parked();
+
+    let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
+    assert_eq!(titles(&chosen.expect("chosen")), ["Love"]);
+    assert_eq!(chosen_len(app, &rig.browse), 1);
+}
+
+fn chosen_len(app: &TestAppContext, browse: &gpui_kit::Entity<super::Browse>) -> usize {
+    app.read_entity(browse, |browse, _| {
+        browse.chosen().map_or(0, |tracks| tracks.len())
+    })
+}
+
+#[gpui_kit::test]
+fn a_scope_leaves_out_the_part_asked_about(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let filter = Part::Filter(rig.browse.entity_id());
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Tree, album("Believe"), cx);
+        browse.set(filter, Some(Query::equals(&key("genre"), "Rock")), cx);
+    });
+
+    let scope = |app: &TestAppContext, part| {
+        app.read_entity(&rig.browse, |browse, _| browse.scope_without(part))
+    };
+    let tracks = catalogue();
+
+    let without_filter = scope(app, filter).expect("the tree is left");
+    assert_eq!(
+        tracks.iter().filter(|t| without_filter.matches(t)).count(),
+        2
+    );
+    let without_both = scope(app, Part::Search).expect("both are left");
+    assert_eq!(tracks.iter().filter(|t| without_both.matches(t)).count(), 0);
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Tree, None, cx);
+        browse.set(filter, None, cx);
+    });
+    assert!(scope(app, Part::Search).is_none());
+}
+
+#[gpui_kit::test]
+fn a_changed_library_chooses_again(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Search, Some(query("title:love")), cx);
+    });
+    app.run_until_parked();
+    assert_eq!(chosen_len(app, &rig.browse), 2);
+
+    let mut more = catalogue();
+    more.truncate(2);
+    rig.library.update(app, |library, cx| {
+        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(more));
+        cx.notify();
+    });
+    app.run_until_parked();
+
+    assert_eq!(chosen_len(app, &rig.browse), 1);
+}

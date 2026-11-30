@@ -22,7 +22,7 @@ use crate::tree::{Expr, Field};
 ///
 /// Its [`Display`](fmt::Display) form is its canonical text, which parses back to an equal key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Key(Expr);
+pub struct Key(pub(crate) Expr);
 
 impl Key {
     /// Parses `source`, a bare field name standing for its chain in `fallbacks`.

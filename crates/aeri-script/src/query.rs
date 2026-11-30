@@ -11,6 +11,7 @@ use crate::eval::eval;
 use crate::fallbacks::Fallbacks;
 use crate::format::write_expr;
 use crate::parser;
+use crate::search::Key;
 use crate::text::leading_integer;
 use crate::tree::{Expr, Field};
 use crate::value::Value;
@@ -244,6 +245,22 @@ impl Query {
     #[must_use]
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    /// The query for the tracks one of whose values of `key` is `value`, compared by folded key:
+    /// what choosing a value in a filter panel or a library tree means. It is built from the value
+    /// itself, never from text, so quotes, spaces and non-ASCII letters need no escaping; its
+    /// [`source`](Self::source) is its canonical text, which parses back to an equal query.
+    #[must_use]
+    pub fn equals(key: &Key, value: &str) -> Self {
+        let mut query = Self {
+            source: Box::default(),
+            filter: Filter::Equals(key.0.clone(), fold(value).into()),
+            sorts: Box::default(),
+            limit: None,
+        };
+        query.source = query.to_string().into();
+        query
     }
 
     /// The query that matches what both `self` and `other` match, so a tree selection, a filter

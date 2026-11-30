@@ -4,11 +4,14 @@
 //! The playback and library models arrive with the first widget that reads them.
 
 use aeri_core::PlaybackState;
-use aeri_player::{Player, PlayerState, PlaylistId};
+use aeri_player::{Player, PlayerState, PlaylistId, Snapshot};
 use aeri_script::Fallbacks;
+use std::sync::Arc;
+
 use gpui_kit::{App, AppContext as _, Entity};
 use tokio::sync::watch;
 
+use crate::browse::Browse;
 use crate::commands::{Commands, LastError};
 
 /// The models fed from the player.
@@ -19,8 +22,12 @@ pub(crate) struct Models {
     /// What the engine is doing, with the position in the track: it changes ten times a second
     /// while playing, so only what reads it should observe it.
     pub(crate) playback: Entity<PlaybackState>,
-    /// The playlist the playlist view shows, when it is not the active one.
+    /// The library's tracks, as the library last published them.
+    pub(crate) library: Entity<Arc<Snapshot>>,
+    /// What the playlist view shows.
     pub(crate) viewed: Entity<Viewed>,
+    /// What the tree, the filters and the search box choose.
+    pub(crate) browse: Entity<Browse>,
     /// Where widgets send what they ask of the player.
     pub(crate) commands: Commands,
     /// The player's fallback table, for parsing what the user types.
@@ -29,16 +36,29 @@ pub(crate) struct Models {
     pub(crate) error: Entity<LastError>,
 }
 
-/// The playlist shown, which is the active one until something chooses another.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Viewed(pub(crate) Option<PlaylistId>);
+/// What the playlist view shows (the Phase 7 brief's D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Viewed {
+    /// A playlist: the one chosen, which is the active one until something chooses another.
+    Playlist(Option<PlaylistId>),
+    /// What the library tree, the filters and the search box choose.
+    Selection,
+}
+
+impl Default for Viewed {
+    fn default() -> Self {
+        Self::Playlist(None)
+    }
+}
 
 /// The playlist the playlist view shows: the one chosen if it still exists, else the active
-/// one, else the first.
+/// one, else the first; none while it shows the selection.
 pub(crate) fn shown_playlist(state: &PlayerState, viewed: Viewed) -> Option<PlaylistId> {
+    let Viewed::Playlist(chosen) = viewed else {
+        return None;
+    };
     let exists = |id: &PlaylistId| state.playlists.iter().any(|playlist| playlist.id() == *id);
-    viewed
-        .0
+    chosen
         .filter(exists)
         .or_else(|| state.active.filter(exists))
         .or_else(|| state.playlists.first().map(|playlist| playlist.id()))
@@ -48,11 +68,20 @@ impl Models {
     /// Models holding what `player` holds now, kept current for as long as the app runs.
     pub(crate) fn new(player: Player, cx: &mut App) -> Self {
         let error = cx.new(|_| None);
+        let library = fed(player.library(), cx);
+        let viewed = cx.new(|_| Viewed::default());
+        let browse = {
+            let (library, viewed) = (library.clone(), viewed.clone());
+            let fallbacks = player.fallbacks();
+            cx.new(|cx| Browse::new(library, viewed, &fallbacks, cx))
+        };
         Self {
+            library,
+            browse,
             fallbacks: player.fallbacks(),
             session: fed(player.subscribe(), cx),
             playback: fed(player.playback(), cx),
-            viewed: cx.new(|_| Viewed::default()),
+            viewed,
             commands: Commands::to(player, error.clone()),
             error,
         }

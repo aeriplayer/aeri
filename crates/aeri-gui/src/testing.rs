@@ -9,9 +9,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Source, Track};
-use aeri_player::{EntryId, FakeSink, Player, PlayerState, PlaylistId};
+use aeri_player::{EntryId, FakeSink, Player, PlayerState, PlaylistId, Snapshot};
 use aeri_script::Fallbacks;
 
+use crate::browse::Browse;
 use crate::commands::{Command, Commands};
 use crate::models::{Models, Viewed};
 use crate::tokens;
@@ -117,6 +118,8 @@ pub(crate) struct Rig {
     pub(crate) session: Entity<PlayerState>,
     pub(crate) playback: Entity<PlaybackState>,
     pub(crate) viewed: Entity<Viewed>,
+    pub(crate) library: Entity<Arc<Snapshot>>,
+    pub(crate) browse: Entity<Browse>,
     sent: Rc<RefCell<Vec<Command>>>,
 }
 
@@ -130,21 +133,70 @@ impl Rig {
 /// An app set up as aeri sets it up, with models holding `state` and `playback` and commands
 /// that are recorded and not carried out.
 pub(crate) fn rig(app: &TestAppContext, state: PlayerState, playback: PlaybackState) -> Rig {
+    rig_with_library(app, state, playback, Vec::new())
+}
+
+/// Six tracks in three albums: what the browsing tests choose among. Each is
+/// (artist, album, genre, title, number).
+pub(crate) fn catalogue() -> Vec<Arc<Track>> {
+    [
+        ("Cher", "Believe", "Pop", "Believe", "1"),
+        ("Cher", "Believe", "Pop", "Love", "2"),
+        ("Cher", "Closer", "Pop", "Hate", "1"),
+        ("Mötley Crüe", "Don't Stop", "Rock", "Say \"hi\"", "1"),
+        ("Mötley Crüe", "Don't Stop", "Rock", "Wild", "2"),
+        ("Nails", "Abandon", "Metal", "Love", "1"),
+    ]
+    .into_iter()
+    .map(|(artist, album, genre, title, number)| {
+        let mut track = Track::new(Source::File(
+            format!("/m/{album}/{number}-{title}.flac").into(),
+        ));
+        track.tags = [
+            ("ALBUMARTIST", artist),
+            ("ARTIST", artist),
+            ("ALBUM", album),
+            ("GENRE", genre),
+            ("TITLE", title),
+            ("TRACKNUMBER", number),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.into(), Arc::from(value)))
+        .collect();
+        Arc::new(track)
+    })
+    .collect()
+}
+
+/// As [`rig`], with a library of `tracks`.
+pub(crate) fn rig_with_library(
+    app: &TestAppContext,
+    state: PlayerState,
+    playback: PlaybackState,
+    tracks: Vec<Arc<Track>>,
+) -> Rig {
     app.update(|cx| {
         gpui_kit::init(cx);
         tokens::install(cx);
     });
     let sent = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&sent);
-    let (session, playback, viewed, error) = app.update(|cx| {
+    let (session, playback, viewed, library, error) = app.update(|cx| {
         (
             cx.new(|_| state),
             cx.new(|_| playback),
             cx.new(|_| Viewed::default()),
+            cx.new(|_| Arc::new(Snapshot::from_tracks(tracks))),
             cx.new(|_| None),
         )
     });
+    let browse = app.update(|cx| {
+        let (library, viewed) = (library.clone(), viewed.clone());
+        cx.new(|cx| Browse::new(library, viewed, &Fallbacks::default(), cx))
+    });
     let models = Models {
+        library: library.clone(),
+        browse: browse.clone(),
         session: session.clone(),
         playback: playback.clone(),
         viewed: viewed.clone(),
@@ -157,6 +209,8 @@ pub(crate) fn rig(app: &TestAppContext, state: PlayerState, playback: PlaybackSt
         session,
         playback,
         viewed,
+        library,
+        browse,
         sent,
     }
 }
@@ -171,4 +225,9 @@ pub(crate) fn playing(position: u64, length: u64) -> PlaybackState {
         position: std::time::Duration::from_secs(position),
         output: None,
     }
+}
+
+/// As [`rig`], with the library of [`catalogue`].
+pub(crate) fn browse_rig(app: &TestAppContext) -> Rig {
+    rig_with_library(app, seed().state, PlaybackState::Stopped, catalogue())
 }
