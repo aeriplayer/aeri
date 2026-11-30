@@ -7,6 +7,7 @@ Standard library only. The output is byte-identical across runs.
 
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 
@@ -80,7 +81,35 @@ def vorbis_block(comments, vendor=b"aeri fixtures"):
     return body
 
 
-def flac(base, comments=None):
+def png():
+    """A 2x2 red PNG: a real image, so a viewer can open the fixture's picture."""
+
+    def chunk(kind, body):
+        crc = zlib.crc32(kind + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    rows = b"".join(b"\x00" + b"\xff\x00\x00" * 2 for _ in range(2))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def flac_picture(kind, image, mime=b"image/png"):
+    body = struct.pack(">I", kind) + struct.pack(">I", len(mime)) + mime
+    body += struct.pack(">I", 0)  # an empty description
+    body += struct.pack(">IIII", 2, 2, 24, 0)
+    return body + struct.pack(">I", len(image)) + image
+
+
+def apic(version, kind, image, mime=b"image/png"):
+    payload = b"\x00" + mime + b"\x00" + bytes([kind]) + b"\x00" + image
+    return frame(version, "APIC", payload)
+
+
+def flac(base, comments=None, pictures=()):
     data = base.read_bytes()
     assert data[:4] == b"fLaC"
     position = 4
@@ -95,6 +124,7 @@ def flac(base, comments=None):
     kept = [block for block in blocks if block[0] == 0]
     if comments is not None:
         kept.append((4, vorbis_block(comments)))
+    kept.extend((6, picture) for picture in pictures)
     out = b"fLaC"
     for index, (kind, body) in enumerate(kept):
         last = 0x80 if index == len(kept) - 1 else 0
@@ -192,6 +222,14 @@ def main():
     write(
         "invalid-utf8.flac",
         flac(base_flac, ["TITLE=fine", b"ARTIST=bad\xff\xfename", "ALBUM=also fine"]),
+    )
+
+    image = png()
+    write("cover-embedded.flac", flac(base_flac, ["TITLE=Covered"], [flac_picture(3, image)]))
+    write("cover-back-only.flac", flac(base_flac, ["TITLE=Back"], [flac_picture(4, image)]))
+    write(
+        "cover-embedded.mp3",
+        id3v2(3, [text_frame(3, "TIT2", "Covered"), apic(3, 3, image)]) + audio,
     )
 
 

@@ -288,7 +288,7 @@ fn read_from<R: MediaSource + 'static>(
     })
 }
 
-fn convert(error: SymphoniaError, path: &Path) -> ReadError {
+pub(crate) fn convert(error: SymphoniaError, path: &Path) -> ReadError {
     match error {
         SymphoniaError::IoError(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
             ReadError::Corrupt {

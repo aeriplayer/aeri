@@ -6,11 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-#[cfg(feature = "test-util")]
-use aeri_core::Track;
-use aeri_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Volume};
+use aeri_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
 use aeri_engine::{Engine, EngineError};
-use aeri_library::{Library, ScanReport, Snapshot};
+use aeri_library::{Cover, Library, ScanReport, Snapshot};
 use aeri_script::{Fallbacks, Query, SortKey};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -221,6 +219,20 @@ impl Player {
     pub async fn create_playlist(&self, name: String) -> Result<PlaylistId, PlayerError> {
         self.request(|reply| PlaylistCommand::CreatePlaylist { name, reply })
             .await
+    }
+
+    /// The cover of `track`: its embedded front cover, or else a `cover`, `folder` or `front`
+    /// image in its directory (ADR 0051). It is read when asked for and not kept, off the player
+    /// thread, and not decoded. `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Cover`] when the track's file or its directory cannot be read.
+    pub async fn cover(&self, track: &Track) -> Result<Option<Cover>, PlayerError> {
+        let Some(path) = track.source.file() else {
+            return Ok(None);
+        };
+        Ok(aeri_library::cover(path.to_owned()).await?)
     }
 
     /// Gives a playlist a new name.
