@@ -20,7 +20,7 @@ use gpui_kit::{
 use serde::Deserialize;
 
 use crate::commands::{Command, Commands};
-use crate::models::{Models, Viewed};
+use crate::models::{Models, Viewed, shown_playlist};
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
@@ -231,15 +231,9 @@ impl Widget for PlaylistView {
 }
 
 impl PlaylistView {
-    /// The playlist to show: the one chosen, else the active one, else the first.
     fn playlist_to_show(&self, cx: &App) -> Option<Arc<aeri_player::Playlist>> {
         let state = self.session.read(cx);
-        let id = self
-            .viewed
-            .read(cx)
-            .0
-            .or(state.active)
-            .or_else(|| state.playlists.first().map(|playlist| playlist.id()))?;
+        let id = shown_playlist(state, *self.viewed.read(cx))?;
         state
             .playlists
             .iter()
