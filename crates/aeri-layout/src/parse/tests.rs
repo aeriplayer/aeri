@@ -413,21 +413,35 @@ fn an_error_deep_in_the_tree_is_found_at_its_own_line() {
     assert!(found.message.contains("`nope`"), "{found}");
 }
 
+/// A layout `depth` containers deep, each wrapping the one inside it with `wrap`.
+fn nested(depth: usize, wrap: impl Fn(&str) -> String) -> String {
+    let mut text = widget("alpha");
+    for _ in 1..depth {
+        text = wrap(&text);
+    }
+    root(&format!(
+        "kind = \"split\"\naxis = \"row\"\nsizes = [1]\nchildren = [{text}]"
+    ))
+}
+
 #[test]
 fn a_tree_nested_past_the_limit_is_refused_and_one_at_the_limit_is_not() {
-    let nest = |depth: usize| {
-        let mut text = widget("alpha");
-        for _ in 1..depth {
-            text =
-                format!("{{ kind = \"split\", axis = \"row\", sizes = [1], children = [{text}] }}");
-        }
-        root(&format!(
-            "kind = \"split\"\naxis = \"row\"\nsizes = [1]\nchildren = [{text}]"
-        ))
+    let split = |inner: &str| {
+        format!("{{ kind = \"split\", axis = \"row\", sizes = [1], children = [{inner}] }}")
     };
 
-    assert!(Layout::parse(&nest(MAX_DEPTH - 1), &IDS).is_ok());
-    let found = error(&nest(MAX_DEPTH + 1));
+    assert!(Layout::parse(&nested(MAX_DEPTH - 1, split), &IDS).is_ok());
+    let found = error(&nested(MAX_DEPTH + 1, split));
+    assert!(found.message.contains("nested more than"), "{found}");
+}
+
+#[test]
+fn tabs_count_toward_the_nesting_limit_too() {
+    let tabs =
+        |inner: &str| format!("{{ kind = \"tabs\", titles = [\"t\"], children = [{inner}] }}");
+
+    assert!(Layout::parse(&nested(MAX_DEPTH - 1, tabs), &IDS).is_ok());
+    let found = error(&nested(MAX_DEPTH + 1, tabs));
     assert!(found.message.contains("nested more than"), "{found}");
 }
 
