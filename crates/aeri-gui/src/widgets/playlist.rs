@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
-use aeri_player::{EntryId, PlayerState, PlaylistId, Seek};
+use aeri_player::{EntryId, PlayerState, PlaylistId, Position, Seek};
 use aeri_script::{Direction, Fallbacks, Format, Key, SortKey};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -165,6 +165,15 @@ impl Source {
     }
 }
 
+/// Whether `now` is what `was` already is: the same playlist or selection, or still nothing.
+fn unchanged(was: Option<&Source>, now: Option<&Source>) -> bool {
+    match (was, now) {
+        (Some(was), Some(now)) => was.same_as(now),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 struct Shown {
     source: Source,
     rows: Vec<Row>,
@@ -272,12 +281,7 @@ impl PlaylistView {
     /// `Arc` as before (the brief's D5), and keeping the selection on the entries it was on.
     fn sync(&mut self, cx: &App) {
         let now = self.source_to_show(cx);
-        let unchanged = match (&self.shown, &now) {
-            (Some(shown), Some(now)) => shown.source.same_as(now),
-            (None, None) => true,
-            _ => false,
-        };
-        if unchanged {
+        if unchanged(self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
             return;
         }
         match (self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
@@ -457,7 +461,7 @@ impl PlaylistView {
         }
         if event.click_count() == 2 {
             self.activate_at(position, cx);
-        } else if self.selection.len() > 1 && self.selection.contains(position) {
+        } else if narrows_to_row(self.selection.len(), self.selection.contains(position)) {
             self.selection.click(position);
             cx.notify();
         }
@@ -535,18 +539,9 @@ impl PlaylistView {
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                let mut title = column.title.to_string();
-                if let Some((sorted, direction)) = self.sorted
-                    && sorted == index
-                {
-                    title.push_str(if direction == Direction::Ascending {
-                        " ▲"
-                    } else {
-                        " ▼"
-                    });
-                }
+                let title = header_title(&column.title, index, self.sorted);
                 let cell = cell(column).id(("column", index)).child(title);
-                if sortable && column.sort.is_some() {
+                if can_sort(sortable, column.sort.is_some()) {
                     cell.on_click(cx.listener(move |this, _, _, cx| this.sort_by(index, cx)))
                 } else {
                     cell
@@ -584,15 +579,7 @@ impl PlaylistView {
                 None => Self::end_zone(index, source.len(), cx),
                 Some(Row::Header(first)) => self.group_row(index, first, &source, cx),
                 Some(Row::Entry(at)) => {
-                    let marked = current.is_some_and(|position| {
-                        source.playlist().is_some_and(|playlist| {
-                            position.playlist == playlist.id()
-                                && playlist
-                                    .entries()
-                                    .get(at)
-                                    .is_some_and(|entry| entry.id == position.entry)
-                        })
-                    });
+                    let marked = is_current(current, source.playlist(), at);
                     self.entry_row(Place { index, at, marked }, &source, cx)
                 }
             };
@@ -683,7 +670,7 @@ impl PlaylistView {
             let playlist = playlist.id();
             let view = cx.entity();
             row = row.on_drag(Drag { playlist }, move |_, _, _, cx| {
-                let label = drag_label(view.read(cx));
+                let label = drag_label(view.read(cx).selection.len());
                 cx.new(|_| DragPreview(label))
             });
         }
@@ -691,12 +678,49 @@ impl PlaylistView {
     }
 }
 
-/// The text that follows the pointer while the selection is dragged.
-fn drag_label(view: &PlaylistView) -> SharedString {
-    match view.selection.len() {
+/// Whether a plain click on a row narrows the selection to it: it does when the row is one of
+/// several selected.
+const fn narrows_to_row(selected: usize, row_is_selected: bool) -> bool {
+    selected > 1 && row_is_selected
+}
+
+/// The text that follows the pointer while `count` rows are dragged.
+fn drag_label(count: usize) -> SharedString {
+    match count {
         1 => SharedString::from("1 track"),
         count => SharedString::from(format!("{count} tracks")),
     }
+}
+
+/// Whether the entry at `at` of `playlist` is the one being played.
+fn is_current(
+    current: Option<Position>,
+    playlist: Option<&Arc<aeri_player::Playlist>>,
+    at: usize,
+) -> bool {
+    current.is_some_and(|position| {
+        playlist.is_some_and(|playlist| {
+            position.playlist == playlist.id()
+                && playlist
+                    .entries()
+                    .get(at)
+                    .is_some_and(|entry| entry.id == position.entry)
+        })
+    })
+}
+
+/// A column's title, with an arrow when the playlist is sorted by it.
+fn header_title(title: &str, index: usize, sorted: Option<(usize, Direction)>) -> String {
+    match sorted {
+        Some((column, Direction::Ascending)) if column == index => format!("{title} ▲"),
+        Some((column, _)) if column == index => format!("{title} ▼"),
+        _ => title.to_owned(),
+    }
+}
+
+/// Whether a click on a column's title sorts: the playlist must be sortable and the column a key.
+const fn can_sort(sortable: bool, has_key: bool) -> bool {
+    sortable && has_key
 }
 
 /// An empty cell of `column`'s width and alignment, for its text.
