@@ -1,6 +1,7 @@
 //! The window's content: the layout tree drawn as resizable splits, tab stacks and widgets.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 
 use aeri_layout::{Axis, shares};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
@@ -18,6 +19,39 @@ use crate::tokens;
 pub(crate) struct Extent {
     pub(crate) width: u16,
     pub(crate) height: u16,
+}
+
+impl Extent {
+    /// The length of this extent along `axis`: the width of a row, the height of a column.
+    const fn along(self, axis: Axis) -> u16 {
+        match axis {
+            Axis::Row => self.width,
+            Axis::Column => self.height,
+        }
+    }
+
+    /// The extents of the panes of a split of this extent, one per weight.
+    fn divided(self, axis: Axis, weights: &[NonZeroU32]) -> Vec<Self> {
+        shares(self.along(axis), weights)
+            .into_iter()
+            .map(|share| match axis {
+                Axis::Row => Self {
+                    width: share,
+                    ..self
+                },
+                Axis::Column => Self {
+                    height: share,
+                    ..self
+                },
+            })
+            .collect()
+    }
+}
+
+/// The page a tab stack of `count` pages shows, when `chosen` was the one picked: the first, when
+/// there was none or it is gone.
+fn shown_page(chosen: Option<usize>, count: usize) -> usize {
+    chosen.filter(|chosen| *chosen < count).unwrap_or(0)
 }
 
 /// The layout, built.
@@ -59,30 +93,18 @@ impl Shell {
         match node {
             BuiltNode::View(view) => view.clone().into_any_element(),
             BuiltNode::Split { axis, panes } => {
-                let row = *axis == Axis::Row;
                 let weights: Vec<_> = panes.iter().map(|(weight, _)| *weight).collect();
-                let along = shares(if row { extent.width } else { extent.height }, &weights);
-                let mut group = if row {
-                    h_resizable(SharedString::from(path.to_owned()))
-                } else {
-                    v_resizable(SharedString::from(path.to_owned()))
+                let id = SharedString::from(path.to_owned());
+                let mut group = match axis {
+                    Axis::Row => h_resizable(id),
+                    Axis::Column => v_resizable(id),
                 };
-                for (index, ((_, child), share)) in panes.iter().zip(along).enumerate() {
-                    let inner_extent = if row {
-                        Extent {
-                            width: share,
-                            ..extent
-                        }
-                    } else {
-                        Extent {
-                            height: share,
-                            ..extent
-                        }
-                    };
+                let extents = extent.divided(*axis, &weights);
+                for (index, ((_, child), inner_extent)) in panes.iter().zip(extents).enumerate() {
                     let inner = self.element(child, &format!("{path}/{index}"), inner_extent, cx);
                     group = group.child(
                         resizable_panel()
-                            .size(px(f32::from(share)))
+                            .size(px(f32::from(inner_extent.along(*axis))))
                             .size_range(tokens::ROW_HEIGHT..Pixels::MAX)
                             .child(div().size_full().overflow_hidden().child(inner)),
                     );
@@ -90,12 +112,7 @@ impl Shell {
                 div().size_full().child(group).into_any_element()
             }
             BuiltNode::Tabs { pages } => {
-                let shown = self
-                    .pages
-                    .get(path)
-                    .copied()
-                    .filter(|shown| *shown < pages.len())
-                    .unwrap_or(0);
+                let shown = shown_page(self.pages.get(path).copied(), pages.len());
                 let key = path.to_owned();
                 let bar = TabBar::new(SharedString::from(path.to_owned()))
                     .selected_index(shown)
@@ -141,3 +158,6 @@ impl Render for Shell {
             .child(self.element(&self.root, "root", extent, cx))
     }
 }
+
+#[cfg(test)]
+mod tests;
