@@ -117,3 +117,4 @@ would settle it.
 | [0053](0053-widgets-are-a-trait-with-typed-settings-and-a-registry.md) | Widgets are a trait with typed settings and a registry of ids |
 | [0054](0054-gpui-free-layout-code-lives-in-aeri-layout.md) | GPUI-free layout code lives in `aeri-layout`, and `aeri-gui` builds its own binary |
 | [0055](0055-unmaintained-notices-inside-the-gpui-set-are-ignored-by-id.md) | Unmaintained notices inside the GPUI set are ignored by id |
+| [0056](0056-the-visual-language-is-native-dense-and-one-accent.md) | The visual language is native, dense and one accent |
