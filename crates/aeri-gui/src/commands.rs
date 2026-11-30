@@ -200,3 +200,6 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
         Command::SetQuery { playlist, query } => player.set_query(playlist, query).await,
     }
 }
+
+#[cfg(test)]
+mod tests;

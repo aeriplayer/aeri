@@ -8,6 +8,7 @@ use crate::commands::Command;
 use crate::models::Request;
 use crate::testing::{Rig, Rooted, bind_default_keys, browse_rig, redraw};
 use crate::widget::Widget as _;
+use crate::widgets::playlist::CONTEXT as PLAYLIST_CONTEXT;
 use crate::widgets::search::Search;
 use crate::widgets::tabs::PlaylistTabs;
 
@@ -174,4 +175,11 @@ fn secondary_t_makes_a_playlist(app: &mut TestAppContext) {
             name: "New playlist".to_owned()
         }]
     );
+}
+
+#[test]
+fn each_context_has_its_own_predicate() {
+    assert_eq!(super::predicate("playlist"), PLAYLIST_CONTEXT);
+    assert_eq!(super::predicate("text"), "Input");
+    assert_eq!(super::predicate("global"), "!Input");
 }
