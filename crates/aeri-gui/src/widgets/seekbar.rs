@@ -90,6 +90,20 @@ fn timing(state: &PlaybackState) -> Option<(Option<Duration>, Duration)> {
     }
 }
 
+/// The time shown beside the slider: where the pointer would seek to while it is held, otherwise
+/// where playback is, against the length when the track has one.
+fn readout(preview: Option<f32>, timing: Option<(Option<Duration>, Duration)>) -> String {
+    let shown = match (preview, timing) {
+        (Some(share), Some((Some(length), _))) => at_share(length, share),
+        (_, Some((_, position))) => position,
+        _ => Duration::ZERO,
+    };
+    timing.and_then(|(length, _)| length).map_or_else(
+        || clock(shown.as_secs()),
+        |length| format!("{} / {}", clock(shown.as_secs()), clock(length.as_secs())),
+    )
+}
+
 impl Seekbar {
     fn timing(&self, cx: &gpui_kit::App) -> Option<(Option<Duration>, Duration)> {
         timing(self.playback.read(cx))
@@ -126,15 +140,7 @@ impl Render for Seekbar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let timing = self.timing(cx);
         let length = timing.and_then(|(length, _)| length);
-        let shown = match (self.preview, timing) {
-            (Some(share), Some((Some(length), _))) => at_share(length, share),
-            (_, Some((_, position))) => position,
-            _ => Duration::ZERO,
-        };
-        let text = length.map_or_else(
-            || clock(shown.as_secs()),
-            |length| format!("{} / {}", clock(shown.as_secs()), clock(length.as_secs())),
-        );
+        let text = readout(self.preview, timing);
         div()
             .size_full()
             .flex()
