@@ -1,7 +1,7 @@
 use aeri_script::Fallbacks;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
-use super::LibraryTree;
+use super::{LibraryTree, arrow};
 use crate::commands::Command;
 use crate::testing::{Rig, browse_rig, redraw};
 use crate::widget::Widget as _;
@@ -174,4 +174,61 @@ fn settings_that_are_wrong_are_refused() {
     assert!(read("levels = ['album']\nsize = 2").is_some());
     assert!(read("").is_some());
     assert!(read("levels = ['album']").is_none());
+}
+
+fn node(openable: bool, open: bool) -> aeri_layout::TreeNode {
+    aeri_layout::TreeNode {
+        path: path(&["Cher"]),
+        count: 3,
+        depth: 0,
+        openable,
+        open,
+    }
+}
+
+#[test]
+fn the_arrow_says_whether_a_node_can_be_opened_and_is() {
+    assert_eq!(arrow(&node(false, false)), "");
+    assert_eq!(arrow(&node(true, false)), "▸");
+    assert_eq!(arrow(&node(true, true)), "▾");
+}
+
+#[gpui_kit::test]
+fn one_click_chooses_a_node_and_two_send_it_to_a_new_playlist(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    let cher = node(true, false);
+
+    view.update(cx, |view, cx| view.clicked(&cher, 1, cx));
+    cx.run_until_parked();
+    assert!(cx.read_entity(&view, |view, _| view.is_chosen(&cher.path)));
+    assert_eq!(rig.sent(), []);
+
+    view.update(cx, |view, cx| view.clicked(&cher, 2, cx));
+    let sent = rig.sent();
+    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(name, "Cher");
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(*play, Some(0));
+}
+
+#[gpui_kit::test]
+fn sending_from_a_node_that_is_not_chosen_chooses_it_and_one_that_is_stays_chosen(
+    app: &mut TestAppContext,
+) {
+    let (_, view, cx) = harness(app);
+    let (cher, nails) = (path(&["Cher"]), path(&["Nails"]));
+    view.update(cx, |view, cx| view.choose(Some(cher.clone()), cx));
+    cx.run_until_parked();
+
+    view.update(cx, |view, cx| view.send_from(&nails, "Nails", cx));
+    assert!(cx.read_entity(&view, |view, _| view.is_chosen(&nails)));
+    assert!(!cx.read_entity(&view, |view, _| view.is_chosen(&cher)));
+
+    view.update(cx, |view, cx| view.send_from(&nails, "Nails", cx));
+    assert!(
+        cx.read_entity(&view, |view, _| view.is_chosen(&nails)),
+        "choosing it again would not hold it chosen"
+    );
 }
