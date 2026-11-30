@@ -61,17 +61,21 @@ fn image_of(cover: &Cover) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, cover.bytes.to_vec())))
 }
 
+/// Whether `now` is the track that `was` is, or both are none.
+fn same_track(was: Option<&Track>, now: Option<&Track>) -> bool {
+    match (was, now) {
+        (Some(was), Some(now)) => was.source == now.source,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl CoverArt {
     /// Reads the cover again when the loaded track is another one, and not when only the
     /// position has moved.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let now = loaded_track(self.playback.read(cx)).cloned();
-        let same = match (&self.of, &now) {
-            (Some(was), Some(now)) => was.source == now.source,
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
+        if same_track(self.of.as_deref(), now.as_deref()) {
             return;
         }
         self.of.clone_from(&now);
