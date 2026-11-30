@@ -51,6 +51,23 @@ pub enum PlayerError {
     #[error("{} already exists", .0.display())]
     Exists(std::path::PathBuf),
 
+    /// Another aeri has the database open (ADR 0049).
+    #[error("another aeri has {} open; close it and try again", .database.display())]
+    InUse {
+        /// The database both players would have used.
+        database: std::path::PathBuf,
+    },
+
+    /// The lock that keeps one player to a database could not be taken.
+    #[error("cannot take the lock {}", .path.display())]
+    Lock {
+        /// The lock file, `<database>.lock`.
+        path: std::path::PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: std::io::Error,
+    },
+
     /// The library failed.
     #[error("the library failed")]
     Library(#[from] aeri_library::LibraryError),

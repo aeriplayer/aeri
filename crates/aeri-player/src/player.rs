@@ -18,6 +18,7 @@ use crate::actor::Actor;
 use crate::block_on::block_on;
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
+use crate::lock::DatabaseLock;
 use crate::message::{Command, Message, Reply};
 use crate::persist;
 use crate::searcher::Searcher;
@@ -37,6 +38,8 @@ pub struct Player {
     /// Last, so that the library's writer is joined after the player thread has queued its final
     /// writes.
     library: Library,
+    /// After the library, so the lock outlives its writer (ADR 0049).
+    _lock: Arc<DatabaseLock>,
 }
 
 mod files;
@@ -98,7 +101,8 @@ impl Player {
     /// [`PlayerError::Settings`] when the settings file cannot be read, created or understood,
     /// [`PlayerError::Library`] when the database cannot be opened or read,
     /// [`PlayerError::Engine`] when the engine cannot start, [`PlayerError::Spawn`] when the
-    /// operating system refuses a thread.
+    /// operating system refuses a thread, [`PlayerError::InUse`] when another aeri has the
+    /// database open, [`PlayerError::Lock`] when the lock file cannot be used.
     pub fn open(config: PlayerConfig) -> Result<Self, PlayerError> {
         let PlayerConfig { database, settings } = config;
         let fallbacks = settings::load(&settings)?;
@@ -137,6 +141,7 @@ impl Player {
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
         seed: u64,
     ) -> Result<Self, PlayerError> {
+        let lock = DatabaseLock::acquire(database)?;
         let (inbox, receiver) = mpsc::unbounded_channel();
         let library = Library::open(database, inbox.clone())?;
         let restored = persist::restore(seed, library.session()?, &fallbacks);
@@ -172,6 +177,7 @@ impl Player {
             playback,
             fallbacks: Arc::new(fallbacks),
             library,
+            _lock: Arc::new(lock),
         })
     }
 
