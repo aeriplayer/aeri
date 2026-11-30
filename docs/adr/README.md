@@ -116,3 +116,4 @@ would settle it.
 | [0052](0052-the-layout-is-a-toml-file-read-in-two-passes.md) | The layout is a TOML file, read in two passes |
 | [0053](0053-widgets-are-a-trait-with-typed-settings-and-a-registry.md) | Widgets are a trait with typed settings and a registry of ids |
 | [0054](0054-gpui-free-layout-code-lives-in-aeri-layout.md) | GPUI-free layout code lives in `aeri-layout`, and `aeri-gui` builds its own binary |
+| [0055](0055-unmaintained-notices-inside-the-gpui-set-are-ignored-by-id.md) | Unmaintained notices inside the GPUI set are ignored by id |
