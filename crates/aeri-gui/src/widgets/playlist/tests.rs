@@ -4,14 +4,16 @@
 //! the view asks of it is recorded instead of carried out.
 
 use aeri_core::PlaybackState;
-use aeri_player::PlayerState;
+use aeri_player::{PlayerState, Position};
 use aeri_script::{Direction, Fallbacks, Key, SortKey};
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext,
     point, px,
 };
 
-use super::PlaylistView;
+use super::{
+    PlaylistView, Source, can_sort, drag_label, header_title, is_current, narrows_to_row, unchanged,
+};
 use crate::commands::Command;
 use crate::models::Viewed;
 use crate::testing::{Rig, block_on, browse_rig, click, press, redraw, rig, seed};
@@ -61,6 +63,15 @@ impl Harness {
         cx.read_entity(&self.view, |view, _| view.selection.positions().collect())
     }
 }
+
+/// Two columns that are both keys, to sort by either.
+const SORTABLE: &str = r#"
+    group = "{album}"
+    columns = [
+        { title = "Title", format = "{title}" },
+        { title = "Album", format = "{album}" },
+    ]
+"#;
 
 const ROW: f32 = 22.0;
 
@@ -540,4 +551,158 @@ fn the_arrows_seek_five_seconds_in_the_playlist_and_space_still_pauses(app: &mut
             Command::Play,
         ]
     );
+}
+
+fn the_playlist_of(state: &PlayerState, at: usize) -> std::sync::Arc<aeri_player::Playlist> {
+    std::sync::Arc::clone(&state.playlists[at])
+}
+
+#[test]
+fn a_source_is_the_same_only_as_itself() {
+    let seed = seed();
+    let other = block_on(seed.player.create_playlist("other".to_owned())).expect("made");
+    let state = seed.player.subscribe().borrow().clone();
+    let (first, second) = (the_playlist_of(&state, 0), the_playlist_of(&state, 1));
+    assert_eq!(second.id(), other);
+    let tracks: std::sync::Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
+    let other_tracks: std::sync::Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
+
+    let list = Source::Playlist(first);
+    let selection = Source::Selection(tracks);
+
+    assert!(list.same_as(&Source::Playlist(the_playlist_of(&state, 0))));
+    assert!(!list.same_as(&Source::Playlist(second)));
+    assert!(selection.same_as(&selection.clone()));
+    assert!(!selection.same_as(&Source::Selection(other_tracks)));
+    assert!(!list.same_as(&selection));
+    assert!(!selection.same_as(&list));
+}
+
+#[test]
+fn what_is_shown_is_unchanged_when_it_is_the_same_or_still_nothing() {
+    let state = seed().state;
+    let list = Source::Playlist(the_playlist_of(&state, 0));
+    let tracks: std::sync::Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
+    let selection = Source::Selection(tracks);
+
+    assert!(unchanged(None, None));
+    assert!(unchanged(Some(&list), Some(&list)));
+    assert!(!unchanged(Some(&list), Some(&selection)));
+    assert!(!unchanged(Some(&list), None));
+    assert!(!unchanged(None, Some(&list)));
+}
+
+#[test]
+fn only_a_playlist_that_is_not_filled_by_a_query_is_editable() {
+    let seed = seed();
+    let query = aeri_player::Query::parse("title:a", &seed.player.fallbacks()).expect("parses");
+    block_on(seed.player.create_autoplaylist("auto".to_owned(), query)).expect("made");
+    let state = seed.player.subscribe().borrow().clone();
+    let tracks: std::sync::Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
+
+    assert!(Source::Playlist(the_playlist_of(&state, 0)).is_editable());
+    assert!(!Source::Playlist(the_playlist_of(&state, 1)).is_editable());
+    assert!(!Source::Selection(tracks).is_editable());
+}
+
+#[test]
+fn a_plain_click_narrows_the_selection_only_when_the_row_is_one_of_several() {
+    assert!(narrows_to_row(2, true));
+    assert!(!narrows_to_row(1, true));
+    assert!(!narrows_to_row(2, false));
+    assert!(!narrows_to_row(0, false));
+}
+
+#[test]
+fn a_dragged_selection_is_labelled_by_how_many_tracks_it_holds() {
+    assert_eq!(drag_label(1), "1 track");
+    assert_eq!(drag_label(3), "3 tracks");
+}
+
+#[test]
+fn a_column_shows_an_arrow_only_when_it_is_the_one_sorted() {
+    use Direction::{Ascending, Descending};
+
+    assert_eq!(header_title("Title", 0, None), "Title");
+    assert_eq!(header_title("Title", 0, Some((0, Ascending))), "Title ▲");
+    assert_eq!(header_title("Title", 0, Some((0, Descending))), "Title ▼");
+    assert_eq!(header_title("Title", 1, Some((0, Ascending))), "Title");
+    assert_eq!(header_title("Title", 1, Some((0, Descending))), "Title");
+}
+
+#[test]
+fn a_title_sorts_only_when_the_playlist_can_and_the_column_is_a_key() {
+    assert!(can_sort(true, true));
+    assert!(!can_sort(true, false));
+    assert!(!can_sort(false, true));
+    assert!(!can_sort(false, false));
+}
+
+#[test]
+fn the_playing_entry_is_marked_only_in_its_own_playlist() {
+    let seed = seed();
+    let other = block_on(seed.player.create_playlist("other".to_owned())).expect("made");
+    let state = seed.player.subscribe().borrow().clone();
+    let (list, elsewhere) = (the_playlist_of(&state, 0), the_playlist_of(&state, 1));
+    let playing = Some(Position {
+        playlist: seed.playlist,
+        entry: seed.entries[1],
+    });
+    assert_eq!(elsewhere.id(), other);
+
+    assert!(is_current(playing, Some(&list), 1));
+    assert!(!is_current(playing, Some(&list), 0), "another entry");
+    assert!(
+        !is_current(playing, Some(&elsewhere), 1),
+        "another playlist"
+    );
+    assert!(
+        !is_current(playing, None, 1),
+        "a selection has no playing entry"
+    );
+    assert!(!is_current(None, Some(&list), 1));
+}
+
+#[gpui_kit::test]
+fn sorting_another_column_starts_ascending_and_a_new_playlist_forgets_the_sort(
+    app: &mut TestAppContext,
+) {
+    let seed = seed();
+    let other = block_on(seed.player.create_playlist("other".to_owned())).expect("made");
+    let state = seed.player.subscribe().borrow().clone();
+    let (harness, cx) = harness(app, state, SORTABLE);
+    let album = Key::parse("album", &Fallbacks::default()).expect("a key");
+    let width = cx.update(|window, _| window.viewport_size().width);
+
+    click(cx, point(px(20.0), px(ROW / 2.0)));
+    click(cx, point(width - px(20.0), px(ROW / 2.0)));
+
+    assert_eq!(
+        harness.sent().last(),
+        Some(&Command::Sort {
+            playlist: seed.playlist,
+            keys: vec![SortKey::new(album, Direction::Ascending)],
+        }),
+        "a second column starts ascending, not reversed"
+    );
+    harness
+        .viewed
+        .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(other)));
+    redraw(cx);
+    assert_eq!(
+        cx.read_entity(&harness.view, |view, _| view.sorted),
+        None,
+        "another playlist is not sorted by it"
+    );
+}
+
+#[gpui_kit::test]
+fn shift_up_extends_the_selection_upward(app: &mut TestAppContext) {
+    let seed = seed();
+    let (harness, cx) = harness(app, seed.state, SETTINGS);
+    click(cx, row(entry_row(2)));
+
+    cx.simulate_keystrokes("shift-up");
+
+    assert_eq!(harness.selected(cx), [1, 2]);
 }
