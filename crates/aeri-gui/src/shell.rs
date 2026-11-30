@@ -6,11 +6,12 @@ use aeri_layout::{Axis, shares};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div, px,
+    AnyElement, Context, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Window, div, px,
 };
 
 use crate::load::BuiltNode;
+use crate::tokens;
 
 /// A size in whole pixels, which the first sizes of the panes are cut from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +69,12 @@ impl Shell {
                         }
                     };
                     let inner = self.element(child, &format!("{path}/{index}"), inner_extent, cx);
-                    group = group.child(resizable_panel().size(px(f32::from(share))).child(inner));
+                    group = group.child(
+                        resizable_panel()
+                            .size(px(f32::from(share)))
+                            .size_range(tokens::ROW_HEIGHT..Pixels::MAX)
+                            .child(div().size_full().overflow_hidden().child(inner)),
+                    );
                 }
                 div().size_full().child(group).into_any_element()
             }

@@ -5,6 +5,7 @@ mod load;
 mod models;
 mod shell;
 mod startup;
+mod tokens;
 mod widget;
 mod widgets;
 
@@ -29,6 +30,7 @@ const FAILURE_EXTENT: Extent = Extent {
 fn main() {
     application().run(|cx| {
         init(cx);
+        tokens::install(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -77,6 +79,7 @@ fn open_shell(ready: Ready, cx: &mut App) {
     })
     .detach();
     let opened = open_window(options(extent, cx), cx, |window, cx| {
+        tokens::follow_the_system(window);
         let root = loaded.root.build(&models, window, cx);
         cx.new(|_| Shell::new(root, extent))
     });
@@ -89,7 +92,8 @@ fn open_shell(ready: Ready, cx: &mut App) {
 }
 
 fn open_failure(failure: Failure, cx: &mut App) {
-    let _ = open_window(options(FAILURE_EXTENT, cx), cx, |_, cx| {
+    let _ = open_window(options(FAILURE_EXTENT, cx), cx, |window, cx| {
+        tokens::follow_the_system(window);
         cx.new(|_| FailureView(failure))
     });
 }

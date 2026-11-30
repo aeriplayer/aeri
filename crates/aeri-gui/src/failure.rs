@@ -1,5 +1,6 @@
 //! The window that says why aeri could not start, and nothing else.
 
+use crate::tokens;
 use gpui_kit::{
     Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
@@ -26,10 +27,10 @@ impl Render for FailureView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .p_4()
+            .p(tokens::SPACE_4)
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(tokens::SPACE_3)
             .child(SharedString::from(self.0.headline.clone()))
             .child(SharedString::from(self.0.detail.clone()))
     }
