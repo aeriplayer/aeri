@@ -343,3 +343,4 @@ Resolve each before the crate that depends on it is written.
 | GPUI source | `gpui-kit` alone, pinned exactly and kept current; verified by a spike: 50,000 scripted rows draw headless in about 1 ms | [ADR 0047](adr/0047-gpui-comes-from-gpui-kit-pinned-exactly.md) |
 | Build-time code from a trusted set | Pinned by hash and name but not read, for `gpui-kit`'s crates only; native code and flagged scripts are read; each bump reads the delta | [ADR 0048](adr/0048-build-time-code-from-a-trusted-set-is-pinned-and-diffed-not-read.md) |
 | One player per database | `Player::open` takes an exclusive lock on `<database>.lock`; a second gets `InUse` | [ADR 0049](adr/0049-one-player-per-database-held-by-a-lock-file.md) |
+| Sorting a playlist | A column sort reorders the playlist itself, as one stored edit; an autoplaylist refuses | [ADR 0050](adr/0050-a-column-sort-reorders-the-playlist-itself.md) |
