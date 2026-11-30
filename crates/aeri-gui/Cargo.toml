@@ -1,0 +1,31 @@
+[package]
+name                   = "aeri-gui"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+rust-version.workspace = true
+publish.workspace      = true
+description            = "The graphical interface: a window drawn from a layout file"
+
+[lints]
+workspace = true
+
+[dependencies]
+aeri-layout.workspace = true
+aeri-player.workspace = true
+aeri-script.workspace = true
+fs-err.workspace      = true
+gpui-kit.workspace    = true
+serde.workspace       = true
+thiserror.workspace   = true
+tokio.workspace       = true
+toml.workspace        = true
+
+[dev-dependencies]
+aeri-core          = { workspace = true }
+aeri-player        = { workspace = true, features = ["test-util"] }
+gpui-kit           = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tokio              = { workspace = true, features = ["macros", "rt"] }

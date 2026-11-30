@@ -1,0 +1,98 @@
+//! The graphical interface: a window drawn from a layout file (ADR 0052, ADR 0054).
+
+mod failure;
+mod load;
+mod models;
+mod shell;
+mod startup;
+mod widget;
+mod widgets;
+
+use std::num::NonZeroU32;
+
+use gpui_kit::{
+    App, AppContext as _, Bounds, WindowBounds, WindowOptions, application, init, open_window, px,
+    size,
+};
+
+use crate::failure::{Failure, FailureView};
+use crate::models::Models;
+use crate::shell::{Extent, Shell};
+use crate::startup::{Locations, Ready, prepare};
+use crate::widgets::REGISTRY;
+
+const FAILURE_EXTENT: Extent = Extent {
+    width: 640,
+    height: 240,
+};
+
+fn main() {
+    application().run(|cx| {
+        init(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        match Locations::resolve()
+            .map_err(|error| Failure::new("aeri cannot find its files", error.to_string()))
+            .and_then(|locations| prepare(&locations, REGISTRY))
+        {
+            Ok(ready) => open_shell(ready, cx),
+            Err(failure) => open_failure(failure, cx),
+        }
+    });
+}
+
+fn options(extent: Extent, cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(f32::from(extent.width)), px(f32::from(extent.height))),
+            cx,
+        ))),
+        ..WindowOptions::default()
+    }
+}
+
+/// A window size in whole pixels, as large as 65535 can say.
+fn pixels(value: NonZeroU32) -> u16 {
+    u16::try_from(value.get()).unwrap_or(u16::MAX)
+}
+
+fn open_shell(ready: Ready, cx: &mut App) {
+    let Ready { player, loaded } = ready;
+    let extent = Extent {
+        width: pixels(loaded.window.width),
+        height: pixels(loaded.window.height),
+    };
+    let models = Models::new(&player, cx);
+    // Quitting drops the player, which stores where playback was and waits for the library to
+    // write it (ADR 0041). The process would otherwise end without running that drop.
+    let mut held = Some(player);
+    cx.on_app_quit(move |_| {
+        drop(held.take());
+        std::future::ready(())
+    })
+    .detach();
+    let opened = open_window(options(extent, cx), cx, |window, cx| {
+        let root = loaded.root.build(&models, window, cx);
+        cx.new(|_| Shell::new(root, extent))
+    });
+    if let Err(error) = opened {
+        open_failure(
+            Failure::new("aeri cannot open its window", format!("{error:#}")),
+            cx,
+        );
+    }
+}
+
+fn open_failure(failure: Failure, cx: &mut App) {
+    let _ = open_window(options(FAILURE_EXTENT, cx), cx, |_, cx| {
+        cx.new(|_| FailureView(failure))
+    });
+}
+
+#[cfg(test)]
+mod tests;

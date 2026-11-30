@@ -1,0 +1,18 @@
+//! The GUI's layout without the toolkit: the tree of splits, tabs and widgets that a layout file
+//! describes (ADR 0052, ADR 0054).
+//!
+//! [`Layout::parse`] is a pure function from text and the ids of the widgets that exist to a
+//! tree, or to a [`LayoutError`] with the line it is about. This crate does no I/O and names no
+//! toolkit.
+
+mod error;
+mod parse;
+mod shares;
+mod tree;
+
+pub use error::LayoutError;
+pub use shares::shares;
+pub use tree::{Axis, Layout, Node, Page, Pane, Settings, Split, Tabs, Widget, Window};
+
+/// The layout aeri writes when there is no layout file, and never writes again.
+pub const DEFAULT_LAYOUT: &str = include_str!("default-layout.toml");

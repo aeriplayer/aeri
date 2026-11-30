@@ -1,0 +1,58 @@
+# Written by aeri on first run; aeri never writes this file again. Delete it to get the
+# default layout back.
+[window]
+width  = 1400
+height = 900
+
+[root]
+kind = "split"
+axis = "row"
+sizes = [1, 3]
+children = [
+    { kind = "split", axis = "column", sizes = [
+        4,
+        1,
+    ], children = [
+        { kind = "tabs", titles = [
+            "Library",
+            "Genres",
+        ], children = [
+            { kind = "widget", widget = "library-tree", settings = { levels = [
+                "{albumartist}",
+                "{album}",
+            ] } },
+            { kind = "widget", widget = "filter", settings = { key = "{genre}" } },
+        ] },
+        { kind = "widget", widget = "search" },
+    ] },
+    { kind = "split", axis = "column", sizes = [
+        1,
+        20,
+        2,
+        1,
+    ], children = [
+        { kind = "widget", widget = "playlist-tabs" },
+        { kind = "widget", widget = "playlist", settings = { group = "[{albumartist} — ][{date} — ]{album}", columns = [
+            { title = "#", format = "{tracknumber}", width = 40, align = "right" },
+            { title = "Title", format = "{title}" },
+            { title = "Artist", format = "{artist}" },
+            { title = "Length", format = "{length}", width = 64, align = "right" },
+        ] } },
+        { kind = "split", axis = "row", sizes = [
+            1,
+            6,
+            1,
+        ], children = [
+            { kind = "widget", widget = "cover" },
+            { kind = "split", axis = "column", sizes = [
+                1,
+                1,
+            ], children = [
+                { kind = "widget", widget = "transport" },
+                { kind = "widget", widget = "seekbar" },
+            ] },
+            { kind = "widget", widget = "volume" },
+        ] },
+        { kind = "widget", widget = "status", settings = { format = "{codec} {samplerate} Hz | {length}" } },
+    ] },
+]
