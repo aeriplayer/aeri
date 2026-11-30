@@ -2,7 +2,7 @@ use aeri_core::PlaybackState;
 use aeri_player::{Cover, CoverFormat};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
-use super::CoverArt;
+use super::{CoverArt, image_of, same_track};
 use crate::testing::{Rig, block_on, playing, redraw, rig, seed};
 use crate::widget::Widget as _;
 
@@ -117,4 +117,31 @@ fn stopping_takes_the_cover_away(app: &mut TestAppContext) {
     play(&rig, cx, PlaybackState::Stopped);
 
     assert!(!shown(cx, &view));
+}
+
+#[test]
+fn a_jpeg_and_a_png_are_drawn() {
+    assert!(image_of(&found("cover.jpg", &[0xFF, 0xD8, 0xFF, 0xE0, 0, 16])).is_some());
+    assert!(image_of(&png()).is_some());
+}
+
+#[test]
+fn the_same_track_is_the_same_source_and_nothing_is_the_same_as_nothing() {
+    let track = |name: &str| aeri_core::Track::new(aeri_core::Source::File(name.into()));
+    let (a, b) = (track("a.flac"), track("b.flac"));
+
+    assert!(same_track(None, None));
+    assert!(same_track(Some(&a), Some(&a)));
+    assert!(!same_track(Some(&a), Some(&b)));
+    assert!(!same_track(Some(&a), None));
+    assert!(!same_track(None, Some(&a)));
+}
+
+#[test]
+fn the_cover_widget_has_no_settings() {
+    let fallbacks = aeri_script::Fallbacks::default();
+    let with_key: toml::Table = "colour = 1".parse().expect("a table");
+
+    assert!(CoverArt::settings(&toml::Table::new(), &fallbacks).is_ok());
+    assert!(CoverArt::settings(&with_key, &fallbacks).is_err());
 }
