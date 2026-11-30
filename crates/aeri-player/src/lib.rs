@@ -15,6 +15,7 @@ mod actor;
 mod block_on;
 mod error;
 mod ids;
+mod lock;
 mod m3u;
 mod message;
 mod persist;

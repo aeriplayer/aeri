@@ -121,6 +121,29 @@ mod tests {
     }
 
     #[test]
+    fn a_database_another_aeri_has_open_is_refused_and_named() {
+        let world = World::new();
+        let database = world.directory.path().join("library.db");
+        let lock = fs_err::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(world.directory.path().join("library.db.lock"))
+            .expect("the lock file is created");
+        lock.try_lock().expect("nobody else holds the lock");
+        let music = world.music().display().to_string();
+
+        let stderr = world.stderr_of_failure(&["scan", &music]);
+
+        assert!(stderr.starts_with("Error:"), "{stderr}");
+        assert!(
+            stderr.contains("another aeri has") && stderr.contains(&database.display().to_string()),
+            "{stderr}"
+        );
+        assert!(!database.exists(), "the refused scan created the database");
+    }
+
+    #[test]
     fn scanning_a_directory_that_is_not_there_fails_and_names_it() {
         let world = World::new();
 
