@@ -21,4 +21,6 @@ exclude_re = [
     'replace from_terminal -> .* with Ok\(None\)$',
     # Only logs the graph rate; `resamples` holds the decision and is tested.
     'replace report_rate with \(\)$',
+    # Starts GPUI's event loop, which needs a display CI lacks; what it calls is tested, and the window is checked by looking (the verification spike).
+    'aeri-gui/src/main\.rs:.*replace main with \(\)$',
 ]
