@@ -1,6 +1,6 @@
 # ADR 0047 — GPUI comes from `gpui-kit`, pinned exactly and kept current
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-29
 
 ## Context

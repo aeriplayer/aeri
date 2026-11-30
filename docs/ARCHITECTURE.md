@@ -287,7 +287,6 @@ Out of scope permanently: Windows, Intel macOS, PulseAudio, raw ALSA, JACK.
 
 Resolve each before the crate that depends on it is written.
 
-- **GPUI verification.** Large tables, a deserialised splitter tree, accessibility, Linux requirements. Start of the GUI phase (ADR 0011).
 - **Layout file format.** Start of the GUI phase.
 - **Controlling a running instance.** `aeri pause` from a shell needs a way to reach the running player. MPRIS covers Linux. Decide before the CLI grows beyond `play`.
 - **GUI visual language.** Typography, spacing, colour. During the GUI phase.
@@ -341,3 +340,5 @@ Resolve each before the crate that depends on it is written.
 | Text matching | Case, accents and letter variants are folded away in a key computed once per distinct value; other scripts are not transliterated | [ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md) |
 | Library watching | `notify` reports hints; a root is rescanned whole once it has been quiet | [ADR 0039](adr/0039-the-watcher-rescans-a-root-after-it-has-been-quiet.md) |
 | Settings storage | One TOML file, `config.toml`, read by the player at open and written once with the defaults; a missing section takes its defaults | [ADR 0044](adr/0044-settings-live-in-a-toml-file-the-player-reads-at-open.md), [ADR 0046](adr/0046-a-missing-settings-section-takes-its-defaults.md) |
+| GPUI source | `gpui-kit` alone, pinned exactly and kept current; verified by a spike: 50,000 scripted rows draw headless in about 1 ms | [ADR 0047](adr/0047-gpui-comes-from-gpui-kit-pinned-exactly.md) |
+| Build-time code from a trusted set | Pinned by hash and name but not read, for `gpui-kit`'s crates only; native code and flagged scripts are read; each bump reads the delta | [ADR 0048](adr/0048-build-time-code-from-a-trusted-set-is-pinned-and-diffed-not-read.md) |

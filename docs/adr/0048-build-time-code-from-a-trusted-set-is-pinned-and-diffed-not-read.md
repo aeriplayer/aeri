@@ -1,6 +1,6 @@
 # ADR 0048 — Build-time code from a trusted set is pinned and diffed, not read
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-29
 
 ## Context
