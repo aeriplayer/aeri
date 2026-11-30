@@ -2,9 +2,7 @@
 
 mod args;
 mod commands;
-mod config;
 mod controls;
-mod database;
 mod keys;
 mod log;
 mod output;
@@ -104,14 +102,17 @@ async fn run(cli: Cli) -> Result<()> {
 fn open(database: Option<PathBuf>, config: Option<PathBuf>) -> Result<Player> {
     let database = match database {
         Some(path) => path,
-        None => database::locate()?,
+        None => aeri_player::default_database()?,
     };
     let config = match config {
         Some(path) => path,
-        None => config::locate()?,
+        None => aeri_player::default_settings()?,
     };
-    Player::open(PlayerConfig::new(database::prepare(database)?, config))
-        .context("cannot start the player")
+    Player::open(PlayerConfig::new(
+        aeri_player::prepare_database(database)?,
+        config,
+    ))
+    .context("cannot start the player")
 }
 
 /// Playback is over when the engine is stopped and the player has nothing current. The engine
