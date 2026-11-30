@@ -100,7 +100,7 @@ fn open_shell(ready: Ready, cx: &mut App) {
     })
     .detach();
     let opened = open_window(options(extent, cx), cx, |window, cx| {
-        tokens::follow_the_system(window);
+        tokens::follow_the_system(window).detach();
         let root = loaded.root.build(&models, window, cx);
         cx.new(|cx| {
             let title = loaded.title;
@@ -134,7 +134,7 @@ fn open_shell(ready: Ready, cx: &mut App) {
 
 fn open_failure(failure: Failure, cx: &mut App) {
     let _ = open_window(options(FAILURE_EXTENT, cx), cx, |window, cx| {
-        tokens::follow_the_system(window);
+        tokens::follow_the_system(window).detach();
         cx.new(|_| FailureView(failure))
     });
 }
