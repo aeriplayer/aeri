@@ -124,7 +124,7 @@ Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with
 - [ ] Library tree and filter widgets; search box
 - [ ] Cover art; status bar
 - [ ] Keyboard shortcuts
-- [ ] Visual language decision: typography, spacing, colour
+- [x] Visual language decision: typography, spacing, colour
 - [ ] Linux verification spike on the owner's own Linux machine, covering Phases 4 to 7 (playback and listening on PipeWire, the library and watcher, scripting and the CLI, the GUI), planned once Phase 7 is complete
 
 ---

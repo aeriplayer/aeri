@@ -290,7 +290,6 @@ Out of scope permanently: Windows, Intel macOS, PulseAudio, raw ALSA, JACK.
 Resolve each before the crate that depends on it is written.
 
 - **Controlling a running instance.** `aeri pause` from a shell needs a way to reach the running player. MPRIS covers Linux. Decide before the CLI grows beyond `play`.
-- **GUI visual language.** Typography, spacing, colour. During the GUI phase.
 - **Third-party notices.** How each release artefact ships dependency licences and points to MPL source. Before the first release (ADR 0014).
 
 ### Resolved
@@ -349,3 +348,4 @@ Resolve each before the crate that depends on it is written.
 | Layout file | `layout.toml`, three node kinds, read in two passes; a broken file opens an error window | [ADR 0052](adr/0052-the-layout-is-a-toml-file-read-in-two-passes.md) |
 | Widgets | A trait with typed settings, and a compiled-in registry of ids | [ADR 0053](adr/0053-widgets-are-a-trait-with-typed-settings-and-a-registry.md) |
 | GUI crates | GPUI-free layout code in `aeri-layout`; views and the `aeri-gui` binary in `aeri-gui` | [ADR 0054](adr/0054-gpui-free-layout-code-lives-in-aeri-layout.md) |
+| GUI visual language | Native and dense: system font at 13 px, 22 px rows, a 4-point grid, 4 px corners, one blue accent, light and dark following the system; every value in `tokens.rs` | [ADR 0056](adr/0056-the-visual-language-is-native-dense-and-one-accent.md) |
