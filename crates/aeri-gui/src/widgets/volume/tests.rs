@@ -2,7 +2,7 @@ use aeri_core::{PlaybackState, Volume};
 use gpui_kit::component::slider::SliderEvent;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
-use super::{FLOOR_DB, VolumeSlider, from_db, to_db};
+use super::{FLOOR_DB, VolumeSlider, from_db, to_db, volume_text};
 use crate::commands::Command;
 use crate::testing::{Rig, redraw, rig, seed};
 use crate::widget::Widget as _;
@@ -67,4 +67,20 @@ fn the_slider_follows_the_players_volume(app: &mut TestAppContext) {
 
     let shown = cx.read_entity(&view, |view, cx| view.slider.read(cx).value().end());
     assert!((shown + 20.0).abs() < 1e-3, "{shown}");
+}
+
+#[test]
+fn the_readout_says_silent_or_the_decibels() {
+    assert_eq!(volume_text(Volume::SILENT), "silent");
+    assert_eq!(volume_text(Volume::UNITY), "0 dB");
+    assert_eq!(volume_text(Volume::from_db(-12.0)), "-12 dB");
+}
+
+#[test]
+fn the_volume_slider_has_no_settings() {
+    let fallbacks = aeri_script::Fallbacks::default();
+    let with_key: toml::Table = "colour = 1".parse().expect("a table");
+
+    assert!(VolumeSlider::settings(&toml::Table::new(), &fallbacks).is_ok());
+    assert!(VolumeSlider::settings(&with_key, &fallbacks).is_err());
 }

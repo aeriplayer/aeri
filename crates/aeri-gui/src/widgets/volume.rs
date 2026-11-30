@@ -98,16 +98,21 @@ impl VolumeSlider {
     }
 }
 
+/// The volume as the readout says it.
+fn volume_text(volume: Volume) -> String {
+    if volume == Volume::SILENT {
+        "silent".to_owned()
+    } else {
+        format!("{:.0} dB", volume.db())
+    }
+}
+
 impl Render for VolumeSlider {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self
             .preview
             .map_or_else(|| self.session.read(cx).volume, from_db);
-        let text = if shown == Volume::SILENT {
-            "silent".to_owned()
-        } else {
-            format!("{:.0} dB", shown.db())
-        };
+        let text = volume_text(shown);
         div()
             .size_full()
             .flex()
