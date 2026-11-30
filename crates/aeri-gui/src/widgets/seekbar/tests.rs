@@ -5,7 +5,7 @@ use aeri_player::Seek;
 use gpui_kit::component::slider::SliderEvent;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
-use super::{RANGE, Seekbar, at_share, share_of};
+use super::{RANGE, Seekbar, at_share, readout, share_of};
 use crate::commands::Command;
 use crate::testing::{Rig, playing, redraw, rig, seed};
 use crate::widget::Widget as _;
@@ -121,4 +121,39 @@ fn stopping_returns_the_slider_to_the_start(app: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert!(value(cx, &view).abs() < 1.0);
+}
+
+#[test]
+fn the_readout_shows_the_pointer_while_held_and_playback_otherwise() {
+    let length = Some(Duration::from_secs(60));
+    let timing = Some((length, Duration::from_secs(10)));
+
+    assert_eq!(readout(None, timing), "0:10 / 1:00");
+    assert_eq!(readout(Some(0.5), timing), "0:30 / 1:00");
+    assert_eq!(
+        readout(Some(0.5), Some((None, Duration::from_secs(10)))),
+        "0:10",
+        "a track of unknown length has nothing to preview"
+    );
+    assert_eq!(readout(Some(0.5), None), "0:00");
+    assert_eq!(readout(None, None), "0:00");
+}
+
+#[gpui_kit::test]
+fn holding_the_slider_previews_the_share_it_is_at(app: &mut TestAppContext) {
+    let (_rig, view, cx) = harness(app, playing(10, 60));
+
+    emit(cx, &view, SliderEvent::Change(2_500.0.into()));
+
+    let preview = cx.read_entity(&view, |view, _| view.preview);
+    assert!((preview.expect("it is held") - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn the_seekbar_has_no_settings() {
+    let fallbacks = aeri_script::Fallbacks::default();
+    let with_key: toml::Table = "colour = 1".parse().expect("a table");
+
+    assert!(Seekbar::settings(&toml::Table::new(), &fallbacks).is_ok());
+    assert!(Seekbar::settings(&with_key, &fallbacks).is_err());
 }
