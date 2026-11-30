@@ -230,6 +230,8 @@ Formats follow foobar2000's title formatting in spirit and queries follow the se
 - **Layout is data.** The window is a tree of splitters, tab stacks, and widgets. Each widget is named by registry id and carries its own settings. The tree is a file; the default interface is one such file.
 - **Widgets** are the unit of interface: playlist view, library tree, filters, search, transport controls, seekbar, cover art, status bar. Each depends on `Player` and nothing else in the application.
 - **The playlist view is the centre.** Its columns, grouping, and sorting are scripts.
+- **The selection** is what the library tree, the filters and the search box choose together: held in memory and shown by the playlist view in place of a playlist, never an autoplaylist ([ADR 0057](adr/0057-keys-are-actions-named-in-a-keys-toml-beside-the-layout.md) for the keys; the Phase 7 brief's D8 for the selection).
+- **The window and the keys are files,** `layout.toml` and `keys.toml`, described for users in [`LAYOUT.md`](LAYOUT.md).
 - **Editing the layout** inside the application follows the first GUI release.
 
 GPUI runs its own executor and awaits `Player` on it.

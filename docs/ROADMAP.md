@@ -125,6 +125,8 @@ Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with
 - [x] Cover art; status bar
 - [x] Keyboard shortcuts
 - [x] Visual language decision: typography, spacing, colour
+- [x] Documentation: the user guide to `layout.toml` and `keys.toml` ([`LAYOUT.md`](LAYOUT.md)), the architecture and the status
+- [ ] Verified by use on the owner's own library, with a release build, for a week (design brief, Step 13): the Phase 5 and 6 checklists through the GUI, each budget timed on the owner's library, VoiceOver, and a list of what was reached for and missing
 - [ ] Linux verification spike on the owner's own Linux machine, covering Phases 4 to 7 (playback and listening on PipeWire, the library and watcher, scripting and the CLI, the GUI), planned once Phase 7 is complete
 
 ---
