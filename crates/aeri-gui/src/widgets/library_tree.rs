@@ -170,8 +170,23 @@ impl LibraryTree {
         }
     }
 
-    fn clicked(&mut self, node: &TreeNode, event: &ClickEvent, cx: &mut Context<Self>) {
-        if event.click_count() == 2 {
+    fn is_chosen(&self, path: &Path) -> bool {
+        self.chosen.as_ref() == Some(path)
+    }
+
+    /// Sends the tracks of the node at `path` to a new playlist, choosing it first when it is not
+    /// the one chosen.
+    fn send_from(&mut self, path: &Path, name: &str, cx: &mut Context<Self>) {
+        if !self.is_chosen(path) {
+            self.choose(Some(path.clone()), cx);
+        }
+        self.send(name, false, cx);
+    }
+
+    /// A click on `node`: a double click sends it to a new playlist and plays it, a single one
+    /// chooses it.
+    fn clicked(&mut self, node: &TreeNode, clicks: usize, cx: &mut Context<Self>) {
+        if clicks == 2 {
             self.send(&node_name(&node.path), true, cx);
         } else {
             self.choose(Some(node.path.clone()), cx);
@@ -182,7 +197,7 @@ impl LibraryTree {
         let theme = cx.theme();
         let (selected, hover, muted) =
             (theme.list_active, theme.list_hover, theme.muted_foreground);
-        let is_chosen = self.chosen.as_ref() == Some(&node.path);
+        let is_chosen = self.is_chosen(&node.path);
         let depth = f32::from(u16::try_from(node.depth).unwrap_or(u16::MAX));
         let label = SharedString::from(
             node.path
@@ -192,13 +207,7 @@ impl LibraryTree {
         let name = node_name(&node.path);
         let view = cx.entity().downgrade();
         let (for_click, for_arrow, for_menu) = (node.clone(), node.path.clone(), node.path.clone());
-        let arrow = if !node.openable {
-            ""
-        } else if node.open {
-            "▾"
-        } else {
-            "▸"
-        };
+        let arrow = arrow(node);
         div()
             .id(("node", index))
             .w_full()
@@ -233,24 +242,31 @@ impl LibraryTree {
                     .text_size(tokens::TEXT_SMALL)
                     .child(node.count.to_string()),
             )
-            .on_click(cx.listener(move |this, event, _, cx| {
-                this.clicked(&for_click, event, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.clicked(&for_click, event.click_count(), cx);
             }))
             .context_menu(move |menu, _, _| {
                 let (view, name, path) = (view.clone(), name.clone(), for_menu.clone());
                 menu.item(
                     PopupMenuItem::new("Send to new playlist").on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| {
-                            if this.chosen.as_ref() != Some(&path) {
-                                this.choose(Some(path.clone()), cx);
-                            }
-                            this.send(&name, false, cx);
-                        })
-                        .ok();
+                        view.update(cx, |this, cx| this.send_from(&path, &name, cx))
+                            .ok();
                     }),
                 )
             })
             .into_any_element()
+    }
+}
+
+/// The arrow before a node's name: none when there is nothing below it, otherwise whether it is
+/// open.
+const fn arrow(node: &TreeNode) -> &'static str {
+    if !node.openable {
+        ""
+    } else if node.open {
+        "▾"
+    } else {
+        "▸"
     }
 }
 
