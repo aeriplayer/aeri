@@ -82,6 +82,40 @@ const fn order_label(order: PlaybackOrder) -> &'static str {
     }
 }
 
+/// One line of the order menu: what it says, whether it is ticked, and what choosing it does.
+#[derive(Debug, PartialEq)]
+struct Choice {
+    label: &'static str,
+    checked: bool,
+    command: Command,
+}
+
+/// The menu's lines: one per playback order with the current one ticked, and below them whether
+/// to stop after the current track, which choosing flips.
+fn menu_choices(order: PlaybackOrder, stop_after_current: bool) -> ([Choice; 4], Choice) {
+    let of_order = |choice: PlaybackOrder| Choice {
+        label: order_label(choice),
+        checked: order == choice,
+        command: Command::SetOrder(choice),
+    };
+    (
+        ORDERS.map(of_order),
+        Choice {
+            label: "Stop after current",
+            checked: stop_after_current,
+            command: Command::SetStopAfterCurrent(!stop_after_current),
+        },
+    )
+}
+
+fn menu_item(choice: &Choice, commands: &Commands) -> PopupMenuItem {
+    let commands = commands.clone();
+    let command = choice.command.clone();
+    PopupMenuItem::new(choice.label)
+        .checked(choice.checked)
+        .on_click(move |_, _, cx| commands.send(command.clone(), cx))
+}
+
 const ORDERS: [PlaybackOrder; 4] = [
     PlaybackOrder::Default,
     PlaybackOrder::RepeatTrack,
@@ -121,26 +155,13 @@ impl Render for Transport {
                     .label(order_label(order))
                     .dropdown_menu(move |menu, _, cx| {
                         let current = session.read(cx).clone();
+                        let (orders, stop) =
+                            menu_choices(current.order, current.stop_after_current);
                         let mut menu = menu;
-                        for choice in ORDERS {
-                            let commands = commands.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(order_label(choice))
-                                    .checked(current.order == choice)
-                                    .on_click(move |_, _, cx| {
-                                        commands.send(Command::SetOrder(choice), cx);
-                                    }),
-                            );
+                        for choice in orders {
+                            menu = menu.item(menu_item(&choice, &commands));
                         }
-                        let stop = !current.stop_after_current;
-                        let commands = commands.clone();
-                        menu.separator().item(
-                            PopupMenuItem::new("Stop after current")
-                                .checked(current.stop_after_current)
-                                .on_click(move |_, _, cx| {
-                                    commands.send(Command::SetStopAfterCurrent(stop), cx);
-                                }),
-                        )
+                        menu.separator().item(menu_item(&stop, &commands))
                     }),
             )
     }

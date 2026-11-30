@@ -94,3 +94,45 @@ fn every_order_has_its_own_label() {
     assert_eq!(labels.len(), 4);
     assert_eq!(super::ORDERS[0], PlaybackOrder::Default);
 }
+
+#[test]
+fn the_orders_are_called_what_the_menu_says() {
+    let labels = super::ORDERS.map(super::order_label);
+
+    assert_eq!(
+        labels,
+        ["In order", "Repeat track", "Repeat playlist", "Shuffle"]
+    );
+}
+
+#[test]
+fn the_menu_ticks_the_current_order_and_choosing_one_sets_it() {
+    let (orders, _) = super::menu_choices(PlaybackOrder::Shuffle, false);
+
+    let ticked: Vec<_> = orders.iter().filter(|choice| choice.checked).collect();
+    assert_eq!(ticked.len(), 1);
+    assert_eq!(ticked[0].label, "Shuffle");
+    for (choice, order) in orders.iter().zip(super::ORDERS) {
+        assert_eq!(choice.command, Command::SetOrder(order));
+    }
+}
+
+#[test]
+fn the_stop_after_current_line_is_ticked_when_on_and_choosing_it_flips_it() {
+    let (_, off) = super::menu_choices(PlaybackOrder::Default, false);
+    let (_, on) = super::menu_choices(PlaybackOrder::Default, true);
+
+    assert!(!off.checked);
+    assert_eq!(off.command, Command::SetStopAfterCurrent(true));
+    assert!(on.checked);
+    assert_eq!(on.command, Command::SetStopAfterCurrent(false));
+}
+
+#[test]
+fn the_transport_has_no_settings() {
+    let fallbacks = aeri_script::Fallbacks::default();
+    let with_key: toml::Table = "colour = 1".parse().expect("a table");
+
+    assert!(Transport::settings(&toml::Table::new(), &fallbacks).is_ok());
+    assert!(Transport::settings(&with_key, &fallbacks).is_err());
+}
