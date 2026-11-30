@@ -314,6 +314,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_selection_moved_together_lands_side_by_side_and_survives_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let player = &session.player;
+        let more = player
+            .append_tracks(lists[0], vec![song("a.flac"), song("b.flac")])
+            .await
+            .expect("exists");
+        let all: Vec<EntryId> = entries[..3].iter().chain(&more).copied().collect();
+
+        player
+            .move_entries_before(lists[0], vec![all[4], all[0], all[2]], Some(all[3]))
+            .await
+            .expect("exists");
+
+        let expected = [all[1], all[0], all[2], all[4], all[3]];
+        assert_eq!(entry_ids(&state(player), 0), expected);
+        drop(session);
+        let session = open(&database(&directory));
+        assert_eq!(entry_ids(&state(&session.player), 0), expected);
+    }
+
+    #[tokio::test]
+    async fn moving_a_selection_that_names_something_gone_changes_nothing() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let player = &session.player;
+
+        let result = player
+            .move_entries_before(lists[0], vec![entries[0], entries[3]], None)
+            .await;
+
+        assert!(matches!(result, Err(aeri_player::PlayerError::Sequence(_))));
+        assert_eq!(entry_ids(&state(player), 0), entries[..3]);
+    }
+
+    #[tokio::test]
+    async fn a_sorted_playlist_is_reordered_itself_and_stays_so_after_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let player = &session.player;
+        let key = aeri_script::Key::parse("path", &player.fallbacks()).expect("a key");
+
+        player
+            .sort(
+                lists[0],
+                vec![aeri_script::SortKey::new(
+                    key.clone(),
+                    aeri_script::Direction::Descending,
+                )],
+            )
+            .await
+            .expect("sorts");
+
+        let descending = entry_ids(&state(player), 0);
+        assert_eq!(
+            descending,
+            [entries[1], entries[0], entries[2]],
+            "sine.mp3, sine.flac, sine-48k.flac"
+        );
+        player
+            .sort(
+                lists[0],
+                vec![aeri_script::SortKey::new(
+                    key,
+                    aeri_script::Direction::Ascending,
+                )],
+            )
+            .await
+            .expect("sorts");
+        let ascending = entry_ids(&state(player), 0);
+        assert_eq!(ascending, [entries[2], entries[0], entries[1]]);
+        drop(session);
+        let session = open(&database(&directory));
+        assert_eq!(entry_ids(&state(&session.player), 0), ascending);
+    }
+
+    #[tokio::test]
     async fn a_renamed_playlist_keeps_its_new_name_after_reopening() {
         let directory = tempfile::tempdir().expect("a directory");
         let (session, lists, _) = furnished(&database(&directory)).await;

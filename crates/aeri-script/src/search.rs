@@ -49,43 +49,121 @@ impl fmt::Display for Key {
 /// once per comparison.
 #[must_use]
 pub fn search(query: &Query, tracks: &[Arc<Track>]) -> Vec<Arc<Track>> {
-    let mut matched = tracks.iter().filter(|track| query.filter.holds(track));
+    let mut matched = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, track)| query.filter.holds(track));
 
     if query.sorts.is_empty() {
         return match query.limit {
-            Some(limit) => matched.take(limit.get()).map(Arc::clone).collect(),
-            None => matched.map(Arc::clone).collect(),
+            Some(limit) => matched
+                .take(limit.get())
+                .map(|(_, track)| Arc::clone(track))
+                .collect(),
+            None => matched.map(|(_, track)| Arc::clone(track)).collect(),
         };
     }
 
-    let mut keyed: Vec<(&Arc<Track>, Vec<Option<SortKey>>)> = matched
-        .by_ref()
-        .map(|track| {
-            let keys = query
-                .sorts
-                .iter()
-                .map(|sort| SortKey::of(&sort.key, track))
-                .collect();
-            (track, keys)
-        })
-        .collect();
-    keyed.sort_by(|(_, a), (_, b)| compare_keys(&query.sorts, a, b));
-
     let limit = query.limit.map_or(usize::MAX, std::num::NonZeroUsize::get);
-    keyed
+    ordered(&query.sorts, matched.by_ref())
         .into_iter()
         .take(limit)
-        .map(|(track, _)| Arc::clone(track))
+        .filter_map(|at| tracks.get(at).map(Arc::clone))
         .collect()
 }
 
+/// Which way a sort key orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Direction {
+    /// Smallest first, digit runs as numbers.
+    Ascending,
+    /// Largest first.
+    Descending,
+}
+
+impl Direction {
+    /// The other direction, for a second click on the same column.
+    #[must_use]
+    pub const fn reversed(self) -> Self {
+        match self {
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Ascending,
+        }
+    }
+}
+
+/// A key and the direction it orders, for [`sort`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortKey {
+    key: Key,
+    direction: Direction,
+}
+
+impl SortKey {
+    /// `key`, ordering in `direction`.
+    #[must_use]
+    pub const fn new(key: Key, direction: Direction) -> Self {
+        Self { key, direction }
+    }
+
+    /// The key.
+    #[must_use]
+    pub const fn key(&self) -> &Key {
+        &self.key
+    }
+
+    /// The direction.
+    #[must_use]
+    pub const fn direction(&self) -> Direction {
+        self.direction
+    }
+}
+
+/// The order `tracks` take when sorted by `keys`, as indices into `tracks`.
+///
+/// It is the order a `sort:` directive gives in [`search`], so a header click and a query agree.
+/// Earlier keys win and later ones break their ties; a track with no value for a key comes after
+/// every track that has one, whichever way it sorts; tracks that tie keep their order. With no
+/// keys the order is unchanged.
+#[must_use]
+pub fn sort(keys: &[SortKey], tracks: &[Arc<Track>]) -> Vec<usize> {
+    let sorts: Vec<Sort> = keys
+        .iter()
+        .map(|key| Sort {
+            key: key.key.0.clone(),
+            descending: key.direction == Direction::Descending,
+        })
+        .collect();
+    ordered(&sorts, tracks.iter().enumerate())
+}
+
+/// The indices of `tracks`, ordered by `sorts`. Each key is evaluated once per track, not once
+/// per comparison.
+fn ordered<'a>(
+    sorts: &[Sort],
+    tracks: impl Iterator<Item = (usize, &'a Arc<Track>)>,
+) -> Vec<usize> {
+    let mut keyed: Vec<(usize, Vec<Option<SortValue>>)> = tracks
+        .map(|(at, track)| {
+            let values = sorts
+                .iter()
+                .map(|sort| SortValue::of(&sort.key, track))
+                .collect();
+            (at, values)
+        })
+        .collect();
+    keyed.sort_by(|(_, a), (_, b)| compare_keys(sorts, a, b));
+    keyed.into_iter().map(|(at, _)| at).collect()
+}
+
 /// A track's value for one sort key: its folded key to order by, and its text to break a tie.
-struct SortKey {
+struct SortValue {
     folded: String,
     text: String,
 }
 
-impl SortKey {
+impl SortValue {
     fn of(key: &Expr, track: &Track) -> Option<Self> {
         let text = eval(key, track)?.into_text().into_owned();
         Some(Self {
@@ -95,7 +173,7 @@ impl SortKey {
     }
 }
 
-fn compare_keys(sorts: &[Sort], a: &[Option<SortKey>], b: &[Option<SortKey>]) -> Ordering {
+fn compare_keys(sorts: &[Sort], a: &[Option<SortValue>], b: &[Option<SortValue>]) -> Ordering {
     for ((sort, a), b) in sorts.iter().zip(a).zip(b) {
         let ordering = match (a, b) {
             (None, None) => Ordering::Equal,

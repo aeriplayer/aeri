@@ -1,5 +1,6 @@
 //! An ordered list of entries.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use aeri_core::Track;
@@ -161,6 +162,33 @@ impl Playlist {
             .and_then(|before| self.position(before))
             .unwrap_or(self.entries.len());
         self.entries.insert(at, entry);
+        true
+    }
+
+    /// Puts the entries in `order`, which must name each entry here exactly once. Does nothing,
+    /// and says so, when it does not.
+    pub(crate) fn reorder(&mut self, order: &[EntryId]) -> bool {
+        if order.len() != self.entries.len() {
+            return false;
+        }
+        let places: HashMap<EntryId, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| (entry.id, at))
+            .collect();
+        let mut taken = vec![false; self.entries.len()];
+        let mut reordered = Vec::with_capacity(order.len());
+        for id in order {
+            let Some(&at) = places.get(id) else {
+                return false;
+            };
+            if std::mem::replace(&mut taken[at], true) {
+                return false;
+            }
+            reordered.push(self.entries[at].clone());
+        }
+        self.entries = reordered;
         true
     }
 

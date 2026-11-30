@@ -412,3 +412,71 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_direction_reverses_into_the_other() {
+    assert_eq!(Direction::Ascending.reversed(), Direction::Descending);
+    assert_eq!(Direction::Descending.reversed(), Direction::Ascending);
+}
+
+#[test]
+fn sorting_by_keys_gives_the_order_a_sort_directive_gives() {
+    let tracks = library(&[
+        &[("TITLE", "b"), ("ARTIST", "x")],
+        &[("TITLE", "a"), ("ARTIST", "y")],
+        &[("ARTIST", "z")],
+        &[("TITLE", "a"), ("ARTIST", "x")],
+        &[("TITLE", "10")],
+        &[("TITLE", "9")],
+    ]);
+    let fallbacks = Fallbacks::default();
+    let key = |text| Key::parse(text, &fallbacks).expect("the key parses");
+
+    let by_title = sort(&[SortKey::new(key("title"), Direction::Ascending)], &tracks);
+    let by_title_then_artist_desc = sort(
+        &[
+            SortKey::new(key("title"), Direction::Ascending),
+            SortKey::new(key("artist"), Direction::Descending),
+        ],
+        &tracks,
+    );
+
+    let order = |indices: &[usize]| -> Vec<String> {
+        indices
+            .iter()
+            .map(|&i| ids(&tracks[i..=i])[0].clone())
+            .collect()
+    };
+    assert_eq!(order(&by_title), found("sort:title", &tracks));
+    assert_eq!(
+        order(&by_title_then_artist_desc),
+        found("sort:title sort:-artist", &tracks)
+    );
+}
+
+#[test]
+fn sorting_by_no_keys_leaves_the_order_alone() {
+    let tracks = library(&[&[("TITLE", "b")], &[("TITLE", "a")]]);
+
+    assert_eq!(sort(&[], &tracks), [0, 1]);
+}
+
+proptest! {
+    #[test]
+    fn a_sort_is_a_stable_permutation_that_matches_search(
+        tracks in many(),
+        descending in any::<bool>(),
+    ) {
+        let direction = if descending { Direction::Descending } else { Direction::Ascending };
+        let key = Key::parse("title", &Fallbacks::default()).expect("the key parses");
+        let text = format!("sort:{}title", if descending { "-" } else { "" });
+
+        let order = sort(&[SortKey::new(key, direction)], &tracks);
+
+        let mut seen = order.clone();
+        seen.sort_unstable();
+        prop_assert_eq!(seen, (0..tracks.len()).collect::<Vec<_>>());
+        let sorted: Vec<Arc<Track>> = order.iter().map(|&i| Arc::clone(&tracks[i])).collect();
+        prop_assert_eq!(ids(&sorted), ids(&search(&query(&text), &tracks)));
+    }
+}

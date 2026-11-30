@@ -11,7 +11,7 @@ use aeri_core::Track;
 use aeri_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Volume};
 use aeri_engine::{Engine, EngineError};
 use aeri_library::{Library, ScanReport, Snapshot};
-use aeri_script::{Fallbacks, Query};
+use aeri_script::{Fallbacks, Query, SortKey};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::actor::Actor;
@@ -363,6 +363,45 @@ impl Player {
         self.request(|reply| PlaylistCommand::Remove {
             from,
             entries,
+            reply,
+        })
+        .await
+    }
+
+    /// Moves `entries` together to just before `before`, or to the end when `before` is `None`,
+    /// as one edit and one published state, so a drag is one write. They keep the order they
+    /// have in the playlist.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Sequence`] if the playlist, an entry or `before` does not exist,
+    /// [`PlayerError::ReadOnly`] for an autoplaylist.
+    pub async fn move_entries_before(
+        &self,
+        playlist: PlaylistId,
+        entries: Vec<EntryId>,
+        before: Option<EntryId>,
+    ) -> Result<(), PlayerError> {
+        self.request(|reply| PlaylistCommand::MoveEntriesBefore {
+            playlist,
+            entries,
+            before,
+            reply,
+        })
+        .await
+    }
+
+    /// Sorts a playlist by `keys`, stably: the playlist itself is reordered, so what plays is
+    /// what is shown (ADR 0050). Sorting by the same key the other way round is a second click.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Sequence`] if the playlist does not exist, [`PlayerError::ReadOnly`] for an
+    /// autoplaylist, whose order is its query's `sort:`.
+    pub async fn sort(&self, playlist: PlaylistId, keys: Vec<SortKey>) -> Result<(), PlayerError> {
+        self.request(|reply| PlaylistCommand::Sort {
+            playlist,
+            keys,
             reply,
         })
         .await

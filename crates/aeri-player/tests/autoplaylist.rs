@@ -296,6 +296,27 @@ mod tests {
                 .await,
             Err(PlayerError::ReadOnly(id)) if id == list
         ));
+        assert!(matches!(
+            world
+                .player
+                .move_entries_before(list, vec![entries[1]], Some(entries[0]))
+                .await,
+            Err(PlayerError::ReadOnly(id)) if id == list
+        ));
+        let key = aeri_script::Key::parse("title", &world.player.fallbacks()).expect("a key");
+        assert!(matches!(
+            world
+                .player
+                .sort(
+                    list,
+                    vec![aeri_script::SortKey::new(
+                        key,
+                        aeri_script::Direction::Descending
+                    )]
+                )
+                .await,
+            Err(PlayerError::ReadOnly(id)) if id == list
+        ));
         assert_eq!(entry_ids(&world.state(), list), entries);
     }
 
