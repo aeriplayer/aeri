@@ -9,6 +9,7 @@ use gpui_kit::{
 use serde::Deserialize;
 
 use crate::models::Models;
+use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
 pub(crate) struct Text {
@@ -46,7 +47,10 @@ impl Widget for Text {
 impl Render for Text {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = current_track_text(&self.format, self.session.read(cx));
-        div().size_full().p_2().child(SharedString::from(shown))
+        div()
+            .size_full()
+            .p(tokens::SPACE_2)
+            .child(SharedString::from(shown))
     }
 }
 

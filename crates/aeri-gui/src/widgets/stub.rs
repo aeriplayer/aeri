@@ -4,6 +4,7 @@ use aeri_script::Fallbacks;
 use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 
 use crate::models::Models;
+use crate::tokens;
 use crate::widget::{SettingsError, Widget};
 
 /// The ids of the widgets that are not built yet, in the order of the default layout. `Stub<N>`
@@ -42,10 +43,15 @@ impl<const N: usize> Widget for Stub<N> {
 
 impl<const N: usize> Render for Stub<N> {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().border_1().p_2().child(format!(
-            "{} ({} settings)",
-            Self::ID,
-            self.settings
-        ))
+        div()
+            .size_full()
+            .border_1()
+            .p(tokens::SPACE_2)
+            .child(div().h(tokens::ROW_HEIGHT).child(Self::ID))
+            .child(div().text_size(tokens::TEXT_SMALL).child(format!(
+                "{} setting{}",
+                self.settings,
+                if self.settings == 1 { "" } else { "s" }
+            )))
     }
 }
