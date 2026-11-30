@@ -1,0 +1,69 @@
+//! The text the status bar and the window title show (the Phase 7 brief's Step 10).
+
+use std::sync::Arc;
+
+use aeri_core::{PlaybackState, Track, Transport};
+use aeri_script::Format;
+
+/// What the window title shows for the track playing, when the layout gives no format.
+pub(crate) const DEFAULT_TITLE: &str = "[{artist} — ]{title}";
+
+/// The track the engine has loaded, if any.
+pub(crate) const fn loaded_track(state: &PlaybackState) -> Option<&Arc<Track>> {
+    match state {
+        PlaybackState::Active { track, .. } => Some(track),
+        _ => None,
+    }
+}
+
+/// What the engine is doing, in a word.
+pub(crate) const fn state_word(state: &PlaybackState) -> &'static str {
+    match state {
+        PlaybackState::Active {
+            transport: Transport::Playing,
+            ..
+        } => "Playing",
+        PlaybackState::Active {
+            transport: Transport::Paused,
+            ..
+        } => "Paused",
+        PlaybackState::Active { .. } => "Buffering",
+        _ => "Stopped",
+    }
+}
+
+/// `format` rendered for the loaded track, or nothing when none is loaded.
+pub(crate) fn track_text(format: &Format, state: &PlaybackState) -> String {
+    let mut out = String::new();
+    if let Some(track) = loaded_track(state) {
+        format.render_into(track, &mut out);
+    }
+    out
+}
+
+/// The status line: what the engine is doing, then the format for the loaded track.
+pub(crate) fn status_text(format: &Format, state: &PlaybackState) -> String {
+    let track = track_text(format, state);
+    if track.is_empty() {
+        state_word(state).to_owned()
+    } else {
+        format!("{}  {track}", state_word(state))
+    }
+}
+
+/// The window title: the last command's error while there is one, else the format for the track
+/// loaded and the name of the app, else the name alone.
+pub(crate) fn window_title(format: &Format, state: &PlaybackState, error: Option<&str>) -> String {
+    if let Some(error) = error {
+        return format!("aeri: {error}");
+    }
+    let track = track_text(format, state);
+    if track.is_empty() {
+        "aeri".to_owned()
+    } else {
+        format!("{track} — aeri")
+    }
+}
+
+#[cfg(test)]
+mod tests;

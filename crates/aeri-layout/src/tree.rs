@@ -12,13 +12,26 @@ pub struct Layout {
     pub root: Node,
 }
 
-/// The window's size when it opens, in logical pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The window's size when it opens, in logical pixels, and what its title says.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     /// How wide.
     pub width: NonZeroU32,
     /// How tall.
     pub height: NonZeroU32,
+    /// The format the title is made from while a track plays, if the file gives one.
+    pub title: Option<Title>,
+}
+
+/// A format in the layout file, and where the file has it, for an error about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Title {
+    /// The format's text.
+    pub format: String,
+    /// The line it is on, counting from 1.
+    pub line: usize,
+    /// The column, counting characters from 1.
+    pub column: usize,
 }
 
 /// One place in the tree. A toolkit matches it exhaustively, so a new kind of node breaks it
