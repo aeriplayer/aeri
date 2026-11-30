@@ -5,7 +5,7 @@
 
 <h1 align="center">aeri</h1>
 
-<p align="center">A music library, looked after properly. Plays like <a href="https://www.foobar2000.org/">foobar2000</a>, written in Rust.</p>
+<p align="center">A music library, looked after properly. Playlists first, tags you can trust, written in Rust.</p>
 <!-- rumdl-enable MD033 MD041 -->
 
 > [!NOTE]
@@ -15,11 +15,11 @@
 
 Most players treat your library as a pile of files to play. aeri treats it as something you curate: scanned, tagged, searched, sorted and kept tidy over years, with playback as one thing you do with it.
 
-foobar2000 is the starting point, because it got the foundations right: playlists first, tags you can trust, and everything about how music is shown or found is yours to define. aeri begins there, then aims further.
+The foundations are playlists first, tags you can trust, and everything about how music is shown or found being yours to define. aeri begins there, then aims further. Where those ideas come from is in [`docs/REFERENCES.md`](docs/REFERENCES.md).
 
 ## How aeri is meant to work
 
-Good defaults, and every one of them overridable. [ruff](https://docs.astral.sh/ruff/) is the model: it works the moment you install it, and nothing it does is beyond your say.
+Good defaults, and every one of them overridable: it works the moment you install it, and nothing it does is beyond your say.
 
 - **Works on first run.** Point aeri at a directory and the library, the layout and the columns make sense without a settings screen.
 - **Nothing is hard-coded that could be yours.** Columns, groupings, filters and searches are small scripts. The interface is a layout you can rearrange. A default is only a starting script or layout that you can edit or replace.
@@ -75,7 +75,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Phase 3, first audio, is complete: decoding, the playback engine, and native output on both platforms. Phase 4 is in progress: playlists, a queue, playback order, volume and ReplayGain work through the player, and the command line takes paths, directories and M3U playlists. The owner's listening checks (gapless FLAC and MP3, sample-rate changes, volume, ReplayGain, skipping and seeking, an unplayable file) passed on macOS on 2026-11-17. Linux is experimental and has not been checked by listening. Phase 5, the library, has begun: tracks carry open tags, the `aeri-library` crate opens and migrates its SQLite database, a file's tags and properties can be read, and a directory can be scanned into the database (new, changed and vanished files, nothing opened that has not changed); the snapshot loads 100,000 tracks in under half a second and 120 MB, and a scan of 100,000 files takes about three seconds; and the library follows changes under its roots, rescanning a root once it has been quiet for two seconds. The player owns the library: its playlists, queue, order, volume, ReplayGain mode and position are stored and restored, playlists can be imported from and exported to M3U/M3U8 files and `aeri play` keeps them in `~/Library/Application Support/aeri` (macOS) or `$XDG_DATA_HOME/aeri` (Linux). The owner's check of the library on a real collection (Phase 5, Step 11) is still owed. Phase 6, scripting, is built ([design brief](docs/design/phase-6-scripting.md)): matching ignores case, accents and letter variants; `aeri-script` formats (with the function library) and search-syntax queries read the fallback chains in `~/.config/aeri/config.toml`; search, sort and facets run over a snapshot (about 31 ms for a three-term query over 100,000 synthetic tracks); the player keeps autoplaylists, playlists filled by a stored query, read-only, that follow the library; and `aeri search`, `aeri autoplaylist` and `--format` use them. It has been tested against fixtures and a synthetic library only: the owner's check on a real collection (Phase 6, Step 12, and Phase 5, Step 11) is deferred to the first GUI, and Linux has not been checked. Phase 7, the first GUI, is built ([design brief](docs/design/phase-7-gui.md)): `aeri-gui` opens a window drawn from `layout.toml` with a playlist view (scripted columns, album groups, drag to reorder, sort by header, delete), playlist tabs, a library tree, filter panels and a search box that choose a selection the playlist view shows, transport, seekbar and volume, cover art, a status bar, a window title, and keys from `keys.toml` ([how to edit them](docs/LAYOUT.md)). Only one aeri can have a database open, so the command line cannot run while the window is open. It is checked by headless tests and by short looks at the window; the owner's week of use (Step 13), listening to seeking and volume, covers on screen, VoiceOver, the Linux build and frame times on screen are all still owed. See the [roadmap](docs/ROADMAP.md).
+Phases 1 to 7 are built, ending in a first GUI. A verification spike on Linux, with the owner's own library, comes before Phase 8; see the [roadmap](docs/ROADMAP.md).
 
 ## Building from source
 
@@ -107,6 +107,7 @@ cargo run -p aeri-cli -- play path/to/song.flac
 | [`docs/design/`](docs/design/) | The step-by-step brief for the current phase |
 | [`docs/RUST_STYLE.md`](docs/RUST_STYLE.md) | How Rust is written here |
 | [`docs/TESTING.md`](docs/TESTING.md) | What verification each kind of code needs |
+| [`docs/REFERENCES.md`](docs/REFERENCES.md) | The projects aeri learns from, and what it took from each |
 | [`docs/TOOLING.md`](docs/TOOLING.md) | Why the hooks, CI, lints, and dependency policy are set up as they are |
 
 ## Licence
