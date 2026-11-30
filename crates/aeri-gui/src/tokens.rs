@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeRegistry};
-use gpui_kit::{App, Pixels, Window, px};
+use gpui_kit::{App, Pixels, Subscription, Window, px};
 
 const TEXT_SIZE: f32 = 13.0;
 const TEXT_SMALL_SIZE: f32 = 11.0;
@@ -64,13 +64,12 @@ pub(crate) fn install(cx: &mut App) {
     Theme::sync_system_appearance(None, cx);
 }
 
-/// Makes `window` change the theme when the system changes its appearance.
-pub(crate) fn follow_the_system(window: &Window) {
-    window
-        .observe_window_appearance(|window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
-        })
-        .detach();
+/// Makes `window` change the theme when the system changes its appearance, for as long as the
+/// returned subscription lives.
+pub(crate) fn follow_the_system(window: &Window) -> Subscription {
+    window.observe_window_appearance(|window, cx| {
+        Theme::sync_system_appearance(Some(window), cx);
+    })
 }
 
 /// `base` with the type, shape and accent of the visual language.
