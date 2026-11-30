@@ -26,6 +26,7 @@ mod sequence;
 mod settings;
 mod shuffle;
 mod state;
+mod volume;
 
 pub use aeri_core::PlaybackOrder;
 #[cfg(feature = "test-util")]
@@ -40,3 +41,4 @@ pub use playlist::{Entry, Playlist};
 pub use sequence::Sequence;
 pub use settings::SettingsError;
 pub use state::{PlayerState, ResumePoint, Seek};
+pub use volume::{VOLUME_STEP_DB, step_volume};
