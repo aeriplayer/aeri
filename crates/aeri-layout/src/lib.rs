@@ -7,10 +7,14 @@
 
 mod error;
 mod parse;
+mod rows;
+mod selection;
 mod shares;
 mod tree;
 
 pub use error::LayoutError;
+pub use rows::{Row, row_of, rows, ungrouped};
+pub use selection::{Drop, Selection};
 pub use shares::shares;
 pub use tree::{Axis, Layout, Node, Page, Pane, Settings, Split, Tabs, Widget, Window};
 

@@ -34,8 +34,8 @@ fn the_default_layout_builds_and_draws_in_a_window(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("a directory");
     let player = player(&directory);
     let loaded = load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads");
-    let window = cx.update(|cx| {
-        let models = Models::new(&player, cx);
+    let (window, commands) = cx.update(|cx| {
+        let models = Models::new(player, cx);
         let (window, _) = open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -59,11 +59,12 @@ fn the_default_layout_builds_and_draws_in_a_window(cx: &mut TestAppContext) {
             },
         )
         .expect("the window opens");
-        window
+        (window, models.commands)
     });
 
     cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
         .expect("the window draws");
+    commands.release();
 }
 
 #[gpui_kit::test]

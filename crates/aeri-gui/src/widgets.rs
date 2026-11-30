@@ -3,6 +3,7 @@
 use crate::widget::WidgetEntry;
 use stub::Stub;
 
+pub(crate) mod playlist;
 mod stub;
 pub(crate) mod text;
 
@@ -10,6 +11,7 @@ pub(crate) mod text;
 /// replaced by that widget's own entry then.
 pub(crate) static REGISTRY: &[WidgetEntry] = &[
     WidgetEntry::of::<text::Text>(),
+    WidgetEntry::of::<playlist::PlaylistView>(),
     WidgetEntry::of::<Stub<0>>(),
     WidgetEntry::of::<Stub<1>>(),
     WidgetEntry::of::<Stub<2>>(),
@@ -19,7 +21,6 @@ pub(crate) static REGISTRY: &[WidgetEntry] = &[
     WidgetEntry::of::<Stub<6>>(),
     WidgetEntry::of::<Stub<7>>(),
     WidgetEntry::of::<Stub<8>>(),
-    WidgetEntry::of::<Stub<9>>(),
 ];
 
 #[cfg(test)]

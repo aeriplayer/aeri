@@ -1,5 +1,6 @@
 //! The graphical interface: a window drawn from a layout file (ADR 0052, ADR 0054).
 
+mod commands;
 mod failure;
 mod load;
 mod models;
@@ -31,6 +32,7 @@ fn main() {
     application().run(|cx| {
         init(cx);
         tokens::install(cx);
+        widgets::playlist::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -69,19 +71,31 @@ fn open_shell(ready: Ready, cx: &mut App) {
         width: pixels(loaded.window.width),
         height: pixels(loaded.window.height),
     };
-    let models = Models::new(&player, cx);
-    // Quitting drops the player, which stores where playback was and waits for the library to
-    // write it (ADR 0041). The process would otherwise end without running that drop.
-    let mut held = Some(player);
+    let models = Models::new(player, cx);
+    // Quitting lets go of the player, which stores where playback was and waits for the library
+    // to write it (ADR 0041). The process would otherwise end without running that drop.
+    let commands = models.commands.clone();
     cx.on_app_quit(move |_| {
-        drop(held.take());
+        commands.release();
         std::future::ready(())
     })
     .detach();
     let opened = open_window(options(extent, cx), cx, |window, cx| {
         tokens::follow_the_system(window);
         let root = loaded.root.build(&models, window, cx);
-        cx.new(|_| Shell::new(root, extent))
+        cx.new(|cx| {
+            // Until the status bar shows it (Step 10), a failed command is the window's title.
+            cx.observe_in(&models.error, window, |_, error, window, cx| {
+                window.set_window_title(
+                    &error
+                        .read(cx)
+                        .as_ref()
+                        .map_or_else(|| "aeri".to_owned(), |message| format!("aeri: {message}")),
+                );
+            })
+            .detach();
+            Shell::new(root, extent)
+        })
     });
     if let Err(error) = opened {
         open_failure(
