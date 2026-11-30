@@ -81,7 +81,8 @@ fn open_shell(ready: Ready, cx: &mut App) {
         height: pixels(loaded.window.height),
     };
     if let Err(error) = keys::bind(&keymap, cx) {
-        player_drop(player);
+        // The player stores where playback was before another aeri may open.
+        drop(player);
         open_failure(
             startup::keys_failure(&keys_path, error.line, error.column, &error.message),
             cx,
@@ -129,11 +130,6 @@ fn open_shell(ready: Ready, cx: &mut App) {
             cx,
         );
     }
-}
-
-/// Lets go of the player, which stores where playback was before another aeri may open.
-fn player_drop(player: aeri_player::Player) {
-    drop(player);
 }
 
 fn open_failure(failure: Failure, cx: &mut App) {

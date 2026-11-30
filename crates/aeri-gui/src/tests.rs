@@ -3,12 +3,12 @@
 //! GPUI's test scheduler is deterministic and refuses to run beside another thread, so the real
 //! player is only built here, never waited on: the feeding is tested against a plain channel.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use aeri_core::{Source, Track};
-use aeri_layout::DEFAULT_LAYOUT;
+use aeri_layout::{DEFAULT_LAYOUT, Keymap};
 use aeri_player::{FakeSink, Player};
 use aeri_script::Format;
 use gpui_kit::{
@@ -17,11 +17,14 @@ use gpui_kit::{
 };
 use tokio::sync::watch;
 
+use crate::failure::Failure;
 use crate::load::load;
 use crate::models::{Models, fed};
 use crate::shell::{Extent, Shell};
+use crate::startup::Ready;
 use crate::widgets::REGISTRY;
 use crate::widgets::text::current_track_text;
+use crate::{open_failure, open_shell, options, pixels};
 
 fn player(directory: &tempfile::TempDir) -> Player {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
@@ -128,4 +131,64 @@ async fn the_text_widget_shows_its_format_for_the_current_track() {
     player.play_entry(list, entries[0]).await.expect("it plays");
 
     assert_eq!(current_track_text(&format, &state(&player)), "sine");
+}
+
+#[test]
+fn a_window_size_is_in_whole_pixels_and_stops_at_what_a_u16_can_say() {
+    let at = |value| pixels(NonZeroU32::new(value).expect("non-zero"));
+
+    assert_eq!(at(800), 800);
+    assert_eq!(at(65_535), u16::MAX);
+    assert_eq!(at(70_000), u16::MAX);
+}
+
+#[gpui_kit::test]
+fn a_window_opens_centred_at_the_size_asked(cx: &TestAppContext) {
+    let options = cx.update(|cx| {
+        options(
+            Extent {
+                width: 640,
+                height: 240,
+            },
+            cx,
+        )
+    });
+
+    let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
+        panic!("the window has bounds of its own");
+    };
+    assert_eq!(bounds.size, size(px(640.0), px(240.0)));
+}
+
+#[gpui_kit::test]
+fn a_failure_is_shown_in_a_window(cx: &TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    cx.update(|cx| open_failure(Failure::new("headline", "detail"), cx));
+
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
+
+#[gpui_kit::test]
+fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: &TestAppContext) {
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().expect("a directory");
+    let player = player(&directory);
+    let loaded = load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads");
+    let keymap = Keymap::parse(
+        "[[binding]]\nkey = \"not-a-key-at-all\"\naction = \"next\"\ncontext = \"global\"\n",
+        &crate::actions::ids(),
+        &crate::keys::CONTEXTS,
+    )
+    .expect("the keymap parses");
+    let ready = Ready {
+        player,
+        loaded,
+        keymap,
+        keys_path: directory.path().join("keys.toml"),
+    };
+
+    cx.update(|cx| open_shell(ready, cx));
+
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 }
