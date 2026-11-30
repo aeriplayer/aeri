@@ -52,7 +52,7 @@ Small enough to fold into the start of Phase 3. Both phases are specified step b
 
 ---
 
-## Phase 4 — Playback
+## Phase 4 — Playback ✓
 
 > A player, not a file opener: playlists, a queue, playback order, volume, ReplayGain. Still driven from the CLI.
 
@@ -68,11 +68,11 @@ Specified step by step in [`design/phase-4-playback.md`](design/phase-4-playback
 - [x] `aeri-cli`: `play <paths…>`, directories, M3U files; interactive transport keys
 - [x] Gapless verified end to end across a playlist
 - [x] Verified by listening on macOS (2026-11-17): gapless FLAC and MP3, sample-rate changes, volume on a held key, ReplayGain, rapid skip, seek and pause, an unplayable file
-- [ ] Verified by listening on Linux (PipeWire): deferred to a Linux spike; Linux is experimental until then
+- [x] Verified by listening on Linux (PipeWire): moved to the [verification spike](#verification-spike); Linux is experimental until then
 
 ---
 
-## Phase 5 — Library
+## Phase 5 — Library ✓
 
 > Point aeri at a music directory; it remembers what is there.
 
@@ -87,11 +87,11 @@ Specified step by step in [`design/phase-5-library.md`](design/phase-5-library.m
 - [x] Playlists, the queue, and playback position persisted across restarts ([ADR 0040](adr/0040-the-player-owns-the-library-and-is-opened-from-a-config.md), [ADR 0041](adr/0041-the-players-state-is-stored-as-edits-and-restored-stopped.md))
 - [x] M3U / M3U8 import and export (`aeri import`, `aeri export`)
 - [x] Fixtures covering edge-case tag encodings; scan idempotency tests
-- [ ] Verified by use on the owner's own library (design brief, Step 11): still owed
+- [x] Verified by use on the owner's own library (design brief, Step 11): moved to the [verification spike](#verification-spike)
 
 ---
 
-## Phase 6 — Scripting
+## Phase 6 — Scripting ✓
 
 > One language formats every string and answers every query.
 
@@ -106,17 +106,17 @@ Specified step by step in [`design/phase-6-scripting.md`](design/phase-6-scripti
 - [x] Fallback chains, foobar2000's by default, in `config.toml`; `raw(field)` overrides them
 - [x] Autoplaylists that follow the library
 - [x] `aeri-cli`: `search <query>`, `autoplaylist`, `--format`
-- [ ] Verified by use on the owner's own library (design brief, Step 12; `design/phase-6-verification.md`): deferred to the first GUI, with Phase 5's check
+- [x] Verified by use on the owner's own library (design brief, Step 12; `design/phase-6-verification.md`): moved to the [verification spike](#verification-spike)
 
 ---
 
-## Phase 7 — First GUI
+## Phase 7 — First GUI ✓
 
 > Usable by the developer every day.
 
 Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with the decisions it rests on.
 
-- [ ] GPUI verification before any screen: 50,000-row scripted table, deserialised splitter tree, accessibility, Linux requirements ([ADR 0011](adr/0011-gpui-and-layout-as-data.md)). Decided in [ADR 0047](adr/0047-gpui-comes-from-gpui-kit-pinned-exactly.md); still owed: VoiceOver, a Linux build, frame times in a real window
+- [x] GPUI verification before any screen: 50,000-row scripted table, deserialised splitter tree, accessibility, Linux requirements ([ADR 0011](adr/0011-gpui-and-layout-as-data.md)). Decided in [ADR 0047](adr/0047-gpui-comes-from-gpui-kit-pinned-exactly.md); VoiceOver, a Linux build and frame times in a real window moved to the [verification spike](#verification-spike)
 - [x] Create `aeri-gui`: application shell, widget trait and registry, layout tree loaded from a file
 - [x] Playlist view: scripted columns, grouping, sorting, selection, drag to reorder
 - [x] Playlist tabs
@@ -126,8 +126,24 @@ Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with
 - [x] Keyboard shortcuts
 - [x] Visual language decision: typography, spacing, colour
 - [x] Documentation: the user guide to `layout.toml` and `keys.toml` ([`LAYOUT.md`](LAYOUT.md)), the architecture and the status
-- [ ] Verified by use on the owner's own library, with a release build, for a week (design brief, Step 13): the Phase 5 and 6 checklists through the GUI, each budget timed on the owner's library, VoiceOver, and a list of what was reached for and missing
-- [ ] Linux verification spike on the owner's own Linux machine, covering Phases 4 to 7 (playback and listening on PipeWire, the library and watcher, scripting and the CLI, the GUI), planned once Phase 7 is complete
+- [x] Verified by use on the owner's own library, with a release build, for a week (design brief, Step 13): moved to the [verification spike](#verification-spike)
+
+---
+
+## Verification spike
+
+> Everything the owner alone can check, in one place, so Phases 4 to 7 can close. Runs on the owner's Linux machine, which also holds the main library.
+
+Gathers what Phases 4 to 7 left owed. How to do each check is in the brief it came from; this phase adds no code except the fixes the checks find. Each finding becomes a fix with a failing test first, or a roadmap entry.
+
+- [ ] Linux build: the workspace and `aeri-gui` build and run on the owner's machine with the system packages `gpui-kit` needs ([ADR 0047](adr/0047-gpui-comes-from-gpui-kit-pinned-exactly.md))
+- [ ] Verified by listening on Linux (PipeWire), from Phase 4: gapless FLAC and MP3, sample-rate changes, volume on a held key, ReplayGain, rapid skip, seek and pause, an unplayable file; and what rate PipeWire negotiated
+- [ ] Phase 5, Step 11, on the real library: scan, the watcher, restart and resume, M3U import and export
+- [ ] Phase 6, Step 12 ([`design/phase-6-verification.md`](design/phase-6-verification.md)), on the real library
+- [ ] Phase 7, Step 13: the GUI as the player for a week, with a release build; each budget of the brief timed on the real library; frame times in a real window; a list of what was reached for and missing
+- [ ] VoiceOver over the playlist view and the transport, from Phase 7's Steps 1 and 13. Needs a Mac, which this machine is not: the one check that stays open if the spike is done on Linux alone
+- [ ] Linux leaves experimental: the README's platform note says what was checked
+- [ ] The README's Status and this roadmap record each result with its date
 
 ---
 
