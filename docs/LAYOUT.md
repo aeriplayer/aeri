@@ -1,0 +1,103 @@
+# aeri's window and keys
+
+The window is a tree of splits, tab stacks and widgets that `layout.toml` describes, and the keys are a table in `keys.toml`. Both sit in the directory of `config.toml` (`~/.config/aeri` on Linux and macOS unless `XDG_CONFIG_HOME` says otherwise). aeri writes each once, with its default, the first time it starts, and never writes it again: edit it freely, and delete it to get the default back.
+
+> **Status:** these files are read when aeri starts. Dragging a divider in the window is not saved, and the file is not edited from inside aeri ([ADR 0052](adr/0052-the-layout-is-a-toml-file-read-in-two-passes.md), [ADR 0057](adr/0057-keys-are-actions-named-in-a-keys-toml-beside-the-layout.md)).
+
+A file that cannot be used opens a window that says which file, line and column and what to change. Nothing in either file is ignored: an unknown key, widget, action or context is an error, so a misspelling cannot silently do nothing.
+
+## `layout.toml`
+
+```toml
+[window]
+width  = 1400
+height = 900
+title  = "[{artist} — ]{title}"   # optional
+
+[root]
+kind     = "split"
+axis     = "row"
+sizes    = [1, 3]
+children = [
+    { kind = "widget", widget = "library-tree", settings = { levels = ["{albumartist}", "{album}"] } },
+    { kind = "widget", widget = "playlist", settings = { columns = [{ title = "Title", format = "{title}" }] } },
+]
+```
+
+### The window
+
+| Key | Meaning |
+| --- | --- |
+| `width`, `height` | The size the window opens at, in pixels, whole numbers of at least 1. A `[window]` table needs both; without one the window is 1400 by 900. |
+| `title` | A [format](SCRIPTING.md) for the title while a track is loaded, shown followed by `— aeri`. The default is `[{artist} — ]{title}`. While a command's last attempt has failed, the title shows the error instead. |
+
+### The three kinds of node
+
+Every node has a `kind`, and a table that has a key its kind does not use is an error. Nodes may nest 32 deep.
+
+| `kind` | Keys | What it is |
+| --- | --- | --- |
+| `split` | `axis`, `sizes`, `children` | Panes side by side (`axis = "row"`) or one above another (`"column"`), with draggable dividers. `sizes` is one positive whole number per child, the relative share each starts with. No pane can be dragged smaller than one row (22 px). |
+| `tabs` | `titles`, `children` | A stack of pages, one shown at a time. `titles` is one string per child. |
+| `widget` | `widget`, `settings` | A panel from the list below. `settings` may be left out when the widget has none, and has the keys the widget names. |
+
+### Widgets
+
+Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` expression, and each is parsed when the file is read, so a mistake is an error at its line and not a blank column.
+
+| `widget` | Settings | What it shows |
+| --- | --- | --- |
+| `playlist` | `columns`, `group` | The playlist on screen, or the tracks the library browser chose. |
+| `playlist-tabs` | none | One tab per playlist, and `+`. |
+| `library-tree` | `levels` | The library grouped level by level. |
+| `filter` | `key` | The values of one key as a list. |
+| `search` | none | A search box. |
+| `transport` | none | Previous, play or pause, stop, next, and a menu of playback order and stop after current. |
+| `seekbar` | none | Where playback is in the track, and a slider to move it. |
+| `volume` | none | A slider from −60 dB to 0 dB. |
+| `cover` | none | The cover of the loaded track. |
+| `status` | `format` | What the engine is doing, then a format for the loaded track, and the last command's error. |
+| `text` | `format` | A format for the current entry, as plain text. |
+
+#### `playlist`
+
+- **`columns`** is a list of tables, each with `title` and `format` and optionally `width` (pixels; without one the column shares what is left), `align` (`left`, `right` or `center`) and `sort`.
+- **A header click sorts the playlist itself** by the column, and a second click reverses it. `sort` names the key to sort by; without it the column's `format` is used when it is a key, such as `{title}`, and a column whose format is more than a key, such as `[{artist} — ]{title}`, does not sort. An autoplaylist, whose order is its query's, and the library selection do not sort.
+- **`group`** is a format; a header row stands before each run of tracks for which it renders the same text. Without it there are no headers.
+- **Selection:** click, shift-click to extend, secondary-click (cmd on macOS, ctrl elsewhere) to add or take out. A double-click or Return plays the entry. Dragging the selection moves it as one edit; Delete removes it from the playlist. The library selection is read-only, and playing from it makes a new playlist of all of it.
+
+#### `library-tree`, `filter` and `search`
+
+- **`levels`** is a list of one or more keys, such as `["{albumartist}", "{album}"]`. A level is counted when its parent is opened.
+- **`key`** is the key a filter lists, such as `"{genre}"`. A filter's list is counted among the tracks that everything *else* chosen picks.
+- **A tree node, a filter value and the search box choose tracks together:** a track is in the selection when every one of them picks it. Choosing nothing in any of them returns the playlist view to the playlist. Double-click plays the selection, and a context menu sends it to a new playlist.
+- **The search box** takes the query language of [SCRIPTING.md](SCRIPTING.md). A query that does not parse changes nothing and shows the part it objects to.
+
+## `keys.toml`
+
+```toml
+[[binding]]
+key     = "secondary-f"
+action  = "focus-search"
+context = "global"
+```
+
+- **`key`** is the modifiers, then the key, joined by `-`: `shift-down`, `secondary-t`, `space`. The modifiers are `ctrl`, `alt`, `shift`, `fn`, `cmd`, `super`, `win` and `secondary`, which is cmd on macOS and ctrl elsewhere. Several strokes in a row are separated by spaces.
+- **`context`** says where the binding applies: `global` is anywhere but a text box, so a space is typed in the search box and pauses everywhere else; `playlist` is while the playlist view has focus; `text` is while a text box has focus.
+- **A key may be bound once in each context,** and the same key may do different things in different contexts.
+
+### Actions and their default keys
+
+| `action` | Does | Default |
+| --- | --- | --- |
+| `toggle-pause` | Play when stopped, else pause or resume | `space`, global |
+| `next`, `previous` | Skip to the next or previous entry | `secondary-right`, `secondary-left`, global |
+| `volume-up`, `volume-down` | Change the volume by 2 dB | `secondary-up`, `secondary-down`, global |
+| `focus-search` | Put the cursor in the search box | `secondary-f`, global |
+| `new-playlist` | Make a playlist and name it | `secondary-t`, global |
+| `seek-forward`, `seek-back` | Seek 5 seconds | `right`, `left`, playlist |
+| `activate` | Play the focused entry | `enter`, playlist |
+| `remove-selected` | Take the selected entries out of the playlist | `delete`, `backspace`, playlist |
+| `select-all` | Select every entry | `secondary-a`, playlist |
+| `select-next`, `select-previous` | Move the selection down or up | `down`, `up`, playlist |
+| `extend-next`, `extend-previous` | Grow the selection down or up | `shift-down`, `shift-up`, playlist |
