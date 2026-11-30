@@ -1,14 +1,14 @@
 //! Every widget compiled into aeri, by id (ADR 0053).
 
 use crate::widget::{SettingsError, WidgetEntry};
-use stub::Stub;
 
+mod cover;
 mod filter;
 mod library_tree;
 pub(crate) mod playlist;
 mod search;
 mod seekbar;
-mod stub;
+mod status;
 mod tabs;
 pub(crate) mod text;
 mod transport;
@@ -28,8 +28,7 @@ fn no_settings(id: &str, table: &toml::Table) -> Result<(), SettingsError> {
     })
 }
 
-/// The widgets a layout may name. A `Stub` stands in for a widget that a later step builds, and is
-/// replaced by that widget's own entry then.
+/// The widgets a layout may name.
 pub(crate) static REGISTRY: &[WidgetEntry] = &[
     WidgetEntry::of::<text::Text>(),
     WidgetEntry::of::<playlist::PlaylistView>(),
@@ -40,8 +39,8 @@ pub(crate) static REGISTRY: &[WidgetEntry] = &[
     WidgetEntry::of::<transport::Transport>(),
     WidgetEntry::of::<seekbar::Seekbar>(),
     WidgetEntry::of::<volume::VolumeSlider>(),
-    WidgetEntry::of::<Stub<0>>(),
-    WidgetEntry::of::<Stub<1>>(),
+    WidgetEntry::of::<cover::CoverArt>(),
+    WidgetEntry::of::<status::Status>(),
 ];
 
 #[cfg(test)]

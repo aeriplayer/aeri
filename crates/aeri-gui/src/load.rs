@@ -3,10 +3,11 @@
 use std::num::NonZeroU32;
 
 use aeri_layout::{Axis, Layout, Node, Window};
-use aeri_script::Fallbacks;
+use aeri_script::{Fallbacks, Format};
 use gpui_kit::App;
 
 use crate::models::Models;
+use crate::presentation::DEFAULT_TITLE;
 use crate::widget::{Built, WidgetEntry};
 
 /// What is wrong with a layout, and where.
@@ -24,6 +25,8 @@ pub(crate) struct LoadError {
 pub(crate) struct Loaded {
     /// The window's size.
     pub(crate) window: Window,
+    /// What the window's title is made from while a track plays.
+    pub(crate) title: Format,
     /// The tree.
     pub(crate) root: LoadedNode,
 }
@@ -54,7 +57,20 @@ pub(crate) fn load(
         message: error.message,
     })?;
     let Layout { window, root } = layout;
+    let title = match &window.title {
+        Some(title) => Format::parse(&title.format, fallbacks).map_err(|error| LoadError {
+            line: title.line,
+            column: title.column,
+            message: format!("window title: {error}"),
+        })?,
+        None => Format::parse(DEFAULT_TITLE, fallbacks).map_err(|error| LoadError {
+            line: 1,
+            column: 1,
+            message: format!("the default window title does not parse: {error}"),
+        })?,
+    };
     Ok(Loaded {
+        title,
         window,
         root: node(root, registry, fallbacks)?,
     })

@@ -5,6 +5,7 @@ mod commands;
 mod failure;
 mod load;
 mod models;
+mod presentation;
 mod shell;
 mod startup;
 mod tokens;
@@ -20,6 +21,7 @@ use gpui_kit::{
 
 use crate::failure::{Failure, FailureView};
 use crate::models::Models;
+use crate::presentation::window_title;
 use crate::shell::{Extent, Shell};
 use crate::startup::{Locations, Ready, prepare};
 use crate::widgets::REGISTRY;
@@ -85,14 +87,22 @@ fn open_shell(ready: Ready, cx: &mut App) {
         tokens::follow_the_system(window);
         let root = loaded.root.build(&models, window, cx);
         cx.new(|cx| {
-            // Until the status bar shows it (Step 10), a failed command is the window's title.
-            cx.observe_in(&models.error, window, |_, error, window, cx| {
-                window.set_window_title(
-                    &error
-                        .read(cx)
-                        .as_ref()
-                        .map_or_else(|| "aeri".to_owned(), |message| format!("aeri: {message}")),
-                );
+            let title = loaded.title;
+            let (playback, error) = (models.playback.clone(), models.error.clone());
+            let retitle = move |window: &mut gpui_kit::Window, cx: &mut App| {
+                window.set_window_title(&window_title(
+                    &title,
+                    playback.read(cx),
+                    error.read(cx).as_deref(),
+                ));
+            };
+            let again = retitle.clone();
+            cx.observe_in(&models.playback, window, move |_, _, window, cx| {
+                again(window, cx);
+            })
+            .detach();
+            cx.observe_in(&models.error, window, move |_, _, window, cx| {
+                retitle(window, cx);
             })
             .detach();
             Shell::new(root, extent)

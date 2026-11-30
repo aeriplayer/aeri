@@ -160,6 +160,28 @@ fn a_missing_window_is_the_default_size_and_a_present_one_is_the_whole_truth() {
 }
 
 #[test]
+fn a_window_title_format_is_read_with_where_it_is() {
+    let body = root(
+        &widget("alpha")
+            .replace("{ kind", "kind")
+            .replace(" }", "")
+            .replace(", widget", "\nwidget"),
+    );
+
+    assert_eq!(parse(&body).window.title, None);
+    let titled = format!("[window]\nwidth = 640\nheight = 480\ntitle = \"now - aeri\"\n{body}");
+    let title = parse(&titled).window.title.expect("a title");
+    assert_eq!(title.format, "now - aeri");
+    assert_eq!((title.line, title.column), (4, 9));
+    let wrong = format!("[window]\nwidth = 640\nheight = 480\ntitle = 3\n{body}");
+    assert!(
+        error(&wrong).message.contains("string"),
+        "{}",
+        error(&wrong)
+    );
+}
+
+#[test]
 fn the_window_size_is_a_positive_whole_number() {
     for bad in ["0", "-5", "4294967296"] {
         let source = format!(

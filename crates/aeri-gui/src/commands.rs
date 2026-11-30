@@ -9,9 +9,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_core::{Track, Volume};
-use aeri_player::{EntryId, PlaybackOrder, Player, PlayerError, PlaylistId, Seek};
+use aeri_player::{Cover, EntryId, PlaybackOrder, Player, PlayerError, PlaylistId, Seek};
 use aeri_script::{Query, SortKey};
-use gpui_kit::{App, Entity, SharedString};
+use gpui_kit::{App, Entity, SharedString, Task};
 
 /// One request to the player.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +80,7 @@ pub(crate) enum Command {
 pub(crate) type LastError = Option<SharedString>;
 
 type Sender = Rc<dyn Fn(Command, &mut App)>;
+type Fetch = Rc<dyn Fn(Arc<Track>, &mut App) -> Task<Option<Cover>>>;
 
 /// Where widgets send commands, and the one handle on the player that the window keeps.
 ///
@@ -89,6 +90,7 @@ type Sender = Rc<dyn Fn(Command, &mut App)>;
 #[derive(Clone)]
 pub(crate) struct Commands {
     send: Sender,
+    fetch: Fetch,
     player: Rc<RefCell<Option<Player>>>,
 }
 
@@ -97,6 +99,7 @@ impl Commands {
     pub(crate) fn to(player: Player, error: Entity<LastError>) -> Self {
         let held = Rc::new(RefCell::new(Some(player)));
         let source = Rc::clone(&held);
+        let fetching = Rc::clone(&held);
         Self {
             send: Rc::new(move |command, cx| {
                 let Some(player) = source.borrow().clone() else {
@@ -113,6 +116,13 @@ impl Commands {
                 })
                 .detach();
             }),
+            fetch: Rc::new(move |track, cx| {
+                let Some(player) = fetching.borrow().clone() else {
+                    return Task::ready(None);
+                };
+                // A cover that cannot be read is no cover: nothing is drawn, and the track plays.
+                cx.spawn(async move |_| player.cover(&track).await.ok().flatten())
+            }),
             player: held,
         }
     }
@@ -122,8 +132,21 @@ impl Commands {
     pub(crate) fn recorded_by(record: impl Fn(Command) + 'static) -> Self {
         Self {
             send: Rc::new(move |command, _| record(command)),
+            fetch: Rc::new(|_, _| Task::ready(None)),
             player: Rc::new(RefCell::new(None)),
         }
+    }
+
+    /// The same commands, with `cover` as the cover of every track, for a test.
+    #[cfg(test)]
+    pub(crate) fn covering(mut self, cover: Cover) -> Self {
+        self.fetch = Rc::new(move |_, _| Task::ready(Some(cover.clone())));
+        self
+    }
+
+    /// The cover of `track`, read on a thread of its own (ADR 0051), or `None` when it has none.
+    pub(crate) fn cover(&self, track: Arc<Track>, cx: &mut App) -> Task<Option<Cover>> {
+        (self.fetch)(track, cx)
     }
 
     /// Sends `command`, which does nothing after [`release`](Self::release).
