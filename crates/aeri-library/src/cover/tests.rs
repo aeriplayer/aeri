@@ -159,6 +159,24 @@ fn a_file_that_is_not_an_image_is_passed_over_for_the_next_candidate() {
 }
 
 #[test]
+fn the_size_limit_is_sixteen_mebibytes() {
+    assert_eq!(MAX_COVER_BYTES, 16_777_216);
+}
+
+#[test]
+fn a_file_exactly_at_the_size_limit_is_read() {
+    let world = World::new();
+    let track = world.put("no-tags.flac", "a.flac");
+    let mut exact = JPEG.to_vec();
+    exact.resize(MAX_COVER_BYTES, 0);
+    fs_err::write(world.music().join("cover.jpg"), &exact).expect("the image is written");
+
+    let cover = found(&world, &track).expect("the file is the cover");
+
+    assert_eq!(cover.format, CoverFormat::Jpeg);
+}
+
+#[test]
 fn a_file_over_the_size_limit_is_skipped() {
     let world = World::new();
     let track = world.put("no-tags.flac", "a.flac");
