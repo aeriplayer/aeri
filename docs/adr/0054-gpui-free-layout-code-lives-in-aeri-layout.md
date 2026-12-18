@@ -10,7 +10,7 @@ The Phase 7 brief (D4 and D10, accepted by the owner on 2026-11-29) splits the i
 ## Decision
 
 - **`aeri-layout` holds what needs no GPUI:** the layout tree and its parsing ([ADR 0052](0052-the-layout-is-a-toml-file-read-in-two-passes.md)), and later the columns and grouping, the selection arithmetic, the keymap and how filters and search combine into one query. It depends on `aeri-script`, `aeri-core`, `serde` and `toml`. It takes `aeri-script`'s 100% line floor and the Miri exclusion for the same reason: no `unsafe`, no floating point, and property tests that Miri only slows.
-- **`aeri-gui` keeps views,** depends on `aeri-layout`, `aeri-player`, `aeri-script`, `aeri-core` and `gpui-kit`, and is the only crate that names GPUI. It builds its own binary, `aeri-gui`; `aeri` stays the CLI. Phase 8 packages it as `aeri.app`. It is tested with GPUI's test context and left out of Miri, because its code runs over GPUI's foreign calls.
+- **`aeri-gui` keeps views,** depends on `aeri-layout`, `aeri-player`, `aeri-script`, `aeri-core` and `gpui-kit`, and is the only crate that names GPUI. It builds its own binary, `aeri-gui`; `aeri` stays the CLI. Phase 9 packages it as `aeri.app`. It is tested with GPUI's test context and left out of Miri, because its code runs over GPUI's foreign calls.
 - **`deny.toml` enforces it:** `gpui-kit` has `aeri-gui` as its only wrapper, and the rest of the GPUI set may be named only by `gpui-kit` and each other.
 - **CI builds both crates** with the rest of the workspace on every target, with GPUI's system packages installed on Linux.
 
