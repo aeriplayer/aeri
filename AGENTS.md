@@ -20,7 +20,7 @@ aeri is a music player for macOS and Linux in the tradition of foobar2000, writt
    - copying or translating code from another project;
    - writing `unsafe` outside `aeri-audio`, or allocating, locking, logging, or blocking in the real-time audio callback;
    - changing a public trait that crosses a crate boundary (`OutputSink`, `Decoder`, `DspNode`), or an existing method of the `Player` handle;
-   - pushing, merging to `main`, rewriting history, tagging a release, or changing anything on GitHub.
+   - pushing, merging to `main`, rewriting history, tagging a release, or changing anything on GitHub other than issues and milestones (ADR 0058).
 
 ## 1. Orientation
 
