@@ -16,8 +16,17 @@ worktree branch:
     set -euo pipefail
     main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
     tree="$(dirname "$main")/aeri-worktrees/{{branch}}"
-    git -C "$main" fetch origin main
-    git -C "$main" worktree add -b "{{branch}}" "$tree" origin/main
+    on="$(git -C "$main" branch --show-current)"
+    if [[ "$on" != main ]]; then
+        echo "error: $main is on '${on:-a detached HEAD}', not main; switch it to main, then retry" >&2
+        exit 1
+    fi
+    if [[ -n "$(git -C "$main" status --porcelain)" ]]; then
+        echo "error: $main has uncommitted changes; commit or stash them there, then retry" >&2
+        exit 1
+    fi
+    git -C "$main" pull --ff-only origin main
+    git -C "$main" worktree add -b "{{branch}}" "$tree" main
     from="$main/target/debug"
     [[ -d "$from" ]] || { echo "$tree"; exit 0; }
     case "$(uname -s)" in
