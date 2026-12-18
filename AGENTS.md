@@ -109,7 +109,7 @@ Building on Linux needs PipeWire's headers and libclang (README › Building fro
 - `prek run --all-files` and `prek run --all-files --stage pre-push` both pass.
 - New behaviour has tests, at the level [`TESTING.md`](docs/TESTING.md) requires for that kind of code. If you touched `aeri-audio`, the `loom` and `miri` hooks pass too.
 - Public items have rustdoc.
-- The README's Status section and the roadmap checklist say what is now true.
+- The README's Status section and the task's issue say what is now true.
 - Device sinks are checked by listening, which only the owner can do. Say that it is still owed.
 - Your report says what you did not run or could not verify.
 
@@ -129,7 +129,7 @@ docs(adr): record ring buffer sizing rationale
 
 - **README › Status:** what works now. Update it whenever a step or phase completes.
 - **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). A milestone per phase, a `Feature` issue per capability, a `Task` sub-issue per pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
-- **[`docs/ROADMAP.md`](docs/ROADMAP.md):** the order of phases and what each delivers.
+- **[Milestones](https://github.com/aeriplayer/aeri/milestones):** a phase each, its goal in the description, in the order the README's Status gives. What is wanted but unscheduled is labelled `later`; what is ruled out is closed as not planned.
 - **[`docs/design/`](docs/design/):** a design note per feature, written by its first task.
 - **[`docs/adr/`](docs/adr/README.md):** every decision, why, and what it costs. An ADR is not final until it is merged to `main`; after that a new one supersedes it.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) › Open decisions:** what must be settled before the crate that needs it.

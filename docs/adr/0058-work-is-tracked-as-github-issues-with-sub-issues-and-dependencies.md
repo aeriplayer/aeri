@@ -22,7 +22,7 @@ Checked on 2026-12-17:
 - **Order is a dependency, never a list position.** "Blocked by" records that a task needs another's result. The next piece of work is an open, unblocked issue in the current milestone.
 - **One task, one short-lived branch from `main`, one pull request into `main`,** which closes the task with `Closes #N`. There is no `develop` branch, and no branch per feature or phase. The main checkout stays on `main`, and each task is worked in its own `git worktree` under `../aeri-worktrees/`, made by `just worktree`, so sessions in parallel never share a working tree. Claude Code's own worktrees (`--worktree`, `EnterWorktree`, subagent isolation) are made by the same recipe, through a `WorktreeCreate` hook in `.claude/settings.json`.
 - **Agents may create, edit, label, link and close issues and milestones.** Deleting issues, changing settings, and everything else on GitHub still needs the owner (AGENTS.md rule 8).
-- **`docs/ROADMAP.md` keeps the vision and the order of phases.** Once a phase's issues exist, its checklist is replaced by a link to its milestone.
+- **There is no roadmap file.** A phase's goal is its milestone's description; the README's Status gives the order of phases, and "blocked by" the order of work within and across them. A capability wanted but not scheduled is a `Feature` issue labelled `later`; one ruled out is an issue closed as not planned, so a request for it finds the answer. The README's Status says what is built and what comes next.
 
 ## Alternatives
 
