@@ -317,10 +317,10 @@ build-script = "f13d2effabc1cfa07fa5018c78eadc645914d676c034adf78acb24b8b419ce7a
 crate        = "parking_lot_core"
 build-script = "3698c936b75f8332d9b6b30a8a6838ea116c1ff0a819a025c9ea9696e4d8ce72"
 
-# Sets a cfg from the target architecture and pointer width.
+# Sets a cfg from the target architecture and pointer width; writes `private.rs` and `private_test.rs` under OUT_DIR.
 [[bans.build.bypass]]
 crate        = "serde_json"
-build-script = "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881"
+build-script = "e87cf487b7637484c9740ff4c90be56e82dd72acadb10c8dd7d6b54e9f371c80"
 
 # Writes `TARGET` to a file under OUT_DIR.
 [[bans.build.bypass]]
@@ -402,12 +402,12 @@ build-script = "f7609b919173e7121493266d0f89db724a1e47bb105ebd05397f869639603eec
 # Asks rustc for its version; writes `private.rs` under OUT_DIR.
 [[bans.build.bypass]]
 crate        = "serde"
-build-script = "e2ea6a7a82f5404c3e28cb055883c737ee7903367a10206fbb47b75c009f0eb3"
+build-script = "227f2cba0fd20ae91813662f12ce2c41d9d17fafa5e5951d218decea7449712b"
 
 # Asks rustc for its version; writes `private.rs` under OUT_DIR.
 [[bans.build.bypass]]
 crate        = "serde_core"
-build-script = "7bc6b1eec8913ff4cd8e4b9b92cd04a82a4f38beb30a0b73a64c1e6e49f07b5f"
+build-script = "c3dff961dafbd3c57b57667b3a0305c8e2bae648699cbf2db672eec7bbd02944"
 
 # Asks rustc for its version; writes `host.rs` under OUT_DIR from `TARGET`. Includes three of its own source files, which this checksum does not cover (ADR 0034).
 [[bans.build.bypass]]

@@ -75,7 +75,7 @@ proc-macros = [
     "rust-i18n-macro@4.2.4",
     "rustversion@1.0.23",
     "schemars_derive@1.2.3",
-    "serde_derive@1.0.229",
+    "serde_derive@1.0.230",
     "serde_repr@0.1.21",
     "simd_helpers@0.1.1",
     "strum_macros@0.28.0",
