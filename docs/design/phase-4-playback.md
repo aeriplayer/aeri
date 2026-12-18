@@ -383,6 +383,8 @@ Only the owner can do this, on both platforms. Record the result in the README's
 - ReplayGain in track and album modes against files with known values.
 - Skip, seek, and pause under rapid key presses.
 
+Result: verified by listening on macOS on 2026-11-17, including an unplayable file. Linux moved to the verification spike.
+
 ## What this brief verified
 
 - `symphonia-core` 0.6.1 (the version in `Cargo.lock`), read in the local cargo registry on 2026-11-16: `StandardTag` has `ReplayGainTrackGain`, `ReplayGainTrackPeak`, `ReplayGainAlbumGain`, and `ReplayGainAlbumPeak`, each carrying a string; the audio decoder options have a `gapless` flag, on by default, documented as trimming delay and padding frames.

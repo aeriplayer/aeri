@@ -25,7 +25,7 @@ Good defaults, and every one of them overridable: it works the moment you instal
 - **Nothing is hard-coded that could be yours.** Columns, groupings, filters and searches are small scripts. The interface is a layout you can rearrange. A default is only a starting script or layout that you can edit or replace.
 - **Nothing changes unless you say so.** aeri never rewrites your tags, renames your files or reorganises your folders on its own. Any change to your files is a request you make, previewed first.
 
-None of this exists yet beyond the player. The [roadmap](docs/ROADMAP.md) says when each part arrives.
+None of this exists yet beyond the player. The [milestones](https://github.com/aeriplayer/aeri/milestones) say when each part arrives.
 
 aeri supports Apple Silicon Macs. Linux with PipeWire builds and passes CI, but is experimental: it has not been checked by listening, and a dedicated spike will test it. No support for Windows is planned.
 
@@ -75,7 +75,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Phases 1 to 7 are built and closed, ending in a first GUI. Phase 8 makes aeri a daily driver: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, and rename by script. A verification spike on Linux, with the owner's own library, follows it, then platform integration. Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); the order of phases is in the [roadmap](docs/ROADMAP.md).
+Phases 1 to 7 are built and closed, ending in a first GUI. Phase 8 makes aeri a daily driver: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, and rename by script. A verification spike on Linux, with the owner's own library, follows it, then platform integration, then v1.0. Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); each phase is a [milestone](https://github.com/aeriplayer/aeri/milestones).
 
 ## Building from source
 
@@ -102,9 +102,8 @@ cargo run -p aeri-cli -- play path/to/song.flac
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | Rules for working on aeri, apply to people and agents alike |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Pillars, crate graph, threading model, and the decisions still open |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phases and their checklists |
 | [`docs/adr/`](docs/adr/README.md) | Every architectural decision and why it was made |
-| [`docs/design/`](docs/design/) | The step-by-step brief for the current phase |
+| [`docs/design/`](docs/design/) | A design note per feature |
 | [`docs/RUST_STYLE.md`](docs/RUST_STYLE.md) | How Rust is written here |
 | [`docs/TESTING.md`](docs/TESTING.md) | What verification each kind of code needs |
 | [`docs/REFERENCES.md`](docs/REFERENCES.md) | The projects aeri learns from, and what it took from each |
