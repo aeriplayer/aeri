@@ -37,6 +37,7 @@ The `# frozen: vX` and `# vX` markers beside SHAs are data: Renovate reads them 
 ### What CI runs, and for how long
 
 - **Planning.** A `plan` job compares a pull request with its base. Changes confined to `docs/`, Markdown, `.claude/`, licences and `.rumdl.toml` skip the target matrix, coverage, mutants and Miri; the `checks` job still runs every hook over them. A crate that includes a Markdown file into its rustdoc with `include_str!` makes that file code, and the exclusions must then be narrowed. Pushes to `main` run everything. Skipped jobs count as passing for branch protection.
+- **One required check.** The `ci` job needs every other job and passes when each passed or was skipped. It is the check ruleset `main-2` requires, with the `squash message` job, so the ruleset need not name each job. A skipped matrix job reports under its unexpanded name, which no required check could match. A new job is gated only once it is added to `ci`'s `needs`.
 - **Timeouts.** Every job has `timeout-minutes`. GitHub's default is six hours. The nextest timeout covers a hung test, not a hung build, a tool download or a Miri run.
 - **Retries.** `CARGO_NET_RETRY` and `RUSTUP_MAX_RETRIES` absorb transient registry and toolchain download failures.
 - **Cache.** `Swatinem/rust-cache` keeps the registry and compiled dependencies per job kind. Only runs on `main` write it, so a pull request can read the cache but cannot poison it.
