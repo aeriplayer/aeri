@@ -9,3 +9,31 @@ fix +files:
 
 test filter="":
     cargo nextest run --workspace --all-features --locked {{filter}}
+
+# A worktree for one task beside the main checkout, its dependencies cloned already built (ADR 0058).
+worktree branch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+    tree="$(dirname "$main")/aeri-worktrees/{{branch}}"
+    git -C "$main" fetch origin main
+    git -C "$main" worktree add -b "{{branch}}" "$tree" origin/main
+    from="$main/target/debug"
+    [[ -d "$from" ]] || { echo "$tree"; exit 0; }
+    case "$(uname -s)" in
+        Darwin) clone() { cp -c -R -p "$1" "$2"; } ;;
+        *) clone() { cp -a --reflink=auto "$1" "$2"; } ;;
+    esac
+    # The workspace's own crates and incremental state depend on the checkout's path: rebuilt anyway.
+    members="$(cd "$main" && cargo tree --workspace --depth 0 --prefix none | awk 'NF {print $1}' | sort -u)"
+    mkdir -p "$tree/target/debug/build"
+    for entry in "$from"/* "$from"/.fingerprint; do
+        case "$(basename "$entry")" in
+            build | incremental | .cargo-*lock) ;;
+            *) clone "$entry" "$tree/target/debug/" ;;
+        esac
+    done
+    for entry in "$from"/build/*; do
+        grep -qxF "$(basename "$entry")" <<<"$members" || clone "$entry" "$tree/target/debug/build/"
+    done
+    echo "$tree"
