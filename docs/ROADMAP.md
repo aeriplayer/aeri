@@ -112,7 +112,7 @@ Specified step by step in [`design/phase-6-scripting.md`](design/phase-6-scripti
 
 ## Phase 7 — First GUI ✓
 
-> Usable by the developer every day.
+> A first GUI over the player: playlists, the library, search, and a layout the user writes.
 
 Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with the decisions it rests on.
 
@@ -130,33 +130,27 @@ Specified step by step in [`design/phase-7-gui.md`](design/phase-7-gui.md), with
 
 ---
 
-## Verification spike
+## Phase 8 — Daily driver
 
-> Everything the owner alone can check, in one place, so Phases 4 to 7 can close. Runs on the owner's Linux machine, which also holds the main library.
+> Enough of a player that the owner uses nothing else, so the verification spike checks the player as it will be used.
 
-Gathers what Phases 4 to 7 left owed. How to do each check is in the brief it came from; this phase adds no code except the fixes the checks find. Each finding becomes a fix with a failing test first, or a roadmap entry.
-
-- [ ] Linux build: the workspace and `aeri-gui` build and run on the owner's machine with the system packages `gpui-kit` needs ([ADR 0047](adr/0047-gpui-comes-from-gpui-kit-pinned-exactly.md))
-- [ ] Verified by listening on Linux (PipeWire), from Phase 4: gapless FLAC and MP3, sample-rate changes, volume on a held key, ReplayGain, rapid skip, seek and pause, an unplayable file; and what rate PipeWire negotiated
-- [ ] Phase 5, Step 11, on the real library: scan, the watcher, restart and resume, M3U import and export
-- [ ] Phase 6, Step 12 ([`design/phase-6-verification.md`](design/phase-6-verification.md)), on the real library
-- [ ] Phase 7, Step 13: the GUI as the player for a week, with a release build; each budget of the brief timed on the real library; frame times in a real window; a list of what was reached for and missing
-- [ ] VoiceOver over the playlist view and the transport, from Phase 7's Steps 1 and 13. Needs a Mac, which this machine is not: the one check that stays open if the spike is done on Linux alone
-- [ ] Linux leaves experimental: the README's platform note says what was checked
-- [ ] The README's Status and this roadmap record each result with its date
+Tracked in the [Phase 8 milestone](https://github.com/aeriplayer/aeri/milestone/1) ([ADR 0058](adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Its features: tag writing and one preview and dry run for every change to files, which come first; a settings interface; layout editing and presets; a read-only library health report; a tag editor; a ReplayGain scanner; and rename, move and copy by script.
 
 ---
 
-## Phase 8 — Platform integration (v0.1 milestone)
+## Verification spike
+
+> Everything the owner alone can check, in one place, done on the daily driver. Runs on the owner's Linux machine, which also holds the main library.
+
+Phases 4 to 7 are closed, and what they left owed is gathered here. The spike runs after Phase 8, so the week of use is spent with the player as it will be used. How to do each check is in the brief it came from. This phase adds no code except the fixes the checks find. Each finding becomes a fix with a failing test first, or an issue. Tracked in the [verification spike milestone](https://github.com/aeriplayer/aeri/milestone/2).
+
+---
+
+## Phase 9 — Platform integration (v0.1 milestone)
 
 > A signed binary that behaves like a native player.
 
-- [ ] Create `aeri-platform` as a `Player` frontend (ADR 0006)
-  - Linux: MPRIS via `zbus`
-  - macOS: Now Playing and remote commands via `objc2`
-- [ ] Media keys; sleep inhibition during playback
-- [ ] macOS: signed and notarized `.dmg` via `cargo-dist`
-- [ ] Linux: AUR `PKGBUILD`
+MPRIS and Now Playing through `aeri-platform` (ADR 0006), media keys and sleep inhibition, a signed macOS `.dmg`, and an AUR `PKGBUILD`. Tracked in the [Phase 9 milestone](https://github.com/aeriplayer/aeri/milestone/3).
 
 ---
 
@@ -164,11 +158,7 @@ Gathers what Phases 4 to 7 left owed. How to do each check is in the brief it ca
 
 > What makes it foobar: the user shapes it.
 
-- [ ] Layout editing inside the application; layout presets
-- [ ] Settings interface
-- [ ] Tag editor
 - [ ] DSP chain editor; equaliser
-- [ ] ReplayGain scanner
 - [ ] Fades on pause, stop, and seek; crossfade
 - [ ] Queue viewer; playback statistics (play count, rating)
 - [ ] Device selection
@@ -181,12 +171,9 @@ Gathers what Phases 4 to 7 left owed. How to do each check is in the brief it ca
 
 > The library as something you look after, never something that is changed behind your back ([ADR 0030](adr/0030-aeri-changes-nothing-it-was-not-told-to.md)).
 
-Unordered, and each needs its own design. Every item that writes to files previews first and has a dry run.
+Unordered, and each needs its own design. The health report, the tag editor and rename by script are in [Phase 8](#phase-8--daily-driver). Every item that writes to files goes through Phase 8's preview and dry run.
 
-- [ ] Library health report: missing or inconsistent tags, duplicates, unreadable files; read-only
-- [ ] Tag editing, from the v1.0 tag editor, with a preview of every change
-- [ ] Rename, move, and copy by script, with a preview and a dry run
-- [ ] Suggested fixes: aeri proposes, you accept
+- [ ] Suggested fixes from the health report: aeri proposes, you accept
 - [ ] Default scripts and layouts that ship as editable starting points, never as fixed behaviour
 
 ---

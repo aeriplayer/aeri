@@ -75,7 +75,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Phases 1 to 7 are built, ending in a first GUI. A verification spike on Linux, with the owner's own library, comes before Phase 8; see the [roadmap](docs/ROADMAP.md).
+Phases 1 to 7 are built and closed, ending in a first GUI. Phase 8 makes aeri a daily driver: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, and rename by script. A verification spike on Linux, with the owner's own library, follows it, then platform integration. Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); the order of phases is in the [roadmap](docs/ROADMAP.md).
 
 ## Building from source
 

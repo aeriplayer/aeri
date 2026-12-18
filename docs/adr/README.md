@@ -119,3 +119,4 @@ would settle it.
 | [0055](0055-unmaintained-notices-inside-the-gpui-set-are-ignored-by-id.md) | Unmaintained notices inside the GPUI set are ignored by id |
 | [0056](0056-the-visual-language-is-native-dense-and-one-accent.md) | The visual language is native, dense and one accent |
 | [0057](0057-keys-are-actions-named-in-a-keys-toml-beside-the-layout.md) | Keys are actions named in a `keys.toml` beside the layout |
+| [0058](0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md) | Work is tracked as GitHub issues, with sub-issues and dependencies |

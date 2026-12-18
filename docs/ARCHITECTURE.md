@@ -352,3 +352,4 @@ Resolve each before the crate that depends on it is written.
 | GUI crates | GPUI-free layout code in `aeri-layout`; views and the `aeri-gui` binary in `aeri-gui` | [ADR 0054](adr/0054-gpui-free-layout-code-lives-in-aeri-layout.md) |
 | GUI visual language | Native and dense: system font at 13 px, 22 px rows, a 4-point grid, 4 px corners, one blue accent, light and dark following the system; every value in `tokens.rs` | [ADR 0056](adr/0056-the-visual-language-is-native-dense-and-one-accent.md) |
 | GUI keyboard shortcuts | Actions with stable ids, bound in `keys.toml` beside `layout.toml` with three contexts; `secondary` is cmd or ctrl | [ADR 0057](adr/0057-keys-are-actions-named-in-a-keys-toml-beside-the-layout.md) |
+| Planning | GitHub issues: a milestone per phase, `Feature` issues, `Task` sub-issues, order by "blocked by" | [ADR 0058](adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md) |
