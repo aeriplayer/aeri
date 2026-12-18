@@ -3,8 +3,9 @@
 dist-manifest.json
 .mcp.json
 .opencode.json
-# Only the project's own review skill is shared.
+# Only the project's settings and its own review skill are shared.
 .claude/*
+!.claude/settings.json
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/aeri-review/

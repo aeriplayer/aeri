@@ -7,20 +7,20 @@ aeri is a music player for macOS and Linux in the tradition of foobar2000, writt
 ## House rules
 
 1. **Verify, don't recall.** Before calling a third-party API or naming a version, read the docs or source for the version in `Cargo.lock`, or the one `cargo add` resolves. Memory of crate APIs is often out of date. Where behaviour matters, probe it, and record what you found.
-2. **Follow the brief.** Build the types and traits the current design brief specifies. Do not add features, abstractions, or crates it does not ask for. When code and brief disagree after you have tried it, stop and raise it.
+2. **Follow the design note.** Build what your task's issue and its feature's design note specify. Do not add features, abstractions, or crates they do not ask for. When code and note disagree after you have tried it, stop and raise it.
 3. **A failing check means the code changes. We do not ignore, and we do not suppress.** No `#[allow]`, `#[expect]`, `cfg_attr(…, ignore)`, lint level, `--no-verify`, `deny.toml` relaxation, mutant exclusion, or excluded path. A check that fails is usually pointing at a better design, so find what it says first. An exception needs the owner's agreement, its reason written in the exception itself, and its narrowest scope.
 4. **Report only what ran.** Say what you verified, what you did not run, and what you are unsure of. An unverified claim stated as fact is worse than a gap.
-5. **Leave the tree green.** One brief step per commit. Sessions end without warning; a passing tree and an honest Status section are how the next session picks up.
+5. **Leave the tree green.** One task per pull request. Sessions end without warning; a passing tree and an honest Status section are how the next session picks up.
 6. **Keep comments rare.** Write one only if deleting it would let a reader make a mistake they cannot see coming, in at most two lines ([RUST_STYLE §12](docs/RUST_STYLE.md#12-comments)). Longer explanations go in rustdoc, `docs/`, or an ADR.
 7. **No agent attribution.** No `Co-authored-by`, "Generated with", or similar in commits, pull requests, or code. The `commit-msg` hook rejects the common forms.
 8. **Ask the owner first** before any of the following. Once a decision is agreed, record it as an ADR before writing the code ([`docs/adr/README.md`](docs/adr/README.md)).
    - weakening a check (rule 3);
    - contradicting an accepted ADR, a locked decision, or a pillar;
-   - adding a dependency the brief does not name, or a new crate;
+   - adding a dependency the design note does not name, or a new crate;
    - copying or translating code from another project;
    - writing `unsafe` outside `aeri-audio`, or allocating, locking, logging, or blocking in the real-time audio callback;
    - changing a public trait that crosses a crate boundary (`OutputSink`, `Decoder`, `DspNode`), or an existing method of the `Player` handle;
-   - pushing, merging to `main`, rewriting history, tagging a release, or changing anything on GitHub.
+   - pushing, merging to `main`, rewriting history, tagging a release, or changing anything on GitHub other than issues and milestones (ADR 0058).
 
 ## 1. Orientation
 
@@ -29,8 +29,8 @@ Run `git status` and `git log -5`, then read:
 | Read | Why |
 | --- | --- |
 | [`README.md`](README.md) › Status | Where the project is |
-| [`docs/design/`](docs/design/) | The brief for the current phase, step by step |
-| The ADRs that brief cites | The decisions it rests on, and their costs |
+| Your task's issue, and its feature's note in [`docs/design/`](docs/design/) | What to build, and what is left out |
+| The ADRs that note cites | The decisions it rests on, and their costs |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Pillars, crate graph and dependency rules, threading model, open decisions |
 | [`docs/RUST_STYLE.md`](docs/RUST_STYLE.md) | How Rust is written here, with reasons |
 | [`docs/TESTING.md`](docs/TESTING.md) | Which verification each kind of code requires |
@@ -90,6 +90,7 @@ prek run --all-files --stage pre-push      # push stage: tests, docs, dependency
 prek run cargo-clippy --all-files          # one hook
 just check                                 # both stages; the gate Claude Code's hooks run
 just fix <files>                           # prek on the given files
+just worktree <branch>                     # a task's worktree beside this checkout, dependencies prebuilt
 
 # On demand; CI runs these on every pull request
 prek run coverage --stage manual --all-files
@@ -108,15 +109,15 @@ Building on Linux needs PipeWire's headers and libclang (README › Building fro
 - `prek run --all-files` and `prek run --all-files --stage pre-push` both pass.
 - New behaviour has tests, at the level [`TESTING.md`](docs/TESTING.md) requires for that kind of code. If you touched `aeri-audio`, the `loom` and `miri` hooks pass too.
 - Public items have rustdoc.
-- The README's Status section and the roadmap checklist say what is now true.
+- The README's Status section and the task's issue say what is now true.
 - Device sinks are checked by listening, which only the owner can do. Say that it is still owed.
 - Your report says what you did not run or could not verify.
 
 ## 6. Commits and branches
 
-Work on a branch, never `main`: one branch per phase (`phase-3`), merged before the next phase begins, and one brief step per commit.
+One task, one short-lived branch, one pull request into `main` ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Name the branch after the issue (`42-path-formats`), and close the issue from the pull request with `Closes #42`. The main checkout stays on `main`, up to date and clean, and each task gets its own worktree beside it: `just worktree 42-path-formats`, which fast-forwards the main checkout to `origin/main`, cuts the worktree from it, and clones its built dependencies. Remove it with `git worktree remove` once the pull request is merged. Claude Code's own worktrees go through the same recipe (a `WorktreeCreate` hook in `.claude/settings.json`). Start a task's session inside its worktree: `just check` and the hooks run in the session's folder. Pull requests are squash-merged ([ADR 0059](docs/adr/0059-pull-requests-are-squash-merged-under-a-conventional-title.md)): the title is the commit's subject and follows the rules below, and the description is its body. There is no `develop` branch and no branch per feature or phase. A feature lands as a series of tasks, each merged green, so `main` may hold a feature that is not finished yet.
 
-Subjects follow Conventional Commits, scoped by crate, imperative, at most 72 characters. The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`.
+Subjects, and pull request titles, follow Conventional Commits, scoped by crate, imperative, at most 72 characters. The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`.
 
 ```text
 feat(engine): preload next track 5s before end of current
@@ -127,8 +128,9 @@ docs(adr): record ring buffer sizing rationale
 ## 7. Where things are tracked
 
 - **README › Status:** what works now. Update it whenever a step or phase completes.
-- **[`docs/ROADMAP.md`](docs/ROADMAP.md):** phases and their checklists.
-- **[`docs/design/`](docs/design/):** the current phase's brief.
+- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). A milestone per phase, a `Feature` issue per capability, a `Task` sub-issue per pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
+- **[Milestones](https://github.com/aeriplayer/aeri/milestones):** a phase each, its goal in the description, in the order the README's Status gives. What is wanted but unscheduled is labelled `later`; what is ruled out is closed as not planned.
+- **[`docs/design/`](docs/design/):** a design note per feature, written by its first task.
 - **[`docs/adr/`](docs/adr/README.md):** every decision, why, and what it costs. An ADR is not final until it is merged to `main`; after that a new one supersedes it.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) › Open decisions:** what must be settled before the crate that needs it.
 
