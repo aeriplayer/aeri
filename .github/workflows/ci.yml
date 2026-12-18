@@ -300,3 +300,19 @@ jobs:
 
       - name: dist plan
         run: dist plan --output-format=json
+
+  # The one check main requires. A job missing from `needs` is not gated: add every new job here.
+  ci:
+    name: ci
+    needs: [plan, checks, target, coverage, benchmarks, mutants, miri, loom, fuzz, release-plan]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job passed or was skipped by the plan
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
