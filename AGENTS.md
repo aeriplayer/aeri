@@ -7,7 +7,7 @@ aeri is a music player for macOS and Linux in the tradition of foobar2000, writt
 ## House rules
 
 1. **Verify, don't recall.** Before calling a third-party API or naming a version, read the docs or source for the version in `Cargo.lock`, or the one `cargo add` resolves. Memory of crate APIs is often out of date. Where behaviour matters, probe it, and record what you found.
-2. **Follow the design note.** Build what your task's issue and its feature's design note specify. Do not add features, abstractions, or crates they do not ask for. When code and note disagree after you have tried it, stop and raise it.
+2. **Follow the issue.** Build what your task's issue and its feature's issue specify; the plan is in their descriptions ([ADR 0060](docs/adr/0060-the-plan-lives-in-issues-and-milestones-not-in-the-repository.md)). Do not add features, abstractions, or crates they do not ask for. When code and plan disagree after you have tried it, stop and raise it.
 3. **A failing check means the code changes. We do not ignore, and we do not suppress.** No `#[allow]`, `#[expect]`, `cfg_attr(…, ignore)`, lint level, `--no-verify`, `deny.toml` relaxation, mutant exclusion, or excluded path. A check that fails is usually pointing at a better design, so find what it says first. An exception needs the owner's agreement, its reason written in the exception itself, and its narrowest scope.
 4. **Report only what ran.** Say what you verified, what you did not run, and what you are unsure of. An unverified claim stated as fact is worse than a gap.
 5. **Leave the tree green.** One task per pull request. Sessions end without warning; a passing tree and an honest Status section are how the next session picks up.
@@ -16,7 +16,7 @@ aeri is a music player for macOS and Linux in the tradition of foobar2000, writt
 8. **Ask the owner first** before any of the following. Once a decision is agreed, record it as an ADR before writing the code ([`docs/adr/README.md`](docs/adr/README.md)).
    - weakening a check (rule 3);
    - contradicting an accepted ADR, a locked decision, or a pillar;
-   - adding a dependency the design note does not name, or a new crate;
+   - adding a dependency the issue does not name, or a new crate;
    - copying or translating code from another project;
    - writing `unsafe` outside `aeri-audio`, or allocating, locking, logging, or blocking in the real-time audio callback;
    - changing a public trait that crosses a crate boundary (`OutputSink`, `Decoder`, `DspNode`), or an existing method of the `Player` handle;
@@ -29,8 +29,8 @@ Run `git status` and `git log -5`, then read:
 | Read | Why |
 | --- | --- |
 | [`README.md`](README.md) › Status | Where the project is |
-| Your task's issue, and its feature's note in [`docs/design/`](docs/design/) | What to build, and what is left out |
-| The ADRs that note cites | The decisions it rests on, and their costs |
+| Your task's issue, and its feature's issue | What to build, and what is left out |
+| The ADRs those issues cite | The decisions they rest on, and their costs |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Pillars, crate graph and dependency rules, threading model, open decisions |
 | [`docs/RUST_STYLE.md`](docs/RUST_STYLE.md) | How Rust is written here, with reasons |
 | [`docs/TESTING.md`](docs/TESTING.md) | Which verification each kind of code requires |
@@ -129,8 +129,8 @@ docs(adr): record ring buffer sizing rationale
 
 - **README › Status:** what works now. Update it whenever a task changes what works.
 - **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Milestones, a `Feature` issue per capability, a `Task` sub-issue per pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
-- **[Milestones](https://github.com/aeriplayer/aeri/milestones):** named for what each delivers, its goal in the description, in the order the README's Status gives ([ADR 0060](docs/adr/0060-milestones-are-named-for-what-they-deliver-and-the-backlog-is-issues-without-one.md)). An open issue with no milestone is in the backlog; one ruled out is closed as not planned.
-- **[`docs/design/`](docs/design/):** a design note per feature, written by its first task.
+- **[Milestones](https://github.com/aeriplayer/aeri/milestones):** named for what each delivers, its goal in the description, in the order the README's Status gives ([ADR 0060](docs/adr/0060-the-plan-lives-in-issues-and-milestones-not-in-the-repository.md)). An open issue with no milestone is in the backlog; one ruled out is closed as not planned.
+- **A `Feature` issue's description:** its plan, written by its first task, with each step a sub-issue. [`docs/design/`](docs/design/) holds only the closed briefs, as history.
 - **[`docs/adr/`](docs/adr/README.md):** every decision, why, and what it costs. An ADR is not final until it is merged to `main`; after that a new one supersedes it.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) › Open decisions:** what must be settled before the crate that needs it.
 
