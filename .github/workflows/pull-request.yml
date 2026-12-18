@@ -1,0 +1,39 @@
+name: Pull request
+
+# The title and description become the squash commit on main (ADR 0059), so they are checked
+# with the commit-msg hooks, and again whenever they are edited.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  message:
+    name: squash message
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: j178/prek-action@44924fe9ef4a6f88253c4b6b1bf11c689d3ce53d # v3.1.0
+        with:
+          install-only: true
+
+      - name: The title is a Conventional Commit, and no denied trailer is in the description
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/subject"
+          printf '%s\n\n%s\n' "$TITLE" "${BODY//$'\r'/}" > "$RUNNER_TEMP/message"
+          prek run committed --stage commit-msg --commit-msg-filename "$RUNNER_TEMP/subject"
+          prek run check-commit-trailers --stage commit-msg --commit-msg-filename "$RUNNER_TEMP/message"

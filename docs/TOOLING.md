@@ -161,6 +161,10 @@ The licences in the allowlist ask that their notice travel with the code, so eve
 - `aeri-cli` does not yet depend on `aeri-library`, so `rusqlite` and SQLite are not in the file; adding them makes the check fail until the file is regenerated.
 - **Not verified:** `dist build`, which would show whether the archive step copies the file; a run on Linux.
 
+## Pull request messages
+
+Pull requests are squash-merged, so a pull request's title becomes the subject of its commit on `main` and its description the body ([ADR 0059](adr/0059-pull-requests-are-squash-merged-under-a-conventional-title.md)). `pull-request.yml` checks them with the same hooks as a local commit message: `committed` on the title, and the trailer rules on the title and description. It runs again when either is edited. The 100-column line limit is not applied to descriptions, which GitHub shows as Markdown.
+
 ## Scheduled audit
 
 A security advisory can be published against a dependency on a day when nobody pushes. `audit.yml` runs the dependency policy daily so that is still noticed.
