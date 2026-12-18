@@ -20,7 +20,7 @@ Checked on 2026-12-17:
 - **There are three levels.** A milestone per phase (`Phase 8 — Daily driver`, `Verification spike`, `Phase 9 — Platform integration`), which states a goal and no steps. A `Feature` issue per user-facing capability in a milestone. `Task` sub-issues under it, one pull request each. Defects are `Bug` issues.
 - **Design is per feature, when the feature starts.** A feature's first task writes its note in `docs/design/`, and blocks the feature's other tasks. A decision that several features cite is its own task, ending in an ADR, and blocks those features.
 - **Order is a dependency, never a list position.** "Blocked by" records that a task needs another's result. The next piece of work is an open, unblocked issue in the current milestone.
-- **One task, one short-lived branch from `main`, one pull request into `main`,** which closes the task with `Closes #N`. There is no `develop` branch, and no branch per feature or phase. The main checkout stays on `main`, and each task is worked in its own `git worktree` under `../aeri-worktrees/`, so sessions in parallel never share a working tree.
+- **One task, one short-lived branch from `main`, one pull request into `main`,** which closes the task with `Closes #N`. There is no `develop` branch, and no branch per feature or phase. The main checkout stays on `main`, and each task is worked in its own `git worktree` under `../aeri-worktrees/`, made by `just worktree`, so sessions in parallel never share a working tree.
 - **Agents may create, edit, label, link and close issues and milestones.** Deleting issues, changing settings, and everything else on GitHub still needs the owner (AGENTS.md rule 8).
 - **`docs/ROADMAP.md` keeps the vision and the order of phases.** Once a phase's issues exist, its checklist is replaced by a link to its milestone.
 
@@ -39,7 +39,7 @@ Checked on 2026-12-17:
 - The tree can drift from the notes. Whoever finishes a task closes its issue and updates the note in the same change.
 - `main` holds features that are not finished. Before the first release that is harmless. After it, an unfinished feature must not be reachable by users, and that will need its own decision.
 - Each task's merge into `main` is the owner's (AGENTS.md rule 8), so there are many more, smaller merges to approve.
-- Each worktree has its own `target/` directory, so a task's first build is a cold one, and each worktree takes the disk space of a full build.
+- Each worktree has its own `target/`. `just worktree` clones the main checkout's built dependencies copy-on-write (APFS clones; reflinks on Linux, which fall back to a full copy on ext4), leaving out the workspace's own crates and incremental state, which depend on the checkout's path. Measured on 2026-12-17: 23 s to clone, then only the 12 workspace crates rebuild, in 15 s. The main checkout should be rebuilt after each pull, so clones start warm.
 - A GitHub Project (a board or roadmap view over the issues) needs the owner to grant the `project` scope. Until then, milestones and issue search are the views.
 
 Revisit when: GitHub drops or limits sub-issues or dependencies, or the project gains contributors whose work does not fit the milestones.

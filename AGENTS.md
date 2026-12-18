@@ -90,6 +90,7 @@ prek run --all-files --stage pre-push      # push stage: tests, docs, dependency
 prek run cargo-clippy --all-files          # one hook
 just check                                 # both stages; the gate Claude Code's hooks run
 just fix <files>                           # prek on the given files
+just worktree <branch>                     # a task's worktree beside this checkout, dependencies prebuilt
 
 # On demand; CI runs these on every pull request
 prek run coverage --stage manual --all-files
@@ -114,9 +115,9 @@ Building on Linux needs PipeWire's headers and libclang (README › Building fro
 
 ## 6. Commits and branches
 
-One task, one short-lived branch, one pull request into `main` ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Name the branch after the issue (`42-path-formats`), and close the issue from the pull request with `Closes #42`. The main checkout stays on `main`, up to date and clean, and each task gets its own worktree beside it: `git worktree add -b 42-path-formats ../aeri-worktrees/42-path-formats origin/main`. Remove it once the pull request is merged. There is no `develop` branch and no branch per feature or phase. A feature lands as a series of tasks, each merged green, so `main` may hold a feature that is not finished yet.
+One task, one short-lived branch, one pull request into `main` ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Name the branch after the issue (`42-path-formats`), and close the issue from the pull request with `Closes #42`. The main checkout stays on `main`, up to date and clean, and each task gets its own worktree beside it: `just worktree 42-path-formats`, which also clones the main checkout's built dependencies. Remove it with `git worktree remove` once the pull request is merged. Pull requests are squash-merged ([ADR 0059](docs/adr/0059-pull-requests-are-squash-merged-under-a-conventional-title.md)): the title is the commit's subject and follows the rules below, and the description is its body. There is no `develop` branch and no branch per feature or phase. A feature lands as a series of tasks, each merged green, so `main` may hold a feature that is not finished yet.
 
-Subjects follow Conventional Commits, scoped by crate, imperative, at most 72 characters. The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`.
+Subjects, and pull request titles, follow Conventional Commits, scoped by crate, imperative, at most 72 characters. The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`.
 
 ```text
 feat(engine): preload next track 5s before end of current

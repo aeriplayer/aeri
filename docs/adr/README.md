@@ -120,3 +120,4 @@ would settle it.
 | [0056](0056-the-visual-language-is-native-dense-and-one-accent.md) | The visual language is native, dense and one accent |
 | [0057](0057-keys-are-actions-named-in-a-keys-toml-beside-the-layout.md) | Keys are actions named in a `keys.toml` beside the layout |
 | [0058](0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md) | Work is tracked as GitHub issues, with sub-issues and dependencies |
+| [0059](0059-pull-requests-are-squash-merged-under-a-conventional-title.md) | Pull requests are squash-merged under a Conventional title |
