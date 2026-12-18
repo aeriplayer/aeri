@@ -58,7 +58,7 @@ fuzz/           cargo-fuzz targets for the decoder, in their own workspace (ADR 
 docs/assets/    the logo, and the scripts that generate it
 ```
 
-The crate graph is enforced by `deny.toml`: only `aeri-engine` depends on `aeri-audio`, `aeri-decode`, and `aeri-dsp`, and only `aeri-player` depends on `aeri-engine` and `aeri-library`, so frontends such as `aeri-cli` reach playback through `Player` (ADR 0006). Planned crates are created in the phase that first needs them, never scaffolded early; the full graph is in [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#crate-graph).
+The crate graph is enforced by `deny.toml`: only `aeri-engine` depends on `aeri-audio`, `aeri-decode`, and `aeri-dsp`, and only `aeri-player` depends on `aeri-engine` and `aeri-library`, so frontends such as `aeri-cli` reach playback through `Player` (ADR 0006). Planned crates are created by the first task that needs them, never scaffolded early; the full graph is in [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#crate-graph).
 
 ## 3. Golden rules
 
@@ -115,7 +115,7 @@ Building on Linux needs PipeWire's headers and libclang (README › Building fro
 
 ## 6. Commits and branches
 
-One task, one short-lived branch, one pull request into `main` ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Name the branch after the issue (`42-path-formats`), and close the issue from the pull request with `Closes #42`. The main checkout stays on `main`, up to date and clean, and each task gets its own worktree beside it: `just worktree 42-path-formats`, which fast-forwards the main checkout to `origin/main`, cuts the worktree from it, and clones its built dependencies. Remove it with `git worktree remove` once the pull request is merged. Claude Code's own worktrees go through the same recipe (a `WorktreeCreate` hook in `.claude/settings.json`). Start a task's session inside its worktree: `just check` and the hooks run in the session's folder. Pull requests are squash-merged ([ADR 0059](docs/adr/0059-pull-requests-are-squash-merged-under-a-conventional-title.md)): the title is the commit's subject and follows the rules below, and the description is its body. There is no `develop` branch and no branch per feature or phase. A feature lands as a series of tasks, each merged green, so `main` may hold a feature that is not finished yet.
+One task, one short-lived branch, one pull request into `main` ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Name the branch after the issue (`42-path-formats`), and close the issue from the pull request with `Closes #42`. The main checkout stays on `main`, up to date and clean, and each task gets its own worktree beside it: `just worktree 42-path-formats`, which fast-forwards the main checkout to `origin/main`, cuts the worktree from it, and clones its built dependencies. Remove it with `git worktree remove` once the pull request is merged. Claude Code's own worktrees go through the same recipe (a `WorktreeCreate` hook in `.claude/settings.json`). Start a task's session inside its worktree: `just check` and the hooks run in the session's folder. Pull requests are squash-merged ([ADR 0059](docs/adr/0059-pull-requests-are-squash-merged-under-a-conventional-title.md)): the title is the commit's subject and follows the rules below, and the description is its body. There is no `develop` branch and no branch per feature or milestone. A feature lands as a series of tasks, each merged green, so `main` may hold a feature that is not finished yet.
 
 Subjects, and pull request titles, follow Conventional Commits, scoped by crate, imperative, at most 72 characters. The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`.
 
@@ -127,9 +127,9 @@ docs(adr): record ring buffer sizing rationale
 
 ## 7. Where things are tracked
 
-- **README › Status:** what works now. Update it whenever a step or phase completes.
-- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). A milestone per phase, a `Feature` issue per capability, a `Task` sub-issue per pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
-- **[Milestones](https://github.com/aeriplayer/aeri/milestones):** a phase each, its goal in the description, in the order the README's Status gives. What is wanted but unscheduled is labelled `later`; what is ruled out is closed as not planned.
+- **README › Status:** what works now. Update it whenever a task changes what works.
+- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Milestones, a `Feature` issue per capability, a `Task` sub-issue per pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
+- **[Milestones](https://github.com/aeriplayer/aeri/milestones):** named for what each delivers, its goal in the description, in the order the README's Status gives ([ADR 0060](docs/adr/0060-milestones-are-named-for-what-they-deliver-and-the-backlog-is-issues-without-one.md)). An open issue with no milestone is in the backlog; one ruled out is closed as not planned.
 - **[`docs/design/`](docs/design/):** a design note per feature, written by its first task.
 - **[`docs/adr/`](docs/adr/README.md):** every decision, why, and what it costs. An ADR is not final until it is merged to `main`; after that a new one supersedes it.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) › Open decisions:** what must be settled before the crate that needs it.

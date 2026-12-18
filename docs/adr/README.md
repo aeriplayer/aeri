@@ -119,5 +119,6 @@ would settle it.
 | [0055](0055-unmaintained-notices-inside-the-gpui-set-are-ignored-by-id.md) | Unmaintained notices inside the GPUI set are ignored by id |
 | [0056](0056-the-visual-language-is-native-dense-and-one-accent.md) | The visual language is native, dense and one accent |
 | [0057](0057-keys-are-actions-named-in-a-keys-toml-beside-the-layout.md) | Keys are actions named in a `keys.toml` beside the layout |
-| [0058](0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md) | Work is tracked as GitHub issues, with sub-issues and dependencies |
+| [0058](0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md) | Work is tracked as GitHub issues, with sub-issues and dependencies (milestone names and backlog superseded by 0060) |
 | [0059](0059-pull-requests-are-squash-merged-under-a-conventional-title.md) | Pull requests are squash-merged under a Conventional title |
+| [0060](0060-milestones-are-named-for-what-they-deliver-and-the-backlog-is-issues-without-one.md) | Milestones are named for what they deliver, and the backlog is issues without one |

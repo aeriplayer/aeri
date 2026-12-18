@@ -75,7 +75,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Phases 1 to 7 are built and closed, ending in a first GUI. Phase 8 makes aeri a daily driver: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, and rename by script. A verification spike on Linux, with the owner's own library, follows it, then platform integration, then v1.0. Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); each phase is a [milestone](https://github.com/aeriplayer/aeri/milestones).
+Playback, the library, scripting and a first GUI are built. Next, the [Daily driver](https://github.com/aeriplayer/aeri/milestone/1) milestone: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, and rename by script. The [Verification spike](https://github.com/aeriplayer/aeri/milestone/2) on Linux, with the owner's own library, follows it, then [v0.1 — Platform integration](https://github.com/aeriplayer/aeri/milestone/3), then [v1.0](https://github.com/aeriplayer/aeri/milestone/4). Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); an open issue with no milestone is in the [backlog](https://github.com/aeriplayer/aeri/issues?q=is%3Aissue%20is%3Aopen%20no%3Amilestone).
 
 ## Building from source
 

@@ -1,6 +1,6 @@
 # ADR 0058 — Work is tracked as GitHub issues, with sub-issues and dependencies
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0060](0060-milestones-are-named-for-what-they-deliver-and-the-backlog-is-issues-without-one.md) for milestone names and the backlog; the rest stands
 - **Date:** 2026-12-17
 
 ## Context

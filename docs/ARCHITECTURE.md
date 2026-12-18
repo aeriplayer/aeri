@@ -52,9 +52,9 @@ aeri-gui        binary: GPUI shell, widget registry
 aeri-cli        binary: `aeri`
 ```
 
-**A crate is created in the phase that first needs it.** A stub crate still costs compile time, lockfile entries, and dependency upkeep, and its boundary hardens before any code has tested it. Eleven crates exist: `aeri-core`, `aeri-audio`, `aeri-decode`, `aeri-dsp`, `aeri-engine`, `aeri-library`, `aeri-script`, `aeri-layout`, `aeri-player`, `aeri-cli` and `aeri-gui`.
+**A crate is created by the first task that needs it.** A stub crate still costs compile time, lockfile entries, and dependency upkeep, and its boundary hardens before any code has tested it. Eleven crates exist: `aeri-core`, `aeri-audio`, `aeri-decode`, `aeri-dsp`, `aeri-engine`, `aeri-library`, `aeri-script`, `aeri-layout`, `aeri-player`, `aeri-cli` and `aeri-gui`.
 
-The split below the engine was drawn before any audio flowed and is provisional: expect the first-audio phase to reshape it, and do not contort code to preserve it.
+The split below the engine was drawn before any audio flowed and is provisional: reshape it where the code shows a better one, and do not contort code to preserve it.
 
 ### Dependency rules
 
@@ -268,7 +268,7 @@ Versions are chosen when each dependency is first used, not here.
 | Database | `rusqlite` | Bundled SQLite; one writer (ADR 0008) |
 | MPRIS | `zbus` | |
 | macOS platform | `objc2` | |
-| GUI | GPUI + `gpui-component` | Added in the GUI phase (ADR 0011) |
+| GUI | GPUI + `gpui-component` | Added with the first GUI (ADR 0011) |
 | Errors | `thiserror` (libraries) · `anyhow` (binaries) | |
 | Observability | `tracing` + `tracing-subscriber` | Never on the audio thread |
 | Distribution | `cargo-dist` | Signs, notarizes, publishes |
@@ -352,5 +352,5 @@ Resolve each before the crate that depends on it is written.
 | GUI crates | GPUI-free layout code in `aeri-layout`; views and the `aeri-gui` binary in `aeri-gui` | [ADR 0054](adr/0054-gpui-free-layout-code-lives-in-aeri-layout.md) |
 | GUI visual language | Native and dense: system font at 13 px, 22 px rows, a 4-point grid, 4 px corners, one blue accent, light and dark following the system; every value in `tokens.rs` | [ADR 0056](adr/0056-the-visual-language-is-native-dense-and-one-accent.md) |
 | GUI keyboard shortcuts | Actions with stable ids, bound in `keys.toml` beside `layout.toml` with three contexts; `secondary` is cmd or ctrl | [ADR 0057](adr/0057-keys-are-actions-named-in-a-keys-toml-beside-the-layout.md) |
-| Planning | GitHub issues: a milestone per phase, `Feature` issues, `Task` sub-issues, order by "blocked by" | [ADR 0058](adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md) |
+| Planning | GitHub issues: milestones named for what they deliver, `Feature` issues, `Task` sub-issues, order by "blocked by"; no milestone is the backlog | [ADR 0058](adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md), [ADR 0060](adr/0060-milestones-are-named-for-what-they-deliver-and-the-backlog-is-issues-without-one.md) |
 | Merging | Squash only; the pull request's title is the Conventional subject, and GitHub signs the commit | [ADR 0059](adr/0059-pull-requests-are-squash-merged-under-a-conventional-title.md) |
