@@ -130,7 +130,7 @@ docs(adr): record ring buffer sizing rationale
 - **README › Status:** what works now. Update it whenever a task changes what works.
 - **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work ([ADR 0058](docs/adr/0058-work-is-tracked-as-github-issues-with-sub-issues-and-dependencies.md)). Milestones, a `Feature` issue per capability, a `Task` sub-issue per pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
 - **[Milestones](https://github.com/aeriplayer/aeri/milestones):** named for what each delivers, its goal in the description, in the order the README's Status gives ([ADR 0060](docs/adr/0060-the-plan-lives-in-issues-and-milestones-not-in-the-repository.md)). An open issue with no milestone is in the backlog; one ruled out is closed as not planned.
-- **A `Feature` issue's description:** its plan, written by its first task, with each step a sub-issue. [`docs/design/`](docs/design/) holds only the closed briefs, as history.
+- **A `Feature` issue's description:** its plan, refined there before its first step starts, with each step a sub-issue. [`docs/design/`](docs/design/) holds only the closed briefs, as history.
 - **[`docs/adr/`](docs/adr/README.md):** every decision, why, and what it costs. An ADR is not final until it is merged to `main`; after that a new one supersedes it.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) › Open decisions:** what must be settled before the crate that needs it.
 
