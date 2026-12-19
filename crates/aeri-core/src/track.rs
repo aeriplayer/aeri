@@ -34,7 +34,7 @@ impl fmt::Display for Source {
     }
 }
 
-/// A format aeri decodes (ADR 0007).
+/// A format aeri decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Codec {
@@ -96,7 +96,7 @@ pub struct AudioProperties {
     pub codec: Option<Codec>,
 }
 
-/// A track: where its audio is, what the stream says about itself, and its tags (ADR 0009).
+/// A track: where its audio is, what the stream says about itself, and its tags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     /// Where the audio is read from.

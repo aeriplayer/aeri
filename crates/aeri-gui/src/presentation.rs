@@ -1,4 +1,4 @@
-//! The text the status bar and the window title show (the Phase 7 brief's Step 10).
+//! The text the status bar and the window title show.
 
 use std::sync::Arc;
 

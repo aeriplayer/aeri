@@ -1,6 +1,6 @@
 name: Pull request
 
-# The title and description become the squash commit on main (ADR 0059), so they are checked
+# The title and description become the squash commit on main, so they are checked
 # with the commit-msg hooks, and again whenever they are edited.
 on:
   pull_request:

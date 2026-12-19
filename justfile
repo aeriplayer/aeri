@@ -10,7 +10,7 @@ fix +files:
 test filter="":
     cargo nextest run --workspace --all-features --locked {{filter}}
 
-# A worktree for one task beside the main checkout, its dependencies cloned already built (ADR 0058).
+# A worktree for one task beside the main checkout, its dependencies cloned already built.
 worktree branch:
     #!/usr/bin/env bash
     set -euo pipefail

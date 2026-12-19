@@ -1,4 +1,4 @@
-//! Autoplaylists (ADR 0045): playlists whose entries are a query's result over the library.
+//! Autoplaylists: playlists whose entries are a query's result over the library.
 
 #[cfg(test)]
 mod tests {

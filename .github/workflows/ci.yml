@@ -231,7 +231,7 @@ jobs:
       - name: cargo miri test
         run: prek run miri --all-files --stage manual
 
-  # ADR 0018.
+  # The bridge's flush and pause protocol, checked by loom on every change to aeri-audio.
   loom:
     name: loom
     needs: plan
@@ -252,7 +252,7 @@ jobs:
       - name: loom model of the real-time bridge
         run: prek run loom --all-files --stage manual
 
-  # ADR 0015. The daily ten-minute run is in fuzz.yml.
+  # Sixty seconds on each pull request; the daily ten-minute run is in fuzz.yml.
   fuzz:
     name: fuzz
     needs: plan

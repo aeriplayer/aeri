@@ -1,4 +1,4 @@
-//! The `aeri` command-line player. It depends on `aeri-player` and `aeri-core` only (ADR 0006).
+//! The `aeri` command-line player. It depends on `aeri-player` and `aeri-core` only.
 
 mod args;
 mod commands;

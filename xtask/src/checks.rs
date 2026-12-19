@@ -1,4 +1,4 @@
-//! The multi-command checks the manual hooks and CI run (ADR 0028): coverage, mutation
+//! The multi-command checks the manual hooks and CI run: coverage, mutation
 //! testing, Miri, the loom model and fuzzing.
 
 use std::process::Command;
@@ -59,15 +59,15 @@ const COVERAGE_STEPS: [&[&str]; 6] = [
     ],
 ];
 
-/// The packages Miri leaves out (ADR 0029): `xtask` has no `unsafe`, and the engine, the player and
+/// The packages Miri leaves out: `xtask` has no `unsafe`, and the engine, the player and
 /// the CLI contain neither `unsafe` nor floating-point arithmetic, so Miri has nothing to find
 /// there, and it would cost about a minute per test that plays audio. The library has neither
 /// either, and most of its tests open a SQLite database, which is C code that Miri cannot run
-/// (ADR 0032); revisit if it gains `unsafe` or floating-point arithmetic. The script language has
-/// neither, and its property tests would be slow under Miri for nothing to find (ADR 0042). The
-/// layout crate is the same: no `unsafe`, no floating point, and property tests (ADR 0054). The GUI
+///; revisit if it gains `unsafe` or floating-point arithmetic. The script language has
+/// neither, and its property tests would be slow under Miri for nothing to find. The
+/// layout crate is the same: no `unsafe`, no floating point, and property tests. The GUI
 /// has no `unsafe` of its own, and its tests open a GPUI window and seed a player over SQLite, both
-/// C or Objective-C code that Miri cannot run (ADR 0047).
+/// C or Objective-C code that Miri cannot run.
 const MIRI_EXCLUDED: [&str; 8] = [
     "xtask",
     "aeri-engine",
@@ -156,7 +156,7 @@ pub(crate) fn loom() -> Result<()> {
 }
 
 /// Fuzzes each target for `FUZZ_SECONDS` (default 60). Runs from `fuzz/`, whose own
-/// `rust-toolchain.toml` selects the pinned nightly (ADR 0015).
+/// `rust-toolchain.toml` selects the pinned nightly.
 pub(crate) fn fuzz() -> Result<()> {
     let dir = workspace_root()?.join("fuzz");
     let seconds = fuzz_seconds(std::env::var("FUZZ_SECONDS").ok().as_deref())?;

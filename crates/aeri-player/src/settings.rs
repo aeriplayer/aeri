@@ -1,4 +1,4 @@
-//! The settings file, `config.toml` (ADR 0044): what the user can change about aeri without
+//! The settings file, `config.toml`: what the user can change about aeri without
 //! rebuilding it. For now it holds the fallback table of the script language.
 //!
 //! The file is written once, with the defaults in full, and never again: the file is the whole

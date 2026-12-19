@@ -1,4 +1,4 @@
-//! The average bitrate of a file: the bytes of audio in it over its length (ADR 0033).
+//! The average bitrate of a file: the bytes of audio in it over its length.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::num::NonZeroU32;

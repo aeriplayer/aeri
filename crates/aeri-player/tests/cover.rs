@@ -1,4 +1,4 @@
-//! The cover of a track (ADR 0051), through the player.
+//! The cover of a track, through the player.
 
 #[cfg(test)]
 mod tests {

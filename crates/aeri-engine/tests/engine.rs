@@ -1,4 +1,4 @@
-//! The engine against `FakeSink` (brief, Step 5). The tests decide when the fake device
+//! The engine against `FakeSink`. The tests decide when the fake device
 //! plays (`hold`, `allow`, `release`), so no outcome depends on how fast the engine runs.
 
 #[cfg(test)]
@@ -843,7 +843,7 @@ mod tests {
     }
 
     /// The default engine opens real files. The decoder itself is tested in `aeri-decode` and
-    /// fuzzed; these two check only that the engine reaches it (ADR 0029).
+    /// fuzzed; these two check only that the engine reaches it.
     fn real_fixture(file: &str) -> Arc<Track> {
         let path: PathBuf = [
             env!("CARGO_MANIFEST_DIR"),

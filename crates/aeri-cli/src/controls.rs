@@ -81,7 +81,7 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_are_the_ones_the_brief_names() {
+    fn seek_steps_five_seconds_and_volume_two_decibels() {
         assert_eq!(SEEK_STEP, Duration::from_secs(5));
         assert!((VOLUME_STEP_DB - 2.0).abs() < f32::EPSILON);
     }

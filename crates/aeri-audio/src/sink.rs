@@ -7,10 +7,10 @@ use aeri_core::StreamSpec;
 /// An audio output that the engine pushes interleaved `f32` blocks into.
 ///
 /// Push-style and block-oriented: a device sink hides its ring buffer and real-time
-/// callback behind this trait, so neither appears in the engine (ADR 0003).
+/// callback behind this trait, so neither appears in the engine.
 pub trait OutputSink: Send {
     /// Opens (or re-opens) the output for `requested` and returns the spec actually
-    /// negotiated. The two differ when the device or server declines (ADR 0003).
+    /// negotiated. The two differ when the device or server declines.
     ///
     /// Re-opening discards anything buffered and resets [`frames_played`](Self::frames_played).
     ///

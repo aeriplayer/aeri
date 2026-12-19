@@ -18,7 +18,7 @@ pub struct Entry {
     pub track: Arc<Track>,
 }
 
-/// What fills an autoplaylist (ADR 0045).
+/// What fills an autoplaylist.
 #[derive(Debug, Clone)]
 pub(crate) enum Fill {
     /// A query that parsed, and is run again when the library changes.
@@ -40,7 +40,7 @@ impl Fill {
 /// An ordered list of entries, which a frontend reads and only the sequence edits.
 ///
 /// An autoplaylist is one whose entries are the result of a stored query, so only the player
-/// changes them (ADR 0045).
+/// changes them.
 #[derive(Debug, Clone)]
 pub struct Playlist {
     id: PlaylistId,

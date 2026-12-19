@@ -5,7 +5,7 @@ use fastrand::Rng;
 use crate::ids::EntryId;
 
 /// Two passes over the playlist: the one being played, and the one after it, so the answer to
-/// "what next" at the end of a pass is known without drawing (ADR 0024).
+/// "what next" at the end of a pass is known without drawing.
 ///
 /// Both are permutations of the playlist's entries. `taken` is how many of `pass` have been
 /// played, so `pass[taken - 1]` is the last of them.

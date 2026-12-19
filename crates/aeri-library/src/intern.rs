@@ -1,4 +1,4 @@
-//! Sharing equal strings (ADR 0008).
+//! Sharing equal strings.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ impl Interner {
         shared
     }
 
-    /// A tag value with its key (ADR 0043): each distinct value is folded once, however many
+    /// A tag value with its key: each distinct value is folded once, however many
     /// tracks hold it.
     pub(crate) fn keyed(&mut self, text: &str) -> Keyed {
         if let Some(keyed) = self.keyed.get(text) {

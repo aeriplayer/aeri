@@ -1,5 +1,4 @@
-//! `filter`: the values of a key as a list; choosing one narrows what the other parts choose (the
-//! Phase 7 brief's Step 9).
+//! `filter`: the values of a key as a list; choosing one narrows what the other parts choose.
 
 use std::sync::Arc;
 

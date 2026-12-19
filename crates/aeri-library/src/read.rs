@@ -1,7 +1,7 @@
-//! Reading a track from a file (ADR 0031, ADR 0033).
+//! Reading a track from a file.
 //!
 //! Tags are read as `symphonia` found them, under the key the file used, so a field aeri has no
-//! mapping for is kept under its own name. Files are opened read-only (ADR 0030).
+//! mapping for is kept under its own name. Files are opened read-only.
 //!
 //! - An empty value is dropped. A value that is not UTF-8 keeps the replacement character
 //!   `symphonia` put in its place, so the damage stays visible.
@@ -110,7 +110,7 @@ pub(crate) fn read_with(path: &Path, interner: &mut Interner) -> Result<TrackRea
     read_from(file.into_file(), path, interner)
 }
 
-/// Reads `bytes` as a track. Exists only for the fuzz target (ADR 0015).
+/// Reads `bytes` as a track. Exists only for the fuzz target.
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub fn read_bytes(bytes: &[u8]) {

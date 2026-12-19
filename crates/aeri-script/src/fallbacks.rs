@@ -1,4 +1,4 @@
-//! The fallback table: which fields stand in for a missing one (ADR 0042, `docs/SCRIPTING.md`).
+//! The fallback table: which fields stand in for a missing one.
 
 use std::collections::BTreeMap;
 

@@ -1,4 +1,4 @@
-//! The bridge's shared-state primitives: `loom`'s under `cfg(loom)`, `std`'s otherwise (ADR 0018).
+//! The bridge's shared-state primitives: `loom`'s under `cfg(loom)`, `std`'s otherwise.
 
 #[cfg(loom)]
 pub(crate) use loom::sync::Arc;

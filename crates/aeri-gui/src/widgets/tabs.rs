@@ -1,4 +1,4 @@
-//! `playlist-tabs`: one tab per playlist, in the player's order (the Phase 7 brief's Step 7).
+//! `playlist-tabs`: one tab per playlist, in the player's order.
 //!
 //! Clicking a tab chooses which playlist the playlist view shows and leaves the active one, the
 //! one whose order plays next, alone.

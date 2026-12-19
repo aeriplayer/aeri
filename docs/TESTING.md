@@ -51,7 +51,7 @@ Install the tools once with `cargo xtask install-tools`.
 | The real-time callback body | Unit tests under an allocation guard | An allocation on the audio thread is a glitch, not a test failure, unless a test makes it one |
 | The engine | Integration tests against `FakeSink` | Deterministic; no device, no timing |
 | Device sinks | Manual listening, plus the above for their callback | CI runners have no audio hardware |
-| The layout file and its pixel arithmetic (`aeri-layout`) | Unit tests, property tests, and the default file parsed in a test | Pure, so it carries a 100% line floor ([ADR 0054](adr/0054-gpui-free-layout-code-lives-in-aeri-layout.md)); the default file cannot ship broken |
+| The layout file and its pixel arithmetic (`aeri-layout`) | Unit tests, property tests, and the default file parsed in a test | Pure, so it carries a 100% line floor; the default file cannot ship broken |
 | GUI views (`aeri-gui`) | Pure tests for startup and loading; GPUI's headless test context for the shell and the models, no window server | The scheduler is deterministic and refuses to run beside the player's thread, so a model is tested against a plain channel and not a live player, and a widget's commands are recorded and not carried out; no coverage floor until the first measurement, set with the owner. What the window looks like is checked by use |
 | Hot paths (decode throughput, DSP nodes, library load and scan) | Benchmarks (`cargo bench -p aeri-dsp`, run in CI under CodSpeed; `cargo bench -p aeri-library` and its `measure` example, run by hand) | A regression needs a number to be noticed |
 
@@ -62,22 +62,22 @@ Install the tools once with `cargo xtask install-tools`.
 - **No flaky tests.** No retries, no sleeps as synchronisation, no dependence on test order or wall-clock time. A test that fails one run in a hundred is failing.
 - **A bug fix starts with a failing test** that reproduces it.
 - **Property tests commit their regressions.** `proptest` writes failing cases to `proptest-regressions/`; those files are checked in.
-- **Miri runs where it can find something**: every crate with `unsafe` or floating-point arithmetic ([ADR 0029](adr/0029-the-engine-opens-tracks-through-an-opener.md)). In those crates only a test Miri cannot execute is marked `#[cfg_attr(miri, ignore = "reason")]`: C code, or the real decoder, which Miri interprets for over a minute per file. Everything else runs, property tests included. Never assert that two evaluations of `powf`, `log10` or similar are bit-equal: Miri perturbs them, and the contract is only that they agree to within rounding.
+- **Miri runs where it can find something**: every crate with `unsafe` or floating-point arithmetic. In those crates only a test Miri cannot execute is marked `#[cfg_attr(miri, ignore = "reason")]`: C code, or the real decoder, which Miri interprets for over a minute per file. Everything else runs, property tests included. Never assert that two evaluations of `powf`, `log10` or similar are bit-equal: Miri perturbs them, and the contract is only that they agree to within rounding.
 - **Fixtures are small, committed, and reproducible:** the generating command sits in a `README.md` beside them.
 
 ## Not yet in place
 
 Recorded here so the gap is visible rather than assumed away.
 
-- **`loom`** models aeri's bridge protocol against a stand-in ring, not `rtrb` itself, which uses `std` atomics `loom` cannot see ([ADR 0018](adr/0018-real-time-verification.md)).
-- **Fuzzing** covers the decoder, the M3U parser, the tag reader and the format parser (`fuzz/`, [ADR 0015](adr/0015-fuzzing-with-cargo-fuzz.md)). Each parser added later gets its own target. The corpus is not kept between runs.
+- **`loom`** models aeri's bridge protocol against a stand-in ring, not `rtrb` itself, which uses `std` atomics `loom` cannot see.
+- **Fuzzing** covers the decoder, the M3U parser, the tag reader and the format parser (`fuzz/`). Each parser added later gets its own target. The corpus is not kept between runs.
 - **Benchmarks** run in CI for the DSP nodes only. The library's 100,000-track load and scan are measured by hand ([below](#library-at-100000-tracks)), because they are too slow under CodSpeed's simulation. Decode throughput has none yet ([`TOOLING.md`](TOOLING.md#what-ci-runs-and-for-how-long)).
 - **Device sinks on Linux** cannot be exercised in CI and need a real machine.
 - **Coverage on macOS-only code** is not measured: the coverage job runs on Linux.
 
 ## Library at 100,000 tracks
 
-The budgets of [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-pointer-per-track.md) (D11 of the Phase 5 brief). Measured on 2026-11-27 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo run --release -p aeri-library --example measure -- <empty directory>`; `cargo bench -p aeri-library` repeats the load. The database is generated rows: 100,000 tracks of twelve tags each (`TITLE`, `ARTIST`, `ALBUMARTIST`, `ALBUM`, `DATE`, `GENRE`, `TRACKNUMBER`, `TOTALTRACKS`, `DISCNUMBER`, `TOTALDISCS` and two `ReplayGain` values), 2,000 artists, 8,000 albums, and a title and two `ReplayGain` values that differ from track to track.
+The library's budgets. Measured on 2026-11-27 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo run --release -p aeri-library --example measure -- <empty directory>`; `cargo bench -p aeri-library` repeats the load. The database is generated rows: 100,000 tracks of twelve tags each (`TITLE`, `ARTIST`, `ALBUMARTIST`, `ALBUM`, `DATE`, `GENRE`, `TRACKNUMBER`, `TOTALTRACKS`, `DISCNUMBER`, `TOTALDISCS` and two `ReplayGain` values), 2,000 artists, 8,000 albums, and a title and two `ReplayGain` values that differ from track to track.
 
 | Measure | Budget | Result |
 | --- | --- | --- |
@@ -90,12 +90,12 @@ The budgets of [ADR 0038](adr/0038-the-writer-keeps-a-catalogue-and-publishes-a-
 - **Resident memory is the whole process,** read from `ps`, so it includes SQLite's page cache and the writer's connection.
 - **The scan reads 100,000 copies of one fixture:** every file has the same tags and its own path, so the scan's write cost is measured and the interning of varied tags is not (the generated rows are the varied case). Copying took 13.4 s, on a warm filesystem.
 - **The 27 MB growth over the second scan is not explained.** It is probably the table of known rows and the list of candidates, freed but not returned to the operating system; nothing here checked for a leak.
-- **Folded keys** ([ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md)) changed these on 2026-11-28, measured on the same machine and example before and after: start-up load 539 to 646 ms (was 434 to 475 ms), resident after the load 171 MB (was 126 MB), first scan 3.49 s, second scan 295 ms. Both budgets hold. The generated tags are ASCII, so ICU's slow path is not in these numbers.
+- **Folded keys** changed these on 2026-11-28, measured on the same machine and example before and after: start-up load 539 to 646 ms (was 434 to 475 ms), resident after the load 171 MB (was 126 MB), first scan 3.49 s, second scan 295 ms. Both budgets hold. The generated tags are ASCII, so ICU's slow path is not in these numbers.
 - **There are no Linux numbers yet.**
 
 ## Search at 100,000 tracks
 
-The budgets of the Phase 6 brief (D8), on one thread. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo bench -p aeri-script`, over 100,000 tracks generated in memory: twelve tags each, 2,000 artists (a quarter of them with accented names), 8,000 albums, folded keys included. Median of ten samples. Re-measured the same day with foobar2000's fallback table in place (Step 8), so `artist` is a chain of four tags: 30 ms, 6 ms, 12 ms, 106 ms, 27 ms, 33 ms and 21 ms in the order of the table.
+The budgets, on one thread. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, with `cargo bench -p aeri-script`, over 100,000 tracks generated in memory: twelve tags each, 2,000 artists (a quarter of them with accented names), 8,000 albums, folded keys included. Median of ten samples. Re-measured the same day with foobar2000's fallback table in place (Step 8), so `artist` is a chain of four tags: 30 ms, 6 ms, 12 ms, 106 ms, 27 ms, 33 ms and 21 ms in the order of the table.
 
 | Measure | Budget | Result |
 | --- | --- | --- |
@@ -107,25 +107,25 @@ The budgets of the Phase 6 brief (D8), on one thread. Measured on 2026-11-29 on 
 | A word that matches nothing (every field and the path searched) | none | 36 ms |
 | Facet by artist | none | 9 ms |
 
-- **The first run missed the query budget** (58 ms): the path of every track was folded through ICU on each search. An ASCII fast path in `fold` halved it. See [ADR 0043](adr/0043-text-is-compared-by-a-folded-key.md).
+- **The first run missed the query budget** (58 ms): the path of every track was folded through ICU on each search. An ASCII fast path in `fold` halved it.
 - **Sorting by three tags is the slowest case** and is under the sort budget, but not by much; the cost is rendering and folding three keys per track and comparing them.
 - The names are mostly ASCII, so these numbers understate a library of non-ASCII names, which take ICU's slow path.
 
 ## Playlist view at 50,000 entries
 
-The budgets of the Phase 7 brief (Step 6). Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, in a release test build, in GPUI's headless test window, over a playlist of 50,000 generated entries (six tags each, 12 tracks to an album, 2,000 artists) with five columns and the group `[{albumartist} — ][{date} — ]{album}`. The measuring test was thrown away after the run, so these numbers are not repeated by any command in the repository.
+The budgets. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, in a release test build, in GPUI's headless test window, over a playlist of 50,000 generated entries (six tags each, 12 tracks to an album, 2,000 artists) with five columns and the group `[{albumartist} — ][{date} — ]{album}`. The measuring test was thrown away after the run, so these numbers are not repeated by any command in the repository.
 
 | Measure | Budget | Result |
 | --- | --- | --- |
 | Regroup after an edit (render the group format for every entry, compare, find the rows) | under 50 ms | 4.7 ms median of ten (4.4 to 5.1) |
 | One frame of layout and paint after a jump of the scroll position | no frame over 16 ms | p50 0.51 ms, p99 0.59 ms, max 0.63 ms over 600 jumps |
 
-- **The frame times leave out the GPU and the display.** The headless window does the layout and the paint's CPU side, as ADR 0047's spike did, so they show that a frame is cheap to build, not that a frame reaches the screen in time. Scrolling by trackpad on the owner's Mac is owed.
+- **The frame times leave out the GPU and the display.** The headless window does the layout and the paint's CPU side, as the GPUI spike did, so they show that a frame is cheap to build, not that a frame reaches the screen in time. Scrolling by trackpad on the owner's Mac is owed.
 - **Regrouping runs on the UI thread.** It is a tenth of its budget, so it stays there.
 
 ## Browsing at 100,000 tracks
 
-The search budget of the Phase 7 brief (Step 9): under 100 ms from keystroke to redrawn selection. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, in a release test build, on one thread, over 100,000 generated tracks (seven tags each, 2,000 artists, 8,000 albums, 25 genres). The measuring test was thrown away after the run, so these numbers are not repeated by any command in the repository.
+The search budget: under 100 ms from keystroke to redrawn selection. Measured on 2026-11-29 on an Apple M5 with 32 GB and macOS 27.2.1, in a release test build, on one thread, over 100,000 generated tracks (seven tags each, 2,000 artists, 8,000 albums, 25 genres). The measuring test was thrown away after the run, so these numbers are not repeated by any command in the repository.
 
 | Measure | Budget | Result |
 | --- | --- | --- |

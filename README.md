@@ -101,9 +101,7 @@ cargo run -p aeri-cli -- play path/to/song.flac
 | Document | What it covers |
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | Rules for working on aeri, apply to people and agents alike |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Pillars, crate graph, threading model, and the decisions still open |
-| [`docs/adr/`](docs/adr/README.md) | Every architectural decision and why it was made |
-| [`docs/design/`](docs/design/) | The briefs for work already done, as history |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | The codemap, the threads, and the invariants every change keeps |
 | [`docs/RUST_STYLE.md`](docs/RUST_STYLE.md) | How Rust is written here |
 | [`docs/TESTING.md`](docs/TESTING.md) | What verification each kind of code needs |
 | [`docs/REFERENCES.md`](docs/REFERENCES.md) | The projects aeri learns from, and what it took from each |

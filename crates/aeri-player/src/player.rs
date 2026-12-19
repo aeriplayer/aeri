@@ -1,4 +1,4 @@
-//! The handle frontends use (ADR 0006, ADR 0025).
+//! The handle frontends use.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher as _;
@@ -36,7 +36,7 @@ pub struct Player {
     /// Last, so that the library's writer is joined after the player thread has queued its final
     /// writes.
     library: Library,
-    /// After the library, so the lock outlives its writer (ADR 0049).
+    /// After the library, so the lock outlives its writer.
     _lock: Arc<DatabaseLock>,
 }
 
@@ -52,7 +52,7 @@ pub struct PlayerConfig {
     /// player's state are restored from it.
     pub database: PathBuf,
     /// The settings file, `config.toml`, written with the defaults when it does not exist
-    /// (ADR 0044).
+    ///.
     pub settings: PathBuf,
 }
 
@@ -112,7 +112,7 @@ impl Player {
         )
     }
 
-    /// Starts a player over an in-memory sink and in-memory decoders (ADR 0029), with a given
+    /// Starts a player over an in-memory sink and in-memory decoders, with a given
     /// shuffle seed and the database at `database`, for tests. Tracks are the fixture names
     /// `aeri_engine::fake_open` knows.
     ///
@@ -222,7 +222,7 @@ impl Player {
     }
 
     /// The cover of `track`: its embedded front cover, or else a `cover`, `folder` or `front`
-    /// image in its directory (ADR 0051). It is read when asked for and not kept, off the player
+    /// image in its directory. It is read when asked for and not kept, off the player
     /// thread, and not decoded. `None` when there is none.
     ///
     /// # Errors
@@ -284,7 +284,7 @@ impl Player {
     }
 
     /// Creates a playlist whose entries are what `query` matches in the library, in the query's
-    /// order, and keeps it current as the library changes (ADR 0045). Parse the query with
+    /// order, and keeps it current as the library changes. Parse the query with
     /// [`fallbacks`](Self::fallbacks). Its entries cannot be edited by hand.
     ///
     /// # Errors
@@ -350,8 +350,8 @@ impl Player {
             .await
     }
 
-    /// Adds `root` to the library and scans it (ADR 0037). The library then follows changes
-    /// under it (ADR 0039).
+    /// Adds `root` to the library and scans it. The library then follows changes
+    /// under it.
     ///
     /// # Errors
     ///
@@ -404,7 +404,7 @@ impl Player {
     }
 
     /// Sorts a playlist by `keys`, stably: the playlist itself is reordered, so what plays is
-    /// what is shown (ADR 0050). Sorting by the same key the other way round is a second click.
+    /// what is shown. Sorting by the same key the other way round is a second click.
     ///
     /// # Errors
     ///
@@ -455,7 +455,7 @@ impl Player {
     /// # Errors
     ///
     /// [`PlayerError::NothingToPlay`] when there is no entry to start;
-    /// [`PlayerError::Engine`] when the track cannot be played, after the skips of ADR 0025.
+    /// [`PlayerError::Engine`] when the track cannot be played, after skipping as many failed tracks as the playlist holds.
     pub async fn play(&self) -> Result<(), PlayerError> {
         self.request(Command::Play).await
     }

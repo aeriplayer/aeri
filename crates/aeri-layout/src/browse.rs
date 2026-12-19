@@ -1,5 +1,4 @@
-//! What the library tree, the filter panels and the search box choose together (the Phase 7
-//! brief's D8): each gives a query, or none, and the selection is the tracks that match all.
+//! What the library tree, the filter panels and the search box choose together: each gives a query, or none, and the selection is the tracks that match all.
 
 use std::sync::Arc;
 

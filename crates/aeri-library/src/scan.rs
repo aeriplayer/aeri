@@ -1,5 +1,15 @@
-//! Scanning a directory into the library (ADR 0037): the walk and the reads on threads of their
-//! own, and the writes on the writer.
+//! Scanning a directory into the library: the walk and the reads on threads of their own, and
+//! the writes on the writer.
+//!
+//! The writer applies each batch in one transaction and publishes a snapshot after it. The channel
+//! between them is short, so a fast scanner waits for a slow disk instead of filling memory, and
+//! between batches the writer checks its own queue, so a shutdown or an abandoned scan ends it.
+//!
+//! - A file whose size and modification time equal the stored ones is never opened.
+//! - Symlinks are not followed. Names that start with a dot are skipped, because macOS writes
+//!   `._name.flac` companions with no audio on exFAT and network volumes.
+//! - A walk that could not list a directory marks nothing missing, since its files would look gone.
+//! - A scan with nothing to do writes nothing.
 
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU8, NonZeroU32};

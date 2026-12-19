@@ -1,4 +1,4 @@
-//! Rendering a format against a track (ADR 0042, `docs/SCRIPTING.md`).
+//! Rendering a format against a track.
 //!
 //! Rendering cannot fail: a field that is missing renders as nothing, and the one thing a
 //! format can leave out, a section, is left out whole.

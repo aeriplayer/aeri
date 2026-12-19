@@ -1,4 +1,4 @@
-//! A hand-written parser for formats (ADR 0042).
+//! A hand-written parser for formats.
 //!
 //! One pass over the text, with open sections on an explicit stack, so no input can overflow
 //! the call stack. The parser never indexes the text: it moves by whole characters and reads

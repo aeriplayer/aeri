@@ -1,4 +1,4 @@
-//! One player per database (ADR 0049).
+//! One player per database.
 
 #[cfg(test)]
 mod tests {

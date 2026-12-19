@@ -1,5 +1,5 @@
-//! `cover`: the cover of the track that is loaded (the Phase 7 brief's Step 10), found by the
-//! player (ADR 0051), decoded by GPUI and scaled to fit. Nothing is drawn when there is none.
+//! `cover`: the cover of the track that is loaded, found by the
+//! player, decoded by GPUI and scaled to fit. Nothing is drawn when there is none.
 
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ impl Widget for CoverArt {
 }
 
 /// The image GPUI draws for `cover`, if it can decode its format. JPEG XL has no decoder yet
-/// (ADR 0051), so it is not drawn.
+///, so it is not drawn.
 fn image_of(cover: &Cover) -> Option<Arc<Image>> {
     let format = match cover.format {
         CoverFormat::Jpeg => ImageFormat::Jpeg,

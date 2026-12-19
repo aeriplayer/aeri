@@ -1,4 +1,4 @@
-//! The in-memory view of the library (ADR 0008, ADR 0032, ADR 0038).
+//! The in-memory view of the library.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

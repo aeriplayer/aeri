@@ -1,5 +1,5 @@
 //! `transport`: previous, play or pause, stop and next, with playback order and stop-after-current
-//! in a menu (the Phase 7 brief's Step 8).
+//! in a menu.
 
 use aeri_core::{PlaybackState, Transport as Motion};
 use aeri_player::{PlaybackOrder, PlayerState};

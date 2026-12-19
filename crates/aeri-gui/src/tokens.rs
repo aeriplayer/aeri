@@ -1,4 +1,4 @@
-//! The visual language (ADR 0056): every size and colour the interface uses, in one place.
+//! The visual language: every size and colour the interface uses, in one place.
 //!
 //! Widgets read these constants and the theme's colours and write no literal of their own. The
 //! theme is `gpui-component`'s, installed here with two configs, one per appearance, so a later

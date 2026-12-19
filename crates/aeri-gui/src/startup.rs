@@ -27,7 +27,7 @@ pub(crate) struct Locations {
 }
 
 impl Locations {
-    /// The default places for this user: the layout sits beside the settings (ADR 0052).
+    /// The default places for this user: the layout sits beside the settings.
     pub(crate) fn resolve() -> Result<Self, LocationError> {
         let settings = default_settings()?;
         Ok(Self {
@@ -93,7 +93,7 @@ pub(crate) fn read_keymap(path: &Path) -> Result<Keymap, Failure> {
 }
 
 /// The text of the file at `path`, which is written first, once, with `default` when it does not
-/// exist (ADR 0052, ADR 0057). aeri never writes it again.
+/// exist. aeri never writes it again.
 fn ensure_file(path: &Path, default: &str) -> io::Result<String> {
     if let Some(directory) = path.parent() {
         fs_err::create_dir_all(directory)?;

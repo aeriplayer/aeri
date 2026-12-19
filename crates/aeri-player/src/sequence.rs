@@ -1,4 +1,16 @@
-//! What plays next, decided in one place from plain data (ADR 0024).
+//! What plays next, decided in one place from plain data.
+//!
+//! [`Sequence`] owns the playlists, the active one, the cursor, the order, shuffle, the queue and
+//! stop-after-current. Its queries ([`Sequence::peek_next`], [`Sequence::peek_skip_next`],
+//! [`Sequence::peek_previous`]) are pure and idempotent, and its mutators are the only way that
+//! state changes: the player thread calls them and decides nothing itself.
+//!
+//! - Ids come from two counters and are never reused; a command naming a gone id is an error.
+//! - The cursor is the last entry taken from the order. Taking a queued entry leaves it alone, so
+//!   the order resumes where it was. Removing the cursor's entry moves it back one place.
+//! - A natural advance and a skip differ: stop-after-current and repeat-track apply to the first.
+//! - Shuffle keeps two passes, the one playing and the next, so what follows the end of a pass is
+//!   known without drawing.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -696,7 +708,7 @@ impl Sequence {
         Ok(order)
     }
 
-    /// Sorts a playlist by `keys`, stably, as one edit (ADR 0050). Returns the new order, for
+    /// Sorts a playlist by `keys`, stably, as one edit. Returns the new order, for
     /// storing. With no keys nothing changes.
     ///
     /// # Errors

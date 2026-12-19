@@ -1,4 +1,4 @@
-//! The aeri script language: formats that turn a track into text (ADR 0042, `docs/SCRIPTING.md`).
+//! The aeri script language: formats that turn a track into text.
 //!
 //! A format is parsed once, into a tree no caller sees, with [`Format::parse`]. Parsing
 //! never panics, whatever the text, and reports what is wrong with a byte span a search box or a

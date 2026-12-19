@@ -1,4 +1,4 @@
-//! A generated library for the measurements (ADR 0038): rows, not audio files.
+//! A generated library for the measurements: rows, not audio files.
 
 use std::error::Error;
 use std::path::Path;

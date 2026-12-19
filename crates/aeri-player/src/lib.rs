@@ -1,11 +1,11 @@
 //! Playlists, the queue, and playback order, and the [`Player`] handle that frontends use.
 //!
 //! [`Player`] is a cloneable handle to one thread that owns a [`Sequence`], which decides what
-//! plays after what (ADR 0024), and the playback engine, whose slot it keeps filled
-//! (ADR 0025). Frontends depend on this crate and on nothing beneath it (ADR 0006).
+//! plays after what, and the playback engine, whose slot it keeps filled
+//!. Frontends depend on this crate and on nothing beneath it.
 //!
-//! The player also owns the library (ADR 0040) and keeps its playlists, queue and state in it
-//! (ADR 0041).
+//! The player also owns the library and keeps its playlists, queue and state in it
+//!.
 //!
 //! The `test-util` feature adds [`Player::with_fake_sink`] and [`Player::append_tracks`], and
 //! re-exports the fake sink the first takes, so frontends can test against a real player. It is

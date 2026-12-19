@@ -1,5 +1,10 @@
 //! What the writer thread owns: the connection, the shared strings, and what the snapshot is
-//! built from (ADR 0038).
+//! built from.
+//!
+//! The catalogue maps each row id to the `Arc<Track>` of every present track. A committed batch
+//! updates it, and publishing copies one pointer per track without a query. If an update fails after
+//! a commit, the store is marked stale and the next publish rebuilds the catalogue from the database.
+//! The interner lives as long as the library and never evicts.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;

@@ -1,5 +1,5 @@
 //! The engine against decoders that are exactly as long, as wide or as faulty as a test says
-//! (ADR 0029): track lengths around the decode block, other channel counts, and a decode that
+//!: track lengths around the decode block, other channel counts, and a decode that
 //! fails part-way. The real fixtures are all one second of stereo, so none of this is reachable
 //! with them.
 

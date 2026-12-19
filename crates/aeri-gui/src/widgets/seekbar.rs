@@ -1,5 +1,5 @@
-//! `seekbar`: where in the track playback is, and a slider to move it (the Phase 7 brief's
-//! Step 8). A drag previews and seeks once, on release.
+//! `seekbar`: where in the track playback is, and a slider to move it
+//!. A drag previews and seeks once, on release.
 
 use std::time::Duration;
 

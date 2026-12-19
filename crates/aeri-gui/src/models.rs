@@ -1,4 +1,4 @@
-//! What every widget reads: the player's state as a GPUI model (the Phase 7 brief's D5).
+//! What every widget reads: the player's state as a GPUI model.
 //!
 //! A widget observes only the models it reads, so a change it does not read does not redraw it.
 //! The playback and library models arrive with the first widget that reads them.
@@ -51,7 +51,7 @@ pub(crate) enum Request {
 #[derive(Debug, Default)]
 pub(crate) struct Requests(pub(crate) Option<Request>);
 
-/// What the playlist view shows (the Phase 7 brief's D8).
+/// What the playlist view shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Viewed {
     /// A playlist: the one chosen, which is the active one until something chooses another.

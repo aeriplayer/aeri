@@ -1,4 +1,4 @@
-//! Every widget compiled into aeri, by id (ADR 0053).
+//! Every widget compiled into aeri, by id.
 
 use crate::widget::{SettingsError, WidgetEntry};
 

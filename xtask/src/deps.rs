@@ -2,12 +2,11 @@
 //!
 //! - Every external dependency a workspace crate declares turns default features off and
 //!   names the features it uses, so nothing is compiled that the code did not ask for.
-//! - `deny.toml` allows build scripts only through checksummed `bans.build.bypass` entries
-//!   (ADR 0034): `allow-build-scripts` stays empty, and every entry still names a crate with
-//!   a build script, so the list cannot accumulate stale permissions.
+//! - `deny.toml` allows build scripts only through checksummed `bans.build.bypass` entries:
+//!   `allow-build-scripts` stays empty, and every entry still names a crate with a build script, so the list cannot accumulate stale permissions.
 //!
 //! - Build-time code that `deny.toml` cannot pin: files a build script includes, procedural
-//!   macros and build-dependencies (`build_time`, ADR 0034).
+//!   macros and build-dependencies (`build_time`).
 //!
 //! All are read from `cargo metadata` for each platform in `deny.toml`'s `[graph]`, the
 //! same dependency graph cargo-deny checks.
@@ -174,13 +173,13 @@ fn default_feature_violations(declared: &BTreeSet<Declared>) -> impl Iterator<It
         })
 }
 
-/// A non-empty `allow-build-scripts` trusts a crate by name, which ADR 0034 replaces with a
-/// checksum.
+/// A non-empty `allow-build-scripts` trusts a crate by name; a checksum trusts the bytes
+/// that were read.
 fn allowed_by_name(allowed: &[toml::Value]) -> impl Iterator<Item = String> {
     (!allowed.is_empty())
         .then(|| {
             "deny.toml: allow-build-scripts must stay empty; record the build script's checksum in \
-         a [[bans.build.bypass]] entry instead (ADR 0034)"
+         a [[bans.build.bypass]] entry instead"
                 .to_owned()
         })
         .into_iter()

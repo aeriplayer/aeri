@@ -1,5 +1,5 @@
 //! What the library tree, the filter panels and the search box choose together, and the tracks
-//! that are (the Phase 7 brief's D8). It is held in memory and not stored.
+//! that are. It is held in memory and not stored.
 
 use std::sync::Arc;
 

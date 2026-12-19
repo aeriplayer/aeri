@@ -1,4 +1,10 @@
-//! [`OutputSink`] on macOS, through CoreAudio's default output unit (ADR 0016, ADR 0017).
+//! [`OutputSink`] on macOS, through CoreAudio's default output unit.
+//!
+//! `configure` asks the default device for the source rate. If the device does not switch, it keeps
+//! its rate and the output unit converts; the sink still reports the requested spec as negotiated,
+//! because it can always consume it. aeri never takes the device in hog mode, so other applications
+//! keep their audio. Why the device stayed at its rate is logged: a rate it does not offer at `info`
+//! (Bluetooth headphones offer 24 and 48 kHz only), a rate it offers but refused at `warn`.
 
 use std::fmt;
 
@@ -17,7 +23,7 @@ use crate::{OutputSink, SinkError};
 /// Plays through the system's default output device.
 ///
 /// [`configure`](OutputSink::configure) switches the device to the requested sample rate
-/// when it offers it; otherwise CoreAudio converts (ADR 0017). It never takes the device
+/// when it offers it; otherwise CoreAudio converts. It never takes the device
 /// exclusively, so other apps keep playing.
 #[derive(Debug, Default)]
 pub struct CoreAudioSink {
@@ -123,7 +129,7 @@ impl OutputSink for CoreAudioSink {
     }
 }
 
-/// Logs why the device stayed at its own rate (ADR 0017). A rate the device does not offer
+/// Logs why the device stayed at its own rate. A rate the device does not offer
 /// is routine, so it is `info`; a rate it offers but would not switch to is a `warn`.
 fn report_kept_rate(device: u32, rate: u32, error: coreaudio::Error) {
     let name = get_device_name(device).unwrap_or_else(|_| "the output device".to_owned());

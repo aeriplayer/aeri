@@ -1,4 +1,4 @@
-//! Playlists as M3U and M3U8 files (ADR 0030: aeri writes a file only when told to).
+//! Playlists as M3U and M3U8 files, written only when the user asks.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};

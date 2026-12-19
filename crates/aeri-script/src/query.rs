@@ -1,4 +1,4 @@
-//! A query: the tracks a search box, a filter or an autoplaylist picks (ADR 0042).
+//! A query: the tracks a search box, a filter or an autoplaylist picks.
 
 use std::fmt::{self, Write as _};
 use std::num::NonZeroUsize;
@@ -48,7 +48,7 @@ pub(crate) struct Parsed {
     pub(crate) limit: Option<NonZeroUsize>,
 }
 
-/// A condition on a track. Needles are folded keys (ADR 0043).
+/// A condition on a track. Needles are folded keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Filter {
     /// The empty query.

@@ -1,4 +1,4 @@
-//! Resolving paths to tracks, reading the files the library has not read (ADR 0040).
+//! Resolving paths to tracks, reading the files the library has not read.
 
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt as _;

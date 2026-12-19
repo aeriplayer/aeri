@@ -1,6 +1,6 @@
 # References
 
-Projects aeri learns from. None of them is a specification: where one of their conventions is awkward, aeri takes the cleaner design and records the cost in an ADR ([ARCHITECTURE](ARCHITECTURE.md), pillar 8).
+Projects aeri learns from. None of them is a specification: where one of their conventions is awkward, aeri takes the cleaner design and says what it costs.
 
 | Project | What aeri takes from it |
 | --- | --- |

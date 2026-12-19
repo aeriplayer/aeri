@@ -1,5 +1,5 @@
 //! `status`: what the engine is doing, a format for the track loaded, and the last command's
-//! error until the next one succeeds (the Phase 7 brief's Step 10).
+//! error until the next one succeeds.
 
 use aeri_core::PlaybackState;
 use aeri_script::{Fallbacks, Format};

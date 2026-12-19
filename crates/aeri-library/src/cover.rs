@@ -1,4 +1,4 @@
-//! The cover of a track, read when it is asked for and never kept (ADR 0051).
+//! The cover of a track, read when it is asked for and never kept.
 
 use std::ffi::OsStr;
 use std::io;
@@ -95,7 +95,7 @@ pub enum CoverError {
 }
 
 /// The cover of the track at `path`: its embedded front cover, or else a `cover`, `folder` or
-/// `front` image in its directory (ADR 0051). `None` when there is neither.
+/// `front` image in its directory. `None` when there is neither.
 ///
 /// The files are read on a thread of their own, so the caller is never blocked on the disk.
 ///

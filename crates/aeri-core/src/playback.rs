@@ -32,7 +32,7 @@ pub enum PlaybackState {
         transport: Transport,
         /// How far into `track` the output has played.
         position: Duration,
-        /// The spec the output actually negotiated (ADR 0003). `None` until known.
+        /// The spec the output actually negotiated. `None` until known.
         output: Option<StreamSpec>,
     },
 }

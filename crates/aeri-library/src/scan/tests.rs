@@ -1,4 +1,4 @@
-//! The scan, through the public handle, over a temporary tree of the fixtures (ADR 0037).
+//! The scan, through the public handle, over a temporary tree of the fixtures.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};

@@ -15,7 +15,7 @@ aeri-player   = { path = "../crates/aeri-player" }
 aeri-script   = { path = "../crates/aeri-script" }
 libfuzzer-sys = { version = "0.4.13", default-features = false, features = ["link_libfuzzer"] }
 
-# ADR 0015: not a member of the root workspace.
+# Not a member of the root workspace.
 [workspace]
 
 [[bin]]

@@ -1,4 +1,4 @@
-//! What a widget asks the player to do (the Phase 7 brief's D5).
+//! What a widget asks the player to do.
 //!
 //! A widget sends a [`Command`] and does not wait: the player's answer arrives as a new state on
 //! the models. A command that fails leaves its error in [`Models::error`](crate::models::Models),
@@ -86,7 +86,7 @@ type Fetch = Rc<dyn Fn(Arc<Track>, &mut App) -> Task<Option<Cover>>>;
 ///
 /// The handle is held here and nowhere else, so that [`release`](Self::release) is the last drop
 /// of the [`Player`], which stores where playback was and waits for the library to write it
-/// (ADR 0041).
+///.
 #[derive(Clone)]
 pub(crate) struct Commands {
     send: Sender,
@@ -144,7 +144,7 @@ impl Commands {
         self
     }
 
-    /// The cover of `track`, read on a thread of its own (ADR 0051), or `None` when it has none.
+    /// The cover of `track`, read on a thread of its own, or `None` when it has none.
     pub(crate) fn cover(&self, track: Arc<Track>, cx: &mut App) -> Task<Option<Cover>> {
         (self.fetch)(track, cx)
     }
