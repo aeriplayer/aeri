@@ -1,10 +1,10 @@
 //! Audio decoding: the [`Decoder`] trait, and [`open`] to get one for a [`Source`].
 //!
-//! Decoding goes through symphonia (ADR 0007), which stays an implementation detail: no
+//! Decoding goes through symphonia, which stays an implementation detail: no
 //! symphonia type appears in this crate's API. The supported formats are FLAC and MP3.
 //!
 //! The `test-util` feature adds an in-memory [`FakeDecoder`] and [`fake_open`], for tests of code
-//! that plays tracks (ADR 0029). It is for dev-dependencies only.
+//! that plays tracks. It is for dev-dependencies only.
 
 mod error;
 #[cfg(feature = "test-util")]
@@ -71,7 +71,7 @@ pub fn open(source: &Source) -> Result<Box<dyn Decoder>, DecodeError> {
     }
 }
 
-/// Probes in-memory `bytes`. Exists only for the fuzz target (ADR 0015).
+/// Probes in-memory `bytes`. Exists only for the fuzz target.
 ///
 /// # Errors
 ///

@@ -1,4 +1,11 @@
-//! The player thread: the one owner of the sequence and of the engine (ADR 0025).
+//! The player thread: the one owner of the sequence and of the engine.
+//!
+//! One inbox carries commands, engine events and shutdown. Every track handed to the engine is a
+//! fresh `Arc`, an offer, and each engine event is matched to its offer by `Arc::ptr_eq`: an event
+//! that matches no outstanding offer is from before the last `play`, and is ignored. After every edit
+//! or event that can change what plays next, the slot is compared with the sequence and refilled
+//! only when they differ. A track that fails is skipped; after as many failures in a row as the
+//! playlist has entries, the player stops and reports the error.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -52,7 +59,7 @@ pub(crate) struct Actor {
     playing: Option<Offer>,
     /// Failures since a track last played.
     failures: usize,
-    /// Everything the player keeps across restarts goes to the library as edits (ADR 0041).
+    /// Everything the player keeps across restarts goes to the library as edits.
     library: Library,
     /// Where `play` starts, after a restore.
     resume: Option<ResumePoint>,
@@ -60,7 +67,7 @@ pub(crate) struct Actor {
     stored_queue: Vec<Position>,
     /// The rest of the state as the library has it, apart from how far into the track.
     stored: Option<Kept>,
-    /// Runs the queries of autoplaylists, off this thread (ADR 0045).
+    /// Runs the queries of autoplaylists, off this thread.
     searcher: Searcher,
     /// The newest search asked for of each autoplaylist, until its answer is applied. An answer
     /// for any other version is out of date and ignored.

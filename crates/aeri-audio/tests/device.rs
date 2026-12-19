@@ -1,4 +1,4 @@
-//! Plays through the real default output device. Run by hand and listen (brief, Step 4):
+//! Plays through the real default output device. Run by hand and listen:
 //! `cargo test -p aeri-audio --test device -- --ignored`
 
 #[cfg(test)]

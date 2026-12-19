@@ -1,6 +1,6 @@
-//! Where aeri keeps its files by default, the same for every frontend (ADR 0041, ADR 0044): two
-//! frontends that disagreed would open two databases, and the lock of ADR 0049 would protect
-//! neither.
+//! Where aeri keeps its files by default, the same for every frontend: two
+//! frontends that disagreed would open two databases, and the lock that keeps one player per
+//! database would protect neither.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -53,7 +53,7 @@ pub fn default_database() -> Result<PathBuf, LocationError> {
 ///
 /// It is `$XDG_CONFIG_HOME/aeri/config.toml`, or `~/.config/aeri/config.toml` when that is unset
 /// or not an absolute path, on every platform, because it is a file meant to be edited by hand
-/// (ADR 0044). The layout and key files of a frontend sit beside it.
+///. The layout and key files of a frontend sit beside it.
 ///
 /// # Errors
 ///

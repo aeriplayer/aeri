@@ -1,8 +1,7 @@
 //! Playback domain types shared across aeri: the shape of a PCM stream, the track being
 //! played, the state the engine publishes, and the gain applied on the way out.
 //!
-//! This crate depends on no other workspace crate. Tags are an open, multi-value map (ADR 0009,
-//! ADR 0031); playlists and the queue live in `aeri-player` (ADR 0005).
+//! This crate depends on no other workspace crate. Tags are an open, multi-value map; playlists and the queue live in `aeri-player`.
 
 mod fold;
 mod order;

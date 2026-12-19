@@ -1,4 +1,16 @@
-//! [`OutputSink`] on Linux, through a PipeWire stream (ADR 0019).
+//! [`OutputSink`] on Linux, through a PipeWire stream.
+//!
+//! Each `configure` starts a thread, `aeri-pipewire`, that owns the main loop, context, core, stream
+//! and listener, and runs the loop until it is told to stop. The sink keeps the bridge's writer, a
+//! channel that quits the loop, a channel on which the thread reports failures, and the thread's
+//! handle; dropping the stream stops and joins it.
+//!
+//! The stream asks for interleaved `F32LE` at the source rate and connects with
+//! `AUTOCONNECT | MAP_BUFFERS | RT_PROCESS`, never `EXCLUSIVE`, `NO_CONVERT` or `node.force-rate`:
+//! other applications keep their audio, and PipeWire converts whatever the graph runs at. So
+//! `configure` reports the requested spec as negotiated, and the loop thread logs the graph's rate
+//! when it differs. An error after streaming has started is device loss: every later `write`
+//! returns `SinkError::DeviceLost`.
 
 use std::fmt;
 use std::io::{self, Cursor};
@@ -20,7 +32,7 @@ const STARTUP: Duration = Duration::from_secs(2);
 const SAMPLE_BYTES: usize = size_of::<f32>();
 
 /// Linked by the session manager, mapped into memory, processed on the real-time thread.
-/// Never `EXCLUSIVE` or `NO_CONVERT`: other apps keep their audio (ADR 0019).
+/// Never `EXCLUSIVE` or `NO_CONVERT`: other apps keep their audio.
 const FLAGS: StreamFlags = StreamFlags::AUTOCONNECT
     .union(StreamFlags::MAP_BUFFERS)
     .union(StreamFlags::RT_PROCESS);
@@ -28,7 +40,7 @@ const FLAGS: StreamFlags = StreamFlags::AUTOCONNECT
 /// Plays through PipeWire's default output.
 ///
 /// [`configure`](OutputSink::configure) asks the graph for the stream's sample rate; when
-/// the graph runs at another rate, PipeWire converts (ADR 0019). It never takes the device
+/// the graph runs at another rate, PipeWire converts. It never takes the device
 /// exclusively, so other apps keep playing.
 #[derive(Debug, Default)]
 pub struct PipeWireSink {
@@ -323,7 +335,7 @@ impl<Q: FnMut()> Startup<Q> {
     }
 }
 
-/// Logs whether PipeWire resamples: the graph's rate is the server's choice (ADR 0019).
+/// Logs whether PipeWire resamples: the graph's rate is the server's choice.
 fn report_rate(stream: &pw::stream::Stream, rate: u32) {
     match stream.time() {
         Ok(time) => {
@@ -356,8 +368,8 @@ fn frame_bytes(spec: StreamSpec) -> i32 {
 /// The callback body: renders `requested` frames (all that fit, if 0) into the front of
 /// `bytes` and returns how many bytes it wrote.
 ///
-/// Real-time safe: no allocation, locking, blocking, or panicking (brief, Step 4). One
-/// render per buffer keeps ADR 0016's guarantee that no buffer mixes old and new audio.
+/// Real-time safe: no allocation, locking, blocking, or panicking. One
+/// render per buffer keeps the bridge's guarantee that no buffer mixes old and new audio.
 fn fill<R: RingReader>(
     renderer: &mut Renderer<R>,
     bytes: &mut [u8],
@@ -378,10 +390,7 @@ fn fill<R: RingReader>(
 }
 
 /// Views PipeWire's byte buffer as samples, or as nothing if it is not aligned for `f32`.
-#[expect(
-    unsafe_code,
-    reason = "PipeWire hands out audio buffers as bytes (ADR 0019)"
-)]
+#[expect(unsafe_code, reason = "PipeWire hands out audio buffers as bytes")]
 fn as_samples(bytes: &mut [u8]) -> &mut [f32] {
     // SAFETY: every bit pattern is a valid `f32`, and `align_to_mut` yields only aligned,
     // in-bounds elements of the initialised bytes it is given.

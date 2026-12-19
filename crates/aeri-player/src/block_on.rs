@@ -1,4 +1,4 @@
-//! Waits for a future on a thread that has no runtime (ADR 0025).
+//! Waits for a future on a thread that has no runtime.
 
 use std::future::Future;
 use std::pin::pin;

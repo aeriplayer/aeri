@@ -1,4 +1,4 @@
-//! What the player keeps across restarts (ADR 0041): a player is closed by dropping it and
+//! What the player keeps across restarts: a player is closed by dropping it and
 //! another is opened on the same database.
 
 #[cfg(test)]

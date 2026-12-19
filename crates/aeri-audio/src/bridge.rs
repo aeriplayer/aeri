@@ -1,9 +1,25 @@
-//! The hand-off between a device sink and its real-time callback (ADR 0016).
+//! The hand-off between a device sink and its real-time callback.
 //!
-//! The sink owns a [`Writer`]; the platform callback owns a [`Renderer`]. Between them are
-//! a single-producer, single-consumer ring of interleaved samples and four `Relaxed`
-//! atomics, each written by one side only. Positions count samples since the bridge was
-//! built, with discarded samples counted as consumed.
+//! The sink owns a [`Writer`]; the platform callback owns a [`Renderer`]. Between them are a
+//! single-producer, single-consumer `rtrb` ring of interleaved samples, holding 200 ms of the
+//! configured spec, and four `Relaxed` atomics, each written by one side only. Positions count
+//! samples since the bridge was built, with discarded samples counted as consumed.
+//!
+//! - `paused`: the callback writes silence and consumes nothing.
+//! - `flush_at`: written by the writer. Nothing before this position may be played.
+//! - `read_pos`: written by the callback. The position of the next sample it will consume.
+//! - `underruns`: buffers the callback could not fill, counted only once audio has played since
+//!   the last flush, so the first buffer after a flush or a start is never one.
+//!
+//! # Flush without a handshake
+//!
+//! [`Writer::flush`] stores the writer's position into `flush_at` and returns, so new audio may be
+//! written at once. Each render reads the ring's fill level first and `flush_at` second, then
+//! discards up to `flush_at`. `rtrb` publishes samples with release and acquire, so a render that
+//! sees post-flush audio also sees the flush before it: no device buffer mixes pre-flush and
+//! post-flush audio. Swapping the two reads breaks that, and the `loom` model in this module fails.
+//! Frames played are `read_pos - flush_at`, floored at zero, so a flush resets them with no extra
+//! state.
 
 use std::num::NonZeroU64;
 
@@ -11,7 +27,7 @@ use aeri_core::StreamSpec;
 
 use crate::sync::{Arc, AtomicBool, AtomicU64, Ordering};
 
-/// How much audio a device sink's ring holds: a fifth of a second (ADR 0016).
+/// How much audio a device sink's ring holds: a fifth of a second.
 const BUFFERED_SECONDS_RECIPROCAL: usize = 5;
 
 /// The producer end of a sample ring.
@@ -115,7 +131,7 @@ pub(crate) fn bridge<W: RingWriter, R: RingReader>(
     )
 }
 
-/// Builds a device sink's bridge: an `rtrb` ring holding 200 ms of `spec` (ADR 0016).
+/// Builds a device sink's bridge: an `rtrb` ring holding 200 ms of `spec`.
 pub(crate) fn device_bridge(
     spec: StreamSpec,
 ) -> (Writer<rtrb::Producer<f32>>, Renderer<rtrb::Consumer<f32>>) {
@@ -190,14 +206,14 @@ pub(crate) struct Renderer<R> {
 impl<R: RingReader> Renderer<R> {
     /// Fills `out` with interleaved samples, or silence where there are none.
     ///
-    /// Real-time safe: no allocation, locking, blocking, or panicking (brief, Step 4).
+    /// Real-time safe: no allocation, locking, blocking, or panicking.
     pub(crate) fn render(&mut self, out: &mut [f32]) {
         if self.shared.paused.load(Ordering::Relaxed) {
             out.fill(0.0);
             return;
         }
 
-        // The ring's fill level must be read before `flush_at` (ADR 0016).
+        // The ring's fill level must be read before `flush_at`.
         let available = self.ring.available();
         let flush_at = self.shared.flush_at.load(Ordering::Relaxed);
         let stale = usize::try_from(flush_at.saturating_sub(self.read_pos)).unwrap_or(usize::MAX);
@@ -205,7 +221,7 @@ impl<R: RingReader> Renderer<R> {
         let available = available.saturating_sub(skipped);
         self.read_pos = self.read_pos.saturating_add(skipped as u64);
 
-        // Audio has played since the last flush (ADR 0026), so an empty ring now is a stall.
+        // Audio has played since the last flush, so an empty ring now is a stall.
         let playing = self.read_pos > flush_at;
 
         let wanted = out.len() - out.len() % self.channels;
@@ -440,7 +456,7 @@ mod tests {
     }
 }
 
-/// `loom` models of the flush and pause protocol over a `loom`-visible ring (ADR 0018).
+/// `loom` models of the flush and pause protocol over a `loom`-visible ring.
 #[cfg(test)]
 #[cfg(loom)]
 mod loom_model {

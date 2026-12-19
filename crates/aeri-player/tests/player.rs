@@ -1,4 +1,4 @@
-//! The player against the real engine over a fake sink (brief, Step 7). The tests decide
+//! The player against the real engine over a fake sink. The tests decide
 //! when the fake device plays (`hold`, `allow`, `release`), so no outcome depends on how fast
 //! the threads run.
 

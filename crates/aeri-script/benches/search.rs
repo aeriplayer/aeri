@@ -1,4 +1,4 @@
-//! Searching, rendering and sorting 100,000 tracks (the Phase 6 brief's D8). Run with
+//! Searching, rendering and sorting 100,000 tracks. Run with
 //! `cargo bench -p aeri-script`; CI does not run it, because a hundred thousand tracks is far too
 //! slow under `CodSpeed`'s simulation.
 //!

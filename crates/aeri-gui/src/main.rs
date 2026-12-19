@@ -1,4 +1,4 @@
-//! The graphical interface: a window drawn from a layout file (ADR 0052, ADR 0054).
+//! The graphical interface: a window drawn from a layout file.
 
 mod actions;
 mod browse;
@@ -92,7 +92,7 @@ fn open_shell(ready: Ready, cx: &mut App) {
     let models = Models::new(player, cx);
     keys::handle(&models, cx);
     // Quitting lets go of the player, which stores where playback was and waits for the library
-    // to write it (ADR 0041). The process would otherwise end without running that drop.
+    // to write it. The process would otherwise end without running that drop.
     let commands = models.commands.clone();
     cx.on_app_quit(move |_| {
         commands.release();

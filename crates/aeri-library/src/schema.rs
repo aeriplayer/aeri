@@ -1,4 +1,4 @@
-//! Opening the database: its settings, and bringing its schema up to date (ADR 0031, ADR 0032).
+//! Opening the database: its settings, and bringing its schema up to date.
 
 use std::path::Path;
 

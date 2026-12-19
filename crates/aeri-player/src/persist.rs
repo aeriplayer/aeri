@@ -1,4 +1,4 @@
-//! The player's state in the library's terms, and back (ADR 0041).
+//! The player's state in the library's terms, and back.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ pub(crate) struct Restored {
 
 /// A sequence, volume, gain and resume point from what was stored. Anything stored that does not
 /// name something that exists is left out. A stored query is parsed with `fallbacks`; one that no
-/// longer parses is kept as text, with a warning, and its playlist keeps its entries (ADR 0045).
+/// longer parses is kept as text, with a warning, and its playlist keeps its entries.
 pub(crate) fn restore(seed: u64, session: Session, fallbacks: &Fallbacks) -> Restored {
     let mut playlists = Vec::with_capacity(session.playlists.len());
     let mut homes: HashMap<EntryId, PlaylistId> = HashMap::new();

@@ -1,4 +1,4 @@
-//! The playback thread: the one owner of playback state (ADR 0004).
+//! The playback thread: the one owner of playback state.
 
 use std::collections::VecDeque;
 use std::mem;
@@ -79,7 +79,7 @@ pub(crate) struct Playback {
     chain: Chain,
     /// The stream spec the sink is open for, and the spec it negotiated.
     opened: Option<(StreamSpec, StreamSpec)>,
-    /// The track taken when the current one ends, already opened (ADR 0027).
+    /// The track taken when the current one ends, already opened.
     next: Option<(Arc<Track>, Box<dyn Decoder>)>,
     active: Option<Active>,
     last_published: Instant,
@@ -255,7 +255,7 @@ impl Playback {
     }
 
     /// Fills or clears the slot. A file that cannot be opened is reported at once and leaves the
-    /// slot empty, so the current track plays on and the owner can offer another (ADR 0027).
+    /// slot empty, so the current track plays on and the owner can offer another.
     fn set_next(&mut self, track: Option<Arc<Track>>) {
         self.next = track.and_then(|track| match (self.open)(&track.source) {
             Ok(decoder) => Some((track, decoder)),
@@ -406,7 +406,7 @@ impl Playback {
         }
     }
 
-    /// The current decoder is exhausted: take the next slot (ADR 0005).
+    /// The current decoder is exhausted: take the next slot.
     fn end_of_track(&mut self) {
         let Some(active) = &mut self.active else {
             return;
@@ -443,7 +443,7 @@ impl Playback {
     }
 
     /// Playback stopped on its own. The state says so before the event does, so an owner
-    /// that checks the state on receiving it never sees `Active` (ADR 0025).
+    /// that checks the state on receiving it never sees `Active`.
     fn ended(&mut self) {
         self.refresh();
         (self.events)(EngineEvent::Ended);

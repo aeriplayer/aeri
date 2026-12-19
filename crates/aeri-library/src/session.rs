@@ -1,5 +1,5 @@
 //! What the player keeps across restarts, as edits the writer applies and a session it loads
-//! (ADR 0041). Ids are the player's own, stored as row ids.
+//!. Ids are the player's own, stored as row ids.
 
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt as _;

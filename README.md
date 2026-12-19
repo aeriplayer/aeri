@@ -75,7 +75,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Phases 1 to 7 are built and closed, ending in a first GUI. Phase 8 makes aeri a daily driver: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, and rename by script. A verification spike on Linux, with the owner's own library, follows it, then platform integration, then v1.0. Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); each phase is a [milestone](https://github.com/aeriplayer/aeri/milestones).
+Playback, the library, scripting and a first GUI are built. Next, the [Features](https://github.com/aeriplayer/aeri/milestone/1) milestone: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, rename by script, a DSP chain editor, fades and crossfade, a queue viewer, and device selection. The [Verification spike](https://github.com/aeriplayer/aeri/milestone/2) on Linux, with the owner's own library, follows it, then [v1.0 — Platform integration](https://github.com/aeriplayer/aeri/milestone/3). Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); an open issue with no milestone is in the [backlog](https://github.com/aeriplayer/aeri/issues?q=is%3Aissue%20is%3Aopen%20no%3Amilestone).
 
 ## Building from source
 
@@ -101,9 +101,7 @@ cargo run -p aeri-cli -- play path/to/song.flac
 | Document | What it covers |
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | Rules for working on aeri, apply to people and agents alike |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Pillars, crate graph, threading model, and the decisions still open |
-| [`docs/adr/`](docs/adr/README.md) | Every architectural decision and why it was made |
-| [`docs/design/`](docs/design/) | A design note per feature |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | The codemap, the threads, and the invariants every change keeps |
 | [`docs/RUST_STYLE.md`](docs/RUST_STYLE.md) | How Rust is written here |
 | [`docs/TESTING.md`](docs/TESTING.md) | What verification each kind of code needs |
 | [`docs/REFERENCES.md`](docs/REFERENCES.md) | The projects aeri learns from, and what it took from each |

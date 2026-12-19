@@ -1,5 +1,5 @@
 //! Playlists as files: importing an M3U or M3U8, exporting one, and never overwriting unasked
-//! (ADR 0030).
+//!.
 
 #[cfg(test)]
 mod tests {

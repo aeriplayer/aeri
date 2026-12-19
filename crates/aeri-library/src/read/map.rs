@@ -1,4 +1,4 @@
-//! Which file keys fill which field (ADR 0031).
+//! Which file keys fill which field.
 
 use crate::read::Raw;
 

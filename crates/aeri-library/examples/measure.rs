@@ -1,4 +1,4 @@
-//! Measures a library of 100,000 tracks and a scan of 100,000 files (ADR 0038):
+//! Measures a library of 100,000 tracks and a scan of 100,000 files:
 //!
 //! ```sh
 //! cargo run --release -p aeri-library --example measure -- <empty directory>

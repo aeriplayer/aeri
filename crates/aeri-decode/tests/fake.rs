@@ -1,4 +1,4 @@
-//! The in-memory fake stays true to the committed fixtures it stands in for (ADR 0029).
+//! The in-memory fake stays true to the committed fixtures it stands in for.
 
 #[cfg(test)]
 mod tests {

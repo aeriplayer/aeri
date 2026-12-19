@@ -1,5 +1,5 @@
 //! The thread that runs autoplaylist queries, so that the player thread never searches the
-//! library (ADR 0045).
+//! library.
 
 use std::io;
 use std::sync::Arc;

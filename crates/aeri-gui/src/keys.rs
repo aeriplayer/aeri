@@ -1,5 +1,5 @@
 //! The keymap: `keys.toml` turned into GPUI key bindings, and what the keys that belong to no
-//! widget do (the Phase 7 brief's Step 11, D11).
+//! widget do.
 
 use std::rc::Rc;
 

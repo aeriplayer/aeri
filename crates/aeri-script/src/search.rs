@@ -1,4 +1,4 @@
-//! Searching, sorting and faceting a snapshot of tracks (ADR 0042, `docs/SCRIPTING.md`).
+//! Searching, sorting and faceting a snapshot of tracks.
 //!
 //! Pure functions over `&[Arc<Track>]`: a frontend takes the snapshot from the library and calls
 //! them, and the player has no search method.

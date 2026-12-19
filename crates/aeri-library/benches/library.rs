@@ -1,4 +1,4 @@
-//! Start-up load of a library of 100,000 tracks (ADR 0038). Run with `cargo bench -p aeri-library`;
+//! Start-up load of a library of 100,000 tracks. Run with `cargo bench -p aeri-library`;
 //! CI does not run it, because loading a hundred thousand tracks is far too slow under `CodSpeed`'s
 //! simulation.
 

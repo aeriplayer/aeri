@@ -1,4 +1,4 @@
-//! `volume`: a slider in decibels (the Phase 7 brief's Step 8). A drag previews and sets the
+//! `volume`: a slider in decibels. A drag previews and sets the
 //! volume once, on release, so it is one stored edit.
 
 use aeri_core::Volume;

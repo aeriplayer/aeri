@@ -1,7 +1,7 @@
 //! Audio output: the [`OutputSink`] trait the engine writes to, and its implementations.
 //!
 //! The only crate permitted to contain `unsafe`; see `docs/RUST_STYLE.md` §7. Each use opts in
-//! on its item (ADR 0016).
+//! on its item.
 //!
 //! The `test-util` feature adds [`FakeSink`], an in-memory sink for tests of code that
 //! drives one. It is for dev-dependencies only.

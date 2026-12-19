@@ -1,4 +1,4 @@
-//! The keymap file: which key does which action, where (ADR 0057 and the Phase 7 brief's D11).
+//! The keymap file: which key does which action, where.
 //!
 //! [`Keymap::parse`] checks everything the file says that does not need a toolkit: the shape, that
 //! each action and context is one the caller has, and that no key is bound twice in a context.

@@ -1,4 +1,4 @@
-//! Reading a layout file in two passes (ADR 0052): the text into plain structs, then those into
+//! Reading a layout file in two passes: the text into plain structs, then those into
 //! the tree, which is where every rule is checked.
 
 use std::num::NonZeroU32;

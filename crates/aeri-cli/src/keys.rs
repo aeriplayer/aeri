@@ -178,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn each_key_of_the_brief_stands_for_its_action() {
+    fn each_default_key_stands_for_its_action() {
         for (code, expected) in [
             (KeyCode::Char(' '), Action::TogglePause),
             (KeyCode::Char('n'), Action::Next),

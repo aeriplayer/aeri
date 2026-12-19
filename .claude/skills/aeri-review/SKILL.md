@@ -1,6 +1,6 @@
 ---
 name: aeri-review
-description: Review aeri changes against the project's ADRs, Rust style guide, and real-time audio rules. Use before every commit that touches Rust code, when asked to review a diff or branch, and at the end of each design-brief step.
+description: Review aeri changes against the task's issue, the invariants in ARCHITECTURE.md, the Rust style guide, and the real-time audio rules. Use before every commit that touches Rust code, and when asked to review a diff or branch.
 ---
 
 # aeri review
@@ -10,7 +10,7 @@ Review the change as a strict senior Rust reviewer who did not write it. The hoo
 ## Procedure
 
 1. Get the change: `git diff --staged`, or `git diff main...HEAD` for a branch.
-2. Read `docs/RUST_STYLE.md` and every ADR in `docs/adr/` that the touched crates are subject to. Read the current brief in `docs/design/`.
+2. Read the task's issue and its feature's issue (`gh issue view`), `docs/ARCHITECTURE.md`, `docs/RUST_STYLE.md`, and the rustdoc of the touched crates and modules.
 3. Run `prek run --all-files` and `prek run --all-files --stage pre-push`. If either fails, report that first and stop; do not review style on a red tree.
 4. Walk the checklist below against the diff. Read the surrounding code, not only the changed lines.
 5. Report findings, most severe first. For each: file and line, what is wrong, why it matters, and the concrete fix. Do not report preferences as defects.
@@ -22,9 +22,9 @@ Do not fix anything unless asked. Never propose weakening a check as a fix.
 
 ### Fits the plan
 
-- Does the change do what the current brief step asks, and nothing beyond it?
-- Does it contradict an ADR, a locked decision, or a pillar in `ARCHITECTURE.md`? If so it needs a superseding ADR and the user's agreement, not a code review.
-- Does it meet a trigger in `docs/adr/README.md` (new dependency, new crate, changed cross-crate trait, new thread or channel, new `unsafe`) without an ADR?
+- Does the change do what the task's issue asks, and nothing beyond it?
+- Does it break an invariant in `ARCHITECTURE.md`, or a rule a crate's rustdoc states? If so it needs the owner's agreement, not a code review.
+- Does it do something AGENTS.md rule 8 reserves for the owner (new dependency, new crate, changed cross-crate trait, new `unsafe`) without that agreement recorded in the pull request?
 - New dependency: is it used, maintained, minimal in features, and was its API read from current docs rather than assumed?
 
 ### Types and API
@@ -85,4 +85,4 @@ Check each line. One violation is a defect regardless of how unlikely it looks.
 
 - Does rustdoc say what the item is *for* and document `# Errors` / `# Panics`?
 - Would deleting each comment cost a reader something the code, names, and rustdoc cannot give (RUST_STYLE §12)? Flag narration, history, banners, multi-line reasoning that belongs in rustdoc or `docs/`.
-- Are `README.md` Status, the roadmap checklist, and affected docs updated?
+- Are `README.md` Status, the task's issue, and the rustdoc of changed designs updated?

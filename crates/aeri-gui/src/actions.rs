@@ -1,4 +1,4 @@
-//! Every command a key can do, each an action with a stable id (the Phase 7 brief's Step 11).
+//! Every command a key can do, each an action with a stable id.
 //!
 //! The id is what `keys.toml` names. Add an action here and to [`ACTIONS`], and the keymap can
 //! bind it.

@@ -51,7 +51,7 @@ pub enum PlayerError {
     #[error("{} already exists", .0.display())]
     Exists(std::path::PathBuf),
 
-    /// Another aeri has the database open (ADR 0049).
+    /// Another aeri has the database open.
     #[error("another aeri has {} open; close it and try again", .database.display())]
     InUse {
         /// The database both players would have used.

@@ -38,7 +38,7 @@ struct SampleRate(NonZeroU32);
 - **No `unwrap()`** outside tests (lint-enforced). `expect("…")` is allowed only when the message states why failure is impossible: `.expect("capacity was checked non-zero above")`. If you cannot write that sentence truthfully, return an error.
 - **No panics for bad input.** A corrupt file, a missing device, and a full disk are ordinary results. Panics are for broken invariants in our own code.
 - Error messages are lowercase, without trailing punctuation, and do not repeat their source: `"failed to open output device"`, not `"Error: Failed to open device: {e}."`.
-- Files are read and written through `fs_err`, not `std::fs`, so every I/O error names its path ([ADR 0012](adr/0012-filesystem-through-fs-err.md); `clippy.toml` enforces it).
+- Files are read and written through `fs_err`, not `std::fs`, so every I/O error names its path (`clippy.toml` enforces it).
 
 ## 3. Ownership and borrowing
 
@@ -59,7 +59,7 @@ struct SampleRate(NonZeroU32);
 
 ## 5. Concurrency
 
-- **Share by communicating.** State owned by one thread and reached through channels (the actor pattern, ADR 0004) is preferred over `Arc<Mutex<T>>`. A mutex is acceptable for small, rarely contended data with no ordering concerns; say why in a comment.
+- **Share by communicating.** State owned by one thread and reached through channels (the actor pattern) is preferred over `Arc<Mutex<T>>`. A mutex is acceptable for small, rarely contended data with no ordering concerns; say why in a comment.
 - Never hold a lock across an `.await`.
 - Blocking work (file I/O, decoding, SQLite) does not run on async worker threads: it gets its own thread or `spawn_blocking`.
 - Long-lived threads are named (`std::thread::Builder::new().name(…)`; `clippy.toml` bans `std::thread::spawn`) and joined on shutdown. Shutdown is driven by dropping the handle or closing the channel, not by a method callers must remember.
@@ -67,11 +67,11 @@ struct SampleRate(NonZeroU32);
 
 ## 6. The real-time audio callback
 
-The one place where ordinary good Rust is not enough. Inside the callback: no allocation or deallocation, no locks, no syscalls, no logging, no panics. Its only inputs are the ring buffer and atomics. The full rule list is in [`design/phase-2-3-playback.md`](design/phase-2-3-playback.md), step 4. Any change to callback code is reviewed against that list line by line.
+The one place where ordinary good Rust is not enough. Inside the callback: no allocation or deallocation, no locks, no syscalls, no logging, no panics. Its only inputs are the ring buffer and atomics. The full rule list is in [`AGENTS.md`](../AGENTS.md#the-real-time-audio-callback) and the bridge's module docs. Any change to callback code is reviewed against that list line by line.
 
 ## 7. `unsafe`
 
-- Only in `aeri-audio`. Anywhere else, the design is wrong. The allocation guard the tests use is a dependency ([ADR 0035](adr/0035-the-allocation-guard-is-nice-assert-no-alloc.md)), so no test code needs `unsafe` either.
+- Only in `aeri-audio`. Anywhere else, the design is wrong. The allocation guard the tests use is a dependency, so no test code needs `unsafe` either.
 - Each `unsafe` block holds one operation and carries a `// SAFETY:` comment stating the invariant that makes it sound and who upholds it (lint-enforced).
 - Wrap each FFI interaction in a small safe type whose constructor establishes the invariant and whose `Drop` releases the resource. The rest of the crate uses the safe type; `unsafe` does not leak into signatures.
 
@@ -92,17 +92,17 @@ The one place where ordinary good Rust is not enough. Inside the callback: no al
 
 ## 10. Suppressing a lint
 
-Use `#[expect(lint, reason = "…")]` on the smallest item that needs it. `#[allow]` is rejected. `expect` turns into an error once the lint stops firing, so suppressions cannot outlive their cause. A crate-wide suppression needs an ADR.
+Use `#[expect(lint, reason = "…")]` on the smallest item that needs it. `#[allow]` is rejected. `expect` turns into an error once the lint stops firing, so suppressions cannot outlive their cause. A crate-wide suppression needs the owner's agreement, with its reason in the suppression.
 
 ## 11. Dependencies
 
-Add one only when code needs it, with `cargo add`, then move the version into `[workspace.dependencies]`. Before adding: is it maintained, is its licence in `deny.toml`, does it duplicate something already in the tree, and could `std` do this? Declare it with `default-features = false` and list the features the code uses (`cargo xtask check-deps` enforces it). If it or anything it pulls in has a build script, `cargo-deny` asks for its checksum in a `[[bans.build.bypass]]` entry in `deny.toml`: read that build script first, and say in the entry's comment what it does ([ADR 0034](adr/0034-build-scripts-are-trusted-by-the-bytes-we-read.md)).
+Add one only when code needs it, with `cargo add`, then move the version into `[workspace.dependencies]`. Before adding: is it maintained, is its licence in `deny.toml`, does it duplicate something already in the tree, and could `std` do this? Declare it with `default-features = false` and list the features the code uses (`cargo xtask check-deps` enforces it). If it or anything it pulls in has a build script, `cargo-deny` asks for its checksum in a `[[bans.build.bypass]]` entry in `deny.toml`: read that build script first, and say in the entry's comment what it does.
 
 Change the lockfile with `cargo update --precise <crate>@<version>`, never a bare `cargo update`, and only to versions at least seven days old (Cargo's `global-min-publish-age` in `.cargo/config.toml` holds younger ones back).
 
 ## 12. Comments
 
-Code says *what*. Types, names and structure should make *how* readable. Anything longer than a sentence belongs somewhere it can be read, linked and kept current: a doc comment, a Markdown file, or an ADR. Inline comments are the exception.
+Code says *what*. Types, names and structure should make *how* readable. Anything longer than a sentence belongs somewhere it can be read, linked and kept current: a doc comment, a Markdown file, or the pull request's description. Inline comments are the exception.
 
 **Write no comment unless deleting it would let a future reader make a mistake they cannot see coming.** The test is "what breaks if this is gone?" If the answer is "nothing, the code is still clear", delete it. Rename or extract instead.
 
@@ -112,7 +112,7 @@ A comment earns its place only as one of these, in one or two lines:
 - a **workaround**, naming what it works around and, where known, when to remove it;
 - a **surprising choice**, where the obvious alternative was tried or rejected;
 - a **`// SAFETY:`** justification, or the `reason` of an `#[expect]` (lint-enforced);
-- a **pointer** to the document that holds the longer reason (`// See ADR 0004`).
+- a **pointer** to the document that holds the longer reason (`// See the bridge's module docs`).
 
 Never write:
 
@@ -128,7 +128,8 @@ Where the explanation goes instead:
 | --- | --- |
 | What an item is, how to call it, what it returns or panics on | `///` rustdoc on the item |
 | How a module or crate fits together | `//!` at the top of the module |
-| Why a design was chosen over the alternative | An ADR in [`adr/`](adr/README.md) |
+| A rule the whole design keeps | An invariant in [`ARCHITECTURE.md`](ARCHITECTURE.md) |
+| Why a change was made, and what it ruled out | The pull request's description, which becomes the commit body |
 | Why a tool, hook, lint or CI job is configured as it is | [`TOOLING.md`](TOOLING.md) |
 | Anything a newcomer must know before touching an area | A Markdown file in `docs/`, linked from the code |
 

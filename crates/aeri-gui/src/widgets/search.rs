@@ -1,4 +1,4 @@
-//! `search`: a query typed as a search (the Phase 7 brief's Step 9). A query that does not
+//! `search`: a query typed as a search. A query that does not
 //! parse changes nothing and shows where it goes wrong.
 
 use std::ops::Range;

@@ -1,10 +1,10 @@
 //! The playback engine: an actor that decodes a current track and a next slot into an output.
 //!
-//! One named thread owns all playback state (ADR 0004). [`Engine`] is a cheap handle to it:
+//! One named thread owns all playback state. [`Engine`] is a cheap handle to it:
 //! commands go in on a channel and are answered one by one; state comes out on a watch
 //! channel. The engine knows two tracks, the one playing and an optional next, and nothing
-//! about playlists (ADR 0005). What happens to the owner's tracks is reported as
-//! [`EngineEvent`]s on a channel the owner provides (ADR 0023).
+//! about playlists. What happens to the owner's tracks is reported as
+//! [`EngineEvent`]s on a channel the owner provides.
 //!
 //! The `test-util` feature re-exports the fake output sink, for tests of code that drives
 //! the real engine. It is for dev-dependencies only.
@@ -32,7 +32,7 @@ pub use crate::event::EngineEvent;
 use crate::playback::{Command, Playback};
 
 /// How a track is opened: [`aeri_decode::open`] in the engine you get from
-/// [`spawn`](Engine::spawn), anything else through `spawn_with` (ADR 0029).
+/// [`spawn`](Engine::spawn), anything else through `spawn_with`.
 pub type Opener = Box<dyn Fn(&Source) -> Result<Box<dyn Decoder>, DecodeError> + Send>;
 
 /// Commands may queue this deep before senders wait.
@@ -226,7 +226,7 @@ impl Engine {
     }
 
     /// Sets the output volume. The change ramps in over the next block and is heard after
-    /// the audio already buffered, about a quarter of a second (ADR 0016).
+    /// the audio already buffered, about a quarter of a second.
     ///
     /// # Errors
     ///

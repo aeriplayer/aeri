@@ -1,4 +1,4 @@
-//! The query half of the parser (ADR 0042). A query is read by recursive descent, whose depth the
+//! The query half of the parser. A query is read by recursive descent, whose depth the
 //! parentheses bound.
 
 use std::num::NonZeroUsize;

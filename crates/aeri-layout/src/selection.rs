@@ -368,7 +368,7 @@ mod tests {
     }
 
     /// The order of `len` positions after the picked ones move to just before `at`, as the
-    /// player does it (ADR 0050).
+    /// player does it.
     fn moved(picked: &Selection, at: usize, len: usize) -> Vec<usize> {
         let block: Vec<usize> = picked.positions().collect();
         let mut staying: Vec<usize> = (0..len).filter(|p| !picked.contains(*p)).collect();

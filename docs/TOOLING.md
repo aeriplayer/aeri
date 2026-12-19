@@ -52,11 +52,11 @@ The `# frozen: vX` and `# vX` markers beside SHAs are data: Renovate reads them 
 
 ## The `justfile`
 
-`just check`, `just fix <files>` and `just test` exist for one reader: the Claude Code hooks of bushido, a personal toolkit kept outside this repository. They run a project's `check` after a turn that changed files and its `fix` after each edit, and they find the gate by those names. The recipes carry no logic. `check` runs both prek stages, so it says what [`AGENTS.md`](../AGENTS.md#5-before-you-finish) says; `fix` runs prek on the given files; `test` runs the workspace tests the pre-push hook runs. Nothing else calls them, so removing the file removes nothing from CI or the hooks below. A second task runner is otherwise unwanted: repository logic lives in `xtask` ([ADR 0028](adr/0028-repository-logic-lives-in-xtask.md)).
+`just check`, `just fix <files>` and `just test` exist for one reader: the Claude Code hooks of bushido, a personal toolkit kept outside this repository. They run a project's `check` after a turn that changed files and its `fix` after each edit, and they find the gate by those names. The recipes carry no logic. `check` runs both prek stages, so it says what [`AGENTS.md`](../AGENTS.md#5-before-you-finish) says; `fix` runs prek on the given files; `test` runs the workspace tests the pre-push hook runs. Nothing else calls them, so removing the file removes nothing from CI or the hooks below. A second task runner is otherwise unwanted: repository logic lives in `xtask`.
 
 ## Hooks that need explaining
 
-A hook entry is one command. Anything with a pipe, a redirect, a variable or a second command is a `cargo xtask` task, so it is Rust, unit tested, and the same in the hook and in CI: `coverage`, `mutants`, `miri`, `loom`, and `fuzz` ([ADR 0028](adr/0028-repository-logic-lives-in-xtask.md)). Their settings keep the old names (`MUTANTS_BASE`, `FUZZ_SECONDS`).
+A hook entry is one command. Anything with a pipe, a redirect, a variable or a second command is a `cargo xtask` task, so it is Rust, unit tested, and the same in the hook and in CI: `coverage`, `mutants`, `miri`, `loom`, and `fuzz`. Their settings keep the old names (`MUTANTS_BASE`, `FUZZ_SECONDS`).
 
 | Hook | Why it exists in this form |
 | --- | --- |
@@ -66,9 +66,9 @@ A hook entry is one command. Anything with a pipe, a redirect, a variable or a s
 | `cargo-hack` | Every feature combination must compile alone, so a gated boundary such as `aeri-audio`'s `test-util` feature cannot rot unnoticed. |
 | `coverage` | Runs the tests once, then reports per floor: the workspace, and each pure-logic crate at 100% (`--package`). A crate with no code fails a 100% report, so each crate's line is added with its first code. Excludes `xtask/` and `build.rs`: build automation, not product code. The floor is a tripwire, not a goal ([`TESTING.md`](TESTING.md)). |
 | `mutants` | Mutates only the lines that differ from the base branch, then requires the tests to notice every mutation. Excluded mutants are named in `.cargo/mutants.toml` with the reason. Runs nextest's `mutants` profile (`.config/nextest.toml`): the first failing test ends the run, and a test the mutant leaves hung is killed after ten seconds and counts as failing. Without it a mutant that stops an event from arriving left every test waiting its full patience, in waves of as many as the runner has cores, and cargo-mutants reported a timeout. |
-| `miri` | `cargo xtask miri`; needs `rustup toolchain install nightly --component miri`. Runs every crate except `xtask`, `aeri-engine`, `aeri-player`, `aeri-cli`, `aeri-library`, `aeri-script`, `aeri-layout` and `aeri-gui`, which have no `unsafe` of their own, so Miri has nothing to find there ([ADR 0029](adr/0029-the-engine-opens-tracks-through-an-opener.md)); the GUI's tests also run GPUI and SQLite, which Miri cannot execute ([ADR 0047](adr/0047-gpui-comes-from-gpui-kit-pinned-exactly.md)). Isolation is off so tests can read the committed fixtures; proptest's regression files are off and its case count is lowered, so property tests run rather than being skipped. Only a test Miri cannot execute opts out, with `#[cfg_attr(miri, ignore = "reason")]`. |
-| `loom` | Builds with `--cfg loom` into `target/loom`, so the instrumented build never evicts the normal one from the cache, and runs only the `loom_model` tests, in release mode because `loom` explores every interleaving ([ADR 0018](adr/0018-real-time-verification.md)). |
-| `fuzz` | Runs `cargo fuzz` from `fuzz/`, whose own `rust-toolchain.toml` pins the nightly libFuzzer needs (`rustup toolchain install` there once). It passes the host triple as `--target` because the prebuilt Linux `cargo-fuzz` is a musl binary and would otherwise build for musl, which AddressSanitizer refuses. `FUZZ_SECONDS` sets the run length; CI uses 60 on pull requests and 600 daily. `fuzz/` is its own workspace, outside cargo-deny and cargo-shear ([ADR 0015](adr/0015-fuzzing-with-cargo-fuzz.md)), so a dependency added to a crate it uses leaves `fuzz/Cargo.lock` stale; the `fuzz-lock` hook runs `cargo metadata --locked` on it whenever a manifest or lockfile changes, and fails with the lock file it would have written. Fix it with `cargo metadata --manifest-path fuzz/Cargo.toml` and commit the result. |
+| `miri` | `cargo xtask miri`; needs `rustup toolchain install nightly --component miri`. Runs every crate except `xtask`, `aeri-engine`, `aeri-player`, `aeri-cli`, `aeri-library`, `aeri-script`, `aeri-layout` and `aeri-gui`, which have no `unsafe` of their own, so Miri has nothing to find there; the GUI's tests also run GPUI and SQLite, which Miri cannot execute. Isolation is off so tests can read the committed fixtures; proptest's regression files are off and its case count is lowered, so property tests run rather than being skipped. Only a test Miri cannot execute opts out, with `#[cfg_attr(miri, ignore = "reason")]`. |
+| `loom` | Builds with `--cfg loom` into `target/loom`, so the instrumented build never evicts the normal one from the cache, and runs only the `loom_model` tests, in release mode because `loom` explores every interleaving. |
+| `fuzz` | Runs `cargo fuzz` from `fuzz/`, whose own `rust-toolchain.toml` pins the nightly libFuzzer needs (`rustup toolchain install` there once). It passes the host triple as `--target` because the prebuilt Linux `cargo-fuzz` is a musl binary and would otherwise build for musl, which AddressSanitizer refuses. `FUZZ_SECONDS` sets the run length; CI uses 60 on pull requests and 600 daily. `fuzz/` is its own workspace, outside cargo-deny and cargo-shear, so a dependency added to a crate it uses leaves `fuzz/Cargo.lock` stale; the `fuzz-lock` hook runs `cargo metadata --locked` on it whenever a manifest or lockfile changes, and fails with the lock file it would have written. Fix it with `cargo metadata --manifest-path fuzz/Cargo.toml` and commit the result. |
 | `cargo-deny` | Runs at push because it reads the advisory database over the network. |
 | `cargo-shear` | Finds unused and misplaced dependencies from source references, across every `cfg` at once, including dev-dependencies, which Cargo's own `unused_dependencies` lint does not check. A false positive goes in `[package.metadata.cargo-shear] ignored` with a reason beside it. |
 | `check-deps` | `cargo xtask check-deps`: the dependency rules cargo-deny cannot express (below). |
@@ -85,13 +85,13 @@ The `ci` profile applies the same rules and keeps output from passing tests out 
 
 ## Dependency policy (`deny.toml`)
 
-The mechanical half of the "defensible dependencies" pillar in
+The mechanical half of the dependency invariant in
 [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 - **Targets** are only the platforms aeri ships on; a Windows-only advisory is not ours to chase.
-- **Licences** are the permissive ones in `deny.toml`'s allowlist, compatible with shipping `MIT OR Apache-2.0` binaries; anything else, `MPL-2.0` included, is a per-crate exception ([ADR 0036](adr/0036-the-licence-allowlist-holds-the-permissive-licences.md)). Their notices are generated into `THIRD-PARTY-NOTICES.md` and shipped in every archive.
-- **Bans** enforce the crate graph: a listed crate may only be depended on directly by its `wrappers`. Only the engine composes the audio and decode layers. Frontends reach the application through `aeri-player`, the engine's one permitted dependant (ADR 0006).
-- **Build scripts** run arbitrary code at compile time, so a crate may have one only if `deny.toml` records the SHA-256 of that script in a `[[bans.build.bypass]]` entry ([ADR 0034](adr/0034-build-scripts-are-trusted-by-the-bytes-we-read.md)). The checksum is the trust: an update whose script has the same bytes passes unchanged, and one whose bytes changed fails until the new script is read. Each entry's comment names its tier (probe, compiler, or native) and says what the script does. `allow-build-scripts` stays empty, and `check-deps` fails on entries that no longer match a crate. What `deny.toml` cannot pin is in `.config/build-time-code.toml`, checked by `check-deps`: the files a build script includes (by SHA-256), and the procedural macros and build-dependencies, which are known by name so that a new one is noticed.
+- **Licences** are the permissive ones in `deny.toml`'s allowlist, compatible with shipping `MIT OR Apache-2.0` binaries; anything else, `MPL-2.0` included, is a per-crate exception. Their notices are generated into `THIRD-PARTY-NOTICES.md` and shipped in every archive.
+- **Bans** enforce the crate graph: a listed crate may only be depended on directly by its `wrappers`. Only the engine composes the audio and decode layers. Frontends reach the application through `aeri-player`, the engine's one permitted dependant.
+- **Build scripts** run arbitrary code at compile time, so a crate may have one only if `deny.toml` records the SHA-256 of that script in a `[[bans.build.bypass]]` entry. The checksum is the trust: an update whose script has the same bytes passes unchanged, and one whose bytes changed fails until the new script is read. Each entry's comment names its tier (probe, compiler, or native) and says what the script does. `allow-build-scripts` stays empty, and `check-deps` fails on entries that no longer match a crate. What `deny.toml` cannot pin is in `.config/build-time-code.toml`, checked by `check-deps`: the files a build script includes (by SHA-256), and the procedural macros and build-dependencies, which are known by name so that a new one is noticed.
 - **Features are explicit.** Every external dependency a workspace crate declares sets `default-features = false` and names the features it uses (`check-deps`). Defaults are the crate author's guess at a typical user; this way nothing is compiled that our code did not ask for, and a new default in an upstream release does not arrive unannounced.
 - `publish = false` on every crate keeps them off crates.io (aeri ships as binaries) and lets cargo-deny tell the workspace's own path dependencies from wildcard requirements.
 
@@ -102,7 +102,7 @@ Every rule in `AGENTS.md` that a compiler can check is checked in `[workspace.li
 
 | Group | Intent |
 | --- | --- |
-| `unsafe_code`, `unsafe_op_in_unsafe_fn`, `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` | `unsafe` is denied everywhere. `aeri-audio` opts in item by item with `#[expect(unsafe_code, reason = …)]`, never crate-wide (ADR 0016). Every block states its invariant and holds one operation. |
+| `unsafe_code`, `unsafe_op_in_unsafe_fn`, `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` | `unsafe` is denied everywhere. `aeri-audio` opts in item by item with `#[expect(unsafe_code, reason = …)]`, never crate-wide. Every block states its invariant and holds one operation. |
 | `missing_docs`, `missing_debug_implementations`, `unreachable_pub`, `unnameable_types` | Public means public API, documented and printable. Anything else is `pub(crate)` or private. |
 | `unwrap_used`, `get_unwrap`, `todo`, `unimplemented`, `dbg_macro`, `print_stdout`, `print_stderr` | No panicking shortcuts or stray output outside tests (`clippy.toml` exempts test code). `expect("why this cannot fail")` stays allowed. Logging is `tracing`; binaries opt in to printing where output is the product. |
 | `allow_attributes*`, `unfulfilled_lint_expectations` | Suppressions are `#[expect]` with a reason, and a stale one is an error. |
@@ -112,7 +112,7 @@ Every rule in `AGENTS.md` that a compiler can check is checked in `[workspace.li
 | `exit`, `empty_drop`, `empty_structs_with_brackets`, `rc_buffer`, `rc_mutex`, `rest_pat_in_fully_bound_structs` | No process exit outside `main`'s return, no meaningless `Drop` or `{}` structs, no `Rc` shapes that are almost always a mistake, no `..` that hides a field a reader needs to see. |
 | `iter_over_hash_type` | Iterating a `HashMap` gives a different order on every run. Output that a user or a test sees must be deterministic, so iterate a `BTreeMap` or sort first. |
 
-`clippy.toml` bans what a lint cannot express: `std::thread::spawn`, because long-lived threads are named (RUST_STYLE §5), and the `std::fs` functions and types, because file access goes through `fs_err` ([ADR 0012](adr/0012-filesystem-through-fs-err.md)). Each ban's message says what to use instead. Clippy reads the nearest `clippy.toml` *instead of* the root one, not merged with it: a per-crate file must repeat these entries.
+`clippy.toml` bans what a lint cannot express: `std::thread::spawn`, because long-lived threads are named (RUST_STYLE §5), and the `std::fs` functions and types, because file access goes through `fs_err`. Each ban's message says what to use instead. Clippy reads the nearest `clippy.toml` *instead of* the root one, not merged with it: a per-crate file must repeat these entries.
 
 `pedantic` and `nursery` sit at priority −1 so the individual levels win. `missing_const_for_fn` is allowed: it fires on functions that are incidentally const-able today but would become breaking changes to un-const later. `redundant_pub_crate` is allowed because it contradicts `unreachable_pub`: inside a private module one rejects `pub(crate)` and the other rejects `pub`, so with both on an item used by a sibling module has no legal visibility. `unreachable_pub` is the one the visibility rule above depends on.
 
@@ -128,7 +128,7 @@ Every rule in `AGENTS.md` that a compiler can check is checked in `[workspace.li
 | `profiling` | `release` with `debug = "full"`, no strip, no LTO | Real symbols for samply or Instruments without waiting on LTO. Benchmarks build with it. |
 | `dist` | inherits `release` | The profile `dist build` uses. |
 
-Panics unwind in every profile. Whether a release build should abort on panic is undecided; it affects how the engine reports a crashed thread and needs an ADR.
+Panics unwind in every profile. Whether a release build should abort on panic is undecided; it affects how the engine reports a crashed thread and is the owner's decision.
 
 ## Toolchain
 
@@ -164,7 +164,7 @@ The licences in the allowlist ask that their notice travel with the code, so eve
 
 ## Pull request messages
 
-Pull requests are squash-merged, so a pull request's title becomes the subject of its commit on `main` and its description the body ([ADR 0059](adr/0059-pull-requests-are-squash-merged-under-a-conventional-title.md)). `pull-request.yml` checks them with the same hooks as a local commit message: `committed` on the title, and the trailer rules on the title and description. It runs again when either is edited. The 100-column line limit is not applied to descriptions, which GitHub shows as Markdown.
+Pull requests are squash-merged, so a pull request's title becomes the subject of its commit on `main` and its description the body. `pull-request.yml` checks them with the same hooks as a local commit message: `committed` on the title, and the trailer rules on the title and description. It runs again when either is edited. The 100-column line limit is not applied to descriptions, which GitHub shows as Markdown.
 
 ## Scheduled audit
 

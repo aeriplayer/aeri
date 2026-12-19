@@ -1,10 +1,17 @@
-//! What the engine tells its owner (ADR 0023).
+//! What the engine tells its owner, on an unbounded channel the owner provides, so the playback
+//! thread never waits for it.
+//!
+//! - `TookNext`: the slot was taken because the current decoder ran out, up to a ring's length
+//!   before the change is heard.
+//! - `NowPlaying`: a track reached through the slot is now the one heard.
+//! - `Failed`: a track could not be opened, or failed while decoding, and was skipped.
+//! - `Ended`: playback stopped on its own. An explicit `stop` sends nothing.
 
 use std::sync::Arc;
 
 use aeri_core::Track;
 
-/// Something that happened in the engine and must not be missed (ADR 0004).
+/// Something that happened in the engine and must not be missed.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum EngineEvent {

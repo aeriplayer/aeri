@@ -1,4 +1,9 @@
-//! Following the library's roots on disk (ADR 0039).
+//! Following the library's roots on disk.
+//!
+//! Events are hints: an event names a root or does not, and nothing else in it is read. A root is
+//! rescanned whole, through the writer's ordinary scan job, once nothing under it has stirred for
+//! [`QUIET`]. A watcher that cannot start, or cannot watch a root, logs once and the library carries
+//! on without it.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};

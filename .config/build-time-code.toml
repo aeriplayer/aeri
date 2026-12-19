@@ -1,4 +1,4 @@
-# Read by `cargo xtask check-deps` (ADR 0034). Build-time code that `deny.toml`'s checksums of
+# Read by `cargo xtask check-deps`. Build-time code that `deny.toml`'s checksums of
 # `build.rs` cannot pin on their own.
 
 # Crates that run code at compile time without a build script of their own, as `name@version`, in
@@ -22,7 +22,7 @@
 #   and code generator (the bulk of it) were not read.
 # - `document-features`, `bindgen`, `cfg_aliases`, `pkg-config` and `vcpkg` at these versions are
 #   also covered by audits published by Google, Mozilla and others (checked with `cargo vet`
-#   on 2026-11-27, not adopted: ADR 0034).
+#   on 2026-11-27, not adopted: most crates would be exemptions).
 #
 # Added on 2026-11-28 with the Unicode text-folding crates (`icu_*`), the same scan of the source:
 # `displaydoc`, `yoke-derive`, `zerofrom-derive` and `zerovec-derive` use no process, network,
@@ -30,10 +30,10 @@
 # are all inside `quote!` blocks, so they are code generated into the `icu_*` crates, not code the
 # macro runs. They are not covered by a published audit that was checked.
 #
-# Added on 2026-11-30 with `gpui-kit` 0.11.0 (ADR 0047, ADR 0048): the proc macros and build
+# Added on 2026-11-30 with `gpui-kit` 0.11.0: the proc macros and build
 # dependencies of its set are listed by name and version and were not read, except where
 # `deny.toml` says a build script was. A new crate or a new version fails the check until it is
-# classified, and the Zed diff of ADR 0047 is run again.
+# classified, and the Zed diff in `docs/TOOLING.md` is run again.
 proc-macros = [
     "arg_enum_proc_macro@0.3.4",
     "async-recursion@1.2.0",
@@ -122,7 +122,7 @@ build-dependencies = [
 ]
 
 # A build script that reads other files. `deny.toml` pins `build.rs` only, so each file the compiler
-# reads for it (`rustc --emit=dep-info`, ADR 0034) is pinned here by SHA-256, paths relative to
+# reads for it (`rustc --emit=dep-info`) is pinned here by SHA-256, paths relative to
 # the crate root. `check-deps` compares this list with the compiler's, so it cannot be short or
 # long. Read on 2026-11-27.
 
@@ -150,7 +150,7 @@ files = [
     { path = "no_atomic.rs", sha256 = "56db0a11d33cdf136df6f3943ddb554c70aa236d0a5515dab7ffb91fac595ec3" },
 ]
 
-# Added on 2026-11-30 with `gpui-kit` 0.11.0 (ADR 0048): files that the build scripts of its set
+# Added on 2026-11-30 with `gpui-kit` 0.11.0: files that the build scripts of its set
 # read, which `deny.toml`'s checksum of `build.rs` does not cover.
 [[included]]
 crate = "gpui-fast"

@@ -1,5 +1,5 @@
 //! The GUI's layout without the toolkit: the tree of splits, tabs and widgets that a layout file
-//! describes (ADR 0052, ADR 0054).
+//! describes.
 //!
 //! [`Layout::parse`] is a pure function from text and the ids of the widgets that exist to a
 //! tree, or to a [`LayoutError`] with the line it is about. This crate does no I/O and names no

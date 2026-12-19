@@ -1,4 +1,4 @@
-//! An in-memory decoder and opener for tests of code that plays tracks (ADR 0029).
+//! An in-memory decoder and opener for tests of code that plays tracks.
 //!
 //! [`fake_open`] mirrors the committed fixtures in `tests/fixtures`: the same file names, and for
 //! each the spec, duration and `ReplayGain` the real decoder reports. A conformance test keeps

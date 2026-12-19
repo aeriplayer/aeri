@@ -1,4 +1,4 @@
-//! The allocation guard the callback tests run under (ADR 0035): `nice-assert-no-alloc`, counting
+//! The allocation guard the callback tests run under: `nice-assert-no-alloc`, counting
 //! the heap use of guarded code on this thread instead of aborting the test process.
 
 use nice_assert_no_alloc::{AllocDisabler, reset_violation_count, violation_count};

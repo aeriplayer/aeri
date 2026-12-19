@@ -1,4 +1,9 @@
-//! The library handle and its writer thread (ADR 0032).
+//! The library handle and its writer thread.
+//!
+//! The connection is opened, configured and migrated on the caller's thread, then moved to the
+//! writer, `aeri-library-writer`, which owns every write. Jobs arrive on an unbounded channel, so
+//! dropping a handle can always send `Shutdown`, and dropping the last handle joins the thread.
+//! Snapshots go out on a `watch` channel whose only sender is the writer.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -18,7 +23,7 @@ use crate::store::Store;
 use crate::tracks;
 use crate::watch::{QUIET, Watcher};
 
-/// What the library tells its owner, on the channel given to [`Library::open`] (ADR 0045).
+/// What the library tells its owner, on the channel given to [`Library::open`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LibraryEvent {
@@ -78,14 +83,14 @@ impl Drop for Inner {
 impl Library {
     /// Opens the database at `path`, creating it if it does not exist, and loads the snapshot.
     /// `events` is the caller's own channel: the writer sends [`LibraryEvent::Changed`] on it,
-    /// converted to the caller's message type, each time a job publishes a new snapshot (ADR 0045).
+    /// converted to the caller's message type, each time a job publishes a new snapshot.
     /// A send to a receiver that has gone is ignored.
     ///
     /// Blocks while it does: on an async executor, call it where blocking is acceptable.
     ///
     /// Every root the database holds, and every root scanned later, is watched: once nothing
     /// under a root has changed for two seconds, the root is scanned again and the snapshot
-    /// follows (ADR 0039). If the system cannot watch, the library works and is not live.
+    /// follows. If the system cannot watch, the library works and is not live.
     ///
     /// # Errors
     ///
@@ -139,7 +144,7 @@ impl Library {
 
     /// Adds `root` to the library and scans it: new files are read, files whose size or modification
     /// time changed are read again, files that are gone are marked missing and kept, and files that
-    /// have not changed are not opened. Completes when the scan has been committed (ADR 0037).
+    /// have not changed are not opened. Completes when the scan has been committed.
     ///
     /// # Errors
     ///
@@ -157,7 +162,7 @@ impl Library {
 
     /// A track for each path, in order. A file the library has not read, or that changed, is read
     /// now; one that cannot be read is given a row without tags, and one that is not there a row
-    /// marked missing, so that a playlist entry can always point at it (ADR 0040).
+    /// marked missing, so that a playlist entry can always point at it.
     ///
     /// # Errors
     ///
@@ -172,7 +177,7 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
 
-    /// Queues one change to what the player keeps across restarts (ADR 0041). It is written in
+    /// Queues one change to what the player keeps across restarts. It is written in
     /// the order sent; a failed write is logged.
     ///
     /// # Errors

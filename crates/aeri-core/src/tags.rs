@@ -1,4 +1,4 @@
-//! A track's tags: an open map from field name to one or more values (ADR 0009, ADR 0031).
+//! A track's tags: an open map from field name to one or more values.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::fold::fold;
 
-/// A field name, normalised to ASCII upper case (ADR 0031). Compared and ordered in that form.
+/// A field name, normalised to ASCII upper case. Compared and ordered in that form.
 ///
 /// Non-ASCII letters are left as they are.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -1,4 +1,4 @@
-//! Reading `ReplayGain` values out of tag text (ADR 0022).
+//! Reading `ReplayGain` values out of tag text.
 
 /// A gain in decibels: a decimal number with an optional `dB` suffix in any case.
 pub(crate) fn parse_gain(text: &str) -> Option<f32> {

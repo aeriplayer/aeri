@@ -1,6 +1,6 @@
 # aeri-script fixtures
 
-One format or query per file (`.format`, `.query`), each ending in a newline that the tests strip. They are the tests' examples and the seeds the fuzz target starts from (ADR 0015).
+One format or query per file (`.format`, `.query`), each ending in a newline that the tests strip. They are the tests' examples and the seeds the fuzz target starts from.
 
 | File | What it holds |
 | --- | --- |

@@ -1,4 +1,4 @@
-//! The panels a layout can place (ADR 0053).
+//! The panels a layout can place.
 
 use aeri_script::Fallbacks;
 use gpui_kit::{AnyView, App, AppContext as _, Context, Render, Window};
@@ -29,7 +29,7 @@ pub(crate) fn read<S: DeserializeOwned>(table: &toml::Table) -> Result<S, Settin
     Ok(toml::Value::Table(table.clone()).try_into()?)
 }
 
-/// A panel the layout can place, named by a stable id (ADR 0002).
+/// A panel the layout can place, named by a stable id.
 pub(crate) trait Widget: Render + Sized + 'static {
     /// The id the layout file names this widget by.
     const ID: &'static str;

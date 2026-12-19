@@ -1,5 +1,4 @@
-//! `playlist`: the playlist on screen, as rows of columns under group headers (the Phase 7
-//! brief's Step 6).
+//! `playlist`: the playlist on screen, as rows of columns under group headers.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -278,7 +277,7 @@ impl PlaylistView {
     }
 
     /// Makes what is shown what there is to show, grouping it again only when it is not the same
-    /// `Arc` as before (the brief's D5), and keeping the selection on the entries it was on.
+    /// `Arc` as before, and keeping the selection on the entries it was on.
     fn sync(&mut self, cx: &App) {
         let now = self.source_to_show(cx);
         if unchanged(self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {

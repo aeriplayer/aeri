@@ -19,8 +19,8 @@ inputs:
 runs:
   using: composite
   steps:
-    # pipewire's bindings are generated at build time from the system headers (ADR 0019). The
-    # rest are what GPUI's Wayland, X11 and font crates ask `pkg-config` for (ADR 0047): inferred
+    # pipewire's bindings are generated at build time from the system headers. The
+    # rest are what GPUI's Wayland, X11 and font crates ask `pkg-config` for: inferred
     # from their build scripts, and settled by the first CI run on Linux.
     - name: Install PipeWire headers, libclang and GPUI's system libraries
       if: runner.os == 'Linux'

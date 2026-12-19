@@ -1,4 +1,4 @@
-//! One player per database (ADR 0049).
+//! One player per database.
 
 use std::ffi::OsString;
 use std::fs::TryLockError;

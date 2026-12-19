@@ -1,5 +1,4 @@
-//! `library-tree`: the library grouped level by level, each level opened when asked for (the
-//! Phase 7 brief's Step 9), so a library of 100,000 tracks does not build every leaf.
+//! `library-tree`: the library grouped level by level, each level opened when asked for, so a library of 100,000 tracks does not build every leaf.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
