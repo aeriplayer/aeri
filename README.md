@@ -15,7 +15,7 @@
 
 Most players treat your library as a pile of files to play. aeri treats it as something you curate: scanned, tagged, searched, sorted and kept tidy over years, with playback as one thing you do with it.
 
-The foundations are playlists first, tags you can trust, and everything about how music is shown or found being yours to define. aeri begins there, then aims further. Where those ideas come from is in [`docs/REFERENCES.md`](docs/REFERENCES.md).
+The foundations are playlists first, tags you can trust, and everything about how music is shown or found being yours to define. aeri begins there, then aims further. It learns from [foobar2000](https://www.foobar2000.org/), whose field names and fallback table are its defaults; [fooyin](https://github.com/fooyin/fooyin), a playlist-centric player with one script language and a layout the user controls; [beets](https://beets.io/), for the query syntax; and [ruff](https://docs.astral.sh/ruff/) and [Helix](https://helix-editor.com/), second movers that keep what their predecessors got right, work on first run, and leave the cruft behind.
 
 ## How aeri is meant to work
 
@@ -102,10 +102,8 @@ cargo run -p aeri-cli -- play path/to/song.flac
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | Rules for working on aeri, apply to people and agents alike |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | The codemap, the threads, and the invariants every change keeps |
-| [`docs/RUST_STYLE.md`](docs/RUST_STYLE.md) | How Rust is written here |
-| [`docs/TESTING.md`](docs/TESTING.md) | What verification each kind of code needs |
-| [`docs/REFERENCES.md`](docs/REFERENCES.md) | The projects aeri learns from, and what it took from each |
-| [`docs/TOOLING.md`](docs/TOOLING.md) | Why the hooks, CI, lints, and dependency policy are set up as they are |
+| [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) | How Rust is written here, and which tests each kind of code needs |
+| [`docs/TOOLING.md`](docs/TOOLING.md) | The traps in the hooks, CI, and dependency policy |
 
 ## Licence
 

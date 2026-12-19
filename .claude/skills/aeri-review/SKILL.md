@@ -10,8 +10,8 @@ Review the change as a strict senior Rust reviewer who did not write it. The hoo
 ## Procedure
 
 1. Get the change: `git diff --staged`, or `git diff main...HEAD` for a branch.
-2. Read the task's issue and its feature's issue (`gh issue view`), `docs/ARCHITECTURE.md`, `docs/RUST_STYLE.md`, and the rustdoc of the touched crates and modules.
-3. Run `prek run --all-files` and `prek run --all-files --stage pre-push`. If either fails, report that first and stop; do not review style on a red tree.
+2. Read the task's issue and its feature's issue (`gh issue view`), `docs/ARCHITECTURE.md`, `docs/CONTRIBUTING.md`, and the rustdoc of the touched crates and modules.
+3. Run `just check`. If it fails, report that first and stop; do not review style on a red tree.
 4. Walk the checklist below against the diff. Read the surrounding code, not only the changed lines.
 5. Report findings, most severe first. For each: file and line, what is wrong, why it matters, and the concrete fix. Do not report preferences as defects.
 6. End with a verdict: **ready**, **ready after fixes**, or **needs redesign**, and one sentence on what was not checked.
@@ -84,5 +84,5 @@ Check each line. One violation is a defect regardless of how unlikely it looks.
 ### Documentation
 
 - Does rustdoc say what the item is *for* and document `# Errors` / `# Panics`?
-- Would deleting each comment cost a reader something the code, names, and rustdoc cannot give (RUST_STYLE §12)? Flag narration, history, banners, multi-line reasoning that belongs in rustdoc or `docs/`.
+- Would deleting each comment cost a reader something the code, names, and rustdoc cannot give (CONTRIBUTING › Comments)? Flag narration, history, banners, multi-line reasoning that belongs in rustdoc or `docs/`.
 - Are `README.md` Status, the task's issue, and the rustdoc of changed designs updated?
