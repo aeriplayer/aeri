@@ -101,6 +101,7 @@ Measured on an Apple M5 (macOS); no Linux numbers yet. A pull request that moves
 | Regroup a 50,000-entry playlist | under 50 ms | 4.7 ms | by hand |
 | A frame after a scroll jump | under 16 ms | 0.63 ms (CPU only) | by hand |
 | Keystroke to redrawn selection, 100,000 tracks | under 100 ms | 70 ms | by hand |
+| Start-up to a drawn window, session restored | under 1 s | not measured | by hand (#51) |
 
 ### Known gaps
 

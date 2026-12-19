@@ -19,11 +19,25 @@ aeri-cli        the aeri binary
 xtask           repository checks that hooks and CI run
 ```
 
-`deny.toml` enforces the graph:
+The crates form a directed acyclic graph; an arrow reads "depends on". Every crate also depends on `aeri-core`, which depends on none.
 
-- `aeri-core` depends on no workspace crate; `aeri-script` and `aeri-library` only on `aeri-core`.
-- Only `aeri-engine` depends on `aeri-audio`, `aeri-decode` and `aeri-dsp`. Only `aeri-player` depends on `aeri-engine` and `aeri-library`.
-- Frontends (`aeri-gui`, `aeri-cli`, and the planned `aeri-platform`) depend on `aeri-player`, `aeri-script` and `aeri-core`, never beneath. Only `aeri-gui` depends on `aeri-layout`, and only it names GPUI.
+```mermaid
+flowchart TD
+    cli[aeri-cli] --> player[aeri-player]
+    cli --> script[aeri-script]
+    gui[aeri-gui] --> player
+    gui --> layout[aeri-layout]
+    gui --> script
+    layout --> script
+    player --> engine[aeri-engine]
+    player --> library[aeri-library]
+    player --> script
+    engine --> audio[aeri-audio]
+    engine --> decode[aeri-decode]
+    engine --> dsp[aeri-dsp]
+```
+
+`deny.toml` holds the narrow edges: only `aeri-player` reaches the engine and the library, only the engine reaches audio, decoding and DSP, and only `aeri-gui` reaches `aeri-layout` and names GPUI. Frontends, including the planned `aeri-platform`, reach the application through `aeri-player`.
 
 A crate is created by the first task that needs it. Where code shows a better split, reshape it.
 
