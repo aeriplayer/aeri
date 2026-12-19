@@ -1,10 +1,11 @@
 [alias]
 xtask = "run --package xtask --"
 
-# Cargo leaves out any crate version published less than seven days ago when it resolves, so
-# `cargo add` and `cargo update` hold a young release back (docs/TOOLING.md).
+# For a security fix, run that one command with CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow.
+# A lockfile that already holds a young version is not checked: review hand-edited Cargo.lock.
 [registry]
 global-min-publish-age = "7 days"
 
 [env]
+# The macOS runners in ci.yml and release.yml run this version: raise them together.
 MACOSX_DEPLOYMENT_TARGET = "15.0"

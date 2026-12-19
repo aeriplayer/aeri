@@ -1,8 +1,6 @@
 # Architecture
 
-aeri is a foobar2000-class music player for Apple Silicon macOS and Linux with PipeWire, written in Rust. Its model is [fooyin](https://github.com/fooyin/fooyin): playlist-centric playback, a library, one script language for display and queries, and an interface built from widgets in a layout the user controls. foobar2000 is the starting point, not the specification: where its conventions are awkward, aeri takes the cleaner design.
-
-This file is the map and the invariants. Each crate's own design is in its rustdoc (`cargo doc --open`); why a change was made is in the pull request that made it, which is its commit on `main`.
+The map and the invariants. Each crate's own design is in its rustdoc (`cargo doc --open`); why a change was made is in the pull request that made it, which is its commit on `main`.
 
 ## Codemap
 
@@ -21,11 +19,25 @@ aeri-cli        the aeri binary
 xtask           repository checks that hooks and CI run
 ```
 
-`deny.toml` enforces the graph:
+The crates form a directed acyclic graph; an arrow reads "depends on". Every crate also depends on `aeri-core`, which depends on none.
 
-- `aeri-core` depends on no workspace crate; `aeri-script` and `aeri-library` only on `aeri-core`.
-- Only `aeri-engine` depends on `aeri-audio`, `aeri-decode` and `aeri-dsp`. Only `aeri-player` depends on `aeri-engine` and `aeri-library`.
-- Frontends (`aeri-gui`, `aeri-cli`, and the planned `aeri-platform`) depend on `aeri-player`, `aeri-script` and `aeri-core`, never beneath. Only `aeri-gui` depends on `aeri-layout`, and only it names GPUI.
+```mermaid
+flowchart TD
+    cli[aeri-cli] --> player[aeri-player]
+    cli --> script[aeri-script]
+    gui[aeri-gui] --> player
+    gui --> layout[aeri-layout]
+    gui --> script
+    layout --> script
+    player --> engine[aeri-engine]
+    player --> library[aeri-library]
+    player --> script
+    engine --> audio[aeri-audio]
+    engine --> decode[aeri-decode]
+    engine --> dsp[aeri-dsp]
+```
+
+`deny.toml` holds the narrow edges: only `aeri-player` reaches the engine and the library, only the engine reaches audio, decoding and DSP, and only `aeri-gui` reaches `aeri-layout` and names GPUI. Frontends, including the planned `aeri-platform`, reach the application through `aeri-player`.
 
 A crate is created by the first task that needs it. Where code shows a better split, reshape it.
 
@@ -50,7 +62,7 @@ Each holds everywhere. Changing one is the owner's decision, made in the pull re
 
 1. **One process.** No daemon, no network API, no streaming to other devices, no mobile client. Windows, Intel macOS, PulseAudio, ALSA and JACK are out of scope. *A desktop player is the product; each of those is a second product.*
 2. **aeri changes nothing it was not told to.** Scanning, indexing and playing never write to the user's files. Every write is an explicit action that previews its change set and can be a dry run, and a default may suggest a change, never make one. What aeri derives (normalised names, folded keys, computed gain) lives in its own database. *A library is years of someone's curation.*
-3. **The audio callback is real-time.** No allocation, lock, syscall beyond the audio API's, logging, or panic. Its inputs are the ring's consumer and the bridge's atomics (`aeri-audio`'s rustdoc). The target is zero underruns, not low latency: buffer generously. *A glitch is the one failure a listener always hears.*
+3. **The audio callback is real-time.** No allocation or deallocation; no lock, channel, or `OnceLock` initialisation; no I/O or syscall beyond the audio API's; no logging; nothing that can panic, such as indexing, `unwrap` or overflowing arithmetic. Its inputs are the ring's consumer and the bridge's atomics (`aeri-audio`'s `bridge` rustdoc). No tool fully guards this: the allocation guard catches only the paths a test reaches. The target is zero underruns, not low latency: buffer generously. *A glitch is the one failure a listener always hears.*
 4. **State has one owner.** Long-lived mutable state belongs to one thread, reached by commands on a channel with a reply, published on a `watch` channel, with must-not-miss events on a channel of their own. Shared data is immutable behind `Arc`. *No locks to order, and a slow reader can never stall a writer.*
 5. **Frontends reach the application through one concrete `Player` handle.** It is a struct, not a trait: tests use the real `Player` over `FakeSink`. Platform integrations (MPRIS, Now Playing) are frontends too. *One seam to keep stable, and no mock to drift.*
 6. **Extension points are traits with a compiled-in registry** of stable string ids: `Decoder`, `OutputSink`, `DspNode`, `Widget`. Saved configuration names implementations by id, never by Rust type. No plugin ABI and no runtime loading. *The compiler checks every extension, and saved files survive refactors.*
@@ -62,7 +74,7 @@ Each holds everywhere. Changing one is the owner's decision, made in the pull re
 12. **Configuration is data the user owns.** Columns, grouping, filters and searches are scripts; the window is a layout tree; keys are named actions. `config.toml`, `layout.toml` and `keys.toml` sit in `$XDG_CONFIG_HOME/aeri/` on both platforms (`~/.config/aeri/` when it is unset). Each is checked whole when read: an unknown key, id or action is an error naming the file and line, and aeri shows it rather than guess. A section missing from a file takes its defaults; a section present is the whole truth. *A setting that silently does nothing is worse than an error.*
 13. **The script language is a compatibility surface.** [`SCRIPTING.md`](SCRIPTING.md) is its specification. Names resolve at parse time, evaluation never panics, and a change to what a script accepts or means is breaking. *Users' columns and autoplaylists outlive any release.*
 14. **`unsafe` lives only in `aeri-audio`**, opted into item by item, each block with a `// SAFETY:` comment, under Miri and `loom`.
-15. **Dependencies are few and earn their place.** Licences come from `deny.toml`'s permissive allowlist, with MPL-2.0 allowed per crate by name. Every external dependency turns its default features off. A new version waits seven days and arrives as its own reviewed pull request. *Every crate is code we ship and must answer for.*
+15. **Dependencies are few and earn their place,** under permissive licences, with default features off, and each new version reviewed after a week's wait. *Every crate is code we ship and must answer for.*
 
 ## Platforms
 
