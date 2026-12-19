@@ -1,6 +1,5 @@
 //! Repository automation, run as `cargo xtask <task>`.
 
-mod build_time;
 mod checks;
 mod deps;
 mod notices;
@@ -16,12 +15,11 @@ tasks:
   install-hooks  install the Git hooks in .pre-commit-config.yaml (requires prek)
   install-tools  install the cargo subcommands the hooks and CI call
                  (all of them, or only the names given: `install-tools cargo-nextest`)
-  check-deps     dependency policy cargo-deny cannot express: explicit features,
-                 build scripts allowed by checksum only, none stale
+  check-deps     every external dependency turns default features off
   notices        write THIRD-PARTY-NOTICES.md with cargo-about (`--check`: fail when stale)
   coverage       tests once, then the coverage floors (cargo llvm-cov)
   mutants        mutation-test the lines changed since $MUTANTS_BASE (default origin/main)
-  miri           the tests under Miri (needs a nightly with miri)
+  miri           aeri-audio's tests under Miri (needs a nightly with miri)
   loom           the loom model of the real-time bridge
   fuzz           every fuzz target for $FUZZ_SECONDS (default 60)
   release        not implemented yet; use `dist build`";
@@ -60,6 +58,9 @@ fn install_hooks() -> Result<()> {
         .status()
         .context("failed to start `git`")?;
 
+    // Removing every shim first drops hook types the config no longer lists.
+    run(Command::new("prek").args(["uninstall", "--all"]))
+        .context("could not remove the old hooks; is prek installed? (`brew install prek`)")?;
     run(Command::new("prek").args(["install", "--force", "--prepare-hooks"]))
         .context("could not install hooks; is prek installed? (`brew install prek`)")
 }

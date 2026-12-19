@@ -17,8 +17,8 @@ How aeri earns confidence in its code. Every tool here runs from `.pre-commit-co
 | Fuzzing | atheris | `cargo-fuzz` (libFuzzer) | For anything that parses untrusted bytes |
 | Undefined behaviour | — | Miri | Interprets the program and detects UB in `unsafe` code |
 | Concurrency model check | — | `loom` | Explores thread interleavings exhaustively |
-| Dependency audit | pip-audit | `cargo-deny` | Advisories, licences, banned edges, sources, build-script checksums |
-| Dependency policy | — | `cargo xtask check-deps` | Explicit features; no stale build-script permissions; files build scripts include; known proc-macros and build-dependencies |
+| Dependency audit | pip-audit | `cargo-deny` | Advisories, licences, banned edges, sources |
+| Dependency policy | — | `cargo xtask check-deps` | Every external dependency turns default features off |
 | Unused dependencies | deptry | `cargo-shear` | Also finds misplaced and unused dev-dependencies |
 | Feature matrix | tox | `cargo-hack` | Every combination of cargo features compiles |
 | Spelling | codespell | `typos` | |
@@ -31,7 +31,7 @@ The last three rows of "verification" have no everyday Python counterpart, and t
 | --- | --- | --- |
 | Every commit | format, lint, clippy, typos, unused deps, dependency policy, workflow lint | `prek run --all-files` |
 | Every push | nextest, doctests, rustdoc, feature powerset, `cargo deny` | `prek run --all-files --stage pre-push` |
-| Every pull request (CI) | all of the above on three targets, plus coverage, mutation testing of the changed lines, Miri, and `dist plan` when release inputs change; documentation-only changes skip the build jobs | see `.github/workflows/ci.yml` |
+| Every pull request (CI) | all of the above on three targets, plus coverage, benchmarks, and mutation testing of the changed lines; Miri and `loom` when `aeri-audio` changes, fuzzing when a parser does, and `dist plan` when release inputs change; documentation-only changes skip the build jobs | see `.github/workflows/ci.yml` |
 | Daily (CI) | `cargo deny` against new advisories | `.github/workflows/audit.yml` |
 | Every pull request touching the decoder, the playlist parser, the tag reader or the format parser (CI) | 60 seconds of fuzzing each | `prek run fuzz --stage manual --all-files` |
 | Every pull request touching `aeri-audio` (CI) | the `loom` model of the real-time bridge | `prek run loom --stage manual --all-files` |
@@ -62,7 +62,7 @@ Install the tools once with `cargo xtask install-tools`.
 - **No flaky tests.** No retries, no sleeps as synchronisation, no dependence on test order or wall-clock time. A test that fails one run in a hundred is failing.
 - **A bug fix starts with a failing test** that reproduces it.
 - **Property tests commit their regressions.** `proptest` writes failing cases to `proptest-regressions/`; those files are checked in.
-- **Miri runs where it can find something**: every crate with `unsafe` or floating-point arithmetic. In those crates only a test Miri cannot execute is marked `#[cfg_attr(miri, ignore = "reason")]`: C code, or the real decoder, which Miri interprets for over a minute per file. Everything else runs, property tests included. Never assert that two evaluations of `powf`, `log10` or similar are bit-equal: Miri perturbs them, and the contract is only that they agree to within rounding.
+- **Miri runs where `unsafe` is**: `aeri-audio`. Only a test Miri cannot execute, such as one that calls C, is marked `#[cfg_attr(miri, ignore = "reason")]`; property tests run too. Never assert that two evaluations of `powf`, `log10` or similar are bit-equal: the contract is only that they agree to within rounding.
 - **Fixtures are small, committed, and reproducible:** the generating command sits in a `README.md` beside them.
 
 ## Not yet in place

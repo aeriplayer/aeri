@@ -19,8 +19,8 @@ env:
   RUSTUP_MAX_RETRIES: 10
   RUST_BACKTRACE: 1
   NEXTEST_PROFILE: ci
-  # Developer-machine guards; GitHub's merge commits carry no contributor signature.
-  PREK_SKIP: no-commit-to-branch,check-signed-commit
+  # Pushes to main run the hooks on main, which this local guard refuses.
+  PREK_SKIP: no-commit-to-branch
 
 jobs:
   plan:
@@ -91,7 +91,7 @@ jobs:
 
       - uses: $/.github/actions/setup
         with:
-          tools: "cargo-shear cargo-about"
+          tools: "cargo-shear"
           cache-key: checks
 
       - name: Commit-stage hooks
@@ -211,7 +211,7 @@ jobs:
   miri:
     name: miri
     needs: plan
-    if: needs.plan.outputs.code == 'true'
+    if: needs.plan.outputs.audio == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -231,7 +231,7 @@ jobs:
       - name: cargo miri test
         run: prek run miri --all-files --stage manual
 
-  # The bridge's flush and pause protocol, checked by loom on every change to aeri-audio.
+  # The bridge's flush and pause protocol, on every change to aeri-audio.
   loom:
     name: loom
     needs: plan

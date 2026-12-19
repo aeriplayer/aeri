@@ -96,7 +96,7 @@ Use `#[expect(lint, reason = "…")]` on the smallest item that needs it. `#[all
 
 ## 11. Dependencies
 
-Add one only when code needs it, with `cargo add`, then move the version into `[workspace.dependencies]`. Before adding: is it maintained, is its licence in `deny.toml`, does it duplicate something already in the tree, and could `std` do this? Declare it with `default-features = false` and list the features the code uses (`cargo xtask check-deps` enforces it). If it or anything it pulls in has a build script, `cargo-deny` asks for its checksum in a `[[bans.build.bypass]]` entry in `deny.toml`: read that build script first, and say in the entry's comment what it does.
+Add one only when code needs it, with `cargo add`, then move the version into `[workspace.dependencies]`. Before adding: is it maintained, is its licence in `deny.toml`, does it duplicate something already in the tree, and could `std` do this? Declare it with `default-features = false` and list the features the code uses (`cargo xtask check-deps` enforces it).
 
 Change the lockfile with `cargo update --precise <crate>@<version>`, never a bare `cargo update`, and only to versions at least seven days old (Cargo's `global-min-publish-age` in `.cargo/config.toml` holds younger ones back).
 

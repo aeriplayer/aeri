@@ -50,10 +50,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "decodes a whole file; interpreting symphonia takes minutes, and it is fuzzed"
-    )]
     fn flac_decodes_every_frame_of_a_loud_sine() {
         let mut decoder = open("sine.flac");
 
@@ -65,10 +61,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "decodes a whole file; interpreting symphonia takes minutes, and it is fuzzed"
-    )]
     fn mp3_decodes_exactly_the_source_length_because_encoder_delay_is_trimmed() {
         let mut decoder = open("sine.mp3");
 
@@ -80,10 +72,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "decodes a whole file; interpreting symphonia takes minutes, and it is fuzzed"
-    )]
     fn seeking_lands_at_or_before_the_target_and_decodes_the_rest() {
         let target = Duration::from_millis(500);
         for name in ["sine.flac", "sine.mp3"] {
@@ -150,10 +138,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "decodes a whole file; interpreting symphonia takes minutes, and it is fuzzed"
-    )]
     fn a_file_with_malformed_values_still_plays_and_keeps_the_good_one() {
         let mut decoder = open("sine-rg-bad.flac");
 
@@ -169,10 +153,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "decodes a whole file; interpreting symphonia takes minutes, and it is fuzzed"
-    )]
     fn tags_do_not_change_what_decodes() {
         for (plain, tagged) in [("sine.flac", "sine-rg.flac"), ("sine.mp3", "sine-rg.mp3")] {
             let (plain_frames, plain_peak) = drain(open(plain).as_mut());
