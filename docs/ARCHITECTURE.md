@@ -43,18 +43,28 @@ A crate is created by the first task that needs it. Where code shows a better sp
 
 ## Threads
 
-```text
-frontend executor (GPUI's, or the CLI's)   awaits Player; renders its state
-        │  commands (mpsc + oneshot reply) · state (watch) · events (unbounded mpsc)
-player thread                              playlists, queue, order; chooses the next track
-        │                         │
-engine thread                     library threads
-decode → DSP → sink.write         SQLite writer · scanner · watcher · cover reader
-        │  rtrb ring + atomics
-audio callback (real-time)        reads the ring and the atomics, nothing else
+A solid arrow is a request, which may wait for its reply; a dotted one is sent without waiting, onto the player's one inbox. Waits therefore never form a cycle (invariant 4). The player, the engine and the library also publish their state on `watch` channels that any thread above them reads.
+
+```mermaid
+flowchart TD
+    frontend["frontend executor<br/>GPUI's, or the CLI's"]
+    player["player thread<br/>playlists, queue, order; chooses the next track"]
+    search["search thread<br/>runs autoplaylist queries"]
+    engine["engine thread<br/>decode → DSP → sink.write"]
+    library["library threads<br/>SQLite writer · scanner · watcher · cover reader"]
+    callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
+    frontend -->|"commands: mpsc + oneshot reply"| player
+    frontend -->|"scans, track lookups: oneshot reply"| library
+    player -->|"commands: mpsc + oneshot reply"| engine
+    player -->|"writes, session restore"| library
+    player -->|queries| search
+    engine -->|"rtrb ring + atomics"| callback
+    engine -.->|events| player
+    library -.->|events| player
+    search -.->|results| player
 ```
 
-There is no application-wide async runtime. The actors are named threads whose handles expose `async` methods any executor can await; `tokio::sync` channels are used as runtime-free primitives.
+There is no application-wide async runtime. The actors are named threads whose handles expose `async` methods any executor can await; `tokio::sync` channels are used as runtime-free primitives. How the library's threads wait on each other is the library's own design, in its rustdoc.
 
 ## Invariants
 
@@ -63,7 +73,7 @@ Each holds everywhere. Changing one is the owner's decision, made in the pull re
 1. **One process.** No daemon, no network API, no streaming to other devices, no mobile client. Windows, Intel macOS, PulseAudio, ALSA and JACK are out of scope. *A desktop player is the product; each of those is a second product.*
 2. **aeri changes nothing it was not told to.** Scanning, indexing and playing never write to the user's files. Every write is an explicit action that previews its change set and can be a dry run, and a default may suggest a change, never make one. What aeri derives (normalised names, folded keys, computed gain) lives in its own database. *A library is years of someone's curation.*
 3. **The audio callback is real-time.** No allocation or deallocation; no lock, channel, or `OnceLock` initialisation; no I/O or syscall beyond the audio API's; no logging; nothing that can panic, such as indexing, `unwrap` or overflowing arithmetic. Its inputs are the ring's consumer and the bridge's atomics (`aeri-audio`'s `bridge` rustdoc). No tool fully guards this: the allocation guard catches only the paths a test reaches. The target is zero underruns, not low latency: buffer generously. *A glitch is the one failure a listener always hears.*
-4. **State has one owner.** Long-lived mutable state belongs to one thread, reached by commands on a channel with a reply, published on a `watch` channel, with must-not-miss events on a channel of their own. Shared data is immutable behind `Arc`. *No locks to order, and a slow reader can never stall a writer.*
+4. **State has one owner.** Long-lived mutable state belongs to one thread, reached by commands on a channel with a reply, published on a `watch` channel, with must-not-miss events on a channel of their own. A thread waits only on threads below it in the threads graph; whatever goes up, an event or a search result, is sent without waiting on an unbounded channel. Shared data is immutable behind `Arc`. *No locks to order, no cycle of waits to deadlock, and a slow reader can never stall a writer.*
 5. **Frontends reach the application through one concrete `Player` handle.** It is a struct, not a trait: tests use the real `Player` over `FakeSink`. Platform integrations (MPRIS, Now Playing) are frontends too. *One seam to keep stable, and no mock to drift.*
 6. **Extension points are traits with a compiled-in registry** of stable string ids: `Decoder`, `OutputSink`, `DspNode`, `Widget`. Saved configuration names implementations by id, never by Rust type. No plugin ABI and no runtime loading. *The compiler checks every extension, and saved files survive refactors.*
 7. **The engine knows two tracks**, the one playing and an optional next. Playlists, the queue, order and history live in `aeri-player`, the slot's only caller. Gapless holds across transitions that keep sample rate and channel layout; a format change reopens the output. *Order logic stays pure and testable without audio.*
