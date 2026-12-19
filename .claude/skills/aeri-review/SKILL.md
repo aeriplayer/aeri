@@ -17,6 +17,7 @@ Review the change as a strict senior Rust reviewer who did not write it. The hoo
    - hidden allocation on the audio path: `format!`, `Vec` growth, a `Drop` that frees, cloning an `Arc` that may be the last;
    - errors swallowed by `let _ =`, `.ok()` or an empty `Err(_) =>`;
    - a channel that can fill without bound, or a send that panics when the receiver is gone;
+   - a thread that waits on one above it in the threads graph (invariant 4), such as an event that carries a reply channel;
    - a `// SAFETY:` invariant that fails on an early return or a panic;
    - a new test that would still pass without the change, and error paths and boundaries left untested (empty, one, end of stream, device refused);
    - the README's Status, the issue, and the rustdoc of a changed design left stale.
