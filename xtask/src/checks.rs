@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use crate::{cargo, run, workspace_root};
 
 /// Coverage floors, as `cargo llvm-cov` arguments: one test run, then a report per floor.
+/// A crate with no code fails a 100% floor, so its floor is added with its first code.
 const COVERAGE_STEPS: [&[&str]; 6] = [
     &[
         "llvm-cov",
@@ -186,6 +187,9 @@ fn fuzz_seconds(value: Option<&str>) -> Result<u32> {
 }
 
 /// The compiler's host triple, as the compiler in `dir` reports it.
+///
+/// Passed as `--target` because the prebuilt Linux `cargo-fuzz` is a musl binary and would
+/// otherwise build for musl, which `-Zsanitizer=address` refuses.
 fn host_triple(dir: &std::path::Path) -> Result<String> {
     let output = Command::new("rustc")
         .current_dir(dir)

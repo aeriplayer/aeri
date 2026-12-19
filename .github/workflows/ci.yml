@@ -55,6 +55,7 @@ jobs:
             exit 0
           fi
           changed() { ! git diff --quiet HEAD^1 HEAD -- "$@"; }
+          # A crate that `include_str!`s a Markdown file makes it code: narrow these exclusions then.
           if changed . ':(exclude)docs/' ':(exclude)*.md' ':(exclude).claude/' \
             ':(exclude)LICENSE-*' ':(exclude)COPYRIGHT' ':(exclude).rumdl.toml'; then
             echo "code=true" >> "$GITHUB_OUTPUT"

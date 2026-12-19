@@ -18,7 +18,6 @@ aeri is a music player for macOS and Linux in the tradition of foobar2000, writt
    - breaking an invariant in [`ARCHITECTURE.md`](docs/ARCHITECTURE.md);
    - adding a dependency the issue does not name, or a new crate;
    - copying or translating code from another project;
-   - writing `unsafe` outside `aeri-audio`, or allocating, locking, logging, or blocking in the real-time audio callback;
    - changing a public trait that crosses a crate boundary (`OutputSink`, `Decoder`, `DspNode`), or an existing method of the `Player` handle;
    - pushing, merging to `main`, rewriting history, tagging a release, or changing anything on GitHub other than issues and milestones.
 
@@ -33,13 +32,8 @@ Run `git status` and `git log -5`, then read:
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | The codemap, the threads, and the invariants every change keeps |
 | The rustdoc of the crates you touch (`cargo doc --open`) | Each crate's design, and the rules its code keeps |
 | [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) | How Rust is written here, and which tests each kind of code needs |
-| [`docs/TOOLING.md`](docs/TOOLING.md) | The traps in the hooks, CI, and dependency policy |
 
-## The real-time audio callback
-
-The callback is the most constrained code in aeri, and the tooling cannot fully guard it. Inside it there is no allocation or deallocation, no lock, channel, or `OnceLock` initialisation, no I/O or other syscall beyond the audio API's own, no logging, and nothing that can panic: no out-of-bounds indexing, no `unwrap`, no arithmetic that can overflow. Its inputs are the ring's consumer and the atomics described in `aeri-audio`'s `bridge` module.
-
-Test the callback body as a plain function under `nice-assert-no-alloc` (`aeri-audio`'s `no_alloc` module), and run it under Miri. A guard only catches the paths a test reaches.
+A setting that would be "fixed" wrongly carries its reason in a comment beside it; anything longer is in the pull request that made it (`git log -S`).
 
 ## Commands
 
@@ -52,7 +46,7 @@ just worktree <branch>                     # a task's worktree beside this check
 prek run <hook> --stage manual --all-files # coverage, mutants, miri, loom, fuzz (FUZZ_SECONDS)
 ```
 
-Formatters rewrite files and fail the commit; re-stage and commit again. The `mutants` hook diffs committed history against `origin/main`; to test uncommitted work, run `git diff HEAD > target/mutants.diff && cargo mutants --in-diff target/mutants.diff`. Building on Linux needs PipeWire's headers and libclang (README › Building from source).
+The `mutants` hook diffs committed history against `origin/main`; to test uncommitted work, run `git diff HEAD > target/mutants.diff && cargo mutants --in-diff target/mutants.diff`. Building on Linux needs PipeWire's headers and libclang (README › Building from source).
 
 ## Before you finish
 
@@ -77,11 +71,11 @@ fix(decode): skip corrupt packets instead of ending the track
 
 ## Where things are tracked
 
-- **README › Status:** what works now. Update it whenever a task changes what works.
+- **README › Status:** what works now.
 - **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work. A `Feature` issue per capability holds its plan; a `Task` sub-issue per planned pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
 - **[Milestones](https://github.com/aeriplayer/aeri/milestones):** named for what each delivers, in the order the README's Status gives. An open issue with no milestone is in the backlog; one ruled out is closed as not planned.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md):** the invariants. A crate's own design is its rustdoc.
-- **A pull request's description:** why the change was made and what it ruled out. Squash merge makes it the commit body, so `git log` is the record of decisions.
+- **A pull request's description:** why the change was made and what it ruled out; `git log` is the record of decisions.
 
 ## Keeping this file useful
 

@@ -1,4 +1,4 @@
-//! The third-party licence notices shipped with every release (`cargo xtask notices`, docs/TOOLING.md).
+//! The third-party licence notices shipped with every release (`cargo xtask notices`).
 //!
 //! `cargo about` reads the dependency graph of the shipped binary and writes the licence texts
 //! and the crates under each. The result is committed as `THIRD-PARTY-NOTICES.md` and listed in

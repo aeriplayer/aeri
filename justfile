@@ -1,3 +1,4 @@
+# The task contract the owner's Claude Code hooks call; the logic lives in xtask.
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 check:

@@ -28,7 +28,7 @@ How Rust is written and tested here: the parts that need judgment. What a machin
 
 ## `unsafe` and the callback
 
-`unsafe` lives only in `aeri-audio` (the invariant in [`ARCHITECTURE.md`](ARCHITECTURE.md)). Each block holds one operation; each FFI resource is wrapped in a small safe type whose constructor establishes the invariant and whose `Drop` releases it, so `unsafe` never reaches a signature. The callback's rules are in [`AGENTS.md`](../AGENTS.md#the-real-time-audio-callback); review a change to it against them line by line.
+Wrap each FFI resource in a small safe type whose constructor establishes the invariant and whose `Drop` releases it, so `unsafe` never reaches a signature. Review a change to the callback line by line against its invariant in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## Modules
 
@@ -45,13 +45,13 @@ How Rust is written and tested here: the parts that need judgment. What a machin
 | How a module fits together | `//!` at the top of the module |
 | A rule the whole design keeps | An invariant in [`ARCHITECTURE.md`](ARCHITECTURE.md) |
 | Why a change was made, and what it ruled out | The pull request's description |
-| Why a tool is configured as it is | [`TOOLING.md`](TOOLING.md), when the config cannot say it in a line |
+| Why a setting must stay as it is | A comment beside it |
 
 Configuration files follow the same rule. Version markers (`# frozen: v1.1.12`) and `#:schema` lines are data.
 
 ## Dependencies
 
-Add one only when code needs it: `cargo add`, then move the version into `[workspace.dependencies]`. First ask whether it is maintained, whether its licence is in `deny.toml`, whether something in the tree already does it, and whether `std` could. Declare it with `default-features = false` and the features the code uses. Change the lockfile with `cargo update --precise <crate>@<version>`.
+Add one only when code needs it, after asking whether it is maintained, whether something in the tree already does it, and whether `std` could. Its version goes in `[workspace.dependencies]`. Change the lockfile with `cargo update --precise <crate>@<version>`, so a pull request changes only what it says.
 
 ## Tests
 
@@ -78,7 +78,6 @@ Which technique each kind of code requires:
 | The real-time callback body | Tests under the allocation guard (`aeri-audio`'s `no_alloc`) |
 | The engine | Integration tests against `FakeSink` |
 | GUI views | GPUI's headless test context; models against a plain channel, not a live player |
-| Device sinks | Listening, which only the owner can do |
 | Hot paths | A benchmark, or a measured budget below |
 
 - **Mutation testing measures the tests; coverage is a floor.** Every mutant in changed code is caught, or excluded in `.cargo/mutants.toml` with its reason. The floor is 85% of lines across the workspace and 100% for `aeri-core`, `aeri-script` and `aeri-layout`, which have no I/O. Write tests to pin behaviour, not to move the number.

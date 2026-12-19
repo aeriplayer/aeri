@@ -3,7 +3,7 @@ members = ["cargo:."]
 
 [dist]
 cargo-dist-version = "0.32.0"
-# release.yml is maintained by hand; docs/TOOLING.md.
+# release.yml is written by hand, to pin actions by SHA; CI runs `dist plan` instead.
 allow-dirty = ["ci"]
 installers = ["shell"]
 targets = [
@@ -12,5 +12,4 @@ targets = [
     "aarch64-unknown-linux-gnu",
 ]
 ci = ["github"]
-# What goes into every archive besides the binary and its README and licences (docs/TOOLING.md).
 include = ["THIRD-PARTY-NOTICES.md"]

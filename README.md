@@ -98,12 +98,7 @@ cargo run -p aeri-cli -- play path/to/song.flac
 
 ## Contributing
 
-| Document | What it covers |
-| --- | --- |
-| [`AGENTS.md`](AGENTS.md) | Rules for working on aeri, apply to people and agents alike |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | The codemap, the threads, and the invariants every change keeps |
-| [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) | How Rust is written here, and which tests each kind of code needs |
-| [`docs/TOOLING.md`](docs/TOOLING.md) | The traps in the hooks, CI, and dependency policy |
+Start at [`AGENTS.md`](AGENTS.md): the rules, for people and agents alike, and what to read next.
 
 ## Licence
 

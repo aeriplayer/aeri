@@ -1,5 +1,5 @@
-# Cargo subcommands the hooks and CI call: crate = exact version.
-# `cargo xtask install-tools` installs from this file; Renovate updates it (docs/TOOLING.md).
+# `cargo xtask install-tools` installs these. Keep one `crate = "version"` per line:
+# Renovate's custom manager matches that shape.
 cargo-about    = "0.9.3"
 cargo-codspeed = "6.0.0"
 cargo-dist     = "0.32.0"
