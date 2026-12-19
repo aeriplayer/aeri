@@ -26,8 +26,10 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup
         with:
-          tools: "cargo-dist"
+          tools: "cargo-dist cargo-about"
           cache-key: release-plan
+      - name: THIRD-PARTY-NOTICES.md is current
+        run: cargo xtask notices --check
       - id: plan
         run: |
           dist plan --tag="$TAG" --output-format=json \

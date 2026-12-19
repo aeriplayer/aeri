@@ -12,7 +12,7 @@ aeri is a music player for macOS and Linux in the tradition of foobar2000, writt
 4. **Report only what ran.** Say what you verified, what you did not run, and what you are unsure of. An unverified claim stated as fact is worse than a gap.
 5. **Leave the tree green.** One task per pull request. Sessions end without warning; a passing tree and an honest Status section are how the next session picks up.
 6. **Keep comments rare.** Write one only if deleting it would let a reader make a mistake they cannot see coming, in at most two lines ([RUST_STYLE §12](docs/RUST_STYLE.md#12-comments)). Longer explanations go in rustdoc, `docs/`, or the pull request's description.
-7. **No agent attribution.** No `Co-authored-by`, "Generated with", or similar in commits, pull requests, or code. The `commit-msg` hook rejects the common forms.
+7. **No agent attribution.** No `Co-authored-by`, "Generated with", or similar in commits, pull requests, or code. The `squash message` check rejects the common forms in a pull request's title and description.
 8. **Ask the owner first** before any of the following. Once a decision is agreed, the pull request's description says what was decided and what it rules out; if it changes an invariant, the same pull request updates [`ARCHITECTURE.md`](docs/ARCHITECTURE.md).
    - weakening a check (rule 3);
    - breaking an invariant in [`ARCHITECTURE.md`](docs/ARCHITECTURE.md);
@@ -74,9 +74,9 @@ These fail the commit or the push. You do not need to remember them, only not to
 
 - No `unwrap()`, `todo!()`, `dbg!()`, or `println!` outside tests. No `unsafe` without opting in on the item; every `unsafe` block has a `// SAFETY:` comment. Public items are documented and `Debug`. Suppressions are `#[expect(lint, reason = "…")]`, never `#[allow]`.
 - Files go through `fs_err`, and threads through `thread::Builder` with a name (`clippy.toml`).
-- Every external dependency sets `default-features = false` and lists its features. A build script is allowed by the checksum of its bytes in `deny.toml`, read first. Versions younger than seven days are refused.
+- Every external dependency sets `default-features = false` and lists its features. Versions younger than seven days are refused.
 - No unused dependencies. Licences are limited to the `deny.toml` allowlist and its per-crate exceptions. Change the lockfile with `cargo update --precise`, never a bare `cargo update`.
-- Commits follow Conventional Commits (below), are signed, and never land on `main`.
+- Pull request titles follow Conventional Commits (below). Nothing is committed on `main`; its squash commits are signed by GitHub.
 
 ## 4. Commands
 
@@ -109,13 +109,13 @@ Building on Linux needs PipeWire's headers and libclang (README › Building fro
 - `prek run --all-files` and `prek run --all-files --stage pre-push` both pass.
 - New behaviour has tests, at the level [`TESTING.md`](docs/TESTING.md) requires for that kind of code. If you touched `aeri-audio`, the `loom` and `miri` hooks pass too.
 - Public items have rustdoc.
-- The README's Status section and the task's issue say what is now true.
+- The README's Status section, and the task's issue if it has one, say what is now true.
 - Device sinks are checked by listening, which only the owner can do. Say that it is still owed.
 - Your report says what you did not run or could not verify.
 
 ## 6. Commits and branches
 
-One task, one short-lived branch, one pull request into `main`. Name the branch after the issue (`42-path-formats`), and close the issue from the pull request with `Closes #42`. The main checkout stays on `main`, up to date and clean, and each task gets its own worktree beside it: `just worktree 42-path-formats`, which fast-forwards the main checkout to `origin/main`, cuts the worktree from it, and clones its built dependencies. Remove it with `git worktree remove` once the pull request is merged. Claude Code's own worktrees go through the same recipe (a `WorktreeCreate` hook in `.claude/settings.json`). Start a task's session inside its worktree: `just check` and the hooks run in the session's folder. Pull requests are squash-merged: the title is the commit's subject and follows the rules below, and the description is its body. There is no `develop` branch and no branch per feature or milestone. A feature lands as a series of tasks, each merged green, so `main` may hold a feature that is not finished yet.
+One task, one short-lived branch, one pull request into `main`. Planned work has an issue: name the branch after it (`42-path-formats`), and close it from the pull request with `Closes #42`. A fix, chore, or docs change nobody planned needs no issue; name its branch for what it does. The main checkout stays on `main`, up to date and clean, and each task gets its own worktree beside it: `just worktree 42-path-formats`, which fast-forwards the main checkout to `origin/main`, cuts the worktree from it, and clones its built dependencies. Remove it with `git worktree remove` once the pull request is merged. Claude Code's own worktrees go through the same recipe (a `WorktreeCreate` hook in `.claude/settings.json`). Start a task's session inside its worktree: `just check` and the hooks run in the session's folder. Pull requests are squash-merged: the title is the commit's subject and follows the rules below, and the description is its body. There is no `develop` branch and no branch per feature or milestone. A feature lands as a series of tasks, each merged green, so `main` may hold a feature that is not finished yet.
 
 Subjects, and pull request titles, follow Conventional Commits, scoped by crate, imperative, at most 72 characters. The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`.
 
@@ -128,7 +128,7 @@ docs(audio): explain how the ring buffer is sized
 ## 7. Where things are tracked
 
 - **README › Status:** what works now. Update it whenever a task changes what works.
-- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work. Milestones, a `Feature` issue per capability, a `Task` sub-issue per pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
+- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work. Milestones, a `Feature` issue per capability, a `Task` sub-issue per planned pull request, ordered by "blocked by". The next piece of work is an open, unblocked task in the current milestone.
 - **[Milestones](https://github.com/aeriplayer/aeri/milestones):** named for what each delivers, its goal in the description, in the order the README's Status gives. An open issue with no milestone is in the backlog; one ruled out is closed as not planned.
 - **A `Feature` issue's description:** its plan, refined there before its first step starts, with each step a sub-issue.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md):** the invariants. A crate's own design is its rustdoc.

@@ -6784,17 +6784,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
-name = "rustc-dep-info"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a412ae3f291b450fc070b8f35e95b01d3823ca42804877fa97e105c173628df"
-dependencies = [
- "hex",
- "indexmap",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9749,9 +9738,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "fs-err",
- "rustc-dep-info",
  "serde",
- "sha2 0.11.1",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
 ]
