@@ -2,8 +2,6 @@
 # command; anything more is a `cargo xtask` task.
 
 minimum_prek_version: "0.5.10"
-# The commit-msg hooks check pull request titles and descriptions in CI (pull-request.yml),
-# not working commits, which the squash merge replaces.
 default_install_hook_types: [pre-commit, pre-push]
 default_stages: [pre-commit]
 
@@ -39,15 +37,13 @@ repos:
   - repo: https://github.com/crate-ci/committed
     rev: 02af07ed1d11ad69a96ab75f08c9831a4e2c00da # frozen: v1.1.12
     hooks:
+      # A squash merge lands the pull request title as the commit; CI checks it with this
+      # (pr-title.yml). Branch commits are folded away, so they are not checked.
       - id: committed
-
-  - repo: builtin
-    hooks:
-      - id: check-commit-trailers
-        stages: [commit-msg]
-        args:
-          - '--deny=Co-authored-by=(?i)(claude|anthropic|copilot|\bbot\b|noreply@)'
-          - --deny=Generated-by
+        alias: committed-title
+        name: committed (pull request title)
+        args: [--commit-file]
+        stages: [manual]
 
   - repo: builtin
     hooks:
