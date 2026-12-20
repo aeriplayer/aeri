@@ -37,7 +37,7 @@ Which technique each kind of code requires:
 | GUI views | GPUI's headless test context; models against a plain channel, not a live player |
 | Hot paths | A benchmark, or a measured budget below |
 
-- **Mutation testing measures the tests; coverage is a floor.** Every mutant in changed code is caught, or excluded in `.cargo/mutants.toml` with its reason. The floor is 85% of lines across the workspace and 100% for `aeri-core`, `aeri-script` and `aeri-layout`, which have no I/O. Write tests to pin behaviour, not to move the number.
+- **Mutation testing measures the tests; coverage is a floor.** Every mutant in changed code is caught, or excluded in `.cargo/mutants.toml` with its reason. The floor is 85% of lines across the workspace, there only to catch code no test reaches; mutation testing is the measure. Write tests to pin behaviour, not to move the number.
 - **A bug fix starts with a failing test.**
 - **Deterministic or deleted:** no retries, no sleeps as synchronisation, no dependence on order or the clock.
 - **Floats agree to within rounding,** never bit for bit: Miri perturbs `powf` and `log10`.

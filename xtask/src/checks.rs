@@ -7,9 +7,10 @@ use anyhow::{Context as _, Result, bail, ensure};
 
 use crate::{cargo, run, workspace_root};
 
-/// Coverage floors, as `cargo llvm-cov` arguments: one test run, then a report per floor.
-/// A crate with no code fails a 100% floor, so its floor is added with its first code.
-const COVERAGE_STEPS: [&[&str]; 6] = [
+/// The coverage floor, as `cargo llvm-cov` arguments: one test run, then the report. Mutation
+/// testing is what measures the tests; the floor only catches code no test reaches. The report
+/// lists the lines it missed, so a failure names them.
+const COVERAGE_STEPS: [&[&str]; 2] = [
     &[
         "llvm-cov",
         "nextest",
@@ -23,40 +24,9 @@ const COVERAGE_STEPS: [&[&str]; 6] = [
         "report",
         "--ignore-filename-regex",
         r"(^|/)(xtask/|build\.rs$)",
+        "--show-missing-lines",
         "--fail-under-lines",
         "85",
-    ],
-    &[
-        "llvm-cov",
-        "report",
-        "--package",
-        "aeri-core",
-        "--fail-under-lines",
-        "100",
-    ],
-    &[
-        "llvm-cov",
-        "report",
-        "--package",
-        "aeri-dsp",
-        "--fail-under-lines",
-        "100",
-    ],
-    &[
-        "llvm-cov",
-        "report",
-        "--package",
-        "aeri-script",
-        "--fail-under-lines",
-        "100",
-    ],
-    &[
-        "llvm-cov",
-        "report",
-        "--package",
-        "aeri-layout",
-        "--fail-under-lines",
-        "100",
     ],
 ];
 
@@ -245,7 +215,7 @@ mod tests {
     #[test]
     fn every_coverage_step_is_a_llvm_cov_command() {
         assert!(COVERAGE_STEPS.iter().all(|step| step[0] == "llvm-cov"));
-        assert_eq!(COVERAGE_STEPS.len(), 6);
+        assert_eq!(COVERAGE_STEPS.len(), 2);
     }
 
     #[test]
