@@ -1,21 +1,23 @@
+# Checks a pull request's title, which a squash merge lands as the commit's subject: Conventional
+# Commits, imperative, lowercase and unpunctuated. Branch commits are folded away, so they are free.
 style = "conventional"
 allowed_types = [
+    "build",
+    "chore",
+    "ci",
+    "docs",
     "feat",
     "fix",
     "perf",
     "refactor",
-    "docs",
-    "test",
-    "build",
-    "ci",
-    "chore",
     "revert",
+    "style",
+    "test",
 ]
 subject_length = 72
-line_length = 100
 subject_capitalized = false
 subject_not_punctuated = true
 imperative_subject = true
-no_fixup = true
 no_wip = true
+no_fixup = true
 merge_commit = false

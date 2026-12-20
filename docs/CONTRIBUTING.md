@@ -1,57 +1,14 @@
 # Writing and verifying code
 
-How Rust is written and tested here: the parts that need judgment. What a machine checks is in `[workspace.lints]`, `clippy.toml` and the hooks, and their failures say what to do.
+aeri's own rules for writing and testing Rust: the parts that need judgment. The general ones (types, errors, ownership, concurrency, `unsafe`, modules, comments, dependencies) are bushido's `/bushido:rust`, and testing techniques are `/bushido:test`. What a machine checks is in `[workspace.lints]`, `clippy.toml` and the hooks, and their failures say what to do.
 
-## Types
+## The callback
 
-- **Make invalid states unrepresentable.** Two `bool`s that cannot both be true are an `enum`. An `Option` that is "always `Some` when X" belongs inside X's variant. A value with a rule (non-zero, in range, non-empty) is a newtype with a private field and one checked constructor: parse once at the boundary, and everything inside trusts the type. Two arguments of the same primitive type want newtypes, so they cannot be swapped.
-- **Match our own enums exhaustively.** No `_` arm, so a new variant makes the compiler list every place that must decide what it means. Wildcards are for foreign `#[non_exhaustive]` enums and open sets such as integers.
-- **Implement the standard traits** rather than inventing methods: `From`/`TryFrom`, `Display`, `FromStr`, `Default`, `Iterator`. Derive `Clone`, `PartialEq`, `Eq`, `Hash` and `Copy` only when they are true; `Copy` on a type that may grow a heap field is a future breaking change.
-- **Static dispatch by default.** `Box<dyn Trait>` when the type is chosen at run time, or when a generic parameter would spread through every caller for nothing. Async trait methods are native (`fn f(&self) -> impl Future<Output = T> + Send`); no `async-trait`.
-- `#[non_exhaustive]` on public types that will grow; `#[must_use]` where the result is the point.
+Review a change to the real-time callback line by line against its invariant in [`ARCHITECTURE.md`](ARCHITECTURE.md). Each FFI resource is a small safe type whose constructor establishes the invariant and whose `Drop` releases it.
 
-## Errors
+## Library crates
 
-- Library crates define an error `enum` with `thiserror`, named for what failed (`DecodeError`), `#[non_exhaustive]`, keeping its cause with `#[source]` or `#[from]`. Binaries and `xtask` use `anyhow` with `.context("what we were doing")`.
-- A variant exists for a failure a caller would handle differently. If no caller could tell two apart, they are one.
-- A corrupt file, a missing device and a full disk are ordinary results, never panics. Panics are for broken invariants in our own code. `expect("…")` states why failure is impossible; if that sentence is not true, return an error.
-- Messages are lowercase, unpunctuated, and do not repeat their source: `"failed to open output device"`.
-
-## Ownership and concurrency
-
-- Take the weakest thing that works (`&str`, `&[T]`, `&Path`); take ownership only to keep the value. A `.clone()` added to please the borrow checker is a question: who should own this?
-- Return iterators rather than collecting a `Vec` the caller may not need.
-- **Share by communicating.** State has one owner thread, reached through channels. A mutex is for small, rarely contended data, with a comment saying why.
-- Blocking work (files, decoding, SQLite) never runs on async workers. Never hold a lock across `.await`.
-- Threads are named and joined. Shutdown happens by dropping the handle or closing the channel, not by a method callers must remember.
-- Atomics are `Relaxed` for independent flags and counters. If two atomics must agree, make them one value.
-
-## `unsafe` and the callback
-
-Wrap each FFI resource in a small safe type whose constructor establishes the invariant and whose `Drop` releases it, so `unsafe` never reaches a signature. Review a change to the callback line by line against its invariant in [`ARCHITECTURE.md`](ARCHITECTURE.md).
-
-## Modules
-
-- A crate's `lib.rs` re-exports its public surface, so users write `aeri_core::Track`. No glob re-exports, no `prelude`.
-- Third-party types stay out of public signatures unless they are the point (`std`, `tokio::sync` channel ends). symphonia, rusqlite and FFI types are implementation details.
-
-## Comments
-
-**Write no comment unless deleting it would let a reader make a mistake they cannot see coming**, in one or two lines. What earns one: a hidden constraint a tidy-up would break, a workaround and what it works around, a surprising choice and the obvious alternative that lost, a `// SAFETY:`, or a pointer to where the long reason lives. Never narration, history ("was X before" is `git log`), banners, or an orphaned TODO.
-
-| To say | Write it in |
-| --- | --- |
-| What an item is, how to call it, what it returns | `///` rustdoc: a summary sentence, then what the signature cannot say, with `# Errors` and `# Panics` |
-| How a module fits together | `//!` at the top of the module |
-| A rule the whole design keeps | An invariant in [`ARCHITECTURE.md`](ARCHITECTURE.md) |
-| Why a change was made, and what it ruled out | The pull request's description |
-| Why a setting must stay as it is | A comment beside it |
-
-Configuration files follow the same rule. Version markers (`# frozen: v1.1.12`) and `#:schema` lines are data.
-
-## Dependencies
-
-Add one only when code needs it, after asking whether it is maintained, whether something in the tree already does it, and whether `std` could. Its version goes in `[workspace.dependencies]`. Change the lockfile with `cargo update --precise <crate>@<version>`, so a pull request changes only what it says.
+Library crates use `thiserror`; binaries and `xtask` use `anyhow`. symphonia, rusqlite and FFI types stay out of public signatures. A dependency's version goes in `[workspace.dependencies]`.
 
 ## Tests
 
