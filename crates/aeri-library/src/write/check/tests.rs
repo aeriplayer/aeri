@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::read::read_track;
 use crate::testing::fixture;
-use crate::write::{OtherTag, walk, write};
+use crate::write::{OtherTag, mp3::has_id3v2_at_end, walk, write};
 
 fn bytes(name: &str) -> Vec<u8> {
     fs_err::read(fixture(name)).expect("the fixture is there")
@@ -486,6 +486,135 @@ fn two_tags_in_a_row_are_not_strict() {
     let error = refused(&original, &own(&original));
 
     assert!(matches!(error, WriteError::NotStrict { .. }), "{error}");
+}
+
+/// An `ID3v2.4` tag as one is appended to a file: with a footer.
+fn appended(frames: &[u8]) -> Vec<u8> {
+    let tag = tag(4, 0x10, frames);
+    let footer = [b"3DI".as_slice(), &tag[3..10]].concat();
+    [tag, footer].concat()
+}
+
+#[test]
+fn an_id3v2_tag_at_the_end_is_refused_and_the_file_left_as_it_was() {
+    let directory = tempfile::tempdir().expect("the directory is made");
+    let path = directory.path().join("track.mp3");
+    let end = appended(&text("TIT2", "Appended"));
+    let v1 = id3v1(*b"2001");
+    for leading in [mp3(4, &[text("TIT2", "T")]), bytes("no-tags.mp3")] {
+        for (case, after) in [
+            ("last", Vec::new()),
+            ("before ID3v1", v1.clone()),
+            ("before two ID3v1", [v1.clone(), id3v1([0; 4])].concat()),
+            ("before APE", ape()),
+            ("before APE and ID3v1", [ape(), v1.clone()].concat()),
+            ("before ID3v1 and APE", [v1.clone(), ape()].concat()),
+        ] {
+            let original = [leading.clone(), end.clone(), after].concat();
+            fs_err::write(&path, &original).expect("it is written");
+            let planned = FileStamp::of(&fs_err::metadata(&path).expect("there")).expect("stamp");
+            let tags = writable(&with(&own(&original), "TITLE", &["New"]));
+
+            for error in [
+                check(&path, planned, &tags).map(drop),
+                write(&path, planned, &tags).map(drop),
+            ] {
+                assert!(
+                    matches!(
+                        &error,
+                        Err(WriteError::NotStrict { reason, .. })
+                            if reason.contains("ID3v2 tag at the end")
+                    ),
+                    "{case}: {error:?}"
+                );
+            }
+            assert!(fs_err::read(&path).expect("it reads") == original, "{case}");
+        }
+    }
+}
+
+/// `footer` behind a header its size of nothing leads back to.
+fn headed(footer: &[u8]) -> Vec<u8> {
+    [&tag(4, 0x10, &[])[..], footer].concat()
+}
+
+#[test]
+fn a_footer_mark_that_leads_to_no_header_is_not_a_tag() {
+    let tagged = mp3(4, &[text("TIT2", "T")]);
+    for (case, end) in [
+        ("in the middle", b"3DI\x04\0\0\0\0\0\x05 audio".to_vec()),
+        ("alone at the end", b"3DI".to_vec()),
+        (
+            "a size that leads elsewhere",
+            b"3DI\x04\0\0\0\0\0\x05".to_vec(),
+        ),
+        (
+            "a size past the start",
+            b"3DI\x04\0\0\x7f\x7f\x7f\x7f".to_vec(),
+        ),
+        ("no major version", headed(b"3DI\xff\0\0\0\0\0\0")),
+        ("no revision", headed(b"3DI\x04\xff\0\0\0\0\0")),
+    ] {
+        let original = [tagged.clone(), end.clone()].concat();
+
+        let (file, _) = written(&original, &with(&own(&original), "TITLE", &["New"]));
+
+        assert!(file.ends_with(&end), "{case}");
+    }
+}
+
+#[test]
+fn a_leading_tags_own_footer_is_not_a_tag_at_the_end() {
+    assert!(!has_id3v2_at_end(&appended(&text("TIT2", "T"))));
+}
+
+#[test]
+fn the_ape_walk_takes_the_header_and_size_from_the_footer() {
+    let footer = |size: u32, flags: u32| {
+        let fields = [2000, size, 0, flags].map(u32::to_le_bytes).concat();
+        [b"APETAGEX".as_slice(), &fields, &[0; 8]].concat()
+    };
+    let before = [0; 80];
+    for (size, flags, left) in [
+        (32, 0, Some(80)),
+        (40, 0, Some(72)),
+        (40, 0x8000_0000, Some(40)),
+        (31, 0, None),
+        (113, 0, None),
+        (u32::MAX, 0x8000_0000, None),
+    ] {
+        let bytes = [&before[..], &footer(size, flags)].concat();
+        assert_eq!(walk::without_ape(&bytes), left, "{size} {flags:#x}");
+    }
+    assert_eq!(walk::without_ape(&before), None);
+}
+
+proptest! {
+    #[test]
+    fn the_end_of_any_bytes_can_be_walked(
+        bytes in prop::collection::vec(any::<u8>(), 0..200),
+        mark in prop_oneof![Just(&b"3DI"[..]), Just(&b"TAG"[..]), Just(&b"APETAGEX"[..])],
+        tail in prop::collection::vec(any::<u8>(), 0..140),
+    ) {
+        has_id3v2_at_end(&bytes);
+        has_id3v2_at_end(&[&bytes, mark, &tail].concat());
+    }
+
+    #[test]
+    fn an_appended_tag_is_found_behind_any_id3v1_and_ape_tags(
+        frames in prop::collection::vec(any::<u8>(), 0..200),
+        after in prop::collection::vec(any::<Option<[u8; 4]>>(), 0..4),
+    ) {
+        // `None` is an APE tag, and `Some` an `ID3v1` tag with that year.
+        let after = after.into_iter().map(|year| year.map_or_else(ape, id3v1));
+        let original = [b"audio".to_vec(), appended(&frames)]
+            .into_iter()
+            .chain(after)
+            .collect::<Vec<_>>()
+            .concat();
+
+        prop_assert!(has_id3v2_at_end(&original));
+    }
 }
 
 #[test]
