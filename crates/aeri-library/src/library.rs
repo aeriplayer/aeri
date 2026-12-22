@@ -33,8 +33,8 @@ use crate::watch::{QUIET, Watcher};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LibraryEvent {
-    /// A job published a new snapshot: a scan, a rescan, or a read of files the library had not
-    /// seen. A job that changed nothing sends nothing.
+    /// A job published a new snapshot: a scan, a rescan, a read of files the library had not
+    /// seen, or a write of a change set. A job that changed nothing sends nothing.
     Changed,
 }
 
@@ -230,6 +230,8 @@ impl Library {
     /// files were written.
     ///
     /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
+    /// The files written that the library has are read again, and their new tags are in the
+    /// snapshot when this returns, with no scan.
     /// Dropping the future ends the write between files, never within one, and logs how many
     /// were written.
     ///
