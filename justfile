@@ -16,7 +16,8 @@ setup-worktree main:
     #!/usr/bin/env bash
     set -euo pipefail
     from="{{main}}/target/debug"
-    [[ -d "$from" ]] || exit 0
+    # Copying over a worktree's own build swaps dependencies under its crates, which then fail to compile.
+    [[ -d "$from" && ! -e target/debug ]] || exit 0
     case "$(uname -s)" in
         Darwin) clone() { cp -c -R -p "$1" "$2"; } ;;
         *) clone() { cp -a --reflink=auto "$1" "$2"; } ;;
@@ -25,6 +26,7 @@ setup-worktree main:
     members="$(cd "{{main}}" && cargo tree --workspace --depth 0 --prefix none | awk 'NF {print $1}' | sort -u)"
     mkdir -p target/debug/build
     for entry in "$from"/* "$from"/.fingerprint; do
+        [[ -e "$entry" ]] || continue
         case "$(basename "$entry")" in
             build | incremental | .cargo-*lock) ;;
             *) clone "$entry" target/debug/ ;;
