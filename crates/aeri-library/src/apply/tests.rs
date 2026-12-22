@@ -7,8 +7,11 @@ use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Tags};
 
 use super::*;
 use crate::read::read_track;
+use crate::scan::ScanReport;
 use crate::testing::World;
+use crate::watch::QUIET;
 use crate::write::{TagProblem, WriteError};
+use crate::{Library, LibraryEvent};
 
 fn stamp(path: &Path) -> FileStamp {
     FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("it has a time")
@@ -303,11 +306,177 @@ fn a_write_nobody_awaits_writes_nothing() {
     let (reply, answer) = oneshot::channel();
     drop(answer);
 
+    let (writer, mut inbox) = mpsc::unbounded_channel();
+
     Job::Apply {
         changes: set([retitled(&file)]),
         reply,
     }
-    .run();
+    .run(&writer);
 
     assert_eq!(bytes(&file), before);
+    assert!(inbox.try_recv().is_err());
+}
+
+/// A library that has scanned, and so watches, a FLAC and an MP3.
+async fn scanned() -> (World, [PathBuf; 2]) {
+    let world = World::new();
+    let flac = world.put("flac-picard-totals.flac", "a.flac");
+    let mp3 = world.put("id3v24-variant-only.mp3", "b.mp3");
+    world
+        .library
+        .scan(world.music())
+        .await
+        .expect("it is scanned");
+    (world, [flac, mp3])
+}
+
+/// A change to the title, planned from what the snapshot holds.
+fn planned(world: &World, path: &Path, title: &str) -> FileChange {
+    let snapshot = world.library.snapshot().borrow().clone();
+    let before = snapshot.get(path).expect("the library has it").tags.clone();
+    let stamp = snapshot.stamp(path).expect("the library has read it");
+    let after = with(&before, "TITLE", title);
+    FileChange::tags(path.to_owned(), stamp, before, after).expect("the tags differ")
+}
+
+async fn applied<const N: usize>(world: &World, changes: [FileChange; N]) {
+    let report = world
+        .library
+        .apply(set(changes))
+        .await
+        .expect("it is written");
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+}
+
+#[tokio::test]
+async fn an_applied_change_set_is_in_the_snapshot_without_a_scan() {
+    let (world, paths) = scanned().await;
+
+    applied(
+        &world,
+        paths.each_ref().map(|path| planned(&world, path, "New")),
+    )
+    .await;
+
+    let snapshot = world.library.snapshot().borrow().clone();
+    for path in &paths {
+        let track = snapshot.get(path).expect("it is still there");
+        let read = read_track(path).expect("it reads").track;
+        assert_eq!(track.tags.title(), Some("New"));
+        assert_eq!(track.tags, read.tags);
+        assert_eq!(track.properties, read.properties);
+        assert_eq!(snapshot.stamp(path), Some(stamp(path)));
+    }
+}
+
+#[tokio::test]
+async fn a_scan_after_a_write_finds_nothing_changed() {
+    let (world, paths) = scanned().await;
+    applied(
+        &world,
+        paths.each_ref().map(|path| planned(&world, path, "New")),
+    )
+    .await;
+
+    let report = world
+        .library
+        .scan(world.music())
+        .await
+        .expect("it is scanned");
+
+    let expected = ScanReport {
+        unchanged: 2,
+        ..ScanReport::default()
+    };
+    assert_eq!(report, expected);
+}
+
+#[tokio::test]
+async fn the_watchers_rescan_of_written_files_publishes_nothing() {
+    let (world, paths) = scanned().await;
+    applied(
+        &world,
+        paths.each_ref().map(|path| planned(&world, path, "New")),
+    )
+    .await;
+    let mut snapshot = world.library.snapshot();
+    snapshot.mark_unchanged();
+
+    // Past the quiet period, with room for the rescan it starts.
+    let published = tokio::time::timeout(QUIET * 2, snapshot.changed()).await;
+
+    assert!(published.is_err(), "{published:?}");
+}
+
+#[tokio::test]
+async fn a_file_can_be_written_twice_with_no_scan_between() {
+    let (world, [flac, _]) = scanned().await;
+    applied(&world, [planned(&world, &flac, "Once")]).await;
+
+    applied(&world, [planned(&world, &flac, "Twice")]).await;
+
+    assert_eq!(title(&flac), ["Twice"]);
+    let snapshot = world.library.snapshot().borrow().clone();
+    let track = snapshot.get(&flac).expect("it is there");
+    assert_eq!(track.tags.title(), Some("Twice"));
+}
+
+#[tokio::test]
+async fn a_write_through_a_symlink_shows_under_both_of_the_files_names() {
+    let (world, [flac, _]) = scanned().await;
+    let link = world.music().join("link.flac");
+    symlink(&flac, &link).expect("it is linked");
+    // A scan passes over a symlink: the library has one from a playlist.
+    world
+        .library
+        .tracks(vec![link.clone()])
+        .await
+        .expect("it is read");
+
+    applied(&world, [planned(&world, &link, "New")]).await;
+
+    let snapshot = world.library.snapshot().borrow().clone();
+    for path in [&link, &flac] {
+        let track = snapshot.get(path).expect("it is there");
+        assert_eq!(track.tags.title(), Some("New"), "{}", path.display());
+        assert_eq!(snapshot.stamp(path), Some(stamp(&flac)));
+    }
+}
+
+#[tokio::test]
+async fn a_written_file_the_library_does_not_have_is_not_added() {
+    let world = World::new();
+    let file = world.put("no-tags.flac", "a.flac");
+    let published = world.library.snapshot().borrow().clone();
+
+    applied(&world, [retitled(&file)]).await;
+
+    assert!(Arc::ptr_eq(&published, &world.library.snapshot().borrow()));
+}
+
+#[tokio::test]
+async fn an_applied_change_set_is_published_once() {
+    let directory = tempfile::tempdir().expect("the temporary directory is created");
+    fs_err::create_dir(directory.path().join("music")).expect("the music directory is made");
+    let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
+    let library = Library::open(&directory.path().join("library.db"), events).expect("it opens");
+    let world = World { directory, library };
+    let paths = [("no-tags.flac", "a.flac"), ("no-tags.mp3", "b.mp3")]
+        .map(|(fixture, name)| world.put(fixture, name));
+    world
+        .library
+        .scan(world.music())
+        .await
+        .expect("it is scanned");
+    while inbox.try_recv().is_ok() {}
+
+    applied(
+        &world,
+        paths.each_ref().map(|path| planned(&world, path, "New")),
+    )
+    .await;
+
+    assert_eq!(inbox.try_recv(), Ok(LibraryEvent::Changed));
+    assert!(inbox.try_recv().is_err());
 }

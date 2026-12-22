@@ -5,8 +5,10 @@
 //! dropping a handle can always send `Shutdown`, and dropping the last handle joins the thread.
 //! Snapshots go out on a `watch` channel whose only sender is the writer.
 //!
-//! Change sets are checked and written on a second thread, `aeri-library-apply`, which dropping
-//! the last handle joins first, so that the writer outlives it.
+//! Change sets are checked and written on a second thread, `aeri-library-apply`. It reads each
+//! file it wrote again, sends the writer what it read, and waits until that is published before it
+//! answers. The writer never waits on it, and dropping the last handle joins it first, so that the
+//! writer outlives it.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::apply::{self, ApplyReport, CheckReport};
 use crate::error::LibraryError;
-use crate::scan::{self, Flow, ScanReport};
+use crate::scan::{self, Flow, Rewrite, ScanReport};
 use crate::schema;
 use crate::session::{self, Edit, Session};
 use crate::snapshot::Snapshot;
@@ -31,8 +33,8 @@ use crate::watch::{QUIET, Watcher};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LibraryEvent {
-    /// A job published a new snapshot: a scan, a rescan, or a read of files the library had not
-    /// seen. A job that changed nothing sends nothing.
+    /// A job published a new snapshot: a scan, a rescan, a read of files the library had not
+    /// seen, or a write of a change set. A job that changed nothing sends nothing.
     Changed,
 }
 
@@ -69,6 +71,11 @@ pub(crate) enum Job {
         reply: tracks::Reply,
     },
     Edit(Edit),
+    /// Files the apply thread wrote; `done` is answered once they are published.
+    Rewritten {
+        rewrites: Vec<Rewrite>,
+        done: oneshot::Sender<()>,
+    },
     Session(std::sync::mpsc::Sender<Result<Session, LibraryError>>),
 }
 
@@ -147,7 +154,10 @@ impl Library {
         let (change_sets, inbox) = std::sync::mpsc::channel();
         let applier = thread::Builder::new()
             .name("aeri-library-apply".into())
-            .spawn(move || apply::serve(inbox))
+            .spawn({
+                let writer = jobs.clone();
+                move || apply::serve(inbox, &writer)
+            })
             .map_err(LibraryError::Spawn)?;
         let thread = thread::Builder::new()
             .name("aeri-library-writer".into())
@@ -220,6 +230,8 @@ impl Library {
     /// files were written.
     ///
     /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
+    /// The files written that the library has are read again, and their new tags are in the
+    /// snapshot when this returns, with no scan.
     /// Dropping the future ends the write between files, never within one, and logs how many
     /// were written.
     ///
@@ -345,6 +357,17 @@ fn write(
             Job::Edit(edit) => {
                 if let Err(source) = session::apply(&mut store, &edit) {
                     tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
+                }
+            }
+            Job::Rewritten { rewrites, done } => {
+                if let Err(source) = scan::store_rewrites(&mut store, rewrites) {
+                    tracing::warn!(error = %store.error(source), "the written files were not stored; a rescan reads them");
+                }
+                if store.published() != published {
+                    notify(LibraryEvent::Changed);
+                }
+                if done.send(()).is_err() {
+                    tracing::debug!("nobody was waiting for the written files");
                 }
             }
             Job::Session(reply) => {
