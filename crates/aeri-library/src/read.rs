@@ -39,6 +39,8 @@ mod bitrate;
 mod genre;
 mod map;
 
+pub(crate) use map::variants;
+
 #[cfg(test)]
 mod tests;
 

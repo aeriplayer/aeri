@@ -58,6 +58,14 @@ pub(super) const ID3: &[Rule] = &[
     rule("REPLAYGAIN_ALBUM_PEAK", &["TXXX:REPLAYGAIN_ALBUM_PEAK"]),
 ];
 
+/// Every key a rule reads after its first, with the rule's field.
+pub(crate) fn variants() -> impl Iterator<Item = (&'static str, &'static str)> {
+    VORBIS
+        .iter()
+        .chain(ID3)
+        .flat_map(|rule| rule.keys.iter().skip(1).map(|&key| (key, rule.field)))
+}
+
 /// What a raw entry becomes: the field it fills and the key it was found under.
 pub(super) struct Named<'a> {
     pub(super) field: String,
