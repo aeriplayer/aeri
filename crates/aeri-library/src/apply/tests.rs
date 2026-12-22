@@ -8,7 +8,7 @@ use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Tags};
 use super::*;
 use crate::read::read_track;
 use crate::scan::ScanReport;
-use crate::testing::World;
+use crate::testing::{World, panic_on_read};
 use crate::watch::QUIET;
 use crate::write::{TagProblem, WriteError};
 use crate::{Library, LibraryEvent};
@@ -479,4 +479,94 @@ async fn an_applied_change_set_is_published_once() {
 
     assert_eq!(inbox.try_recv(), Ok(LibraryEvent::Changed));
     assert!(inbox.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_panic_while_checking_a_file_is_that_files_error_and_the_rest_are_checked() {
+    let world = World::new();
+    let [first, second, third] =
+        ["a.flac", "b.flac", "c.flac"].map(|name| world.put("no-tags.flac", name));
+    let changes = [retitled(&first), retitled(&second), retitled(&third)];
+    panic_on_read(&second, 0);
+
+    let report = checked(&world, changes).await;
+
+    let results: Vec<_> = report.files.iter().map(|file| &file.result).collect();
+    let [Ok(_), Err(error @ ApplyError::Panicked { path, .. }), Ok(_)] = results.as_slice() else {
+        panic!("{results:?}");
+    };
+    assert_eq!(*path, second);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "a fault in aeri or its tag parser, not in anything you did, stopped work on {} \
+             (the parser fault a test asked for); please report it, with the file if you can",
+            second.display()
+        )
+    );
+    assert!(checked(&world, [retitled(&second)]).await.passed());
+}
+
+/// The copies a write left in the music folder.
+fn leftover_copies(world: &World) -> Vec<PathBuf> {
+    fs_err::read_dir(world.music())
+        .expect("the folder is listed")
+        .map(|entry| entry.expect("it is read").path())
+        .filter(|path| path.to_string_lossy().ends_with(".aeri-tmp"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_panic_while_writing_a_file_stops_the_write_and_leaves_that_file_as_it_was() {
+    let world = World::new();
+    let [first, second, third] =
+        ["a.flac", "b.flac", "c.flac"].map(|name| world.put("no-tags.flac", name));
+    let changes = set([retitled(&first), retitled(&second), retitled(&third)]);
+    let before = [bytes(&second), bytes(&third)];
+    // The second read of a file being written is of its temporary copy.
+    panic_on_read(&second, 1);
+
+    let report = world.library.apply(changes).await.expect("it is answered");
+
+    let written: Vec<&PathBuf> = report.applied.iter().map(|file| &file.path).collect();
+    assert_eq!(written, [&first]);
+    assert!(
+        matches!(
+            &report.failed,
+            Some(Failed { path, error: ApplyError::Panicked { .. } }) if *path == second
+        ),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(*report.not_attempted, *std::slice::from_ref(&third));
+    assert_eq!(title(&first), ["New"]);
+    assert_eq!([bytes(&second), bytes(&third)], before);
+    assert_eq!(leftover_copies(&world), Vec::<PathBuf>::new());
+    applied(&world, [retitled(&second)]).await;
+    assert_eq!(title(&second), ["New"]);
+}
+
+#[tokio::test]
+async fn a_panic_while_reading_a_written_file_back_leaves_it_applied() {
+    let world = World::new();
+    let [first, second] = ["a.flac", "b.flac"].map(|name| world.put("no-tags.flac", name));
+    let changes = set([retitled(&first), retitled(&second)]);
+    // The third read of a file being written is of the file in its place.
+    panic_on_read(&first, 2);
+
+    let report = world.library.apply(changes).await.expect("it is answered");
+
+    let written: Vec<&PathBuf> = report.applied.iter().map(|file| &file.path).collect();
+    assert_eq!(written, [&first, &second]);
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(title(&first), ["New"]);
+    applied(
+        &world,
+        [change_to(
+            &second,
+            with(&own_tags(&second), "TITLE", "Again"),
+        )],
+    )
+    .await;
+    assert_eq!(title(&second), ["Again"]);
 }

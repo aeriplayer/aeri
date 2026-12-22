@@ -4,10 +4,14 @@
 //! once, and a long write does not hold up the database's writer. The files it wrote are read
 //! again here, by the scanner's reader, and the database's writer stores them, so that the
 //! snapshot holds the new tags without a rescan.
+//!
+//! A parser that panics on one file makes that file's error, [`ApplyError::Panicked`], and the
+//! thread goes on.
 
 use std::collections::HashMap;
 use std::iter;
 use std::os::unix::fs::MetadataExt as _;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -21,7 +25,7 @@ use crate::intern::Interner;
 use crate::library;
 use crate::read;
 use crate::scan::{self, Rewrite};
-use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, write};
+use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, stage};
 
 #[cfg(test)]
 mod tests;
@@ -83,7 +87,7 @@ pub struct Failed {
     /// The file, as the change set names it.
     pub path: PathBuf,
     /// Why it was not written. See [`write()`](crate::write()) for the one error after which
-    /// the file may hold the new tags.
+    /// the file may hold the new tags; after [`ApplyError::Panicked`] it never does.
     pub error: ApplyError,
 }
 
@@ -124,6 +128,19 @@ pub enum ApplyError {
     /// The file's tags cannot be written.
     #[error(transparent)]
     Write(#[from] WriteError),
+
+    /// aeri, or a parser it uses, panicked on the file, which is as it was.
+    #[error(
+        "a fault in aeri or its tag parser, not in anything you did, stopped work on {} \
+         ({reason}); please report it, with the file if you can",
+        .path.display()
+    )]
+    Panicked {
+        /// The file.
+        path: PathBuf,
+        /// What the panic said.
+        reason: Box<str>,
+    },
 }
 
 /// One change set for the apply thread, and where its report goes.
@@ -162,8 +179,10 @@ fn check_all(changes: &ChangeSet, reply: oneshot::Sender<CheckReport>) {
         if reply.is_closed() {
             break;
         }
-        let result =
-            prepare(file, &mut seen).and_then(|tags| Ok(check(file.path(), file.stamp(), &tags)?));
+        let result = as_this_files_error(file.path(), || {
+            let tags = prepare(file, &mut seen)?;
+            Ok(check(file.path(), file.stamp(), &tags)?)
+        });
         files.push(Checked {
             path: file.path().to_owned(),
             other_links: other_links(file.path()),
@@ -176,6 +195,38 @@ fn check_all(changes: &ChangeSet, reply: oneshot::Sender<CheckReport>) {
     if reply.send(report).is_err() {
         tracing::debug!("nobody was waiting for the check");
     }
+}
+
+/// Runs `work` on the file at `path`; a panic in it is that file's error.
+fn as_this_files_error<T>(
+    path: &Path,
+    work: impl FnOnce() -> Result<T, ApplyError>,
+) -> Result<T, ApplyError> {
+    caught(work).unwrap_or_else(|reason| {
+        tracing::error!(path = %path.display(), %reason, "panicked on a file");
+        Err(ApplyError::Panicked {
+            path: path.to_owned(),
+            reason,
+        })
+    })
+}
+
+/// Runs `work`, giving what it said if it panicked.
+///
+/// `AssertUnwindSafe` holds for the work this thread gives it, because a panic leaves nothing
+/// half-changed that is used again. [`Seen`] takes one insert, after everything that can fail.
+/// [`Interner`] only adds to two caches that are each valid at any length. The change set is
+/// only read. All else the work makes is its own, and unwinding drops it: the temporary copy of
+/// a file removes itself when dropped.
+fn caught<T>(work: impl FnOnce() -> T) -> Result<T, Box<str>> {
+    panic::catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
+        payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("it gave no reason")
+            .into()
+    })
 }
 
 /// Writes each file until one fails or nobody awaits the report any more.
@@ -195,8 +246,14 @@ fn apply_all(
             break;
         }
         let path = file.path().to_owned();
-        match prepare(file, &mut seen).and_then(|tags| Ok(write(file.path(), file.stamp(), &tags)?))
-        {
+        // Only the staging is caught: it has all the parsing, and a panic in it cannot have
+        // replaced the file.
+        let written = as_this_files_error(file.path(), || {
+            let tags = prepare(file, &mut seen)?;
+            Ok(stage(file.path(), file.stamp(), &tags)?)
+        })
+        .and_then(|staged| Ok(staged.commit()?));
+        match written {
             Ok(written) => {
                 read_back(&path, written.stamp, &mut interner, &mut rewrites);
                 applied.push(Applied {
@@ -236,14 +293,18 @@ fn read_back(path: &Path, stamp: FileStamp, interner: &mut Interner, rewrites: &
         .ok()
         .filter(|target| target != path);
     for name in iter::once(path).chain(resolved.as_deref()) {
-        match read::read_with(name, interner) {
-            Ok(read) => rewrites.push(Rewrite {
+        // The file is written whatever happens here, so a panic is only logged.
+        match caught(|| read::read_with(name, interner)) {
+            Ok(Ok(read)) => rewrites.push(Rewrite {
                 size,
                 mtime_ns,
                 read,
             }),
-            Err(error) => {
+            Ok(Err(error)) => {
                 tracing::warn!(%error, path = %name.display(), "cannot read the written file; a rescan reads it");
+            }
+            Err(reason) => {
+                tracing::error!(%reason, path = %name.display(), "panicked reading the written file");
             }
         }
     }

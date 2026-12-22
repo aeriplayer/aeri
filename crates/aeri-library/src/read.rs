@@ -264,6 +264,8 @@ pub(crate) fn inspect<R: MediaSource + 'static, T>(
     interner: &mut Interner,
     take: impl FnOnce(Option<&MetadataRevision>) -> T,
 ) -> Result<(TrackRead, Vec<Raw>, T), ReadError> {
+    #[cfg(test)]
+    crate::testing::trip(path);
     let io = |source| ReadError::Io {
         path: path.to_owned(),
         source,

@@ -1,7 +1,9 @@
 //! A library over a temporary directory, for tests of what is stored.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aeri_core::Track;
 use rusqlite::Connection;
@@ -13,6 +15,36 @@ pub(crate) fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name)
+}
+
+/// The reads of a path that are still to work before one panics.
+static FAULTS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+fn faults() -> MutexGuard<'static, BTreeMap<PathBuf, usize>> {
+    FAULTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Makes one parse of the file at `path` panic, after `reads` that work: a fault in a parser,
+/// which no fixture can be relied on to set off.
+pub(crate) fn panic_on_read(path: &Path, reads: usize) {
+    faults().insert(path.to_owned(), reads);
+}
+
+/// Called by the reader as it starts on `path`.
+pub(crate) fn trip(path: &Path) {
+    // The lock is released before the panic.
+    let due = match faults().entry(path.to_owned()) {
+        Entry::Occupied(mut fault) if *fault.get() > 0 => {
+            *fault.get_mut() -= 1;
+            false
+        }
+        Entry::Occupied(fault) => {
+            fault.remove();
+            true
+        }
+        Entry::Vacant(_) => false,
+    };
+    assert!(!due, "the parser fault a test asked for");
 }
 
 /// A database and a music directory, both removed when it goes out of scope.
