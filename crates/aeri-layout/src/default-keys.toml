@@ -2,8 +2,8 @@
 # keys back.
 #
 # `secondary` is cmd on macOS and ctrl elsewhere. A key is held down together with its modifiers,
-# as in `secondary-shift-f`. The contexts are `global` (anywhere but a text box), `playlist`
-# (the playlist view has focus) and `text` (a text box has focus).
+# as in `secondary-shift-f`. The contexts are `global` (anywhere but a text box or a
+# dialog), `playlist` (the playlist view has focus) and `text` (a text box has focus).
 
 [[binding]]
 key     = "space"
@@ -88,4 +88,9 @@ context = "playlist"
 [[binding]]
 key     = "shift-up"
 action  = "extend-previous"
+context = "playlist"
+
+[[binding]]
+key     = "secondary-i"
+action  = "edit-tags"
 context = "playlist"

@@ -181,5 +181,5 @@ fn secondary_t_makes_a_playlist(app: &mut TestAppContext) {
 fn each_context_has_its_own_predicate() {
     assert_eq!(super::predicate("playlist"), PLAYLIST_CONTEXT);
     assert_eq!(super::predicate("text"), "Input");
-    assert_eq!(super::predicate("global"), "!Input");
+    assert_eq!(super::predicate("global"), "!Input && !Dialog");
 }
