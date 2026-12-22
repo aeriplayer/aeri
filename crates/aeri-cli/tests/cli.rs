@@ -7,6 +7,9 @@ mod tests {
     fn aeri(args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_aeri"))
             .args(args)
+            // CI sets these, and they append a stack trace a user would not see.
+            .env_remove("RUST_BACKTRACE")
+            .env_remove("RUST_LIB_BACKTRACE")
             .output()
             .expect("the aeri binary starts")
     }
@@ -410,5 +413,130 @@ mod tests {
         assert_eq!(by_default, "A, B, C — Trio\nBjörk — Café Ünïcode ♪\na\n");
         assert_eq!(by_title.lines().next(), Some("A, B, C — Trio"));
         assert_eq!(by_title.lines().last(), Some("a"));
+    }
+
+    /// Two tagged files, scanned.
+    fn tagged() -> (World, [std::path::PathBuf; 2]) {
+        let world = World::new();
+        let paths = [
+            world.put("id3v23-utf16.mp3", "a.mp3"),
+            world.put("custom-field.flac", "b.flac"),
+        ];
+        let music = world.music().display().to_string();
+        world.stdout(&["scan", &music]);
+        (world, paths)
+    }
+
+    fn bytes(paths: &[std::path::PathBuf]) -> Vec<Vec<u8>> {
+        paths
+            .iter()
+            .map(|path| fs_err::read(path).expect("the file is read"))
+            .collect()
+    }
+
+    #[test]
+    fn a_dry_run_shows_every_change_and_leaves_every_byte() {
+        let (world, paths) = tagged();
+        let before = bytes(&paths);
+
+        let shown = world.stdout(&["tag", "", "--set", "ALBUM=X"]);
+
+        for path in &paths {
+            assert!(shown.contains(&format!("{path:?}\n  ALBUM: ")), "{shown}");
+        }
+        assert_eq!(shown.matches(" → \"X\"\n").count(), 2, "{shown}");
+        assert!(
+            shown.ends_with(
+                "\n2 files would change; nothing was written. Use --write to write them\n"
+            ),
+            "{shown}"
+        );
+        assert_eq!(bytes(&paths), before);
+    }
+
+    #[test]
+    fn a_write_changes_the_files_and_the_library_has_the_new_tags() {
+        let (world, _paths) = tagged();
+
+        let shown = world.stdout(&["tag", "", "--set", "ALBUM=X", "--write"]);
+
+        assert!(shown.ends_with("\nwrote 2 files\n"), "{shown}");
+        assert_eq!(
+            world.stdout(&["search", "", "--format", "{album}"]),
+            "X\nX\n"
+        );
+        let scanned = world.stdout(&["scan", &world.music().display().to_string()]);
+        assert!(
+            scanned.starts_with("0 added, 0 changed, 2 unchanged"),
+            "{scanned}"
+        );
+    }
+
+    #[test]
+    fn add_appends_a_value_and_remove_takes_a_field_away() {
+        let world = World::new();
+        world.put("id3v23-utf16.mp3", "a.mp3");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+
+        let shown = world.stdout(&[
+            "tag", "", "--add", "ARTIST=Z", "--remove", "TITLE", "--write",
+        ]);
+
+        assert!(
+            shown.contains("  ARTIST: \"Björk\" → \"Björk\", \"Z\"\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  TITLE: \"Café Ünïcode ♪\" → (none)\n"),
+            "{shown}"
+        );
+        assert!(shown.ends_with("\nwrote 1 file\n"), "{shown}");
+        let again = world.stdout(&["tag", "", "--add", "ARTIST=Z", "--remove", "TITLE"]);
+        assert_eq!(again, "0 files would change\n");
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_says_so_and_succeeds() {
+        let (world, paths) = tagged();
+        let before = bytes(&paths);
+
+        for line in [
+            &["tag", "nothing-like-this", "--set", "ALBUM=X", "--write"][..],
+            &["tag", "", "--remove", "NO-SUCH-FIELD", "--write"],
+        ] {
+            assert_eq!(world.stdout(line), "0 files would change\n", "{line:?}");
+        }
+        assert_eq!(bytes(&paths), before);
+    }
+
+    #[test]
+    fn one_file_that_cannot_be_written_stops_the_whole_write() {
+        let (world, paths) = tagged();
+        let before = bytes(&paths);
+        let mut permissions = fs_err::metadata(&paths[0]).expect("there").permissions();
+        permissions.set_readonly(true);
+        fs_err::set_permissions(&paths[0], permissions).expect("made read-only");
+
+        for write in [&["--write"][..], &[]] {
+            let mut line = vec!["tag", "", "--set", "ALBUM=X"];
+            line.extend(write);
+
+            let output = world.aeri(&line);
+
+            assert!(!output.status.success(), "{line:?}");
+            let shown = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                shown.contains(&format!("{:?}: cannot be written: ", paths[0])),
+                "{shown}"
+            );
+            assert!(!shown.contains("would change"), "{shown}");
+            // The writer's own parser may log a warning first.
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.ends_with("Error: 1 of 2 files cannot be written; nothing was written\n"),
+                "{stderr}"
+            );
+            assert_eq!(bytes(&paths), before);
+        }
     }
 }

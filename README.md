@@ -46,6 +46,13 @@ aeri play                               # carry on where the last session left o
 aeri import mix.m3u8                    # a playlist named after the file
 aeri export "mix" out.m3u8 [--force]    # never replaces a file unless told to
 aeri --database ~/aeri.db play          # use another database
+aeri tag "bjork" --set GENRE=Pop        # show what would change in the tracks a query matches
+```
+
+`aeri tag <query>` edits the tags of the tracks the query matches, and `""` matches the whole library. `--set FIELD=VALUE` replaces a field's values, `--add FIELD=VALUE` appends one, and `--remove FIELD` drops the field; each can be repeated. It shows each change and checks that each file can be written, and **nothing is written without `--write`**:
+
+```sh
+aeri tag "bjork" --set GENRE=Pop --add GENRE=Electronic --remove COMMENT --write
 ```
 
 `aeri play <paths>` plays from a playlist called `play`, emptied each time. Quitting with `q` or Ctrl-C keeps your place; `aeri play` resumes the same track at the same position. A shuffled session resumes the same track and draws a fresh order around it.
@@ -75,7 +82,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Playback, the library, scripting and a first GUI are built. The library can write FLAC and MP3 tags, replacing each file atomically; the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel. Next, the [Features](https://github.com/aeriplayer/aeri/milestone/1) milestone: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, rename by script, a DSP chain editor, fades and crossfade, a queue viewer, and device selection. The [Verification spike](https://github.com/aeriplayer/aeri/milestone/2) on Linux, with the owner's own library, follows it, then [v1.0 — Platform integration](https://github.com/aeriplayer/aeri/milestone/3). Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); an open issue with no milestone is in the [backlog](https://github.com/aeriplayer/aeri/issues?q=is%3Aissue%20is%3Aopen%20no%3Amilestone).
+Playback, the library, scripting and a first GUI are built. The library can write FLAC and MP3 tags, replacing each file atomically. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel. Next, the [Features](https://github.com/aeriplayer/aeri/milestone/1) milestone: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, rename by script, a DSP chain editor, fades and crossfade, a queue viewer, and device selection. The [Verification spike](https://github.com/aeriplayer/aeri/milestone/2) on Linux, with the owner's own library, follows it, then [v1.0 — Platform integration](https://github.com/aeriplayer/aeri/milestone/3). Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); an open issue with no milestone is in the [backlog](https://github.com/aeriplayer/aeri/issues?q=is%3Aissue%20is%3Aopen%20no%3Amilestone).
 
 ## Building from source
 
