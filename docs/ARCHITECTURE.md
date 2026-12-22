@@ -51,10 +51,10 @@ flowchart TD
     player["player thread<br/>playlists, queue, order; chooses the next track"]
     search["search thread<br/>runs autoplaylist queries"]
     engine["engine thread<br/>decode → DSP → sink.write"]
-    library["library threads<br/>SQLite writer · scanner · watcher · cover reader"]
+    library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply"]
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
     frontend -->|"commands: mpsc + oneshot reply"| player
-    frontend -->|"scans, track lookups: oneshot reply"| library
+    frontend -->|"scans, track lookups, checks and writes of a change set: oneshot reply"| library
     player -->|"commands: mpsc + oneshot reply"| engine
     player -->|"writes, session restore"| library
     player -->|queries| search
