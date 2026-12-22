@@ -455,6 +455,32 @@ mod tests {
     }
 
     #[test]
+    fn a_dry_run_shows_no_log_line_from_the_tag_writer() {
+        // custom-field.flac has no PADDING block, which lofty warns about.
+        let (world, _paths) = tagged();
+
+        let output = world.aeri(&["tag", "", "--set", "ALBUM=X"]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(!stderr.contains("lofty"), "{stderr}");
+    }
+
+    #[test]
+    fn a_warning_of_aeris_own_is_shown() {
+        let world = World::new();
+        fs_err::write(world.music().join("broken.flac"), "not audio").expect("written");
+
+        let output = world.aeri(&["scan", &world.music().display().to_string()]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("WARN") && stderr.contains("cannot read the file"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
     fn a_write_changes_the_files_and_the_library_has_the_new_tags() {
         let (world, _paths) = tagged();
 
@@ -530,7 +556,6 @@ mod tests {
                 "{shown}"
             );
             assert!(!shown.contains("would change"), "{shown}");
-            // The writer's own parser may log a warning first.
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
                 stderr.ends_with("Error: 1 of 2 files cannot be written; nothing was written\n"),
