@@ -176,12 +176,14 @@ pub(crate) fn checked(
         1 => Some("1 other link keeps the old tags".to_owned()),
         links => Some(format!("{links} other links keep the old tags")),
     };
-    let error = result
+    let errors = result
         .as_ref()
         .err()
-        .map(|error| format!("cannot be written: {}", causes(error)));
+        .into_iter()
+        .flat_map(reasons)
+        .map(|reason| format!("cannot be written: {reason}"));
     let mut said = String::new();
-    for text in normalizations.chain(links).chain(error) {
+    for text in normalizations.chain(links).chain(errors) {
         // Writing to a String cannot fail.
         writeln!(said, "{}: {}", Quoted(path), Printable(&text)).ok();
     }
@@ -201,18 +203,25 @@ pub(crate) fn wrote(files: usize) -> String {
     format!("wrote {}", counted_files(files))
 }
 
-/// Where a write stopped, why, and which files it left as they were.
+/// Where a write stopped, why, one reason to a line, and which files it left as they were.
 pub(crate) fn stopped(path: &Path, error: &ApplyError, not_attempted: &[PathBuf]) -> String {
-    let mut text = format!(
-        "the write stopped at {}: {}",
-        Quoted(path),
-        Printable(&causes(error))
-    );
-    for path in not_attempted {
-        // Writing to a String cannot fail.
-        write!(text, "\nnot attempted: {}", Quoted(path)).ok();
+    let start = format!("the write stopped at {}", Quoted(path));
+    let stops = reasons(error)
+        .into_iter()
+        .map(|reason| format!("{start}: {}", Printable(&reason)));
+    let rest = not_attempted
+        .iter()
+        .map(|path| format!("not attempted: {}", Quoted(path)));
+    stops.chain(rest).collect::<Vec<_>>().join("\n")
+}
+
+/// Why a file cannot be written, one reason to a line: every problem of its tags, or else
+/// the error and its causes.
+fn reasons(error: &ApplyError) -> Vec<String> {
+    match error {
+        ApplyError::Tags(tags) => tags.problems.iter().map(ToString::to_string).collect(),
+        error => vec![causes(error)],
     }
-    text
 }
 
 /// An error and its causes on one line.
@@ -283,12 +292,11 @@ fn clock(position: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
     use std::sync::Arc;
 
     use aeri_core::{Source, Track};
-    use aeri_player::Sequence;
-
-    use aeri_player::WriteError;
+    use aeri_player::{FakeSink, Player, Sequence, TagEdits, TagSelection, WriteError};
 
     use super::*;
 
@@ -501,6 +509,63 @@ mod tests {
             stopped(Path::new("a"), &hostile(), &[]),
             format!("the write stopped at \"a\": {HOSTILE}")
         );
+    }
+
+    /// The check's refusal of `edits` to a copy of a fixture. Only the library can make one.
+    async fn refusal(edits: &TagEdits) -> ApplyError {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let music = directory.path().join("music");
+        fs_err::create_dir(&music).expect("the music directory");
+        fs_err::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aeri-library/tests/fixtures/no-tags.mp3"),
+            music.join("a.mp3"),
+        )
+        .expect("the fixture is copied");
+        let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+        let player = Player::with_fake_sink(sink, 1, &directory.path().join("library.db"))
+            .expect("the player opens");
+        player.scan(music).await.expect("scanned");
+        let snapshot = player.library().borrow().clone();
+        let paths = snapshot
+            .tracks()
+            .iter()
+            .filter_map(|track| track.source.file().map(Path::to_owned));
+        let changes = TagSelection::new(&snapshot, paths)
+            .expect("the track is in the library")
+            .plan(edits);
+        let report = player.check(Arc::new(changes)).await.expect("checked");
+        report
+            .files
+            .into_iter()
+            .next()
+            .and_then(|file| file.result.err())
+            .expect("the file is refused")
+    }
+
+    #[tokio::test]
+    async fn a_write_that_stopped_on_bad_tags_has_a_line_for_each_problem() {
+        let mut edits = TagEdits::default();
+        edits.set("DATE".into(), vec!["soon".into()]);
+        edits.set("TRACKNUMBER".into(), vec!["x\x1b\n".into()]);
+
+        let said = stopped(
+            Path::new("a"),
+            &refusal(&edits).await,
+            &[PathBuf::from("b")],
+        );
+
+        let lines: Vec<_> = said.lines().collect();
+        assert_eq!(lines.len(), 3, "{said}");
+        assert!(
+            lines[0].starts_with("the write stopped at \"a\": DATE: "),
+            "{said}"
+        );
+        assert!(
+            lines[1].starts_with("the write stopped at \"a\": TRACKNUMBER: \"x\\u{1b}\\n\" "),
+            "{said}"
+        );
+        assert_eq!(lines[2], "not attempted: \"b\"");
     }
 
     #[test]
