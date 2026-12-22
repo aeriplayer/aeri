@@ -27,5 +27,6 @@ toml.workspace        = true
 [dev-dependencies]
 aeri-player        = { workspace = true, features = ["test-util"] }
 gpui-kit           = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
 tempfile.workspace = true
 tokio              = { workspace = true, features = ["macros", "rt"] }

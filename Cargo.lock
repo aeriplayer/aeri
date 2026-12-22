@@ -187,6 +187,7 @@ dependencies = [
  "aeri-script",
  "fs-err",
  "gpui-kit",
+ "proptest",
  "serde",
  "tempfile",
  "thiserror 2.0.21",

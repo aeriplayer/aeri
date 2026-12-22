@@ -1,18 +1,20 @@
-//! The tag editor in a headless window: keys and clicks on the playlist in, the dialog's text out.
+//! The tag editor in a headless window: keys and clicks in, the dialog's text and edits out.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
-use aeri_core::{PlaybackState, Source, Track};
+use aeri_core::{FieldName, PlaybackState, Source, Track};
 use aeri_layout::path_query;
+use aeri_player::{FieldState, TagEdits};
 use aeri_script::{Fallbacks, Key};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
-    WindowOptions, open_window, point, px,
+    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    VisualTestContext, WindowOptions, open_window, point, px,
 };
 
-use super::{one_line, title};
+use super::{TagEditor, one_line, title};
 use crate::browse::Part;
 use crate::models::Viewed;
 use crate::testing::{
@@ -24,6 +26,8 @@ use crate::widgets::playlist::PlaylistView;
 const SETTINGS: &str = r#"columns = [{ title = "Title", format = "{title}" }]"#;
 
 const ROW: f32 = 22.0;
+
+const NOTE: &str = "has line breaks: change it with aeri tag";
 
 /// The middle of the row of the entry at `position`, under the column headers.
 fn row(position: u8) -> Point<Pixels> {
@@ -57,6 +61,10 @@ fn harness(app: &TestAppContext, library: Vec<Arc<Track>>) -> (Rig, &mut VisualT
     let table: toml::Table = SETTINGS.parse().expect("the settings are TOML");
     let settings = PlaylistView::settings(&table, &Fallbacks::default()).expect("they read");
     let models = rig.models.clone();
+    app.update(|cx| {
+        cx.observe_new::<TagEditor>(|_, _, cx| EDITOR.set(Some(cx.entity())))
+            .detach();
+    });
     let (window, _) = app.update(|cx| {
         open_window(WindowOptions::default(), cx, |window, cx| {
             let view = cx.new(|cx| PlaylistView::new(settings, &models, window, cx));
@@ -67,6 +75,17 @@ fn harness(app: &TestAppContext, library: Vec<Arc<Track>>) -> (Rig, &mut VisualT
     let cx = VisualTestContext::from_window(window, app).into_mut();
     redraw(cx);
     (rig, cx)
+}
+
+thread_local! {
+    /// The editor of the dialog opened last. Each test runs on a thread of its own.
+    static EDITOR: RefCell<Option<Entity<TagEditor>>> = const { RefCell::new(None) };
+}
+
+fn editor() -> Entity<TagEditor> {
+    EDITOR
+        .with_borrow(Clone::clone)
+        .expect("the dialog has been opened")
 }
 
 /// Selects the rows from `first` to `last`, which also focuses the list.
@@ -88,8 +107,9 @@ fn dialog_is_open(cx: &mut VisualTestContext) -> bool {
     cx.update(WindowExt::has_active_dialog)
 }
 
-/// Every piece of text the dialog shows, in the order it is drawn; what is clipped away is left out.
-fn drawn(cx: &mut VisualTestContext) -> Vec<String> {
+/// Every piece of text the labels show, in the order it is drawn; what is clipped away is left
+/// out.
+fn labels(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|window, cx| {
         window.render_frame(cx);
         gpui_kit::base::test_support::texts(window)
@@ -98,6 +118,39 @@ fn drawn(cx: &mut VisualTestContext) -> Vec<String> {
             .map(|text| text.text().to_owned())
             .collect()
     })
+}
+
+/// [`labels`], with what each text area shows after its field's name: its lines, or else its
+/// placeholder.
+fn drawn(cx: &mut VisualTestContext) -> Vec<String> {
+    let mut texts = labels(cx);
+    let areas = cx.read_entity(&editor(), |editor, cx| {
+        editor
+            .rows
+            .iter()
+            .map(|row| {
+                let area = row.area.as_ref().filter(|_| !row.removed)?;
+                let area = area.state.read(cx);
+                let value = area.value();
+                let shown = if value.is_empty() {
+                    area.presentation().placeholder().clone()
+                } else {
+                    value
+                };
+                let lines: Vec<String> = shown.lines().map(str::to_owned).collect();
+                Some((one_line(row.name.as_str()), lines))
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut from = 0;
+    for (name, lines) in areas.into_iter().flatten() {
+        let Some(at) = texts[from..].iter().position(|text| *text == name) else {
+            continue;
+        };
+        from += at + 1;
+        texts.splice(from..from, lines);
+    }
+    texts
 }
 
 /// The text drawn between the name of one field and the name of the next.
@@ -202,7 +255,10 @@ fn each_value_is_one_line_whatever_it_holds(app: &TestAppContext) {
 
     let texts = drawn(cx);
     assert_eq!(texts[0], "Edit tags of 1 track");
-    assert_eq!(values_of(&texts, "ARTIST", "ALBUM"), ["Ann", r"Bo\nCo"]);
+    assert_eq!(
+        values_of(&texts, "ARTIST", "ALBUM"),
+        ["Ann", r"Bo\nCo", NOTE]
+    );
     assert!(texts.contains(&r"X\tY".to_owned()), "{texts:?}");
     let [first, second] = ["Ann", r"Bo\nCo"].map(|value| {
         cx.update(|window, _| {
@@ -216,16 +272,20 @@ fn each_value_is_one_line_whatever_it_holds(app: &TestAppContext) {
     assert!(first.bottom() <= second.top(), "{first:?} {second:?}");
 }
 
-/// How tall the drawn `value` is.
-fn height(cx: &mut VisualTestContext, value: &str) -> Pixels {
-    cx.update(|window, _| {
-        gpui_kit::base::test_support::texts(window)
-            .iter()
-            .find(|text| text.text() == value)
-            .expect("it is drawn")
-            .bounds()
-            .size
-            .height
+/// How far below the label `first` the label `second` is drawn.
+fn apart(cx: &mut VisualTestContext, first: &str, second: &str) -> Pixels {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let texts = gpui_kit::base::test_support::texts(window);
+        let top = |name: &str| {
+            texts
+                .iter()
+                .find(|text| text.text() == name)
+                .expect("it is drawn")
+                .bounds()
+                .top()
+        };
+        top(second) - top(first)
     })
 }
 
@@ -238,9 +298,13 @@ fn a_value_longer_than_the_dialog_is_wide_stays_on_one_line(app: &TestAppContext
     select(cx, 0, 0);
 
     key(cx, "secondary-i");
+    redraw(cx);
 
     assert!(drawn(cx).contains(&long));
-    assert_eq!(height(cx, &long), height(cx, "A"));
+    assert_eq!(
+        apart(cx, "ARTIST", "ALBUM"),
+        apart(cx, "ALBUM", "ALBUMARTIST")
+    );
 }
 
 #[gpui_kit::test]
@@ -382,6 +446,326 @@ fn the_editor_opens_on_what_the_browser_chose(app: &TestAppContext) {
     let texts = drawn(cx);
     assert_eq!(texts[0], "Edit tags of 2 tracks");
     assert_eq!(values_of(&texts, "ALBUM", "ALBUMARTIST"), ["B"]);
+}
+
+/// Opens the editor on the rows from `first` to `last`.
+fn open_on(cx: &mut VisualTestContext, first: u8, last: u8) {
+    select(cx, first, last);
+    key(cx, "secondary-i");
+}
+
+fn type_text(cx: &mut VisualTestContext, text: &str) {
+    cx.simulate_input(text);
+    redraw(cx);
+}
+
+fn edits(cx: &VisualTestContext) -> TagEdits {
+    cx.read_entity(&editor(), |editor, _| editor.edits.clone())
+}
+
+fn set(field: &str, value: &str) -> TagEdits {
+    let mut edits = TagEdits::default();
+    edits.set(field.into(), vec![value.into()]);
+    edits
+}
+
+fn removed(field: &str) -> TagEdits {
+    let mut edits = TagEdits::default();
+    edits.remove(field.into());
+    edits
+}
+
+fn row_of(cx: &VisualTestContext, field: &str) -> Option<usize> {
+    let field = FieldName::from(field);
+    cx.read_entity(&editor(), |editor, _| {
+        editor.rows.iter().position(|row| row.name == field)
+    })
+}
+
+/// The value in the text area of `field`.
+fn value(cx: &VisualTestContext, field: &str) -> String {
+    let at = row_of(cx, field).expect("a row");
+    cx.read_entity(&editor(), |editor, cx| {
+        let area = editor.rows[at].area.as_ref().expect("a text area");
+        area.state.read(cx).value().to_string()
+    })
+}
+
+/// Whether the text area of `field` has the focus.
+fn has_focus(cx: &mut VisualTestContext, field: &str) -> bool {
+    let at = row_of(cx, field).expect("a row");
+    let editor = editor();
+    cx.update(|window, cx| {
+        let area = editor.read(cx).rows[at].area.as_ref().expect("a text area");
+        area.state.focus_handle(cx).is_focused(window)
+    })
+}
+
+fn click_id(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    let at = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds().center()
+    });
+    click(cx, at);
+    redraw(cx);
+}
+
+/// The label of the button on the row of `field`, if it has one.
+fn button(cx: &mut VisualTestContext, field: &str) -> Option<String> {
+    let at = row_of(cx, field).expect("a row");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(("field-action", at))
+            .map(|button| button.label().expect("a label").to_string())
+    })
+}
+
+fn click_button(cx: &mut VisualTestContext, field: &str) {
+    let at = row_of(cx, field).expect("a row");
+    click_id(cx, ("field-action", at));
+}
+
+fn name_new_field(cx: &mut VisualTestContext, name: &str) {
+    let editor = editor();
+    cx.update(|window, cx| {
+        let input = editor.read(cx).new_field.clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    redraw(cx);
+    type_text(cx, name);
+}
+
+fn footer_says(cx: &mut VisualTestContext) -> Option<String> {
+    labels(cx)
+        .into_iter()
+        .find(|text| text.starts_with("Edited: "))
+}
+
+#[gpui_kit::test]
+fn typing_into_a_mixed_field_sets_it_and_the_footer_names_it(app: &TestAppContext) {
+    let (rig, cx) = harness(app, read());
+    open_on(cx, 0, 1);
+    assert_eq!(footer_says(cx), None);
+
+    type_text(cx, "X");
+
+    assert_eq!(edits(cx), set("TITLE", "X"));
+    assert_eq!(footer_says(cx).as_deref(), Some("Edited: TITLE"));
+    assert_eq!(rig.sent(), []);
+}
+
+#[gpui_kit::test]
+fn a_field_typed_back_as_it_was_has_no_edit(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+
+    type_text(cx, "x");
+    assert_eq!(edits(cx), set("TITLE", "xc"));
+    key(cx, "backspace");
+
+    assert_eq!(value(cx, "TITLE"), "c");
+    assert_eq!(edits(cx), TagEdits::default());
+    assert_eq!(footer_says(cx), None);
+}
+
+#[gpui_kit::test]
+fn a_mixed_field_emptied_again_has_no_edit(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 1);
+
+    type_text(cx, "X");
+    key(cx, "backspace");
+
+    assert_eq!(edits(cx), TagEdits::default());
+}
+
+#[gpui_kit::test]
+fn emptying_a_field_removes_it_and_keeps_its_text_area(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+
+    key(cx, "secondary-a");
+    key(cx, "backspace");
+
+    assert_eq!(edits(cx), removed("TITLE"));
+    assert!(!labels(cx).contains(&"removed".to_owned()));
+    assert_eq!(value(cx, "TITLE"), "");
+}
+
+#[gpui_kit::test]
+fn remove_then_undo_leaves_a_field_as_it_was(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    assert_eq!(button(cx, "TITLE").as_deref(), Some("Remove"));
+
+    click_button(cx, "TITLE");
+
+    assert_eq!(edits(cx), removed("TITLE"));
+    assert_eq!(values_of(&drawn(cx), "TITLE", "ARTIST"), ["removed"]);
+    assert_eq!(button(cx, "TITLE").as_deref(), Some("Undo"));
+
+    click_button(cx, "TITLE");
+
+    assert_eq!(edits(cx), TagEdits::default());
+    assert_eq!(values_of(&drawn(cx), "TITLE", "ARTIST"), ["c"]);
+}
+
+#[gpui_kit::test]
+fn remove_then_undo_leaves_a_mixed_field_as_it_was(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 1);
+
+    click_button(cx, "TITLE");
+
+    assert_eq!(edits(cx), removed("TITLE"));
+    assert_eq!(values_of(&drawn(cx), "TITLE", "ARTIST"), ["removed"]);
+
+    click_button(cx, "TITLE");
+
+    assert_eq!(edits(cx), TagEdits::default());
+    assert_eq!(values_of(&drawn(cx), "TITLE", "ARTIST"), ["mixed"]);
+}
+
+#[gpui_kit::test]
+fn undo_puts_the_first_text_back(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+
+    click_button(cx, "TITLE");
+
+    assert_eq!(value(cx, "TITLE"), "c");
+    assert_eq!(edits(cx), TagEdits::default());
+}
+
+#[gpui_kit::test]
+fn a_field_no_file_has_has_no_button(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+
+    assert_eq!(button(cx, "ARTIST"), None);
+}
+
+#[gpui_kit::test]
+fn a_field_with_line_breaks_has_no_text_area_but_can_be_removed(app: &TestAppContext) {
+    let mut library = read();
+    library[0] = tagged("c.flac", &[("TITLE", "a\nb")]);
+    let (rig, cx) = harness(app, library);
+    open_on(cx, 0, 0);
+
+    let title = row_of(cx, "TITLE").expect("a row");
+    assert!(cx.read_entity(&editor(), |editor, _| editor.rows[title].area.is_none()));
+    assert_eq!(values_of(&drawn(cx), "TITLE", "ARTIST"), [r"a\nb", NOTE]);
+    assert!(has_focus(cx, "ARTIST"), "the first text area there is");
+
+    click_button(cx, "TITLE");
+
+    assert_eq!(edits(cx), removed("TITLE"));
+    assert_eq!(values_of(&drawn(cx), "TITLE", "ARTIST"), ["removed"]);
+    assert_eq!(rig.sent(), []);
+}
+
+#[gpui_kit::test]
+fn escape_and_space_still_work_once_the_focused_field_is_removed(app: &TestAppContext) {
+    let (rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    click_button(cx, "TITLE");
+
+    key(cx, "space");
+    assert_eq!(rig.sent(), []);
+    key(cx, "escape");
+
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn enter_in_the_box_adds_a_field_at_the_end_and_focuses_it(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    let rows = cx.read_entity(&editor(), |editor, _| editor.rows.len());
+
+    name_new_field(cx, "  mood ");
+    key(cx, "enter");
+
+    assert_eq!(row_of(cx, "MOOD"), Some(rows));
+    assert!(has_focus(cx, "MOOD"));
+    assert_eq!(edits(cx), TagEdits::default());
+    let left = cx.read_entity(&editor(), |editor, cx| editor.new_field.read(cx).value());
+    assert_eq!(left, "");
+
+    type_text(cx, "calm");
+
+    assert_eq!(edits(cx), set("MOOD", "calm"));
+    assert_eq!(button(cx, "MOOD").as_deref(), Some("Undo"));
+}
+
+#[gpui_kit::test]
+fn the_add_button_adds_a_field(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    name_new_field(cx, "mood");
+
+    click_id(cx, "add-field");
+
+    assert!(row_of(cx, "MOOD").is_some());
+}
+
+#[gpui_kit::test]
+fn a_name_with_a_row_focuses_it_and_no_name_does_nothing(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    let rows = cx.read_entity(&editor(), |editor, _| editor.rows.len());
+
+    name_new_field(cx, "   ");
+    key(cx, "enter");
+    assert_eq!(
+        cx.read_entity(&editor(), |editor, _| editor.rows.len()),
+        rows
+    );
+
+    name_new_field(cx, "album");
+    key(cx, "enter");
+
+    assert_eq!(
+        cx.read_entity(&editor(), |editor, _| editor.rows.len()),
+        rows
+    );
+    assert!(has_focus(cx, "ALBUM"));
+}
+
+#[gpui_kit::test]
+fn the_first_field_has_the_focus_and_a_redraw_does_not_take_it_back(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    assert!(has_focus(cx, "TITLE"));
+
+    // Past the button of the first row, to the next text area.
+    key(cx, "tab");
+    key(cx, "tab");
+    type_text(cx, "Ann");
+
+    assert_eq!(edits(cx), set("ARTIST", "Ann"));
+}
+
+#[gpui_kit::test]
+fn the_library_changing_changes_nothing_in_the_dialog(app: &TestAppContext) {
+    let (rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+
+    rig.library.update(cx, |library, cx| {
+        *library = Arc::new(crate::testing::snapshot(vec![tagged(
+            "c.flac",
+            &[("TITLE", "read again since")],
+        )]));
+        cx.notify();
+    });
+    redraw(cx);
+
+    assert_eq!(value(cx, "TITLE"), "c");
+    let state = cx.read_entity(&editor(), |editor, _| editor.rows[0].state.clone());
+    assert_eq!(state, FieldState::Same(["c".into()].into()));
 }
 
 #[test]
