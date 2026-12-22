@@ -106,9 +106,9 @@ fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Tra
 }
 
 fn known_rows(store: &Store, paths: &[&Path]) -> rusqlite::Result<Vec<Option<Known>>> {
-    let mut statement = store
-        .connection
-        .prepare("SELECT id, size, mtime_ns, missing FROM track WHERE path = ?1")?;
+    let mut statement = store.connection.prepare(
+        "SELECT id, size, mtime_ns, missing, codec IS NOT NULL FROM track WHERE path = ?1",
+    )?;
     paths
         .iter()
         .map(|path| {
@@ -119,6 +119,7 @@ fn known_rows(store: &Store, paths: &[&Path]) -> rusqlite::Result<Vec<Option<Kno
                         size: row.get(1)?,
                         mtime_ns: row.get(2)?,
                         missing: row.get::<_, i64>(3)? != 0,
+                        was_read: row.get(4)?,
                     })
                 })
                 .optional()
@@ -131,6 +132,7 @@ fn plan(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Plan {
         return row.map_or(Plan::Absent, |row| Plan::Keep(row.id));
     };
     if let Some(row) = row
+        && row.was_read
         && row.size == size
         && row.mtime_ns == mtime_ns
     {

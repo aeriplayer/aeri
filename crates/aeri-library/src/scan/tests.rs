@@ -767,14 +767,87 @@ async fn a_file_whose_tags_were_never_read_has_no_stamp() {
     assert_eq!(world.present(), 1);
     assert_eq!(world.stamp(&path), None);
 
-    // The row holds the file's own size and time, so a scan does not read it again.
-    assert_eq!(world.scan().await, report(0, 0, 1, 0, 0));
-    assert_eq!(world.stamp(&path), None);
-
     world.library =
         Library::open(&world.directory.path().join("library.db"), silent()).expect("reopens");
 
     assert_eq!(world.stamp(&path), None);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs_err::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// Adds a file while it cannot be opened, so it gets a row that was never read.
+async fn add_unreadable(world: &World) -> PathBuf {
+    let path = world.put("id3v23-utf16.mp3", "one.mp3");
+    let path = fs_err::canonicalize(path).expect("the path resolves");
+    set_mode(&path, 0o000);
+    world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+    path
+}
+
+#[tokio::test]
+async fn a_file_that_could_not_be_read_is_read_by_the_next_scan() {
+    let world = World::new();
+    let path = add_unreadable(&world).await;
+    set_mode(&path, 0o644);
+
+    assert_eq!(world.scan().await, report(0, 1, 0, 0, 0));
+    assert_ne!(world.titles(), [""]);
+    assert_eq!(world.stamp(&path), Some(on_disk(&path)));
+    world.agrees_with_the_database();
+    assert_eq!(world.scan().await, report(0, 0, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_file_that_still_cannot_be_read_is_counted_and_nothing_is_written() {
+    let world = World::new();
+    let path = add_unreadable(&world).await;
+    world.scan().await;
+    let database = world.database();
+    let before = data_version(&database);
+
+    assert_eq!(world.scan().await, report(0, 0, 0, 0, 1));
+    assert_eq!(data_version(&database), before);
+    assert_eq!(world.present(), 1);
+    set_mode(&path, 0o644);
+}
+
+#[tokio::test]
+async fn a_never_read_file_that_comes_back_still_unreadable_is_shown_again() {
+    let world = World::new();
+    let path = add_unreadable(&world).await;
+    world.scan().await;
+    let away = world.directory.path().join("away.mp3");
+    fs_err::rename(&path, &away).expect("the file is moved away");
+    world.scan().await;
+    assert_eq!(world.present(), 0);
+    fs_err::rename(&away, &path).expect("the file is moved back");
+
+    assert_eq!(world.scan().await, report(1, 0, 0, 0, 1));
+    assert_eq!(world.present(), 1);
+    world.agrees_with_the_database();
+    set_mode(&path, 0o644);
+}
+
+#[tokio::test]
+async fn a_never_read_file_that_comes_back_readable_is_read() {
+    let world = World::new();
+    let path = add_unreadable(&world).await;
+    world.scan().await;
+    let away = world.directory.path().join("away.mp3");
+    fs_err::rename(&path, &away).expect("the file is moved away");
+    world.scan().await;
+    set_mode(&away, 0o644);
+    fs_err::rename(&away, &path).expect("the file is moved back");
+
+    assert_eq!(world.scan().await, report(1, 0, 0, 0, 0));
+    assert_ne!(world.titles(), [""]);
+    assert_eq!(world.stamp(&path), Some(on_disk(&path)));
 }
 
 #[test]
