@@ -1197,3 +1197,13 @@ fn a_tag_behind_other_bytes_is_refused_whatever_it_holds() {
         );
     }
 }
+
+#[test]
+fn a_2_2_tags_date_frames_become_one_date() {
+    let day = [1, 0xFF, 0xFE, b'3', 0, b'1', 0, b'1', 0, b'2', 0];
+    let original = mp3(2, &[frame(2, "TYE", b"\x001999"), frame(2, "TDA", &day)]);
+
+    let (file, _) = written(&original, &own(&original));
+
+    assert_eq!(values(&own(&file), "DATE"), ["1999-12-31"]);
+}
