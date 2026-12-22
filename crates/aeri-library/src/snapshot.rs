@@ -35,9 +35,20 @@ impl Snapshot {
     #[cfg(feature = "test-util")]
     #[must_use]
     pub fn from_tracks(tracks: Vec<Arc<Track>>) -> Self {
+        Self::from_stamped_tracks(tracks.into_iter().map(|track| (track, None)).collect())
+    }
+
+    /// As [`from_tracks`](Self::from_tracks), with each track's stamp.
+    ///
+    /// Each stamp is stored as given, even for a track with no codec, which the library's own
+    /// snapshots never give one.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn from_stamped_tracks(tracks: Vec<(Arc<Track>, Option<FileStamp>)>) -> Self {
+        let (tracks, stamps): (Vec<_>, Vec<_>) = tracks.into_iter().unzip();
         Self {
-            stamps: vec![None; tracks.len()].into(),
             tracks: tracks.into(),
+            stamps: stamps.into(),
             by_path: OnceLock::new(),
         }
     }
@@ -297,6 +308,21 @@ mod tests {
             Source::File(PathBuf::from("/m/b.flac"))
         );
         assert!(snapshot.get(Path::new("/m/a.flac")).is_some());
+        assert_eq!(snapshot.stamp(Path::new("/m/a.flac")), None);
+    }
+
+    #[cfg(feature = "test-util")]
+    #[test]
+    fn a_snapshot_made_from_stamped_tracks_keeps_each_stamp_as_given() {
+        let snapshot = Snapshot::from_stamped_tracks(vec![
+            (track("/m/b.flac"), Some(stamp_of_size(2))),
+            (track("/m/a.flac"), None),
+        ]);
+
+        assert_eq!(
+            snapshot.stamp(Path::new("/m/b.flac")),
+            Some(stamp_of_size(2))
+        );
         assert_eq!(snapshot.stamp(Path::new("/m/a.flac")), None);
     }
 
