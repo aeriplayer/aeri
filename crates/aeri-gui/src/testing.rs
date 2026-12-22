@@ -9,10 +9,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aeri_core::{ChangeSet, FileStamp, PlaybackState, Source, Track};
 use aeri_player::{
-    ApplyReport, CheckReport, EntryId, FakeSink, Player, PlayerState, PlaylistId, Snapshot,
+    ApplyReport, CheckReport, EntryId, FakeSink, Player, PlayerState, PlaylistId, Seek, Snapshot,
     TagEdits, TagSelection,
 };
 use aeri_script::Fallbacks;
@@ -109,6 +110,8 @@ impl Library {
             fs_err::copy(fixtures.join(fixture), root.join(name)).expect("copied");
         }
         let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+        // Nothing is taken from the sink, so what plays stays where a test leaves it.
+        sink.observer().hold();
         let player = Player::with_fake_sink(sink, 7, &directory.path().join("library.db"))
             .expect("the player opens");
         block_on(player.scan(root.clone())).expect("scanned");
@@ -145,6 +148,41 @@ impl Library {
         let read_only = std::fs::Permissions::from_mode(0o444);
         fs_err::set_permissions(self.path(name), read_only).expect("set");
     }
+}
+
+/// Where [`pause_part_way`] leaves the player.
+pub(crate) const PAUSED_AT: Duration = Duration::from_millis(500);
+
+/// Leaves `player` paused part way into a track, which it has not stored yet.
+pub(crate) fn pause_part_way(player: &Player) {
+    block_on(async {
+        let playlist = player
+            .create_playlist("playing".to_owned())
+            .await
+            .expect("made");
+        // A name the fake sink's decoder knows; no such file is read.
+        let sine = Arc::new(Track::new(Source::File("sine.flac".into())));
+        let entries = player
+            .append_tracks(playlist, vec![sine])
+            .await
+            .expect("added");
+        player
+            .play_entry(playlist, entries[0])
+            .await
+            .expect("plays");
+        player.seek(Seek::To(PAUSED_AT)).await.expect("seeks");
+        player.toggle_pause().await.expect("pauses");
+    });
+}
+
+/// Where a player opened on the database in `directory` would resume. It opens only once the
+/// last handle on the earlier player has been dropped, which is when that stored its position.
+pub(crate) fn stored_position(directory: &Path) -> Option<Duration> {
+    let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+    let player = Player::with_fake_sink(sink, 7, &directory.join("library.db"))
+        .expect("the earlier player is gone");
+    let resume = player.subscribe().borrow().resume;
+    resume.map(|resume| resume.at)
 }
 
 /// A key pressed and let go, which is what a focused button takes for a click.
@@ -314,11 +352,11 @@ pub(crate) fn rig_with_library(
 /// A track of `length` seconds playing, `position` seconds in.
 pub(crate) fn playing(position: u64, length: u64) -> PlaybackState {
     let mut track = Track::new(Source::File("playing.flac".into()));
-    track.properties.duration = Some(std::time::Duration::from_secs(length));
+    track.properties.duration = Some(Duration::from_secs(length));
     PlaybackState::Active {
         track: Arc::new(track),
         transport: aeri_core::Transport::Playing,
-        position: std::time::Duration::from_secs(position),
+        position: Duration::from_secs(position),
         output: None,
     }
 }
