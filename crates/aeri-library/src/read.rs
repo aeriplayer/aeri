@@ -148,6 +148,8 @@ pub(crate) struct Raw {
     pub(crate) value: String,
     /// Whether spaces around a `TRCK` or `TPOS` half were trimmed to give `value`.
     pub(crate) padded: bool,
+    /// Whether this is the total half of a `TRCK` or `TPOS` with a slash and no total after it.
+    pub(crate) bare_slash: bool,
     pub(crate) origin: Origin,
     /// Which tag or frame of the file held it, counting from the first.
     pub(crate) frame: usize,
@@ -197,6 +199,7 @@ impl Raw {
             lost: key.to_owned(),
             value: value.to_owned(),
             padded: false,
+            bare_slash: false,
             origin,
             frame,
         }
@@ -210,6 +213,7 @@ impl Raw {
             lost: format!("TXXX:{description}"),
             value: value.to_owned(),
             padded: false,
+            bare_slash: false,
             origin: Origin::UserText,
             frame,
         }
@@ -223,6 +227,7 @@ impl Raw {
             lost: description.to_owned(),
             value: value.to_owned(),
             padded: false,
+            bare_slash: false,
             origin: Origin::Comment,
             frame,
         }
@@ -498,11 +503,13 @@ pub(crate) fn id3_raws<'a>(frames: impl Iterator<Item = Id3Frame<'a>>) -> Vec<Ra
                     if !pairs.contains(&(key, value)) {
                         pairs.push((key, value));
                         let (number, total) = value.split_once('/').unwrap_or((value, ""));
+                        let bare_slash = value.contains('/') && total.trim().is_empty();
                         for (half, value) in [("NUMBER", number), ("TOTAL", total)] {
                             let key = format!("{key}/{half}");
                             let trimmed = value.trim();
                             raws.push(Raw {
                                 padded: trimmed != value,
+                                bare_slash: bare_slash && half == "TOTAL",
                                 ..Raw::spelled(&key, trimmed, Origin::Text, frame)
                             });
                         }
