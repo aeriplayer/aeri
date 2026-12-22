@@ -64,7 +64,7 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 - **`columns`** is a list of tables, each with `title` and `format` and optionally `width` (pixels; without one the column shares what is left), `align` (`left`, `right` or `center`) and `sort`.
 - **A header click sorts the playlist itself** by the column, and a second click reverses it. `sort` names the key to sort by; without it the column's `format` is used when it is a key, such as `{title}`, and a column whose format is more than a key, such as `[{artist} — ]{title}`, does not sort. An autoplaylist, whose order is its query's, and the library selection do not sort.
 - **`group`** is a format; a header row stands before each run of tracks for which it renders the same text. Without it there are no headers.
-- **Selection:** click, shift-click to extend, secondary-click (cmd on macOS, ctrl elsewhere) to add or take out. A double-click or Return plays the entry. Dragging the selection moves it as one edit; Delete removes it from the playlist. The library selection is read-only, and playing from it makes a new playlist of all of it.
+- **Selection:** click, shift-click to extend, secondary-click (cmd on macOS, ctrl elsewhere) to add or take out. A double-click or Return plays the entry. Dragging the selection moves it as one edit; Delete removes it from the playlist. A right-click selects its row, unless the row is already selected, and its menu opens the tag editor on the selection. The library selection is read-only, and playing from it makes a new playlist of all of it.
 
 #### `library-tree`, `filter` and `search`
 
@@ -83,7 +83,7 @@ context = "global"
 ```
 
 - **`key`** is the modifiers, then the key, joined by `-`: `shift-down`, `secondary-t`, `space`. The modifiers are `ctrl`, `alt`, `shift`, `fn`, `cmd`, `super`, `win` and `secondary`, which is cmd on macOS and ctrl elsewhere. Several strokes in a row are separated by spaces.
-- **`context`** says where the binding applies: `global` is anywhere but a text box, so a space is typed in the search box and pauses everywhere else; `playlist` is while the playlist view has focus; `text` is while a text box has focus.
+- **`context`** says where the binding applies: `global` is anywhere but a text box or a dialog, so a space is typed in the search box, leaves playback alone under a dialog, and pauses everywhere else; `playlist` is while the playlist view has focus; `text` is while a text box has focus.
 - **A key may be bound once in each context,** and the same key may do different things in different contexts.
 
 ### Actions and their default keys
@@ -101,3 +101,4 @@ context = "global"
 | `select-all` | Select every entry | `secondary-a`, playlist |
 | `select-next`, `select-previous` | Move the selection down or up | `down`, `up`, playlist |
 | `extend-next`, `extend-previous` | Grow the selection down or up | `shift-down`, `shift-up`, playlist |
+| `edit-tags` | Open the tag editor on the selected tracks | `secondary-i`, playlist |
