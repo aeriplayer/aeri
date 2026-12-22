@@ -631,6 +631,42 @@ impl Sequence {
         })
     }
 
+    /// Gives each entry of every ordinary playlist the track `newest` has for its file, when that
+    /// differs from the one it holds. Ids, order and the queue stay as they are. Says whether
+    /// anything changed.
+    ///
+    /// The track playing now, and the one already in the engine's slot, keep the tags they were
+    /// offered with until they are next started.
+    pub(crate) fn follow(&mut self, newest: impl Fn(&Path) -> Option<Arc<Track>>) -> bool {
+        let newer = |entry: &Entry| {
+            let Source::File(path) = &entry.track.source else {
+                return None;
+            };
+            newest(path)
+                .filter(|track| !Arc::ptr_eq(track, &entry.track) && **track != *entry.track)
+        };
+        let mut changed = false;
+        for list in &mut self.playlists {
+            if list.is_autoplaylist() {
+                continue;
+            }
+            if list.entries().iter().all(|entry| newer(entry).is_none()) {
+                continue;
+            }
+            let entries = list
+                .entries()
+                .iter()
+                .map(|entry| Entry {
+                    id: entry.id,
+                    track: newer(entry).unwrap_or_else(|| Arc::clone(&entry.track)),
+                })
+                .collect();
+            Arc::make_mut(list).set_entries(entries);
+            changed = true;
+        }
+        changed
+    }
+
     /// Removes every entry from the playlist and from the queue.
     ///
     /// # Errors

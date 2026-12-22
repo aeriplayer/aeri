@@ -151,7 +151,10 @@ impl Actor {
                     self.on_event(event);
                     self.publish();
                 }
-                Message::Library(_) => self.refresh_all(),
+                Message::Library(_) => {
+                    self.follow_library();
+                    self.refresh_all();
+                }
                 Message::Searched(found) => self.searched(found),
                 Message::Shutdown => {
                     self.save_position(None);
@@ -395,6 +398,14 @@ impl Actor {
                 .push(Box::new(send));
         } else {
             send();
+        }
+    }
+
+    /// Gives ordinary playlists the tracks as the library has them now.
+    fn follow_library(&mut self) {
+        let snapshot = Arc::clone(&self.library.snapshot().borrow());
+        if self.sequence.follow(|path| snapshot.get(path).cloned()) {
+            self.publish();
         }
     }
 
