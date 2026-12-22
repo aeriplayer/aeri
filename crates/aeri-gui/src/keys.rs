@@ -22,13 +22,14 @@ pub(crate) const ROOT_CONTEXT: &str = "Aeri";
 /// The key contexts `keys.toml` may name.
 pub(crate) const CONTEXTS: [&str; 3] = ["global", "playlist", "text"];
 
-/// The GPUI context predicate of a context id: `global` is anywhere but a text box, so that a
-/// space is typed in the search box and pauses everywhere else.
+/// The GPUI context predicate of a context id: `global` is anywhere but a text box or a dialog,
+/// so that a space is typed in the search box, does nothing to playback under a dialog, and
+/// pauses everywhere else.
 fn predicate(context: &str) -> String {
     match context {
         "playlist" => PLAYLIST_CONTEXT.to_owned(),
         "text" => "Input".to_owned(),
-        _ => "!Input".to_owned(),
+        _ => "!Input && !Dialog".to_owned(),
     }
 }
 

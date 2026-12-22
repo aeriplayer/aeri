@@ -2,14 +2,16 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
-use aeri_player::{EntryId, PlayerState, PlaylistId, Position, Seek};
+use aeri_player::{EntryId, PlayerState, PlaylistId, Position, Seek, Snapshot};
 use aeri_script::{Direction, Fallbacks, Format, Key, SortKey};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
@@ -20,12 +22,13 @@ use gpui_kit::{
 use serde::Deserialize;
 
 use crate::actions::{
-    Activate, ExtendNext, ExtendPrevious, RemoveSelected, SeekBack, SeekForward, SelectAll,
-    SelectNext, SelectPrevious,
+    Activate, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, SeekBack, SeekForward,
+    SelectAll, SelectNext, SelectPrevious,
 };
 use crate::browse::Browse;
-use crate::commands::{Command, Commands};
+use crate::commands::{Command, Commands, LastError};
 use crate::models::{Models, Viewed, shown_playlist};
+use crate::tag_editor;
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
@@ -189,6 +192,8 @@ pub(crate) struct PlaylistView {
     session: Entity<PlayerState>,
     viewed: Entity<Viewed>,
     browse: Entity<Browse>,
+    library: Entity<Arc<Snapshot>>,
+    error: Entity<LastError>,
     commands: Commands,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -243,6 +248,8 @@ impl Widget for PlaylistView {
             session: models.session.clone(),
             viewed: models.viewed.clone(),
             browse: models.browse.clone(),
+            library: models.library.clone(),
+            error: models.error.clone(),
             commands: models.commands.clone(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -334,6 +341,25 @@ impl PlaylistView {
             .positions()
             .filter_map(|at| self.entry_at(at).map(|(_, entry)| entry))
             .collect()
+    }
+
+    /// The files of the selected rows.
+    fn selected_files(&self) -> Vec<PathBuf> {
+        let Some(shown) = &self.shown else {
+            return Vec::new();
+        };
+        self.selection
+            .positions()
+            .filter_map(|at| shown.source.track(at)?.source.file().map(Path::to_path_buf))
+            .collect()
+    }
+
+    fn edit_tags(&mut self, _: &EditTags, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let files = self.selected_files();
+        if !files.is_empty() {
+            tag_editor::open(files, &self.library, &self.error, window, cx);
+        }
     }
 
     fn is_editable(&self) -> bool {
@@ -440,6 +466,15 @@ impl PlaylistView {
         } else if event.modifiers.secondary(cx) {
             self.selection.toggle(position);
         } else if !self.selection.contains(position) {
+            self.selection.click(position);
+        }
+        cx.notify();
+    }
+
+    /// What the row's context menu acts on: the row alone, unless it is one of those selected.
+    fn right_mouse_down(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if !self.selection.contains(position) {
             self.selection.click(position);
         }
         cx.notify();
@@ -661,7 +696,11 @@ impl PlaylistView {
             )
             .on_click(cx.listener(move |this, event, window, cx| {
                 this.clicked(at, event, window, cx);
-            }));
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| this.right_mouse_down(at, window, cx)),
+            );
         if marked {
             row = row.font_weight(FontWeight::SEMIBOLD);
         }
@@ -673,7 +712,9 @@ impl PlaylistView {
                 cx.new(|_| DragPreview(label))
             });
         }
-        Self::drop_zone(row, at, cx).into_any_element()
+        Self::drop_zone(row, at, cx)
+            .context_menu(|menu, _, _| menu.menu("Edit tags…", Box::new(EditTags)))
+            .into_any_element()
     }
 }
 
@@ -756,6 +797,7 @@ impl Render for PlaylistView {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::extend_next))
             .on_action(cx.listener(Self::extend_previous))
+            .on_action(cx.listener(Self::edit_tags))
             .child(self.header(cx))
             .child(
                 uniform_list(

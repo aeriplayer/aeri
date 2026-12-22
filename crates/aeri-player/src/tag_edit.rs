@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Tags, Track};
-use aeri_library::Snapshot;
+use aeri_library::{Snapshot, other_names};
 
 /// The fields offered whether or not a file has them, in the order they are shown.
 const USUAL: [&str; 14] = [
@@ -97,6 +97,10 @@ impl TagSelection {
     }
 
     /// The changes `edits` makes to these files. A file that would not change has no entry.
+    ///
+    /// Where an edit changes a file's field, the file's [other names](other_names) for it that
+    /// held the same values, in the same order, are removed too, unless they have an edit of
+    /// their own. One that held other values is kept.
     ///
     /// Whether a file can hold the new tags is not judged here.
     ///
@@ -213,19 +217,32 @@ impl TagEdits {
     }
 
     fn applied(&self, before: &Tags) -> Tags {
+        let edited: Vec<(&FieldName, Vec<Arc<str>>)> = self
+            .0
+            .iter()
+            .map(|(name, edit)| (name, edit.applied(before.get(name.as_str()))))
+            .collect();
+        // A copy of a field's old values under another name would now contradict it.
+        let outdated: BTreeSet<FieldName> = edited
+            .iter()
+            .filter(|(name, after)| before.get(name.as_str()) != after.as_slice())
+            .flat_map(|(name, _)| {
+                let old = before.get(name.as_str());
+                other_names(name.as_str()).filter(move |other| before.get(other) == old)
+            })
+            .map(FieldName::from)
+            .collect();
         let kept = before
             .iter()
-            .filter(|(name, _)| !self.0.contains_key(*name))
+            .filter(|(name, _)| !self.0.contains_key(*name) && !outdated.contains(*name))
             .flat_map(|(name, values)| {
                 values
                     .iter()
                     .map(move |value| (name.clone(), Arc::clone(value)))
             });
-        let edited = self.0.iter().flat_map(|(name, edit)| {
-            edit.applied(before.get(name.as_str()))
-                .into_iter()
-                .map(move |value| (name.clone(), value))
-        });
+        let edited = edited
+            .into_iter()
+            .flat_map(|(name, after)| after.into_iter().map(move |value| (name.clone(), value)));
         kept.chain(edited).collect()
     }
 }

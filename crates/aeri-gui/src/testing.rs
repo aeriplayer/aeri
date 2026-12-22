@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use aeri_core::{PlaybackState, Source, Track};
+use aeri_core::{FileStamp, PlaybackState, Source, Track};
 use aeri_player::{EntryId, FakeSink, Player, PlayerState, PlaylistId, Snapshot};
 use aeri_script::Fallbacks;
 
@@ -169,6 +169,20 @@ pub(crate) fn catalogue() -> Vec<Arc<Track>> {
     .collect()
 }
 
+/// A library of `tracks`, as if each file had been read.
+pub(crate) fn snapshot(tracks: Vec<Arc<Track>>) -> Snapshot {
+    let stamp = FileStamp {
+        size: 1,
+        modified: std::time::SystemTime::UNIX_EPOCH,
+    };
+    Snapshot::from_stamped_tracks(
+        tracks
+            .into_iter()
+            .map(|track| (track, Some(stamp)))
+            .collect(),
+    )
+}
+
 /// As [`rig`], with a library of `tracks`.
 pub(crate) fn rig_with_library(
     app: &TestAppContext,
@@ -187,7 +201,7 @@ pub(crate) fn rig_with_library(
             cx.new(|_| state),
             cx.new(|_| playback),
             cx.new(|_| Viewed::default()),
-            cx.new(|_| Arc::new(Snapshot::from_tracks(tracks))),
+            cx.new(|_| Arc::new(snapshot(tracks))),
             cx.new(|_| None),
         )
     });
