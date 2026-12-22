@@ -7,15 +7,12 @@ use std::sync::Arc;
 
 use aeri_core::FieldName;
 use lofty::TextEncoding;
-use lofty::config::ParsingMode;
 use lofty::file::AudioFile as _;
 use lofty::id3::v2::{
     CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2Version, TextInformationFrame,
-    TimestampFrame,
 };
 use lofty::io::FileLike;
 use lofty::mpeg::MpegFile;
-use lofty::tag::items::Timestamp;
 use lofty::tag::{TagExt as _, TagType};
 
 use crate::read::{self, Id3Frame, Origin, Raw, genre, map};
@@ -35,28 +32,6 @@ const NEW_TEXT: [&str; 29] = [
     "TKEY", "TLAN", "TFLT", "TMED", "TMOO", "TCOP", "TPRO", "TPUB", "TOWN", "TRSN", "TRSO", "TOFN",
     "TDLY", "TSSE", "TSOA", "TSOP", "TSOT",
 ];
-
-/// The text of an `ID3v2.2` frame `lofty` leaves as bytes: an encoding, then Latin-1 or UTF-16.
-fn legacy_text(data: &[u8]) -> Option<String> {
-    let (&encoding, text) = data.split_first()?;
-    let text = match encoding {
-        0 => text.iter().map(|&byte| char::from(byte)).collect(),
-        1 => {
-            let (mark, units) = text.split_first_chunk::<2>()?;
-            let unit = if *mark == [0xFF, 0xFE] {
-                u16::from_le_bytes
-            } else {
-                u16::from_be_bytes
-            };
-            let units = units.as_chunks::<2>().0.iter().map(|&pair| unit(pair));
-            char::decode_utf16(units)
-                .collect::<Result<String, _>>()
-                .ok()?
-        }
-        _ => return None,
-    };
-    Some(text.trim_end_matches('\0').to_owned())
-}
 
 /// What a frame holds, when a write builds it anew from the fields.
 struct Field<'a> {
@@ -82,9 +57,6 @@ fn field_of<'a>(frame: &'a Frame<'_>) -> Option<Field<'a>> {
             Cow::from(&*frame.content),
             frame.encoding,
         ),
-        Frame::Binary(frame) if matches!(id, "TDA" | "TIM") => {
-            ("", legacy_text(&frame.data)?.into(), TextEncoding::Latin1)
-        }
         _ => return None,
     };
     Some(Field {
@@ -180,8 +152,8 @@ fn is_dropped(raw: &Raw, done: &[Normalization]) -> bool {
 
 /// Where a field is written.
 enum Target<'a> {
+    /// A text or timestamp frame: the two are written alike.
     Text(&'a str),
-    Timestamp(&'a str),
     UserText(&'a str),
     Comment(&'a str),
     /// One half of `TRCK` or `TPOS`.
@@ -204,7 +176,6 @@ impl<'a> Target<'a> {
         } else {
             match Origin::of(key) {
                 Origin::Comment => Self::Comment(""),
-                Origin::Timestamp => Self::Timestamp(key),
                 _ => Self::Text(key),
             }
         }
@@ -214,9 +185,9 @@ impl<'a> Target<'a> {
     fn of_raw(raw: &'a Raw) -> Option<Self> {
         match raw.origin {
             Origin::Text if !REPLACED.contains(&raw.key.as_str()) => Some(Self::Text(&raw.key)),
-            Origin::Timestamp => Some(Self::Timestamp(&raw.key)),
+            Origin::Timestamp => Some(Self::Text(&raw.key)),
             Origin::UserText => Some(Self::UserText(&raw.source)),
-            Origin::Comment if raw.key == "COMM" => Some(Self::Comment("")),
+            // A comment without a description has a rule, so this one has one.
             Origin::Comment => Some(Self::Comment(&raw.source)),
             Origin::Text | Origin::Kept | Origin::Vorbis => None,
         }
@@ -224,10 +195,9 @@ impl<'a> Target<'a> {
 
     /// The place of a field the file does not have.
     fn new_field(name: &'a str) -> Self {
-        if NEW_TEXT.contains(&name) {
+        // `TDRC` is `DATE`'s frame, so a field of that name stays apart from it.
+        if NEW_TEXT.contains(&name) || (Origin::of(name) == Origin::Timestamp && name != "TDRC") {
             Self::Text(name)
-        } else if Origin::of(name) == Origin::Timestamp && name != "TDRC" {
-            Self::Timestamp(name)
         } else {
             Self::UserText(name)
         }
@@ -235,7 +205,7 @@ impl<'a> Target<'a> {
 
     fn label(&self) -> Cow<'a, str> {
         match *self {
-            Self::Text(id) | Self::Timestamp(id) | Self::Pair { id, .. } => id.into(),
+            Self::Text(id) | Self::Pair { id, .. } => id.into(),
             Self::UserText(description) => format!("TXXX:{description}").into(),
             Self::Comment("") => "COMM".into(),
             Self::Comment(description) => format!("COMM:{description}").into(),
@@ -337,19 +307,6 @@ fn build(
                 pairs.entry(id).or_default()[usize::from(total)] = values.first().map(Arc::as_ref);
             }
             Target::Text(id) => drop(tag.insert(text_frame(id, joined(), before)?)),
-            Target::Timestamp(id) => {
-                let timestamp = Timestamp::parse(&mut joined().as_bytes(), ParsingMode::Strict);
-                let timestamp = timestamp.ok().flatten().ok_or_else(|| WriteError::Encode {
-                    path: before.path(),
-                    reason: format!("{name} is not a date").into(),
-                })?;
-                let id = frame_id(id, before)?;
-                drop(tag.insert(Frame::Timestamp(TimestampFrame::new(
-                    id,
-                    TextEncoding::UTF8,
-                    timestamp,
-                ))));
-            }
             Target::UserText(description) => {
                 drop(tag.insert(Frame::UserText(ExtendedTextFrame::new(
                     TextEncoding::UTF8,

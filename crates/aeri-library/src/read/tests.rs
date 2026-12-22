@@ -608,6 +608,50 @@ fn a_flac_track_number_written_with_its_total_is_read_once() {
     assert_eq!(fields(&read), expected([("TRACKNUMBER", &["3/10"])]));
 }
 
+#[test]
+fn a_flac_comment_written_twice_is_read_twice() {
+    let base = fs_err::read(fixture("no-tags.flac")).expect("the fixture is there");
+    let length = |n: usize| u32::try_from(n).expect("short").to_le_bytes();
+    let comment = [&length(13)[..], b"TRACKNUMBER=3"].concat();
+    let block = [&[0; 4][..], &length(2), &comment, &comment].concat();
+    let size = u32::try_from(block.len()).expect("short").to_be_bytes();
+    let file = [
+        &base[..4],
+        &[0],
+        &base[5..42],
+        &[0x84],
+        &size[1..],
+        &block,
+        &base[42..],
+    ]
+    .concat();
+    let directory = tempfile::tempdir().expect("the directory is made");
+    let path = directory.path().join("track.flac");
+    fs_err::write(&path, file).expect("it is written");
+
+    let read = read_track(&path).expect("it reads");
+
+    assert_eq!(fields(&read), expected([("TRACKNUMBER", &["3", "3"])]));
+}
+
+#[test]
+fn a_frames_id_says_what_kind_of_thing_it_holds() {
+    for (origin, ids) in [
+        (Origin::UserText, &["TXXX"][..]),
+        (Origin::Comment, &["COMM"]),
+        (Origin::Timestamp, &["TDEN", "TDOR", "TDRC", "TDRL", "TDTG"]),
+        (
+            Origin::Text,
+            &["TIT2", "TSOP", "TZZZ", "GRP1", "MVIN", "MVNM"],
+        ),
+        (Origin::Kept, &["TIPL", "TMCL", "USLT", "WXXX", "APIC"]),
+    ] {
+        for id in ids {
+            assert_eq!(Origin::of(id), origin, "{id}");
+        }
+    }
+}
+
 mod mapping {
     use super::super::map::{ID3, VORBIS, name};
     use super::super::{Origin, Raw};

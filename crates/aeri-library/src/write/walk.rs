@@ -33,17 +33,14 @@ pub(super) fn id3v2_len(bytes: &[u8]) -> Option<usize> {
 /// Four bytes of seven bits each.
 fn syncsafe(bytes: &[u8]) -> Option<usize> {
     let bytes: &[u8; 4] = bytes.first_chunk()?;
-    bytes.iter().all(|&byte| byte < 0x80).then(|| {
-        bytes
-            .iter()
-            .fold(0, |n, &byte| (n << 7) | usize::from(byte))
-    })
+    bytes
+        .iter()
+        .all(|&byte| byte < 0x80)
+        .then(|| bytes.iter().fold(0, |n, &byte| n * 128 + usize::from(byte)))
 }
 
 fn big_endian(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .fold(0, |n, &byte| (n << 8) | usize::from(byte))
+    bytes.iter().fold(0, |n, &byte| n * 256 + usize::from(byte))
 }
 
 /// The frames of the `ID3v2` tag `bytes` start with. `None` when they cannot be walked to the
