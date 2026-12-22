@@ -5,8 +5,12 @@
 //!
 //! - An empty value is dropped. A value that is not UTF-8 keeps the replacement character
 //!   `symphonia` put in its place, so the damage stays visible.
+//! - An `ID3v2.2` frame is read under its `ID3v2.3` name, so `TT2` is `TIT2`.
 //! - An `ID3v2` text frame's NUL-separated values are several values. `TRCK` and `TPOS` split at
 //!   the slash into a number and a total.
+//! - A `TCON` value that names an `ID3v1` genre by number reads as that genre's name.
+//! - Without a `TDRC`, `ID3v2.3`'s `TYER`, `TDAT` and `TIME` read as one date under `TYER`.
+//! - Without a `TDOR`, `TORY` reads as `TDOR`.
 //! - An unmapped `TXXX` frame is named by its description. One that lost to another key for the
 //!   same field is named `TXXX:` plus its description, so it cannot be mistaken for the field.
 //! - A `COMM` frame without a description is the `COMMENT`; one with a description is named by it.
@@ -15,6 +19,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::num::NonZeroU8;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,6 +36,7 @@ use symphonia::core::meta::{MetadataOptions, RawValue, Tag};
 use crate::intern::Interner;
 
 mod bitrate;
+mod genre;
 mod map;
 
 #[cfg(test)]
@@ -341,15 +347,12 @@ fn id3_raws<'a>(tags: impl Iterator<Item = &'a Tag>) -> Vec<Raw> {
     let mut raws = Vec::new();
     let mut pairs: Vec<(&str, &str)> = Vec::new();
     for tag in tags {
-        let key = tag.raw.key.as_str();
+        let key = four_letter_id(&tag.raw.key);
         match key {
             "TXXX" => {
                 let description = sub_field(tag, "DESCRIPTION").unwrap_or_default();
                 if !description.is_empty() {
-                    for value in strings(&tag.raw.value)
-                        .iter()
-                        .flat_map(|text| text.split('\0'))
-                    {
+                    for value in values(&tag.raw.value) {
                         raws.push(Raw::user_text(description, value));
                     }
                 }
@@ -374,15 +377,103 @@ fn id3_raws<'a>(tags: impl Iterator<Item = &'a Tag>) -> Vec<Raw> {
                     }
                 }
             }
+            "TCON" => {
+                for name in values(&tag.raw.value).flat_map(genre::names) {
+                    raws.push(Raw::spelled(key, &name));
+                }
+            }
             _ => {
-                for value in strings(&tag.raw.value)
-                    .iter()
-                    .flat_map(|text| text.split('\0'))
-                {
+                for value in values(&tag.raw.value) {
                     raws.push(Raw::spelled(key, value));
                 }
             }
         }
     }
+    upgrade_dates(&mut raws);
     raws
+}
+
+/// The `ID3v2.3` name of a frame `ID3v2.2` gave three letters. Any other id is returned as it is.
+fn four_letter_id(id: &str) -> &str {
+    // `upgrade_v2` goes on to `ID3v2.4`, where `TYE` cannot be joined with its date, and it does
+    // not know every id.
+    match id {
+        "TYE" => "TYER",
+        "TDA" => "TDAT",
+        "TIM" => "TIME",
+        "TOR" => "TORY",
+        "TRD" => "TRDA",
+        "TSI" => "TSIZ",
+        "IPL" => "IPLS",
+        "EQU" => "EQUA",
+        "RVA" => "RVAD",
+        _ => lofty::id3::v2::upgrade_v2(id).unwrap_or(id),
+    }
+}
+
+/// The values of a text frame, which `ID3v2` separates with NUL.
+fn values(value: &RawValue) -> impl Iterator<Item = &str> {
+    strings(value).into_iter().flat_map(|text| text.split('\0'))
+}
+
+/// Reads `ID3v2.3`'s date frames as their `ID3v2.4` successors, unless the tag has those.
+fn upgrade_dates(raws: &mut Vec<Raw>) {
+    if !raws.iter().any(|raw| raw.key == "TDOR") {
+        for raw in raws.iter_mut().filter(|raw| raw.key == "TORY") {
+            *raw = Raw {
+                source: "TORY".to_owned(),
+                ..Raw::spelled("TDOR", &raw.value)
+            };
+        }
+    }
+    if !raws.iter().any(|raw| raw.key == "TDRC") {
+        join_date(raws);
+    }
+}
+
+/// Joins `TDAT`, and then `TIME`, onto `TYER`, as far as each holds what it should.
+fn join_date(raws: &mut Vec<Raw>) {
+    let find = |key| raws.iter().position(|raw| raw.key == key);
+    let (Some(year), Some(date)) = (find("TYER"), find("TDAT")) else {
+        return;
+    };
+    let (Some(_), Some((day, month))) = (
+        four_digits(&raws[year].value),
+        two_pairs(&raws[date].value, 1..=31, 1..=12),
+    ) else {
+        return;
+    };
+    let time = find("TIME")
+        .and_then(|time| two_pairs(&raws[time].value, 0..=23, 0..=59).map(|pairs| (time, pairs)));
+
+    let clock = time.map(|(_, (hour, minute))| format!("T{hour:02}:{minute:02}"));
+    raws[year].value = format!(
+        "{}-{month:02}-{day:02}{}",
+        raws[year].value,
+        clock.unwrap_or_default()
+    );
+    let mut used: Vec<usize> = std::iter::once(date)
+        .chain(time.map(|(at, _)| at))
+        .collect();
+    used.sort_unstable();
+    for index in used.into_iter().rev() {
+        raws.remove(index);
+    }
+}
+
+fn four_digits(value: &str) -> Option<u16> {
+    (value.len() == 4 && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| value.parse().ok())
+        .flatten()
+}
+
+/// Four digits as two numbers of two, each in its range.
+fn two_pairs(
+    value: &str,
+    first: RangeInclusive<u16>,
+    second: RangeInclusive<u16>,
+) -> Option<(u16, u16)> {
+    let number = four_digits(value)?;
+    let pairs = (number / 100, number % 100);
+    (first.contains(&pairs.0) && second.contains(&pairs.1)).then_some(pairs)
 }

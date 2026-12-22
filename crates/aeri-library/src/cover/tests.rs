@@ -101,6 +101,17 @@ fn an_embedded_front_cover_is_found_in_flac_and_in_mp3() {
 }
 
 #[test]
+fn an_embedded_front_cover_is_found_in_an_id3v22_tag() {
+    let world = World::new();
+    let track = world.put("id3v22.mp3", "a.mp3");
+
+    let cover = found(&world, &track).expect("a cover");
+
+    assert_eq!(cover.format, CoverFormat::Png);
+    assert_eq!(&*cover.bytes, fixture_png().as_slice());
+}
+
+#[test]
 fn a_picture_marked_as_anything_but_the_front_cover_is_not_the_cover() {
     let world = World::new();
     let track = world.put("cover-back-only.flac", "a.flac");

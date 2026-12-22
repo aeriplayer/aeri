@@ -12,6 +12,7 @@ const STEPS: &[M<'static>] = &[
     M::up(include_str!("migrations/0001_tracks_and_playlists.sql")),
     M::up(include_str!("migrations/0002_player_state.sql")),
     M::up(include_str!("migrations/0003_autoplaylists.sql")),
+    M::up(include_str!("migrations/0004_reread_mp3.sql")),
 ];
 
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
@@ -63,7 +64,7 @@ mod tests {
 
     #[test]
     fn the_schema_version_is_the_number_of_migrations() {
-        assert_eq!(STEPS.len(), 3);
+        assert_eq!(STEPS.len(), 4);
     }
 
     #[test]
@@ -89,5 +90,44 @@ mod tests {
             })
             .expect("the row is there");
         assert_eq!(query, None);
+    }
+
+    #[test]
+    fn the_reread_migration_marks_only_mp3_rows_as_changed_and_keeps_their_places() {
+        let mut connection = Connection::open_in_memory().expect("opens");
+        MIGRATIONS
+            .to_version(&mut connection, 3)
+            .expect("the first three migrations apply");
+        connection
+            .execute_batch(
+                "INSERT INTO track (id, path, size, mtime_ns, codec) VALUES
+                     (7, x'61', 1, 100, 'mp3'),
+                     (8, x'62', 1, 200, 'flac');
+                 INSERT INTO playlist (id, name, position) VALUES (1, 'mine', 0);
+                 INSERT INTO playlist_entry (id, playlist_id, position, track_id)
+                     VALUES (1, 1, 0, 7);",
+            )
+            .expect("the rows are inserted");
+
+        MIGRATIONS
+            .to_latest(&mut connection)
+            .expect("the rest apply");
+
+        let tracks: Vec<(i64, i64)> = connection
+            .prepare("SELECT id, mtime_ns FROM track ORDER BY id")
+            .expect("prepares")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("queries")
+            .collect::<rusqlite::Result<_>>()
+            .expect("the rows are there");
+        assert_eq!(tracks, [(7, -1), (8, 200)]);
+        let entry: i64 = connection
+            .query_row(
+                "SELECT track_id FROM playlist_entry WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the entry is there");
+        assert_eq!(entry, 7);
     }
 }

@@ -19,6 +19,7 @@ test-util = []
 aeri-core.workspace          = true
 fs-err.workspace             = true
 jwalk.workspace              = true
+lofty.workspace              = true
 notify.workspace             = true
 rayon.workspace              = true
 rusqlite.workspace           = true
@@ -30,6 +31,7 @@ tracing.workspace            = true
 
 [dev-dependencies]
 divan              = { workspace = true }
+proptest.workspace = true
 tempfile.workspace = true
 tokio              = { workspace = true, features = ["macros", "rt", "time"] }
 

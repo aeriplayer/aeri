@@ -25,6 +25,10 @@ def id3v2(version, frames, declared_extra=0):
     return b"ID3" + bytes([version, 0, 0]) + syncsafe(len(body) + declared_extra) + body
 
 
+def frame22(frame_id, payload):
+    return frame_id.encode("ascii") + len(payload).to_bytes(3, "big") + payload
+
+
 def text(enc, value):
     if enc == 1:
         return b"\xff\xfe" + value.encode("utf-16-le")
@@ -174,6 +178,35 @@ def main():
         comment(4, "-7.1 dB", description="iTunNORM"),
     ]
     write("id3v24-multi-artist.mp3", id3v2(4, v24) + audio)
+
+    three_letter = [
+        frame22("TT2", b"\x00Old Title"),
+        frame22("TP1", b"\x00Old Artist"),
+        frame22("TP2", b"\x00Old Band"),
+        frame22("TAL", b"\x00Old Album"),
+        frame22("TRK", b"\x003/10"),
+        frame22("TPA", b"\x001/2"),
+        frame22("TYE", b"\x001999"),
+        frame22("TDA", b"\x000304"),
+        frame22("TIM", b"\x001230"),
+        frame22("TCO", b"\x00(17)"),
+        frame22("TOR", b"\x001980"),
+        frame22("COM", b"\x00eng\x00an old comment"),
+        frame22("TXX", b"\x00MOOD\x00calm"),
+        frame22("ULT", b"\x00eng\x00la la"),
+        frame22("PIC", b"\x00PNG\x03\x00" + png()),
+    ]
+    write("id3v22.mp3", id3v2(2, three_letter) + audio)
+
+    legacy = [
+        text_frame(3, "TYER", "1999", 1),
+        text_frame(3, "TDAT", "0304", 1),
+        text_frame(3, "TIME", "1230", 1),
+        text_frame(3, "TCON", "(17)(31)", 1),
+        text_frame(3, "TSOP", "Sort Artist", 1),
+    ]
+    write("id3v23-legacy.mp3", id3v2(3, legacy) + audio)
+    write("id3v24-genres.mp3", id3v2(4, [text_frame(4, "TCON", "17\0(4)Eurodisco\0Synthwave")]) + audio)
 
     both = [text_frame(4, "TIT2", "Real Title"), text_frame(4, "TPE1", "Real Artist")]
     write(
