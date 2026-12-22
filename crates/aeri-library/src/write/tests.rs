@@ -831,8 +831,26 @@ fn the_writable_fixtures_are_the_ones_listed() {
     assert_eq!(found.iter().collect::<Vec<_>>(), WRITABLE);
 }
 
+const TAKEN_FOR_SOMETHING_ELSE: [&str; 4] = [
+    "COVERART",
+    "METADATA_BLOCK_PICTURE",
+    "CHAPTER001",
+    "CHAPTER001NAME",
+];
+
+/// Whether `symphonia` reads a Vorbis comment of this name as a picture or a chapter, not as a
+/// tag, so that a FLAC cannot be given the field.
+fn taken_for_something_else(name: &str) -> bool {
+    matches!(name, "COVERART" | "METADATA_BLOCK_PICTURE")
+        || name
+            .strip_prefix("CHAPTER")
+            .and_then(|rest| rest.as_bytes().first_chunk::<3>())
+            .is_some_and(|number| number.iter().all(u8::is_ascii_digit))
+}
+
 /// What an edit of one fixture has to respect.
 struct Original {
+    flac: bool,
     fields: Fields,
     /// Fields held only in frames aeri cannot write, so that an edit of one is refused.
     unwritable: BTreeSet<String>,
@@ -866,6 +884,7 @@ impl Original {
         }
         let fields = fields_of(&before.read.track.tags);
         Self {
+            flac: !mp3,
             fields,
             unwritable,
             comments,
@@ -877,7 +896,8 @@ impl Original {
     }
 
     fn may_edit(&self, name: &str) -> bool {
-        !self.unwritable.contains(name) && variants().all(|(variant, _)| name != variant)
+        !(self.unwritable.contains(name) || self.flac && taken_for_something_else(name))
+            && variants().all(|(variant, _)| name != variant)
     }
 
     /// Any name an edit may take: a rule's field, a timestamp, a text frame, one the file has,
@@ -889,10 +909,13 @@ impl Original {
             .map(|rule| rule.field)
             .chain(["TDEN", "TDOR", "TDRL", "TDTG", "TDRC"])
             .chain(["TSRC", "TSOP", "TBPM", "MOOD"])
+            // Only an MP3 takes these, and random names would hardly ever be one.
+            .chain(TAKEN_FOR_SOMETHING_ELSE)
             .map(str::to_owned)
             .chain(self.fields.keys().cloned())
             .filter(|name| self.may_edit(name))
             .collect();
+        let flac = self.flac;
         let excluded: BTreeSet<String> = self
             .unwritable
             .iter()
@@ -900,7 +923,7 @@ impl Original {
             .chain(variants().map(|(variant, _)| variant.to_owned()))
             .collect();
         let unmapped = "[ -<>-`{-}]{1,20}".prop_filter("a name an edit may take", move |name| {
-            !excluded.contains(name)
+            !(excluded.contains(name) || flac && taken_for_something_else(name))
         });
         prop_oneof![3 => prop::sample::select(known), 1 => unmapped]
     }
@@ -1171,6 +1194,43 @@ fn unread_frames(bytes: &[u8]) -> Vec<String> {
         .collect();
     frames.sort();
     frames
+}
+
+/// A FLAC given `name` is refused, naming it, and is left as it was.
+fn assert_a_flac_refuses(name: &str) {
+    let copy = Copy::of("no-tags.flac");
+    let original = copy.bytes();
+    let tags: Tags = std::iter::once((field(name), Arc::<str>::from("x"))).collect();
+
+    let error = copy
+        .write(&WritableTags::try_from(&tags).expect("the tags keep every rule"))
+        .expect_err("the field cannot be read back");
+
+    assert!(
+        matches!(&error, WriteError::ReadBack { field: named, .. } if *named == field(name)),
+        "{error}"
+    );
+    assert!(copy.bytes() == original, "the file changed");
+}
+
+#[test]
+fn a_flac_refuses_a_field_read_as_a_cover() {
+    assert_a_flac_refuses("COVERART");
+}
+
+#[test]
+fn a_flac_refuses_a_field_read_as_a_picture_block() {
+    assert_a_flac_refuses("METADATA_BLOCK_PICTURE");
+}
+
+#[test]
+fn a_flac_refuses_a_field_read_as_a_chapter() {
+    assert_a_flac_refuses("CHAPTER001");
+}
+
+#[test]
+fn a_flac_refuses_a_field_read_as_part_of_a_chapter() {
+    assert_a_flac_refuses("CHAPTER001NAME");
 }
 
 proptest! {

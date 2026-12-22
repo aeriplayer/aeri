@@ -415,10 +415,40 @@ pub fn check(
         });
     }
     let bytes = fs_err::read(&target).map_err(io)?;
+    in_memory(bytes, path, tags)
+}
+
+/// The three steps of a write, made on the bytes of the file at `path`.
+fn in_memory(
+    bytes: Vec<u8>,
+    path: &Path,
+    tags: &WritableTags,
+) -> Result<Box<[Normalization]>, WriteError> {
     let before = contents(Cursor::new(bytes.clone()), path)?;
     let mut file = Cursor::new(bytes);
     let done = rewrite(&mut file, &before, tags)?;
     let after = contents(Cursor::new(file.into_inner()), path)?;
     verify(&before, &after, tags, &done)?;
     Ok(done)
+}
+
+/// Checks `bytes`, as a file's content, against one set of tags. Exists only for the fuzz target.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn check_bytes(bytes: &[u8]) {
+    let tags: Tags = [
+        ("TITLE", "Title"),
+        ("ARTIST", "One"),
+        ("ARTIST", "Two"),
+        ("DATE", "2001-02-03"),
+        ("TRACKNUMBER", "3"),
+        ("TOTALTRACKS", "12"),
+        ("COMMENT", "Comment"),
+        ("MOOD", "calm"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (FieldName::from(name), std::sync::Arc::<str>::from(value)))
+    .collect();
+    let tags = WritableTags::try_from(&tags).expect("the fixed tags are writable");
+    drop(in_memory(bytes.to_vec(), Path::new("fuzz"), &tags));
 }

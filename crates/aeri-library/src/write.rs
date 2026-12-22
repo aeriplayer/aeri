@@ -22,6 +22,8 @@ mod report;
 mod walk;
 
 pub use check::check;
+#[cfg(fuzzing)]
+pub use check::check_bytes;
 pub use replace::{Written, write};
 pub use report::{Normalization, OtherTag, WriteError};
 
