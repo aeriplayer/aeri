@@ -8,8 +8,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use aeri_core::{Track, Volume};
-use aeri_player::{Cover, EntryId, PlaybackOrder, Player, PlayerError, PlaylistId, Seek};
+use aeri_core::{ChangeSet, Track, Volume};
+use aeri_player::{
+    ApplyReport, CheckReport, Cover, EntryId, PlaybackOrder, Player, PlayerError, PlaylistId, Seek,
+};
 use aeri_script::{Query, SortKey};
 use gpui_kit::{App, Entity, SharedString, Task};
 
@@ -81,6 +83,18 @@ pub(crate) type LastError = Option<SharedString>;
 
 type Sender = Rc<dyn Fn(Command, &mut App)>;
 type Fetch = Rc<dyn Fn(Arc<Track>, &mut App) -> Task<Option<Cover>>>;
+type Ask<R> = Rc<dyn Fn(Arc<ChangeSet>, &mut App) -> Task<Answer<R>>>;
+
+/// The player's answer about a change set, or `None` once the player is released.
+pub(crate) type Answer<R> = Option<Result<R, PlayerError>>;
+
+/// What [`Commands::reviewing`] records, for a test.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+pub(crate) enum Review {
+    Check(Arc<ChangeSet>),
+    Apply(Arc<ChangeSet>),
+}
 
 /// Where widgets send commands, and the one handle on the player that the window keeps.
 ///
@@ -91,6 +105,8 @@ type Fetch = Rc<dyn Fn(Arc<Track>, &mut App) -> Task<Option<Cover>>>;
 pub(crate) struct Commands {
     send: Sender,
     fetch: Fetch,
+    check: Ask<CheckReport>,
+    apply: Ask<ApplyReport>,
     player: Rc<RefCell<Option<Player>>>,
 }
 
@@ -100,6 +116,8 @@ impl Commands {
         let held = Rc::new(RefCell::new(Some(player)));
         let source = Rc::clone(&held);
         let fetching = Rc::clone(&held);
+        let checking = Rc::clone(&held);
+        let applying = Rc::clone(&held);
         Self {
             send: Rc::new(move |command, cx| {
                 let Some(player) = source.borrow().clone() else {
@@ -123,6 +141,18 @@ impl Commands {
                 // A cover that cannot be read is no cover: nothing is drawn, and the track plays.
                 cx.spawn(async move |_| player.cover(&track).await.ok().flatten())
             }),
+            check: Rc::new(move |changes, cx| {
+                let Some(player) = checking.borrow().clone() else {
+                    return Task::ready(None);
+                };
+                cx.spawn(async move |_| Some(player.check(changes).await))
+            }),
+            apply: Rc::new(move |changes, cx| {
+                let Some(player) = applying.borrow().clone() else {
+                    return Task::ready(None);
+                };
+                cx.spawn(async move |_| Some(player.apply(changes).await))
+            }),
             player: held,
         }
     }
@@ -133,6 +163,8 @@ impl Commands {
         Self {
             send: Rc::new(move |command, _| record(command)),
             fetch: Rc::new(|_, _| Task::ready(None)),
+            check: Rc::new(|_, _| Task::ready(None)),
+            apply: Rc::new(|_, _| Task::ready(None)),
             player: Rc::new(RefCell::new(None)),
         }
     }
@@ -142,6 +174,32 @@ impl Commands {
     pub(crate) fn covering(mut self, cover: Cover) -> Self {
         self.fetch = Rc::new(move |_, _| Task::ready(Some(cover.clone())));
         self
+    }
+
+    /// The same commands, which answer the first check with `check` and the first apply with
+    /// `apply`, and record each call in `calls`, for a test. `None` is an answer that never
+    /// comes.
+    #[cfg(test)]
+    pub(crate) fn reviewing(
+        mut self,
+        check: Option<Result<CheckReport, PlayerError>>,
+        apply: Option<Result<ApplyReport, PlayerError>>,
+        calls: Rc<RefCell<Vec<Review>>>,
+    ) -> Self {
+        self.check = answering(check, Review::Check, Rc::clone(&calls));
+        self.apply = answering(apply, Review::Apply, calls);
+        self
+    }
+
+    /// Says what [`apply`](Self::apply) would do to each file, and writes nothing. Dropping the
+    /// task ends the check.
+    pub(crate) fn check(&self, changes: Arc<ChangeSet>, cx: &mut App) -> Task<Answer<CheckReport>> {
+        (self.check)(changes, cx)
+    }
+
+    /// Writes the files of `changes`. Dropping the task ends the write between two files.
+    pub(crate) fn apply(&self, changes: Arc<ChangeSet>, cx: &mut App) -> Task<Answer<ApplyReport>> {
+        (self.apply)(changes, cx)
     }
 
     /// The cover of `track`, read on a thread of its own, or `None` when it has none.
@@ -158,6 +216,23 @@ impl Commands {
     pub(crate) fn release(&self) {
         drop(self.player.borrow_mut().take());
     }
+}
+
+#[cfg(test)]
+fn answering<R: 'static>(
+    answer: Option<Result<R, PlayerError>>,
+    call: fn(Arc<ChangeSet>) -> Review,
+    calls: Rc<RefCell<Vec<Review>>>,
+) -> Ask<R> {
+    let answer = RefCell::new(answer);
+    Rc::new(move |changes, cx| {
+        calls.borrow_mut().push(call(changes));
+        let answer = answer.borrow_mut().take();
+        cx.spawn(async move |_| match answer {
+            Some(answer) => Some(answer),
+            None => std::future::pending().await,
+        })
+    })
 }
 
 async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError> {

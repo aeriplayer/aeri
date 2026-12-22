@@ -1,0 +1,488 @@
+//! The preview in a headless window, over commands that are recorded and answered by the test.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use aeri_core::{ChangeSet, FileChange, FileStamp, Tags};
+use aeri_player::{ApplyReport, CheckReport, PlayerError};
+use gpui_kit::component::WindowExt;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Empty, TestAppContext, VisualTestContext, WindowOptions, open_window,
+};
+
+use crate::commands::{Commands, Review};
+use crate::testing::{Library, Rooted, bind_default_keys, click, redraw, tap};
+use crate::tokens;
+
+fn tags(pairs: &[(&str, &str)]) -> Tags {
+    pairs
+        .iter()
+        .map(|&(name, value)| (name.into(), Arc::from(value)))
+        .collect()
+}
+
+fn change(path: &str, before: &[(&str, &str)], after: &[(&str, &str)]) -> FileChange {
+    let stamp = FileStamp {
+        size: 1,
+        modified: SystemTime::UNIX_EPOCH,
+    };
+    FileChange::tags(PathBuf::from(path), stamp, tags(before), tags(after)).expect("they differ")
+}
+
+fn changes(files: impl IntoIterator<Item = FileChange>) -> ChangeSet {
+    ChangeSet::new(files).expect("each path once")
+}
+
+fn two_files() -> ChangeSet {
+    changes([
+        change(
+            "/m/a.flac",
+            &[("TITLE", "One"), ("ALBUM", "Same")],
+            &[("TITLE", "1"), ("ALBUM", "Same")],
+        ),
+        change(
+            "/m/b.flac",
+            &[("ARTIST", "Ann"), ("ARTIST", "Bo")],
+            &[("ARTIST", "Cy"), ("GENRE", "a\nb")],
+        ),
+    ])
+}
+
+type Calls = Rc<RefCell<Vec<Review>>>;
+
+/// What the test player answers. `None` is an answer that never comes.
+#[derive(Default)]
+struct Answers {
+    check: Option<Result<CheckReport, PlayerError>>,
+    apply: Option<Result<ApplyReport, PlayerError>>,
+}
+
+fn checked(report: CheckReport) -> Answers {
+    Answers {
+        check: Some(Ok(report)),
+        ..Answers::default()
+    }
+}
+
+/// A window with the preview of `changes` open, and what it asked of the player.
+fn harness(
+    app: &TestAppContext,
+    changes: ChangeSet,
+    answers: Answers,
+) -> (Calls, &mut VisualTestContext) {
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        tokens::install(cx);
+    });
+    bind_default_keys(app);
+    let calls = Calls::default();
+    let sent = Rc::clone(&calls);
+    let commands = Commands::recorded_by(move |command| panic!("sent {command:?}")).reviewing(
+        answers.check,
+        answers.apply,
+        sent,
+    );
+    let (window, _) = app.update(|cx| {
+        open_window(WindowOptions::default(), cx, |window, cx| {
+            let view = cx.new(|_| Empty);
+            cx.new(|cx| Rooted::new(view.into(), window, cx))
+        })
+        .expect("the window opens")
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    redraw(cx);
+    cx.update(|window, cx| super::open(changes, &commands, window, cx));
+    redraw(cx);
+    (calls, cx)
+}
+
+/// Two files whose check passes.
+fn passing() -> (Library, ChangeSet, Answers) {
+    let library = Library::new(&[
+        ("a.flac", "cover-embedded.flac"),
+        ("b.mp3", "cover-embedded.mp3"),
+    ]);
+    let changes = library.retitle(&["a.flac", "b.mp3"]);
+    let answers = checked(library.check(&changes));
+    (library, changes, answers)
+}
+
+fn dialog_is_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(WindowExt::has_active_dialog)
+}
+
+fn click_id(cx: &mut VisualTestContext, id: &'static str) {
+    let at = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds().center()
+    });
+    click(cx, at);
+    redraw(cx);
+}
+
+fn key(cx: &mut VisualTestContext, key: &str) {
+    cx.simulate_keystrokes(&crate::keys::spelt(key));
+    redraw(cx);
+}
+
+/// The label of the button `id`, if it is drawn.
+fn button(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .map(|button| button.label().expect("a label").to_string())
+    })
+}
+
+fn tab_to(cx: &mut VisualTestContext, id: &'static str) {
+    let focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).focused() == Some(true)
+        })
+    };
+    for _ in 0..5 {
+        if focused(cx) {
+            break;
+        }
+        key(cx, "tab");
+    }
+    assert!(focused(cx), "`{id}` cannot be reached");
+}
+
+fn applies(calls: &Calls) -> usize {
+    calls
+        .borrow()
+        .iter()
+        .filter(|call| matches!(call, Review::Apply(_)))
+        .count()
+}
+
+/// Every piece of text on show, in the order it is drawn.
+fn labels(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .filter(|text| text.visible())
+            .map(|text| text.text().to_owned())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn each_file_has_a_row_and_each_changed_field_one_below_it(app: &TestAppContext) {
+    let (_calls, cx) = harness(app, two_files(), Answers::default());
+
+    assert_eq!(
+        labels(cx),
+        [
+            "Preview changes to 2 files",
+            "/m/a.flac",
+            "TITLE",
+            "One",
+            "1",
+            "/m/b.flac",
+            "ARTIST",
+            "Ann; Bo",
+            "Cy",
+            "GENRE",
+            "none",
+            r"a\nb",
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn opening_asks_for_one_check_and_writes_nothing(app: &TestAppContext) {
+    let (calls, cx) = harness(app, two_files(), Answers::default());
+
+    assert!(cx.update(WindowExt::has_active_dialog));
+    assert_eq!(*calls.borrow(), [Review::Check(Arc::new(two_files()))]);
+}
+
+#[gpui_kit::test]
+fn ten_thousand_files_draw_only_the_rows_in_view(app: &TestAppContext) {
+    let many =
+        changes((0..10_000).map(|at| change(&format!("/m/{at:05}.flac"), &[], &[("TITLE", "x")])));
+
+    let (_calls, cx) = harness(app, many, Answers::default());
+
+    let drawn = labels(cx);
+    assert!(drawn.contains(&"/m/00000.flac".to_owned()), "{drawn:?}");
+    assert!(drawn.len() < 200, "{} texts", drawn.len());
+}
+
+#[gpui_kit::test]
+fn nothing_can_be_accepted_before_the_check_answers(app: &TestAppContext) {
+    let (calls, cx) = harness(app, two_files(), Answers::default());
+
+    assert_eq!(
+        button(cx, "accept-preview").as_deref(),
+        Some("Write 2 files")
+    );
+    click_id(cx, "accept-preview");
+    key(cx, "enter");
+
+    assert_eq!(applies(&calls), 0);
+    assert!(dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn cancel_after_a_check_that_passed_writes_nothing(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    assert_eq!(button(cx, "cancel-preview").as_deref(), Some("Cancel"));
+    click_id(cx, "cancel-preview");
+
+    assert!(!dialog_is_open(cx));
+    assert_eq!(applies(&calls), 0);
+}
+
+#[gpui_kit::test]
+fn accepting_applies_the_checked_change_set_once(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes.clone(), answers);
+
+    click_id(cx, "accept-preview");
+    click_id(cx, "accept-preview");
+    key(cx, "enter");
+
+    let changes = Arc::new(changes);
+    assert_eq!(
+        *calls.borrow(),
+        [Review::Check(Arc::clone(&changes)), Review::Apply(changes)]
+    );
+    assert!(dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn enter_accepts(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    key(cx, "enter");
+
+    assert_eq!(applies(&calls), 1);
+    assert!(dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_focused_cancel_button_writes_nothing(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    tab_to(cx, "cancel-preview");
+    tap(cx, "enter");
+
+    assert_eq!(applies(&calls), 0);
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_file_with_an_error_blocks_accepting_and_shows_why(app: &TestAppContext) {
+    let library = Library::new(&[
+        ("a.flac", "cover-embedded.flac"),
+        ("b.mp3", "cover-embedded.mp3"),
+    ]);
+    let changes = library.retitle(&["a.flac", "b.mp3"]);
+    library.make_read_only("a.flac");
+    let answers = checked(library.check(&changes));
+    let (calls, cx) = harness(app, changes, answers);
+
+    let drawn = labels(cx);
+    let at = |wanted: &str| {
+        drawn
+            .iter()
+            .position(|text| text.contains(wanted))
+            .unwrap_or_else(|| panic!("`{wanted}` is not drawn: {drawn:?}"))
+    };
+    let error = at("a.flac is read-only; make it writable");
+    assert!(at("a.flac") < error && error < at("b.mp3"), "{drawn:?}");
+    at("1 file cannot be written");
+    click_id(cx, "accept-preview");
+    key(cx, "enter");
+
+    assert_eq!(applies(&calls), 0);
+}
+
+#[gpui_kit::test]
+fn a_hard_link_and_a_normalization_are_shown_and_do_not_block(app: &TestAppContext) {
+    let library = Library::new(&[("old.mp3", "id3v23-legacy.mp3")]);
+    fs_err::hard_link(
+        library.path("old.mp3"),
+        library.directory.path().join("link.mp3"),
+    )
+    .expect("linked");
+    let changes = library.retitle(&["old.mp3"]);
+    let answers = checked(library.check(&changes));
+    let (calls, cx) = harness(app, changes, answers);
+
+    let drawn = labels(cx);
+    for wanted in [
+        "1 other link keeps the old tags",
+        "ID3v2.3 tag upgraded to ID3v2.4",
+    ] {
+        assert!(drawn.contains(&wanted.to_owned()), "{drawn:?}");
+    }
+    assert_eq!(
+        button(cx, "accept-preview").as_deref(),
+        Some("Write 1 file")
+    );
+    click_id(cx, "accept-preview");
+
+    assert_eq!(applies(&calls), 1);
+}
+
+#[gpui_kit::test]
+fn a_check_that_fails_says_why_and_leaves_only_close(app: &TestAppContext) {
+    let answers = Answers {
+        check: Some(Err(PlayerError::Stopped)),
+        ..Answers::default()
+    };
+    let (_calls, cx) = harness(app, two_files(), answers);
+
+    assert!(labels(cx).contains(&"the player has stopped".to_owned()));
+    assert_eq!(button(cx, "accept-preview"), None);
+    assert_eq!(button(cx, "cancel-preview").as_deref(), Some("Close"));
+    click_id(cx, "cancel-preview");
+
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn nothing_closes_the_dialog_or_sends_a_command_while_writing(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+    key(cx, "escape");
+    key(cx, "space");
+    key(cx, "enter");
+    click_id(cx, "cancel-preview");
+    click(cx, gpui_kit::point(gpui_kit::px(5.0), gpui_kit::px(300.0)));
+    redraw(cx);
+
+    assert!(dialog_is_open(cx));
+    assert_eq!(button(cx, "close"), None);
+    assert_eq!(applies(&calls), 1);
+}
+
+#[gpui_kit::test]
+fn space_on_the_focused_accept_button_writes_and_then_does_nothing(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    tab_to(cx, "accept-preview");
+    tap(cx, "space");
+    tap(cx, "space");
+    key(cx, "escape");
+
+    assert!(dialog_is_open(cx));
+    assert_eq!(applies(&calls), 1);
+}
+
+#[gpui_kit::test]
+fn enter_on_the_focused_accept_button_writes(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    tab_to(cx, "accept-preview");
+    tap(cx, "enter");
+
+    assert_eq!(applies(&calls), 1);
+}
+
+#[gpui_kit::test]
+fn enter_on_the_focused_close_icon_writes_nothing(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    tab_to(cx, "close");
+    tap(cx, "enter");
+
+    assert_eq!(applies(&calls), 0);
+}
+
+/// Three files of which the second is read-only, and the report of writing them.
+fn stopped_write() -> (Library, ChangeSet, Answers) {
+    let fixture = "cover-embedded.flac";
+    let library = Library::new(&[
+        ("a.flac", fixture),
+        ("b.flac", fixture),
+        ("c.flac", fixture),
+    ]);
+    let changes = library.retitle(&["a.flac", "b.flac", "c.flac"]);
+    let check = library.check(&changes);
+    library.make_read_only("b.flac");
+    let answers = Answers {
+        apply: Some(Ok(library.apply(&changes))),
+        ..checked(check)
+    };
+    (library, changes, answers)
+}
+
+#[gpui_kit::test]
+fn a_write_that_stops_says_what_was_written_and_what_was_not(app: &TestAppContext) {
+    let (library, changes, answers) = stopped_write();
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    let drawn = labels(cx);
+    let [b, c] = ["b.flac", "c.flac"].map(|name| library.path(name).display().to_string());
+    assert_eq!(drawn[1..3], ["1 file written".to_owned(), b]);
+    assert!(drawn[3].contains("b.flac is read-only"), "{drawn:?}");
+    assert_eq!(drawn[4..6], ["Not attempted:".to_owned(), c]);
+    assert_eq!(button(cx, "accept-preview"), None);
+    assert_eq!(button(cx, "cancel-preview").as_deref(), Some("Close"));
+    click_id(cx, "cancel-preview");
+
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_write_that_succeeds_says_how_many_files_were_written(app: &TestAppContext) {
+    let (library, changes, answers) = passing();
+    let answers = Answers {
+        apply: Some(Ok(library.apply(&changes))),
+        ..answers
+    };
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    assert_eq!(
+        labels(cx),
+        ["Preview changes to 2 files", "2 files written"]
+    );
+    key(cx, "escape");
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_write_without_a_report_says_why(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let answers = Answers {
+        apply: Some(Err(PlayerError::Stopped)),
+        ..answers
+    };
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    assert!(labels(cx).contains(&"the player has stopped".to_owned()));
+    assert_eq!(button(cx, "cancel-preview").as_deref(), Some("Close"));
+}
+
+#[test]
+fn the_counts_agree_with_their_nouns() {
+    assert_eq!(super::title(1), "Preview changes to 1 file");
+    assert_eq!(super::warning(2), "2 other links keep the old tags");
+}

@@ -1,0 +1,442 @@
+//! The preview of a change set: each file and each changed field, before and after, which the
+//! user accepts or cancels. Nothing in the GUI writes to a file by another way.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
+
+use aeri_core::{Change, ChangeSet, FileChange};
+use aeri_player::{ApplyReport, CheckReport, Checked, PlayerError};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::dialog::{Confirm, DialogFooter};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
+use gpui_kit::{
+    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, uniform_list,
+};
+
+use crate::commands::{Answer, Commands};
+use crate::startup::chain;
+use crate::tokens;
+
+const WIDTH: Pixels = px(760.0);
+const NAME_WIDTH: Pixels = px(160.0);
+/// How much of the window's height the list may take.
+const LIST_HEIGHT: f32 = 0.5;
+
+/// Opens the preview of `changes`. Nothing is written until the user accepts.
+pub(crate) fn open(changes: ChangeSet, commands: &Commands, window: &mut Window, cx: &mut App) {
+    let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, cx));
+    let shown = preview.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let state = shown.read(cx);
+        let files = state.changes.files().len();
+        // Behind a closed dialog the write would go on, and its report would be lost.
+        let writing = matches!(state.stage, Stage::Writing);
+        dialog
+            .w(WIDTH)
+            .title(Label::new(title(files)))
+            .child(shown.clone())
+            .footer(footer(&shown, cx))
+            .overlay_closable(!writing)
+            .close_button(!writing)
+            .on_ok({
+                let preview = shown.clone();
+                move |_, window, cx| {
+                    preview.update(cx, |preview, cx| {
+                        let focused = window.focused(cx);
+                        if focused == preview.resting || preview.focus.is_focused(window) {
+                            preview.accept(window, cx);
+                        }
+                    });
+                    false
+                }
+            })
+            .on_cancel({
+                let preview = shown.clone();
+                move |_, window, cx| dismiss(&preview, window, cx)
+            })
+    });
+    // Enter accepts from where the dialog opened, never from a button that does something else.
+    let resting = window.focused(cx);
+    preview.update(cx, |preview, _| preview.resting = resting);
+}
+
+/// Whether the dialog may close by itself. After a write it takes every dialog with it instead,
+/// since what lies under it was planned from tags the files no longer have.
+fn dismiss(preview: &Entity<Preview>, window: &mut Window, cx: &mut App) -> bool {
+    match &preview.read(cx).stage {
+        Stage::Writing => false,
+        Stage::Done(report) if !report.applied.is_empty() => {
+            window.close_all_dialogs(cx);
+            false
+        }
+        Stage::Checking | Stage::Checked(_) | Stage::Done(_) | Stage::Failed => true,
+    }
+}
+
+fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
+    let state = preview.read(cx);
+    let files = state.changes.files().len();
+    // `None` once there is nothing left to accept.
+    let (blocked, ready) = match &state.stage {
+        Stage::Checking | Stage::Writing => (0, Some(false)),
+        Stage::Checked(report) => {
+            let failed = report.files.iter().filter(|file| file.result.is_err());
+            (failed.count(), Some(report.passed()))
+        }
+        Stage::Done(_) | Stage::Failed => (0, None),
+    };
+    let blocked = (blocked > 0).then(|| {
+        Label::new(cannot_be_written(blocked))
+            .flex_1()
+            .min_w_0()
+            .text_color(cx.theme().danger)
+    });
+    let writing = matches!(state.stage, Stage::Writing);
+    let label = if ready.is_some() { "Cancel" } else { "Close" };
+    let cancel = {
+        let (clicked, entered) = (preview.clone(), preview.clone());
+        let close = move |preview: &Entity<Preview>, window: &mut Window, cx: &mut App| {
+            if dismiss(preview, window, cx) {
+                window.close_dialog(cx);
+            }
+        };
+        div()
+            .on_action(move |_: &Confirm, window, cx| close(&entered, window, cx))
+            .child(
+                Button::new("cancel-preview")
+                    .label(label)
+                    .disabled(writing)
+                    .on_click(move |_, window, cx| close(&clicked, window, cx)),
+            )
+    };
+    let accept = ready.map(|ready| {
+        let (clicked, entered) = (preview.clone(), preview.clone());
+        let accept = |preview: &Entity<Preview>, window: &mut Window, cx: &mut App| {
+            preview.update(cx, |preview, cx| preview.accept(window, cx));
+        };
+        div()
+            .on_action(move |_: &Confirm, window, cx| accept(&entered, window, cx))
+            .child(
+                Button::new("accept-preview")
+                    .label(write_label(files))
+                    .disabled(!ready)
+                    .on_click(move |_, window, cx| accept(&clicked, window, cx)),
+            )
+    });
+    DialogFooter::new()
+        .children(blocked)
+        .child(cancel)
+        .children(accept)
+}
+
+/// Where the change set is.
+enum Stage {
+    Checking,
+    Checked(CheckReport),
+    Writing,
+    Done(ApplyReport),
+    /// There is no report, and the first row says why.
+    Failed,
+}
+
+struct Preview {
+    changes: Arc<ChangeSet>,
+    commands: Commands,
+    stage: Stage,
+    rows: Vec<Row>,
+    /// Where the dialog's focus was when it opened.
+    resting: Option<FocusHandle>,
+    /// Takes the focus when the button that had it goes, so the dialog's keys still work.
+    focus: FocusHandle,
+    /// Dropped with the dialog, which ends the check.
+    _check: Task<()>,
+}
+
+/// One line of the list, all of them equally high.
+enum Row {
+    File(SharedString),
+    Field {
+        name: SharedString,
+        /// `None` when the file does not have the field.
+        before: Option<SharedString>,
+        after: Option<SharedString>,
+    },
+    /// What the check says of the file above.
+    Note(Tone, SharedString),
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Plain,
+    Warning,
+    Error,
+}
+
+impl Preview {
+    fn new(changes: Arc<ChangeSet>, commands: &Commands, cx: &mut Context<Self>) -> Self {
+        let check = commands.check(Arc::clone(&changes), cx);
+        let check = cx.spawn(async move |preview, cx| {
+            let answer = check.await;
+            // There is no one to tell once the dialog has gone.
+            let _gone = preview.update(cx, |preview, cx| preview.checked(answer, cx));
+        });
+        Self {
+            rows: change_rows(&changes, &[]),
+            changes,
+            commands: commands.clone(),
+            stage: Stage::Checking,
+            resting: None,
+            focus: cx.focus_handle(),
+            _check: check,
+        }
+    }
+
+    fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {
+        match answer.unwrap_or(Err(PlayerError::Stopped)) {
+            Ok(report) => {
+                self.rows = change_rows(&self.changes, &report.files);
+                self.stage = Stage::Checked(report);
+            }
+            Err(error) => self.fail(&error),
+        }
+        cx.notify();
+    }
+
+    fn fail(&mut self, error: &PlayerError) {
+        let error = Row::Note(Tone::Error, one_line(&chain(error)).into());
+        self.rows.insert(0, error);
+        self.stage = Stage::Failed;
+    }
+
+    /// Starts the write, if the check passed and no write has started.
+    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.stage, Stage::Checked(report) if report.passed()) {
+            return;
+        }
+        self.focus.focus(window, cx);
+        self.stage = Stage::Writing;
+        let apply = self.commands.apply(Arc::clone(&self.changes), cx);
+        // Not kept with the dialog: a write is never abandoned because a view went away.
+        cx.spawn(async move |preview, cx| {
+            let answer = apply.await;
+            let _gone = preview.update(cx, |preview, cx| preview.applied(answer, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn applied(&mut self, answer: Answer<ApplyReport>, cx: &mut Context<Self>) {
+        match answer.unwrap_or(Err(PlayerError::Stopped)) {
+            Ok(report) => {
+                self.rows = report_rows(&report);
+                self.stage = Stage::Done(report);
+            }
+            Err(error) => self.fail(&error),
+        }
+        cx.notify();
+    }
+}
+
+fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
+    let muted = cx.theme().muted_foreground;
+    let line = div()
+        .id(("preview-row", index))
+        .w_full()
+        .flex()
+        .gap(tokens::SPACE_2);
+    match row {
+        Row::File(path) => line.child(text("path", path.clone()).text_ellipsis_start()),
+        Row::Field {
+            name,
+            before,
+            after,
+        } => {
+            let value = |id, value: &Option<SharedString>| {
+                let cell = div().flex_1().min_w_0();
+                match value {
+                    Some(value) => cell.child(text(id, value.clone())),
+                    None => cell.child(text(id, "none").text_color(muted)),
+                }
+            };
+            line.pl(tokens::SPACE_2)
+                .child(
+                    div()
+                        .w(NAME_WIDTH)
+                        .flex_none()
+                        .child(text("name", name.clone())),
+                )
+                .child(value("before", before))
+                .child(div().flex_none().text_color(muted).child("→"))
+                .child(value("after", after))
+        }
+        Row::Note(tone, note) => {
+            let color = match tone {
+                Tone::Plain => muted,
+                Tone::Warning => cx.theme().warning,
+                Tone::Error => cx.theme().danger,
+            };
+            // A path can be longer than the line, and what to do about it is at the end.
+            let whole = note.clone();
+            line.pl(tokens::SPACE_2)
+                .child(text("note", note.clone()).text_color(color))
+                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+        }
+    }
+}
+
+impl Render for Preview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = uniform_list(
+            "preview-rows",
+            self.rows.len(),
+            cx.processor(|preview, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|index| {
+                        let row = preview.rows.get(index)?;
+                        Some(row_view(index, row, cx))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .max_h(window.viewport_size().height * LIST_HEIGHT);
+        div().track_focus(&self.focus).child(list)
+    }
+}
+
+fn title(files: usize) -> String {
+    match files {
+        1 => "Preview changes to 1 file".to_owned(),
+        files => format!("Preview changes to {files} files"),
+    }
+}
+
+fn write_label(files: usize) -> String {
+    match files {
+        1 => "Write 1 file".to_owned(),
+        files => format!("Write {files} files"),
+    }
+}
+
+fn cannot_be_written(files: usize) -> String {
+    match files {
+        1 => "1 file cannot be written".to_owned(),
+        files => format!("{files} files cannot be written"),
+    }
+}
+
+fn written(files: usize) -> String {
+    match files {
+        1 => "1 file written".to_owned(),
+        files => format!("{files} files written"),
+    }
+}
+
+fn warning(other_links: u64) -> String {
+    match other_links {
+        1 => "1 other link keeps the old tags".to_owned(),
+        links => format!("{links} other links keep the old tags"),
+    }
+}
+
+fn text(id: &'static str, text: impl Into<SharedString>) -> Label {
+    Label::new(text)
+        .id(id)
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+}
+
+/// The rows of each file, with what `checked` says of it, one report to a file in order.
+fn change_rows(changes: &ChangeSet, checked: &[Checked]) -> Vec<Row> {
+    let mut checked = checked.iter();
+    let mut rows = Vec::new();
+    for file in changes.files() {
+        rows.extend(file_rows(file));
+        if let Some(checked) = checked.next() {
+            rows.extend(notes(checked));
+        }
+    }
+    rows
+}
+
+/// A file's error, its warning, and what a write would change beside the tags.
+fn notes(file: &Checked) -> impl Iterator<Item = Row> {
+    let error = file
+        .result
+        .as_ref()
+        .err()
+        .map(|error| Row::Note(Tone::Error, one_line(&chain(error)).into()));
+    let links =
+        (file.other_links > 0).then(|| Row::Note(Tone::Warning, warning(file.other_links).into()));
+    let normalizations =
+        file.result.iter().flatten().map(|normalization| {
+            Row::Note(Tone::Plain, one_line(&normalization.to_string()).into())
+        });
+    error.into_iter().chain(links).chain(normalizations)
+}
+
+/// A file's path, then each field whose values differ.
+fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
+    let Change::Tags(change) = file.change();
+    let (before, after) = (change.before(), change.after());
+    let names: BTreeSet<_> = before
+        .iter()
+        .chain(after.iter())
+        .map(|(name, _)| name)
+        .collect();
+    let fields = names.into_iter().filter_map(move |name| {
+        let old = before.get(name.as_str());
+        let new = after.get(name.as_str());
+        (old != new).then(|| Row::Field {
+            name: one_line(name.as_str()).into(),
+            before: joined(old),
+            after: joined(new),
+        })
+    });
+    let path = Row::File(one_line(&file.path().display().to_string()).into());
+    std::iter::once(path).chain(fields)
+}
+
+/// How far the write got: the count, the file it stopped at, and the files it never reached.
+fn report_rows(report: &ApplyReport) -> Vec<Row> {
+    let path = |path: &Path| Row::File(one_line(&path.display().to_string()).into());
+    let written = written(report.applied.len()).into();
+    let mut rows = vec![Row::Note(Tone::Plain, written)];
+    if let Some(failed) = &report.failed {
+        let error = one_line(&chain(&failed.error)).into();
+        rows.extend([path(&failed.path), Row::Note(Tone::Error, error)]);
+    }
+    if !report.not_attempted.is_empty() {
+        rows.push(Row::Note(Tone::Plain, "Not attempted:".into()));
+        rows.extend(report.not_attempted.iter().map(|file| path(file)));
+    }
+    rows
+}
+
+fn joined(values: &[Arc<str>]) -> Option<SharedString> {
+    (!values.is_empty()).then(|| one_line(&values.join("; ")).into())
+}
+
+/// `text` with each control character, and each line or paragraph separator, written as an escape.
+pub(crate) fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+            line.extend(character.escape_debug());
+        } else {
+            line.push(character);
+        }
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests;

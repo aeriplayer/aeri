@@ -1,11 +1,12 @@
 //! The tag editor in a headless window: keys and clicks in, the dialog's text and edits out.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_core::{FieldName, PlaybackState, Source, Track};
 use aeri_layout::path_query;
-use aeri_player::{FieldState, TagEdits};
+use aeri_player::{ApplyReport, CheckReport, FieldState, TagEdits, TagSelection};
 use aeri_script::{Fallbacks, Key};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -16,9 +17,11 @@ use gpui_kit::{
 
 use super::{TagEditor, one_line, title};
 use crate::browse::Part;
+use crate::commands::{Commands, Review};
 use crate::models::Viewed;
 use crate::testing::{
-    Rig, Rooted, bind_default_keys, click, press, redraw, rig_with_library, seed, track,
+    Library, Rig, Rooted, bind_default_keys, click, press, redraw, rig_with_library, seed, tap,
+    track,
 };
 use crate::widget::Widget as _;
 use crate::widgets::playlist::PlaylistView;
@@ -57,6 +60,25 @@ fn tagged(file: &str, tags: &[(&str, &str)]) -> Arc<Track> {
 /// The playlist view in a window with a root, which a dialog needs.
 fn harness(app: &TestAppContext, library: Vec<Arc<Track>>) -> (Rig, &mut VisualTestContext) {
     let rig = rig_with_library(app, seed().state, PlaybackState::Stopped, library);
+    window_over(app, rig)
+}
+
+/// [`harness`] over [`read`], whose player answers a check with `check` and an apply with
+/// `apply`, and what it was asked.
+fn reviewing(
+    app: &TestAppContext,
+    check: CheckReport,
+    apply: Option<ApplyReport>,
+) -> (Rc<RefCell<Vec<Review>>>, &mut VisualTestContext) {
+    let mut rig = rig_with_library(app, seed().state, PlaybackState::Stopped, read());
+    let calls = Rc::default();
+    let commands: Commands = rig.models.commands;
+    rig.models.commands = commands.reviewing(Some(Ok(check)), apply.map(Ok), Rc::clone(&calls));
+    let (_rig, cx) = window_over(app, rig);
+    (calls, cx)
+}
+
+fn window_over(app: &TestAppContext, rig: Rig) -> (Rig, &mut VisualTestContext) {
     bind_default_keys(app);
     let table: toml::Table = SETTINGS.parse().expect("the settings are TOML");
     let settings = PlaylistView::settings(&table, &Fallbacks::default()).expect("they read");
@@ -816,4 +838,134 @@ fn no_character_leaves_a_control_or_a_line_break_on_the_line() {
             .chars()
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
     );
+}
+
+/// The reports of checking and writing one file of a real library, read-only or not.
+fn reports(read_only: bool) -> (Library, CheckReport, ApplyReport) {
+    let library = Library::new(&[("a.flac", "cover-embedded.flac")]);
+    let changes = library.retitle(&["a.flac"]);
+    let check = library.check(&changes);
+    if read_only {
+        library.make_read_only("a.flac");
+    }
+    let apply = library.apply(&changes);
+    (library, check, apply)
+}
+
+fn previewing(cx: &mut VisualTestContext) -> bool {
+    labels(cx)
+        .iter()
+        .any(|text| text.starts_with("Preview changes"))
+}
+
+#[gpui_kit::test]
+fn save_opens_the_preview_of_the_edits_and_writes_nothing(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+
+    click_id(cx, "save-tags");
+
+    assert!(previewing(cx));
+    let snapshot = crate::testing::snapshot(read());
+    let planned = TagSelection::new(&snapshot, ["c.flac".into()])
+        .expect("read")
+        .plan(&set("TITLE", "xc"));
+    assert_eq!(*calls.borrow(), [Review::Check(Arc::new(planned))]);
+}
+
+#[gpui_kit::test]
+fn save_with_no_edit_closes_the_editor_and_opens_nothing(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+
+    click_id(cx, "save-tags");
+
+    assert!(!dialog_is_open(cx));
+    assert_eq!(*calls.borrow(), []);
+}
+
+#[gpui_kit::test]
+fn cancel_in_the_preview_goes_back_to_the_editor_and_its_edits(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (_calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+
+    click_id(cx, "cancel-preview");
+
+    assert!(dialog_is_open(cx));
+    assert!(!previewing(cx));
+    assert_eq!(edits(cx), set("TITLE", "xc"));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_previews_cancel_button_leaves_the_editor_open(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+
+    for _ in 0..5 {
+        let focused = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("cancel-preview").focused()
+        });
+        if focused == Some(true) {
+            break;
+        }
+        key(cx, "tab");
+    }
+    tap(cx, "enter");
+
+    assert!(dialog_is_open(cx));
+    assert!(!previewing(cx));
+    assert_eq!(calls.borrow().len(), 1, "the check alone");
+}
+
+#[gpui_kit::test]
+fn close_after_a_write_closes_the_editor_too(app: &TestAppContext) {
+    let (_library, check, apply) = reports(false);
+    let (_calls, cx) = reviewing(app, check, Some(apply));
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+    click_id(cx, "accept-preview");
+
+    click_id(cx, "cancel-preview");
+
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn escape_after_a_write_closes_the_editor_too(app: &TestAppContext) {
+    let (_library, check, apply) = reports(false);
+    let (_calls, cx) = reviewing(app, check, Some(apply));
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+    click_id(cx, "accept-preview");
+
+    key(cx, "escape");
+
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn close_after_a_write_that_wrote_nothing_keeps_the_editor(app: &TestAppContext) {
+    let (_library, check, apply) = reports(true);
+    let (_calls, cx) = reviewing(app, check, Some(apply));
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+    click_id(cx, "accept-preview");
+
+    click_id(cx, "cancel-preview");
+
+    assert!(dialog_is_open(cx));
+    assert_eq!(edits(cx), set("TITLE", "xc"));
 }

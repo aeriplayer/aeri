@@ -158,7 +158,7 @@ fn player_failure(error: &PlayerError, locations: &Locations) -> Failure {
 }
 
 /// An error and its causes, outermost first.
-fn chain(error: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn chain(error: &(dyn std::error::Error + 'static)) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(next) = cause {

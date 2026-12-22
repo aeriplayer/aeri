@@ -358,7 +358,12 @@ impl PlaylistView {
         self.sync(cx);
         let files = self.selected_files();
         if !files.is_empty() {
-            tag_editor::open(files, &self.library, &self.error, window, cx);
+            let host = tag_editor::Host {
+                library: &self.library,
+                error: &self.error,
+                commands: &self.commands,
+            };
+            tag_editor::open(files, &host, window, cx);
         }
     }
 

@@ -5,11 +5,16 @@
 
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use aeri_core::{FileStamp, PlaybackState, Source, Track};
-use aeri_player::{EntryId, FakeSink, Player, PlayerState, PlaylistId, Snapshot};
+use aeri_core::{ChangeSet, FileStamp, PlaybackState, Source, Track};
+use aeri_player::{
+    ApplyReport, CheckReport, EntryId, FakeSink, Player, PlayerState, PlaylistId, Snapshot,
+    TagEdits, TagSelection,
+};
 use aeri_script::Fallbacks;
 
 use crate::browse::Browse;
@@ -17,8 +22,8 @@ use crate::commands::{Command, Commands};
 use crate::models::{Models, Requests, Viewed};
 use crate::tokens;
 use gpui_kit::{
-    AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    TestAppContext, VisualTestContext,
+    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
 };
 
 /// A player with one playlist of five tracks in two albums, and a state that has them.
@@ -79,6 +84,79 @@ pub(crate) fn seed() -> Seed {
         entries,
         state,
     }
+}
+
+/// Files of the library crate's fixtures, copied under other names and scanned, so that a real
+/// player can check and write them.
+pub(crate) struct Library {
+    pub(crate) directory: tempfile::TempDir,
+    root: PathBuf,
+    pub(crate) player: Player,
+}
+
+impl Library {
+    /// Each of `files` is a name and the fixture it is a copy of.
+    pub(crate) fn new(files: &[(&str, &str)]) -> Self {
+        let directory = tempfile::tempdir().expect("a directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("it exists")
+            .join("music");
+        fs_err::create_dir(&root).expect("made");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../aeri-library/tests/fixtures");
+        for (name, fixture) in files {
+            fs_err::copy(fixtures.join(fixture), root.join(name)).expect("copied");
+        }
+        let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+        let player = Player::with_fake_sink(sink, 7, &directory.path().join("library.db"))
+            .expect("the player opens");
+        block_on(player.scan(root.clone())).expect("scanned");
+        Self {
+            directory,
+            root,
+            player,
+        }
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    /// Gives each of `names` the title "New".
+    pub(crate) fn retitle(&self, names: &[&str]) -> ChangeSet {
+        let snapshot = self.player.library().borrow().clone();
+        let paths = names.iter().map(|name| self.path(name));
+        let selection = TagSelection::new(&snapshot, paths).expect("each was scanned");
+        let mut edits = TagEdits::default();
+        edits.set("TITLE".into(), vec!["New".into()]);
+        selection.plan(&edits)
+    }
+
+    pub(crate) fn check(&self, changes: &ChangeSet) -> CheckReport {
+        block_on(self.player.check(Arc::new(changes.clone()))).expect("checked")
+    }
+
+    pub(crate) fn apply(&self, changes: &ChangeSet) -> ApplyReport {
+        block_on(self.player.apply(Arc::new(changes.clone()))).expect("applied")
+    }
+
+    pub(crate) fn make_read_only(&self, name: &str) {
+        let read_only = std::fs::Permissions::from_mode(0o444);
+        fs_err::set_permissions(self.path(name), read_only).expect("set");
+    }
+}
+
+/// A key pressed and let go, which is what a focused button takes for a click.
+pub(crate) fn tap(cx: &mut VisualTestContext, key: &'static str) {
+    let keystroke = Keystroke::parse(key).expect("a keystroke");
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    redraw(cx);
 }
 
 /// Draws the window, which is when the view catches up with the models.
