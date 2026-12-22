@@ -432,10 +432,15 @@ fn in_memory(
     Ok(done)
 }
 
-/// Checks `bytes`, as a file's content, against one set of tags. Exists only for the fuzz target.
-#[cfg(fuzzing)]
+/// Checks `bytes`, as a file's content, against one set of tags. Exists only for the fuzz target
+/// and its test.
+///
+/// # Errors
+///
+/// Those of [`check`], for the content.
+#[cfg(any(fuzzing, test))]
 #[doc(hidden)]
-pub fn check_bytes(bytes: &[u8]) {
+pub fn check_bytes(bytes: &[u8]) -> Result<Box<[Normalization]>, WriteError> {
     let tags: Tags = [
         ("TITLE", "Title"),
         ("ARTIST", "One"),
@@ -450,5 +455,5 @@ pub fn check_bytes(bytes: &[u8]) {
     .map(|(name, value)| (FieldName::from(name), std::sync::Arc::<str>::from(value)))
     .collect();
     let tags = WritableTags::try_from(&tags).expect("the fixed tags are writable");
-    drop(in_memory(bytes.to_vec(), Path::new("fuzz"), &tags));
+    in_memory(bytes.to_vec(), Path::new("fuzz"), &tags)
 }

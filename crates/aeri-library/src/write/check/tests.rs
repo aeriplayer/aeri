@@ -63,6 +63,12 @@ fn values<'a>(tags: &'a Tags, field: &str) -> Vec<&'a str> {
     tags.get(field).iter().map(|value| &**value).collect()
 }
 
+#[test]
+fn the_fuzz_entry_point_answers_for_the_bytes_it_is_given() {
+    check_bytes(&bytes("custom-field.flac")).expect("a FLAC takes the fixed tags");
+    check_bytes(b"not audio").expect_err("there is nothing to write to");
+}
+
 fn syncsafe(n: usize) -> [u8; 4] {
     let n = u32::try_from(n).expect("a small tag");
     [21, 14, 7, 0].map(|shift| u8::try_from((n >> shift) & 0x7F).expect("seven bits"))

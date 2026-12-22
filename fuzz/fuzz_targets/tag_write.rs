@@ -5,5 +5,6 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    aeri_library::check_bytes(data);
+    // A refusal is an answer: only a panic or a hang is a finding.
+    drop(aeri_library::check_bytes(data));
 });
