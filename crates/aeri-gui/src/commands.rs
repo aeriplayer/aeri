@@ -5,8 +5,11 @@
 //! until the next command succeeds.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::task::Poll;
 
 use aeri_core::{ChangeSet, Track, Volume};
 use aeri_player::{
@@ -96,64 +99,124 @@ pub(crate) enum Review {
     Apply(Arc<ChangeSet>),
 }
 
-/// Where widgets send commands, and the one handle on the player that the window keeps.
+/// Where widgets send commands, and every handle on the player that the window has.
 ///
-/// The handle is held here and nowhere else, so that [`release`](Self::release) is the last drop
-/// of the [`Player`], which stores where playback was and waits for the library to write it
-///.
+/// The handle is held here, and a clone of it only by work lent from here, so that
+/// [`release`](Self::release) is the last drop of the [`Player`], which stores where playback was
+/// and waits for the library to write it.
 #[derive(Clone)]
 pub(crate) struct Commands {
     send: Sender,
     fetch: Fetch,
     check: Ask<CheckReport>,
     apply: Ask<ApplyReport>,
-    player: Rc<RefCell<Option<Player>>>,
+    lender: Rc<Lender>,
+}
+
+/// The window's handle on the player, and the work that holds a clone of it.
+#[derive(Default)]
+struct Lender {
+    player: RefCell<Option<Player>>,
+    lent: RefCell<Vec<Weak<dyn Recall>>>,
+}
+
+impl Lender {
+    /// Runs on GPUI's executor what `work` makes of a handle on the player. `None` once the
+    /// player is released. Work that [`recall`](Self::recall) drops has no answer: its task
+    /// yields `None` if it runs again, and nothing wakes it to.
+    fn lend<T: 'static, F: Future<Output = Option<T>> + 'static>(
+        &self,
+        cx: &App,
+        work: impl FnOnce(Player) -> F,
+    ) -> Task<Option<T>> {
+        let Some(player) = self.player.borrow().clone() else {
+            return Task::ready(None);
+        };
+        let loan = Rc::new(Loan(RefCell::new(Some(Box::pin(work(player))))));
+        let recall = Rc::downgrade(&loan);
+        let mut lent = self.lent.borrow_mut();
+        lent.retain(|loan| loan.upgrade().is_some());
+        lent.push(recall);
+        cx.spawn(async move |_| poll_fn(move |cx| loan.poll(cx)).await)
+    }
+
+    /// Drops all the work, then the window's handle, which is then the last.
+    fn recall(&self) {
+        for loan in self.lent.take().iter().filter_map(Weak::upgrade) {
+            loan.recall();
+        }
+        drop(self.player.take());
+    }
+}
+
+/// Work that holds a handle on the player, kept where it can be dropped at once: dropping a GPUI
+/// task only schedules that, and quitting runs no more tasks.
+struct Loan<F>(RefCell<Option<Pin<Box<F>>>>);
+
+impl<T, F: Future<Output = Option<T>>> Loan<F> {
+    fn poll(&self, cx: &mut std::task::Context<'_>) -> Poll<Option<T>> {
+        let mut work = self.0.borrow_mut();
+        work.as_mut()
+            .map_or(Poll::Ready(None), |work| work.as_mut().poll(cx))
+    }
+}
+
+trait Recall {
+    fn recall(&self);
+}
+
+impl<F> Recall for Loan<F> {
+    fn recall(&self) {
+        drop(self.0.take());
+    }
 }
 
 impl Commands {
     /// Commands that `player` carries out on GPUI's executor, recording each outcome in `error`.
     pub(crate) fn to(player: Player, error: Entity<LastError>) -> Self {
-        let held = Rc::new(RefCell::new(Some(player)));
-        let source = Rc::clone(&held);
-        let fetching = Rc::clone(&held);
-        let checking = Rc::clone(&held);
-        let applying = Rc::clone(&held);
+        let lender = Rc::new(Lender {
+            player: RefCell::new(Some(player)),
+            ..Lender::default()
+        });
+        let sending = Rc::clone(&lender);
+        let fetching = Rc::clone(&lender);
+        let checking = Rc::clone(&lender);
+        let applying = Rc::clone(&lender);
         Self {
             send: Rc::new(move |command, cx| {
-                let Some(player) = source.borrow().clone() else {
-                    return;
-                };
                 let error = error.clone();
-                cx.spawn(async move |cx| {
-                    let outcome = carry_out(&player, command).await;
-                    let message = outcome.err().map(|error| format!("{error}").into());
-                    error.update(cx, |error, cx| {
-                        *error = message;
-                        cx.notify();
-                    });
-                })
-                .detach();
+                let mut app = cx.to_async();
+                sending
+                    .lend(cx, |player| async move {
+                        let outcome = carry_out(&player, command).await;
+                        let message = outcome.err().map(|error| format!("{error}").into());
+                        error.update(&mut app, |error, cx| {
+                            *error = message;
+                            cx.notify();
+                        });
+                        Some(())
+                    })
+                    .detach();
             }),
             fetch: Rc::new(move |track, cx| {
-                let Some(player) = fetching.borrow().clone() else {
-                    return Task::ready(None);
-                };
                 // A cover that cannot be read is no cover: nothing is drawn, and the track plays.
-                cx.spawn(async move |_| player.cover(&track).await.ok().flatten())
+                fetching.lend(cx, |player| async move {
+                    player.cover(&track).await.ok().flatten()
+                })
             }),
             check: Rc::new(move |changes, cx| {
-                let Some(player) = checking.borrow().clone() else {
-                    return Task::ready(None);
-                };
-                cx.spawn(async move |_| Some(player.check(changes).await))
+                checking.lend(
+                    cx,
+                    |player| async move { Some(player.check(changes).await) },
+                )
             }),
             apply: Rc::new(move |changes, cx| {
-                let Some(player) = applying.borrow().clone() else {
-                    return Task::ready(None);
-                };
-                cx.spawn(async move |_| Some(player.apply(changes).await))
+                applying.lend(
+                    cx,
+                    |player| async move { Some(player.apply(changes).await) },
+                )
             }),
-            player: held,
+            lender,
         }
     }
 
@@ -165,7 +228,7 @@ impl Commands {
             fetch: Rc::new(|_, _| Task::ready(None)),
             check: Rc::new(|_, _| Task::ready(None)),
             apply: Rc::new(|_, _| Task::ready(None)),
-            player: Rc::new(RefCell::new(None)),
+            lender: Rc::default(),
         }
     }
 
@@ -192,13 +255,13 @@ impl Commands {
     }
 
     /// Says what [`apply`](Self::apply) would do to each file, and writes nothing. `None` after
-    /// [`release`](Self::release). Dropping the task ends the check.
+    /// [`release`](Self::release). Dropping the task, or releasing the player, ends the check.
     pub(crate) fn check(&self, changes: Arc<ChangeSet>, cx: &mut App) -> Task<Answer<CheckReport>> {
         (self.check)(changes, cx)
     }
 
-    /// Writes the files of `changes`. `None` after [`release`](Self::release). Dropping the task
-    /// ends the write between two files.
+    /// Writes the files of `changes`. `None` after [`release`](Self::release). Dropping the
+    /// task, or releasing the player, ends the write between two files.
     pub(crate) fn apply(&self, changes: Arc<ChangeSet>, cx: &mut App) -> Task<Answer<ApplyReport>> {
         (self.apply)(changes, cx)
     }
@@ -213,9 +276,22 @@ impl Commands {
         (self.send)(command, cx);
     }
 
-    /// Lets go of the player, so that it stops once the commands in flight have finished.
+    /// Lets go of the player when the application quits, however it is asked to.
+    pub(crate) fn release_on_quit(&self, cx: &App) {
+        let commands = self.clone();
+        // The player stores where playback was as it is dropped, and the process would otherwise
+        // end without running that drop.
+        cx.on_app_quit(move |_| {
+            commands.release();
+            std::future::ready(())
+        })
+        .detach();
+    }
+
+    /// Lets go of the player and drops what is in flight, and returns once the player has
+    /// stopped. A write ends after the file it is on, which this waits for.
     pub(crate) fn release(&self) {
-        drop(self.player.borrow_mut().take());
+        self.lender.recall();
     }
 }
 

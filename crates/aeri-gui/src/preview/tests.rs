@@ -15,7 +15,10 @@ use gpui_kit::{
 };
 
 use crate::commands::{Commands, Review};
-use crate::testing::{Library, Rooted, bind_default_keys, click, redraw, tap};
+use crate::testing::{
+    Library, PAUSED_AT, Rooted, bind_default_keys, click, pause_part_way, redraw, stored_position,
+    tap,
+};
 use crate::tokens;
 
 fn tags(pairs: &[(&str, &str)]) -> Tags {
@@ -86,6 +89,13 @@ fn harness(
         answers.apply,
         sent,
     );
+    let cx = empty_window(app);
+    cx.update(|window, cx| super::open(changes, &commands, window, cx));
+    redraw(cx);
+    (calls, cx)
+}
+
+fn empty_window(app: &TestAppContext) -> &mut VisualTestContext {
     let (window, _) = app.update(|cx| {
         open_window(WindowOptions::default(), cx, |window, cx| {
             let view = cx.new(|_| Empty);
@@ -95,9 +105,7 @@ fn harness(
     });
     let cx = VisualTestContext::from_window(window, app).into_mut();
     redraw(cx);
-    cx.update(|window, cx| super::open(changes, &commands, window, cx));
-    redraw(cx);
-    (calls, cx)
+    cx
 }
 
 /// Two files whose check passes.
@@ -570,4 +578,51 @@ fn resting_the_pointer_on_a_field_shows_both_values_whole(app: &TestAppContext) 
     });
     let bounds = bounds.expect("the tooltip shows the whole change");
     assert!(bounds.size.width <= gpui_kit::px(480.0), "{bounds:?}");
+}
+
+#[gpui_kit::test]
+fn the_window_does_not_close_while_writing(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    assert!(!cx.simulate_close());
+}
+
+#[gpui_kit::test]
+fn the_window_closes_once_the_report_is_shown(app: &TestAppContext) {
+    let (library, changes, mut answers) = passing();
+    answers.apply = Some(Ok(library.apply(&changes)));
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    assert!(labels(cx).contains(&"2 files written".to_owned()));
+    assert!(cx.simulate_close());
+}
+
+#[gpui_kit::test]
+fn closing_the_window_during_a_check_stores_the_position(app: &TestAppContext) {
+    // The check is carried out by the player's threads, which the test scheduler does not run.
+    app.executor().allow_parking();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        tokens::install(cx);
+    });
+    let library = Library::new(&[("a.flac", "cover-embedded.flac")]);
+    let changes = library.retitle(&["a.flac"]);
+    pause_part_way(&library.player);
+    let error = app.update(|cx| cx.new(|_| None));
+    let commands = Commands::to(library.player, error);
+    app.update(|cx| commands.release_on_quit(cx));
+    let cx = empty_window(app);
+    // No redraw, which would run the tasks: the check stays unanswered.
+    cx.update(|window, cx| super::open(changes, &commands, window, cx));
+
+    assert!(cx.simulate_close());
+    cx.update(|window, _| window.remove_window());
+    app.quit();
+
+    assert_eq!(stored_position(library.directory.path()), Some(PAUSED_AT));
 }

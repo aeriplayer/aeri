@@ -35,11 +35,18 @@ const LIST_HEIGHT: f32 = 0.5;
 pub(crate) fn open(changes: ChangeSet, commands: &Commands, window: &mut Window, cx: &mut App) {
     let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, cx));
     let shown = preview.clone();
+    // The window stays while a write runs, as the dialog does, or the report would be lost.
+    let writing = preview.downgrade();
+    window.on_window_should_close(cx, move |_, cx| {
+        writing
+            .upgrade()
+            .is_none_or(|preview| !preview.read(cx).writing())
+    });
     window.open_dialog(cx, move |dialog, _, cx| {
         let state = shown.read(cx);
         let files = state.changes.files().len();
         // Behind a closed dialog the write would go on, and its report would be lost.
-        let writing = matches!(state.stage, Stage::Writing);
+        let writing = state.writing();
         dialog
             .w(WIDTH)
             .title(Label::new(title(files)))
@@ -100,7 +107,7 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             .min_w_0()
             .text_color(cx.theme().danger)
     });
-    let writing = matches!(state.stage, Stage::Writing);
+    let writing = state.writing();
     let label = if ready.is_some() { "Cancel" } else { "Close" };
     let cancel = {
         let (clicked, entered) = (preview.clone(), preview.clone());
@@ -198,6 +205,10 @@ impl Preview {
             focus: cx.focus_handle(),
             _check: check,
         }
+    }
+
+    fn writing(&self) -> bool {
+        matches!(self.stage, Stage::Writing)
     }
 
     fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {
