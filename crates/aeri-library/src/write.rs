@@ -24,6 +24,7 @@ mod walk;
 pub use check::check;
 #[cfg(any(fuzzing, test))]
 pub use check::check_bytes;
+pub(crate) use replace::stage;
 pub use replace::{Written, write};
 pub use report::{Normalization, OtherTag, WriteError};
 

@@ -4,9 +4,10 @@ use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aeri_core::FileStamp;
+use tempfile::NamedTempFile;
 
 use crate::write::check::{contents, rewrite, verify};
 use crate::write::{Normalization, WritableTags, WriteError};
@@ -44,6 +45,28 @@ pub struct Written {
 /// [`WriteError::Io`] naming the folder can also mean that the file was replaced and the folder
 /// could not then be flushed to disk.
 pub fn write(path: &Path, planned: FileStamp, tags: &WritableTags) -> Result<Written, WriteError> {
+    stage(path, planned, tags)?.commit()
+}
+
+/// A checked copy with the new tags, beside the file it is to replace. Dropping it removes the
+/// copy and leaves the file as it was.
+pub(crate) struct Staged {
+    path: PathBuf,
+    folder: PathBuf,
+    target: PathBuf,
+    copy: NamedTempFile<()>,
+    first: Metadata,
+    stamp: FileStamp,
+    normalizations: Box<[Normalization]>,
+}
+
+/// Everything [`write()`] does short of replacing the file. All the parsing of it happens here,
+/// and none in [`Staged::commit`].
+pub(crate) fn stage(
+    path: &Path,
+    planned: FileStamp,
+    tags: &WritableTags,
+) -> Result<Staged, WriteError> {
     let target = fs_err::canonicalize(path).map_err(failed_at(path))?;
     let first = fs_err::metadata(&target).map_err(failed_at(path))?;
     if FileStamp::of(&first).map_err(failed_at(path))? != planned {
@@ -86,19 +109,36 @@ pub fn write(path: &Path, planned: FileStamp, tags: &WritableTags) -> Result<Wri
         .metadata()
         .and_then(|metadata| FileStamp::of(&metadata))
         .map_err(failed_at(path))?;
-    let now = fs_err::metadata(&target).map_err(failed_at(path))?;
-    if !unchanged(&first, &now) {
-        return Err(changed(path));
-    }
-    copy.persist(&target)
-        .map_err(|error| failed_at(path)(error.error))?;
-    fs_err::File::open(folder)
-        .and_then(|folder| folder.sync_all())
-        .map_err(failed_at(folder))?;
-    Ok(Written {
+    Ok(Staged {
+        path: path.to_owned(),
+        folder: folder.to_owned(),
+        target,
+        copy,
+        first,
         stamp,
         normalizations,
     })
+}
+
+impl Staged {
+    /// Puts the copy in the file's place, unless the file changed while the copy was made.
+    pub(crate) fn commit(self) -> Result<Written, WriteError> {
+        let path = &self.path;
+        let now = fs_err::metadata(&self.target).map_err(failed_at(path))?;
+        if !unchanged(&self.first, &now) {
+            return Err(changed(path));
+        }
+        self.copy
+            .persist(&self.target)
+            .map_err(|error| failed_at(path)(error.error))?;
+        fs_err::File::open(&self.folder)
+            .and_then(|folder| folder.sync_all())
+            .map_err(failed_at(&self.folder))?;
+        Ok(Written {
+            stamp: self.stamp,
+            normalizations: self.normalizations,
+        })
+    }
 }
 
 fn failed_at(path: &Path) -> impl FnOnce(io::Error) -> WriteError {
