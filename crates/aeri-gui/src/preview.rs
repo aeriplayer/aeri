@@ -24,7 +24,10 @@ use crate::startup::chain;
 use crate::tokens;
 
 const WIDTH: Pixels = px(760.0);
+const TOOLTIP_WIDTH: Pixels = px(480.0);
 const NAME_WIDTH: Pixels = px(160.0);
+/// Drawn for a field a file does not have.
+const NONE: &str = "none";
 /// How much of the window's height the list may take.
 const LIST_HEIGHT: f32 = 0.5;
 
@@ -261,10 +264,13 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
                 let cell = div().flex_1().min_w_0();
                 match value {
                     Some(value) => cell.child(text(id, value.clone())),
-                    None => cell.child(text(id, "none").text_color(muted)),
+                    None => cell.child(text(id, NONE).text_color(muted)),
                 }
             };
-            line.pl(tokens::SPACE_2)
+            let whole = |value: &Option<SharedString>| value.clone().unwrap_or_else(|| NONE.into());
+            let both = format!("{} → {}", whole(before), whole(after));
+            with_tooltip(line, both.into())
+                .pl(tokens::SPACE_2)
                 .child(
                     div()
                         .w(NAME_WIDTH)
@@ -282,12 +288,21 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
                 Tone::Error => cx.theme().danger,
             };
             // A path can be longer than the line, and what to do about it is at the end.
-            let whole = note.clone();
-            line.pl(tokens::SPACE_2)
+            with_tooltip(line, note.clone())
+                .pl(tokens::SPACE_2)
                 .child(text("note", note.clone()).text_color(color))
-                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
         }
     }
+}
+
+/// `line`, showing `whole` while the pointer rests on it: what is cut off must still be readable.
+fn with_tooltip(line: Stateful<Div>, whole: SharedString) -> Stateful<Div> {
+    line.tooltip(move |window, cx| {
+        let whole = whole.clone();
+        // A tooltip is one line unless something bounds its width.
+        Tooltip::element(move |_, _| div().max_w(TOOLTIP_WIDTH).child(Label::new(whole.clone())))
+            .build(window, cx)
+    })
 }
 
 impl Render for Preview {

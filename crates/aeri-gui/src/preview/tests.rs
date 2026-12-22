@@ -486,3 +486,88 @@ fn the_counts_agree_with_their_nouns() {
     assert_eq!(super::title(1), "Preview changes to 1 file");
     assert_eq!(super::warning(2), "2 other links keep the old tags");
 }
+
+/// Where the pointer goes to click beside the dialog.
+fn beside(cx: &mut VisualTestContext) {
+    click(cx, gpui_kit::point(gpui_kit::px(5.0), gpui_kit::px(300.0)));
+    redraw(cx);
+}
+
+#[gpui_kit::test]
+fn a_click_beside_the_dialog_cancels_when_nothing_is_being_written(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    beside(cx);
+
+    assert!(!dialog_is_open(cx));
+    assert_eq!(applies(&calls), 0);
+}
+
+#[gpui_kit::test]
+fn a_file_with_no_other_link_has_no_warning(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (_calls, cx) = harness(app, changes, answers);
+
+    let drawn = labels(cx);
+
+    assert!(!drawn.iter().any(|text| text.contains("link")), "{drawn:?}");
+}
+
+#[gpui_kit::test]
+fn the_list_takes_at_most_half_of_the_windows_height(app: &TestAppContext) {
+    let many =
+        changes((0..100).map(|at| change(&format!("/m/{at:03}.flac"), &[], &[("TITLE", "x")])));
+
+    let (_calls, cx) = harness(app, many, Answers::default());
+
+    let (tall, window) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let rows: Vec<_> = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .filter(|text| text.visible() && text.text().starts_with("/m/"))
+            .map(gpui_kit::base::test_support::TextSnapshot::bounds)
+            .collect();
+        let top = rows.first().expect("a row").top();
+        let bottom = rows.last().expect("a row").bottom();
+        (bottom - top, window.viewport_size().height)
+    });
+    assert!(tall <= window * 0.5, "{tall:?} of {window:?}");
+}
+
+#[gpui_kit::test]
+fn resting_the_pointer_on_a_field_shows_both_values_whole(app: &TestAppContext) {
+    let before = "word ".repeat(100);
+    let after = format!("{before}more");
+    let one = changes([change(
+        "/m/a.flac",
+        &[("COMMENT", &before)],
+        &[("COMMENT", &after)],
+    )]);
+    let (_calls, cx) = harness(app, one, Answers::default());
+
+    let row = cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .find(|text| text.text() == "COMMENT")
+            .expect("it is drawn")
+            .bounds()
+            .center()
+    });
+    cx.simulate_mouse_move(row, None, gpui_kit::Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    redraw(cx);
+
+    let whole = format!("{before} → {after}");
+    let bounds = cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .find(|text| text.text() == whole)
+            .map(gpui_kit::base::test_support::TextSnapshot::bounds)
+    });
+    let bounds = bounds.expect("the tooltip shows the whole change");
+    assert!(bounds.size.width <= gpui_kit::px(480.0), "{bounds:?}");
+}

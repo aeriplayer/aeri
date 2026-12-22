@@ -191,13 +191,14 @@ impl Commands {
         self
     }
 
-    /// Says what [`apply`](Self::apply) would do to each file, and writes nothing. Dropping the
-    /// task ends the check.
+    /// Says what [`apply`](Self::apply) would do to each file, and writes nothing. `None` after
+    /// [`release`](Self::release). Dropping the task ends the check.
     pub(crate) fn check(&self, changes: Arc<ChangeSet>, cx: &mut App) -> Task<Answer<CheckReport>> {
         (self.check)(changes, cx)
     }
 
-    /// Writes the files of `changes`. Dropping the task ends the write between two files.
+    /// Writes the files of `changes`. `None` after [`release`](Self::release). Dropping the task
+    /// ends the write between two files.
     pub(crate) fn apply(&self, changes: Arc<ChangeSet>, cx: &mut App) -> Task<Answer<ApplyReport>> {
         (self.apply)(changes, cx)
     }
