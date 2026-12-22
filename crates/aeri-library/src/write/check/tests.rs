@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::read::read_track;
 use crate::testing::fixture;
-use crate::write::{OtherTag, walk};
+use crate::write::{OtherTag, walk, write};
 
 fn bytes(name: &str) -> Vec<u8> {
     fs_err::read(fixture(name)).expect("the fixture is there")
@@ -1362,4 +1362,150 @@ proptest! {
         let _ = walk::flac_difference(&original, &written);
         let _ = walk::mp3_difference(&original, &written, may_shorten);
     }
+}
+
+/// A frame of an `ID3v2.3` or `ID3v2.4` tag in the group `0x80`.
+fn grouped(version: u8, id: &str, payload: &[u8]) -> Vec<u8> {
+    let mut frame = frame(version, id, &[&[0x80], payload].concat());
+    frame[9] = if version == 3 { 0x20 } else { 0x40 };
+    frame
+}
+
+#[test]
+fn a_dropped_group_identifier_names_its_frame() {
+    for version in [3, 4] {
+        let original = mp3(
+            version,
+            &[
+                grouped(version, "TIT2", b"\x00T"),
+                grouped(version, "TALB", b"\x00A"),
+            ],
+        );
+        let tags = with(&own(&original), "TITLE", &["New"]);
+
+        let (file, done) = written(&original, &tags);
+
+        for id in ["TIT2", "TALB"] {
+            let change = Normalization::GroupDropped { id: id.into() };
+            assert!(done.contains(&change), "2.{version}: {done:?}");
+        }
+        assert!(said(&done).contains(&"`TIT2` frame's group identifier dropped".to_owned()));
+        let (_, again) = written(&file, &own(&file));
+        assert_eq!(again, [], "2.{version}");
+    }
+}
+
+#[test]
+fn a_repeated_frames_group_identifier_is_reported_from_whichever_had_it() {
+    let original = mp3(4, &[grouped(4, "TPE1", b"\x03One"), text("TPE1", "Two")]);
+
+    let (_, done) = written(&original, &own(&original));
+
+    let change = Normalization::GroupDropped { id: "TPE1".into() };
+    assert!(done.contains(&change), "{done:?}");
+}
+
+#[test]
+fn a_frame_left_as_it_is_keeps_its_group_identifier() {
+    let original = mp3(
+        4,
+        &[
+            grouped(4, "TXXX", b"\x03\0nameless"),
+            grouped(4, "WOAR", b"https://example.com"),
+            text("TIT2", "T"),
+        ],
+    );
+    let tags = with(&own(&original), "TITLE", &["New"]);
+
+    let (_, done) = written(&original, &tags);
+
+    assert_eq!(done, []);
+}
+
+#[test]
+fn spaces_trimmed_from_a_number_name_its_field() {
+    for (id, stored, fields) in [
+        ("TRCK", " 3 ", &["TRACKNUMBER"] as &[&str]),
+        ("TRCK", "3 / 10", &["TRACKNUMBER", "TOTALTRACKS"]),
+        ("TPOS", "1/ 2", &["TOTALDISCS"]),
+        ("TRCK", "  ", &["TRACKNUMBER"]),
+    ] {
+        let original = mp3(4, &[text(id, stored), text("TIT2", "T")]);
+        let tags = with(&own(&original), "TITLE", &["New"]);
+
+        let (file, done) = written(&original, &tags);
+
+        let expected: Vec<Normalization> = fields
+            .iter()
+            .map(|&field| Normalization::NumberTrimmed {
+                field: field.into(),
+            })
+            .collect();
+        assert_eq!(done, expected, "{stored:?}");
+        let (_, again) = written(&file, &own(&file));
+        assert_eq!(again, [], "{stored:?}");
+    }
+}
+
+#[test]
+fn a_padded_number_the_edit_replaces_is_not_reported() {
+    let original = mp3(4, &[text("TRCK", " 3 ")]);
+
+    for values in [&["4"] as &[&str], &[]] {
+        let tags = with(&own(&original), "TRACKNUMBER", values);
+
+        let (_, done) = written(&original, &tags);
+
+        assert_eq!(done, [], "{values:?}");
+    }
+}
+
+#[test]
+fn a_file_with_neither_a_group_nor_a_padded_number_reports_neither() {
+    let original = mp3(4, &[text("TIT2", " T "), text("TRCK", "3/10")]);
+    let tags = with(&own(&original), "ALBUM", &["A"]);
+
+    let (_, done) = written(&original, &tags);
+
+    assert_eq!(done, []);
+}
+
+#[test]
+fn check_and_write_both_report_a_dropped_group_and_a_trimmed_number() {
+    let directory = tempfile::tempdir().expect("the directory is made");
+    let path = directory.path().join("track.mp3");
+    let original = mp3(4, &[grouped(4, "TIT2", b"\x03T"), text("TRCK", " 3 ")]);
+    fs_err::write(&path, original).expect("it is written");
+    let planned = FileStamp::of(&fs_err::metadata(&path).expect("it is there")).expect("stamp");
+    let tags = read_track(&path).expect("it reads").track.tags;
+    let tags = writable(&with(&tags, "TITLE", &["New"]));
+
+    let checked = check(&path, planned, &tags).expect("it can be written");
+    let written = write(&path, planned, &tags).expect("it is written");
+
+    let expected = [
+        "spaces around `TRACKNUMBER` trimmed",
+        "`TIT2` frame's group identifier dropped",
+    ];
+    assert_eq!(said(&checked), expected);
+    assert_eq!(said(&written.normalizations), expected);
+}
+
+#[test]
+fn a_dropped_frames_group_identifier_is_not_reported_again() {
+    let original = mp3(
+        3,
+        &[grouped(3, "TSIZ", b"\x001"), frame(3, "TIT2", b"\x00T")],
+    );
+
+    let (_, done) = written(&original, &own(&original));
+
+    assert_eq!(
+        done,
+        [
+            Normalization::Id3v2Upgraded { from_minor: 3 },
+            Normalization::ReencodedUtf8,
+            Normalization::FrameDropped { id: "TSIZ".into() },
+        ]
+    );
 }

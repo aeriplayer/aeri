@@ -146,6 +146,8 @@ pub(crate) struct Raw {
     /// The field name when a rule matches but another key of that rule filled the field.
     lost: String,
     pub(crate) value: String,
+    /// Whether spaces around a `TRCK` or `TPOS` half were trimmed to give `value`.
+    pub(crate) padded: bool,
     pub(crate) origin: Origin,
     /// Which tag or frame of the file held it, counting from the first.
     pub(crate) frame: usize,
@@ -194,6 +196,7 @@ impl Raw {
             unmapped: key.to_owned(),
             lost: key.to_owned(),
             value: value.to_owned(),
+            padded: false,
             origin,
             frame,
         }
@@ -206,6 +209,7 @@ impl Raw {
             unmapped: description.to_owned(),
             lost: format!("TXXX:{description}"),
             value: value.to_owned(),
+            padded: false,
             origin: Origin::UserText,
             frame,
         }
@@ -218,6 +222,7 @@ impl Raw {
             unmapped: description.to_owned(),
             lost: description.to_owned(),
             value: value.to_owned(),
+            padded: false,
             origin: Origin::Comment,
             frame,
         }
@@ -495,7 +500,11 @@ pub(crate) fn id3_raws<'a>(frames: impl Iterator<Item = Id3Frame<'a>>) -> Vec<Ra
                         let (number, total) = value.split_once('/').unwrap_or((value, ""));
                         for (half, value) in [("NUMBER", number), ("TOTAL", total)] {
                             let key = format!("{key}/{half}");
-                            raws.push(Raw::spelled(&key, value.trim(), Origin::Text, frame));
+                            let trimmed = value.trim();
+                            raws.push(Raw {
+                                padded: trimmed != value,
+                                ..Raw::spelled(&key, trimmed, Origin::Text, frame)
+                            });
                         }
                     }
                 }
