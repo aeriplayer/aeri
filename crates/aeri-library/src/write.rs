@@ -1,7 +1,8 @@
 //! The tags a file may be given.
 //!
 //! aeri reads what it can of any file and writes only the correct form. [`WritableTags`] holds
-//! that form for every format at once, and [`check()`] says whether a file can be given it.
+//! that form for every format at once, [`check()`] says whether a file can be given it, and
+//! [`write()`] gives it.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -16,10 +17,12 @@ use crate::read::{genre, variants};
 mod check;
 mod flac;
 mod mp3;
+mod replace;
 mod report;
 mod walk;
 
 pub use check::check;
+pub use replace::{Written, write};
 pub use report::{Normalization, OtherTag, WriteError};
 
 #[cfg(test)]

@@ -74,6 +74,7 @@ rtrb = { version = "0.4.1", default-features = false }
 rusqlite_migration = { version = "2.7.0", default-features = false }
 rayon = { version = "1.12.0", default-features = false }
 rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "id3v2", "mp3"] }
 tempfile = { version = "3.27.0", default-features = false }

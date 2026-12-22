@@ -75,7 +75,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Playback, the library, scripting and a first GUI are built. Next, the [Features](https://github.com/aeriplayer/aeri/milestone/1) milestone: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, rename by script, a DSP chain editor, fades and crossfade, a queue viewer, and device selection. The [Verification spike](https://github.com/aeriplayer/aeri/milestone/2) on Linux, with the owner's own library, follows it, then [v1.0 — Platform integration](https://github.com/aeriplayer/aeri/milestone/3). Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); an open issue with no milestone is in the [backlog](https://github.com/aeriplayer/aeri/issues?q=is%3Aissue%20is%3Aopen%20no%3Amilestone).
+Playback, the library, scripting and a first GUI are built. The library can write FLAC and MP3 tags, replacing each file atomically; no frontend saves an edit yet. Next, the [Features](https://github.com/aeriplayer/aeri/milestone/1) milestone: settings, layout editing, a tag editor, a ReplayGain scanner, a library health report, rename by script, a DSP chain editor, fades and crossfade, a queue viewer, and device selection. The [Verification spike](https://github.com/aeriplayer/aeri/milestone/2) on Linux, with the owner's own library, follows it, then [v1.0 — Platform integration](https://github.com/aeriplayer/aeri/milestone/3). Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); an open issue with no milestone is in the [backlog](https://github.com/aeriplayer/aeri/issues?q=is%3Aissue%20is%3Aopen%20no%3Amilestone).
 
 ## Building from source
 

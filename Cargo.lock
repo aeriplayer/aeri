@@ -220,6 +220,7 @@ dependencies = [
  "rayon",
  "rusqlite",
  "rusqlite_migration",
+ "rustix",
  "symphonia",
  "tempfile",
  "thiserror 2.0.21",

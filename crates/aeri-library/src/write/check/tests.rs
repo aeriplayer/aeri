@@ -1220,3 +1220,118 @@ fn only_a_list_of_people_is_reported_as_renamed() {
         "{done:?}"
     );
 }
+
+/// A FLAC's metadata blocks as `(type, body)`, then `audio`.
+fn blocked(blocks: &[(u8, &[u8])], audio: &[u8]) -> Vec<u8> {
+    let mut file = b"fLaC".to_vec();
+    for (index, (kind, body)) in blocks.iter().enumerate() {
+        let last = if index + 1 == blocks.len() { 0x80 } else { 0 };
+        let size = u32::try_from(body.len()).expect("short").to_be_bytes();
+        file.extend([&[kind | last], &size[1..], body].concat());
+    }
+    file.extend_from_slice(audio);
+    file
+}
+
+#[test]
+fn a_flac_may_differ_only_in_padding_comments_and_pictures() {
+    let info: (u8, &[u8]) = (0, b"info");
+    let application: (u8, &[u8]) = (2, b"app");
+    let cuesheet: (u8, &[u8]) = (5, b"cue");
+    let original = blocked(&[info, (4, b"old"), application, cuesheet], b"audio");
+
+    let rewritten = blocked(
+        &[
+            info,
+            application,
+            cuesheet,
+            (4, b"new"),
+            (6, b"art"),
+            (1, &[0; 8]),
+        ],
+        b"audio",
+    );
+    assert_eq!(walk::flac_difference(&original, &rewritten), None);
+    let tagged = [tag(4, 0, &[0; 4]), rewritten].concat();
+    assert_eq!(walk::flac_difference(&tagged, &original), None);
+
+    let all = [info, application, cuesheet];
+    for (case, written, what) in [
+        ("audio byte", blocked(&all, b"audiO"), "the audio"),
+        ("cut audio", blocked(&all, b"audi"), "the audio"),
+        ("longer audio", blocked(&all, b"audio!"), "the audio"),
+        (
+            "cuesheet",
+            blocked(&[info, application, (5, b"cut")], b"audio"),
+            "a metadata block",
+        ),
+        (
+            "type",
+            blocked(&[info, application, (3, b"cue")], b"audio"),
+            "a metadata block",
+        ),
+        (
+            "swapped",
+            blocked(&[info, cuesheet, application], b"audio"),
+            "a metadata block",
+        ),
+        (
+            "gone",
+            blocked(&[info, application], b"audio"),
+            "a metadata block",
+        ),
+        ("no FLAC", b"audio".to_vec(), "a metadata block"),
+    ] {
+        assert_eq!(
+            walk::flac_difference(&original, &written),
+            Some(what),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn an_mp3_may_lose_only_its_end_and_only_when_a_tag_there_is_recorded() {
+    let tagged = |frames: &[u8], after: &[u8]| [tag(4, 0, frames), after.to_vec()].concat();
+    let original = tagged(b"old", &[b"audio".as_slice(), &id3v1([0; 4])].concat());
+    let cut = tagged(b"newer", b"audio");
+
+    assert_eq!(walk::mp3_difference(&original, &cut, true), None);
+    assert_eq!(
+        walk::mp3_difference(&original, &cut, false),
+        Some("the audio")
+    );
+    assert_eq!(
+        walk::mp3_difference(b"audio", &tagged(b"new", b"audio"), false),
+        None
+    );
+    for written in [
+        tagged(b"new", b"audiO"),
+        tagged(
+            b"new",
+            &[b"audio".as_slice(), &id3v1([0; 4]), b"!"].concat(),
+        ),
+        // A tag that says it is longer than the file.
+        tag(4, 0, &[0; 8])[..12].to_vec(),
+    ] {
+        assert_eq!(
+            walk::mp3_difference(&original, &written, true),
+            Some("the audio")
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn comparing_any_bytes_does_not_panic(
+        original in proptest::collection::vec(any::<u8>(), 0..200),
+        written in proptest::collection::vec(any::<u8>(), 0..200),
+        header in prop_oneof![Just(&b""[..]), Just(&b"fLaC"[..]), Just(&b"ID3\x04\0\0"[..])],
+        may_shorten in any::<bool>(),
+    ) {
+        let original = [header, &original].concat();
+        let written = [header, &written].concat();
+        let _ = walk::flac_difference(&original, &written);
+        let _ = walk::mp3_difference(&original, &written, may_shorten);
+    }
+}

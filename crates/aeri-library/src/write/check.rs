@@ -3,7 +3,8 @@
 //! `symphonia` is the only reader. `lofty` only writes, because it keeps one frame per id and
 //! deletes a repeat without saying so. So [`rewrite`] refuses a file in which the two read a field
 //! differently, and one holding more frames or comments than either of them accounts for, counted
-//! from the bytes. [`verify`] then reads what was written back with `symphonia`.
+//! from the bytes. It then compares the bytes it wrote with the file's, and [`verify`] reads what
+//! was written back with `symphonia`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor};
@@ -17,7 +18,7 @@ use symphonia::core::meta::{MetadataRevision, RawValue, StandardTag, StandardVis
 
 use crate::intern::Interner;
 use crate::read::{self, Origin, Raw, ReadError, TrackRead, map};
-use crate::write::{Normalization, WritableTags, WriteError, flac, mp3, walk};
+use crate::write::{Normalization, OtherTag, WritableTags, WriteError, flac, mp3, walk};
 
 #[cfg(test)]
 mod tests;
@@ -287,6 +288,28 @@ where
         flac::rewrite(file, &bytes, before, tags, &mut done)?;
     } else {
         mp3::rewrite(file, &bytes, before, tags, &mut done)?;
+    }
+
+    // `verify` reads tags and pictures, so the rest of the file is compared here.
+    let mut written = Vec::new();
+    file.rewind().map_err(io)?;
+    file.read_to_end(&mut written).map_err(io)?;
+    let difference = if before.is_flac() {
+        walk::flac_difference(&bytes, &written)
+    } else {
+        let tag_removed = done.iter().any(|change| {
+            matches!(
+                change,
+                Normalization::TagRemoved(OtherTag::Id3v1 | OtherTag::Ape)
+            )
+        });
+        walk::mp3_difference(&bytes, &written, tag_removed)
+    };
+    if let Some(what) = difference {
+        return Err(WriteError::WouldLose {
+            path,
+            what: what.into(),
+        });
     }
     Ok(done.into())
 }
