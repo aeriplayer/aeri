@@ -539,4 +539,60 @@ mod tests {
             assert_eq!(bytes(&paths), before);
         }
     }
+
+    /// What a dry run says about a file whose two names for the album artist disagree.
+    fn refusal(edits: &[&str]) -> (std::path::PathBuf, String) {
+        let world = World::new();
+        let path = world.put("id3v24-multi-artist.mp3", "a.mp3");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let mut line = vec!["tag", ""];
+        line.extend(edits);
+        let output = world.aeri(&line);
+        assert!(!output.status.success(), "{line:?}");
+        (path, String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn refusal_lines<'a>(path: &std::path::Path, shown: &'a str) -> Vec<&'a str> {
+        let start = format!("{path:?}: cannot be written: ");
+        shown
+            .lines()
+            .filter_map(|line| line.strip_prefix(&start))
+            .collect()
+    }
+
+    #[test]
+    fn a_file_with_one_problem_is_refused_on_one_line() {
+        let (path, shown) = refusal(&["--set", "ALBUM=X"]);
+
+        let lines = refusal_lines(&path, &shown);
+        assert_eq!(lines.len(), 1, "{shown}");
+        assert!(lines[0].starts_with("TXXX:ALBUMARTIST: "), "{shown}");
+        assert!(!shown.contains("\\n"), "{shown}");
+    }
+
+    #[test]
+    fn a_file_with_two_problems_is_refused_on_a_line_for_each() {
+        let (path, shown) = refusal(&["--set", "DATE=soon"]);
+
+        let lines = refusal_lines(&path, &shown);
+        assert_eq!(lines.len(), 2, "{shown}");
+        assert!(lines[0].starts_with("DATE: \"soon\" "), "{shown}");
+        assert!(lines[1].starts_with("TXXX:ALBUMARTIST: "), "{shown}");
+        assert!(!shown.contains("\\n"), "{shown}");
+    }
+
+    #[test]
+    fn a_hostile_name_in_a_refused_tag_is_escaped() {
+        let (path, shown) = refusal(&["--set", "A\x1b[2J\nB=x"]);
+
+        let lines = refusal_lines(&path, &shown);
+        assert_eq!(lines.len(), 2, "{shown}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("\"A\\u{1b}[2J\\nB\": ")),
+            "{shown}"
+        );
+        assert!(!shown.contains('\x1b'), "{shown:?}");
+    }
 }
