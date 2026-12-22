@@ -1,0 +1,157 @@
+//! Counting what a file holds from its bytes alone, so that nothing a parser passes over is lost
+//! unnoticed. Only ids, keys and sizes are read.
+
+use std::borrow::Cow;
+use std::io::Read as _;
+
+use lofty::id3::v2::util::synchsafe::UnsynchronizedStream;
+use lofty::id3::v2::{upgrade_v2, upgrade_v3};
+
+/// One `ID3v2` frame of a file.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct FrameId {
+    /// The id as `lofty` names the frame it parses.
+    pub(super) parsed: String,
+    /// The id as the file has it.
+    pub(super) written: String,
+}
+
+/// The length of the `ID3v2` tag `bytes` start with, its header and footer included.
+pub(super) fn id3v2_len(bytes: &[u8]) -> Option<usize> {
+    let header: &[u8; 10] = bytes.first_chunk()?;
+    if !header.starts_with(b"ID3") {
+        return None;
+    }
+    let footer = if header[3] >= 3 && header[5] & 0x10 != 0 {
+        10
+    } else {
+        0
+    };
+    Some(10 + syncsafe(&header[6..])? + footer)
+}
+
+/// Four bytes of seven bits each.
+fn syncsafe(bytes: &[u8]) -> Option<usize> {
+    let bytes: &[u8; 4] = bytes.first_chunk()?;
+    bytes.iter().all(|&byte| byte < 0x80).then(|| {
+        bytes
+            .iter()
+            .fold(0, |n, &byte| (n << 7) | usize::from(byte))
+    })
+}
+
+fn big_endian(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .fold(0, |n, &byte| (n << 8) | usize::from(byte))
+}
+
+/// The frames of the `ID3v2` tag `bytes` start with. `None` when they cannot be walked to the
+/// padding or the end of the tag.
+pub(super) fn frames(bytes: &[u8]) -> Option<Vec<FrameId>> {
+    let header: &[u8; 10] = bytes.first_chunk()?;
+    let (version, flags) = (header[3], header[5]);
+    if !header.starts_with(b"ID3") || !(2..=4).contains(&version) {
+        return None;
+    }
+    let size = syncsafe(&header[6..])?;
+    let body = bytes.get(10..10 + size)?;
+    // Before `ID3v2.4` the whole tag is unsynchronised; since then each frame is, inside its size.
+    let body: Cow<'_, [u8]> = if version < 4 && flags & 0x80 != 0 {
+        let mut plain = Vec::new();
+        UnsynchronizedStream::new(body)
+            .read_to_end(&mut plain)
+            .ok()?;
+        plain.into()
+    } else {
+        body.into()
+    };
+    let mut rest: &[u8] = &body;
+    if version > 2 && flags & 0x40 != 0 {
+        let length = rest.get(..4)?;
+        // `ID3v2.3`'s size leaves itself out.
+        let extended = if version == 3 {
+            big_endian(length).checked_add(4)?
+        } else {
+            syncsafe(length)?
+        };
+        rest = rest.get(extended..)?;
+    }
+
+    let header_len = if version == 2 { 6 } else { 10 };
+    let mut frames = Vec::new();
+    while rest.first().is_some_and(|&byte| byte != 0) {
+        let head = rest.get(..header_len)?;
+        // Some writers put a three-letter id in an `ID3v2.3` tag.
+        let letters = if version == 2 || (version == 3 && head[3] == 0) {
+            3
+        } else {
+            4
+        };
+        let id = str::from_utf8(&head[..letters]).ok()?;
+        if !id
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let size = match version {
+            2 => big_endian(&head[3..6]),
+            3 => big_endian(&head[4..8]),
+            _ => syncsafe(&head[4..8])?,
+        };
+        let parsed = match version {
+            _ if letters == 3 => upgrade_v2(id),
+            3 => upgrade_v3(id),
+            _ => None,
+        };
+        frames.push(FrameId {
+            parsed: parsed.unwrap_or(id).to_owned(),
+            written: id.to_owned(),
+        });
+        rest = rest.get(header_len.checked_add(size)?..)?;
+    }
+    Some(frames)
+}
+
+/// The bytes of each `VORBIS_COMMENT` block of the FLAC file `bytes`, after any `ID3v2` tag.
+/// `None` when its metadata blocks cannot be walked.
+pub(super) fn comment_blocks(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let start = id3v2_len(bytes).unwrap_or(0);
+    let mut rest = bytes.get(start..)?.strip_prefix(b"fLaC")?;
+    let mut blocks = Vec::new();
+    loop {
+        let (header, after) = rest.split_first_chunk::<4>()?;
+        let length = big_endian(&header[1..]);
+        let block = after.get(..length)?;
+        if header[0] & 0x7F == 4 {
+            blocks.push(block);
+        }
+        if header[0] & 0x80 != 0 {
+            return Some(blocks);
+        }
+        rest = &after[length..];
+    }
+}
+
+/// The key of each comment in a `VORBIS_COMMENT` block: what comes before `=`, or all of a
+/// comment without one. `None` when the block cannot be walked to its end.
+pub(super) fn comment_keys(block: &[u8]) -> Option<Vec<&[u8]>> {
+    fn counted<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let (length, after) = rest.split_first_chunk::<4>()?;
+        let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
+        let (counted, after) = after.split_at_checked(length)?;
+        *rest = after;
+        Some(counted)
+    }
+    let mut rest = block;
+    counted(&mut rest)?; // the vendor
+    let (count, after) = rest.split_first_chunk::<4>()?;
+    rest = after;
+    let mut keys = Vec::new();
+    for _ in 0..u32::from_le_bytes(*count) {
+        let comment = counted(&mut rest)?;
+        keys.extend(comment.split(|&byte| byte == b'=').next());
+    }
+    rest.is_empty().then_some(keys)
+}

@@ -14,7 +14,9 @@
 //! - An unmapped `TXXX` frame is named by its description. One that lost to another key for the
 //!   same field is named `TXXX:` plus its description, so it cannot be mistaken for the field.
 //! - A `COMM` frame without a description is the `COMMENT`; one with a description is named by it.
-//! - `ID3v1` tags are not read. Frames that are not text, user text, or comments are ignored.
+//! - `ID3v1` tags are not read. A frame that is not text is kept under its id when it holds text,
+//!   and ignored otherwise.
+//! - A FLAC's tags and pictures are its own, not those of an `ID3v2` tag in front of it.
 
 use std::ffi::OsStr;
 use std::io;
@@ -27,17 +29,20 @@ use aeri_core::{AudioProperties, Channels, Codec, FieldName, SampleRate, Source,
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_FLAC, CODEC_ID_MP3};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::well_known::FORMAT_ID_FLAC;
+use symphonia::core::formats::{FormatId, FormatOptions, TrackType};
 use symphonia::core::io::{
     MediaSource, MediaSourceStream, MediaSourceStreamOptions, ReadBytes as _,
 };
-use symphonia::core::meta::{MetadataOptions, RawValue, Tag};
+use symphonia::core::meta::{
+    Metadata, MetadataOptions, MetadataRevision, RawValue, StandardTag, Tag,
+};
 
 use crate::intern::Interner;
 
 mod bitrate;
-mod genre;
-mod map;
+pub(crate) mod genre;
+pub(crate) mod map;
 
 pub(crate) use map::variants;
 
@@ -131,46 +136,90 @@ pub fn read_bytes(bytes: &[u8]) {
 }
 
 /// One tag as a file holds it, before it is named.
-struct Raw {
+pub(crate) struct Raw {
     /// What the rules match against.
-    key: String,
-    /// The key as the file spelled it.
-    source: String,
+    pub(crate) key: String,
+    /// The key as the file spelled it: for a `TXXX` or described `COMM`, its description.
+    pub(crate) source: String,
     /// The field name when no rule matches.
     unmapped: String,
     /// The field name when a rule matches but another key of that rule filled the field.
     lost: String,
-    value: String,
+    pub(crate) value: String,
+    pub(crate) origin: Origin,
+    /// Which tag or frame of the file held it, counting from the first.
+    pub(crate) frame: usize,
+}
+
+/// The kind of thing a value came from, which says whether and how it can be written back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// An `ID3v2` text frame.
+    Text,
+    /// An `ID3v2.4` timestamp frame.
+    Timestamp,
+    /// A `TXXX` frame.
+    UserText,
+    /// A `COMM` frame.
+    Comment,
+    /// An `ID3v2` frame aeri reads text out of but cannot write, such as `USLT`.
+    Kept,
+    /// A Vorbis comment.
+    Vorbis,
+}
+
+impl Origin {
+    /// What a frame with the four-letter `id` is.
+    pub(crate) fn of(id: &str) -> Self {
+        match id {
+            "TXXX" => Self::UserText,
+            "COMM" => Self::Comment,
+            "TDEN" | "TDOR" | "TDRC" | "TDRL" | "TDTG" => Self::Timestamp,
+            // Lists of people, which a text field cannot hold as they are.
+            "TIPL" | "TMCL" => Self::Kept,
+            // The three of Apple's text frames that do not start with `T`.
+            "GRP1" | "MVIN" | "MVNM" => Self::Text,
+            // Every other `T` frame is a text frame.
+            _ if id.starts_with('T') => Self::Text,
+            _ => Self::Kept,
+        }
+    }
 }
 
 impl Raw {
-    fn spelled(key: &str, value: &str) -> Self {
+    pub(crate) fn spelled(key: &str, value: &str, origin: Origin, frame: usize) -> Self {
         Self {
             key: key.to_owned(),
             source: key.to_owned(),
             unmapped: key.to_owned(),
             lost: key.to_owned(),
             value: value.to_owned(),
+            origin,
+            frame,
         }
     }
 
-    fn user_text(description: &str, value: &str) -> Self {
+    fn user_text(description: &str, value: &str, frame: usize) -> Self {
         Self {
             key: format!("TXXX:{description}"),
             source: description.to_owned(),
             unmapped: description.to_owned(),
             lost: format!("TXXX:{description}"),
             value: value.to_owned(),
+            origin: Origin::UserText,
+            frame,
         }
     }
 
-    fn described_comment(description: &str, value: &str) -> Self {
+    fn described_comment(description: &str, value: &str, frame: usize) -> Self {
         Self {
             key: format!("COMM:{description}"),
             source: description.to_owned(),
             unmapped: description.to_owned(),
             lost: description.to_owned(),
             value: value.to_owned(),
+            origin: Origin::Comment,
+            frame,
         }
     }
 }
@@ -191,10 +240,20 @@ impl Format {
 }
 
 fn read_from<R: MediaSource + 'static>(
-    mut source: R,
+    source: R,
     path: &Path,
     interner: &mut Interner,
 ) -> Result<TrackRead, ReadError> {
+    inspect(source, path, interner, |_| ()).map(|(read, _, ())| read)
+}
+
+/// Reads a track, and also gives its raw tags and what `take` makes of the metadata they are in.
+pub(crate) fn inspect<R: MediaSource + 'static, T>(
+    mut source: R,
+    path: &Path,
+    interner: &mut Interner,
+    take: impl FnOnce(Option<&MetadataRevision>) -> T,
+) -> Result<(TrackRead, Vec<Raw>, T), ReadError> {
     let io = |source| ReadError::Io {
         path: path.to_owned(),
         source,
@@ -251,16 +310,17 @@ fn read_from<R: MediaSource + 'static>(
         .map(|(rate, frames)| rate.duration_of(frames))
         .filter(|length| !length.is_zero());
 
-    let raws: Vec<Raw> = reader
-        .metadata()
-        .current()
-        .map_or_else(Vec::new, |revision| {
-            let tags = revision.media.tags.iter();
-            match format {
-                Format::Flac => vorbis_raws(tags),
-                Format::Mp3 => id3_raws(tags),
-            }
-        });
+    let container = reader.format_info().format;
+    let mut metadata = reader.metadata();
+    let revision = revision(container, &mut metadata);
+    let raws = revision.map_or_else(Vec::new, |revision| {
+        let tags = revision.media.tags.iter();
+        match format {
+            Format::Flac => vorbis_raws(tags),
+            Format::Mp3 => id3_raws(tags.map(id3_frame)),
+        }
+    });
+    let taken = take(revision);
     // A FLAC reader has consumed exactly its metadata blocks when probing returns, so where it
     // stands is where the audio starts; an MP3 reader stands one frame further on.
     let flac_start = matches!(format, Format::Flac).then(|| reader.into_inner().pos());
@@ -290,10 +350,24 @@ fn read_from<R: MediaSource + 'static>(
     let mut track = Track::new(Source::File(path.to_owned()));
     track.properties = properties;
     track.tags = tags;
-    Ok(TrackRead {
+    let read = TrackRead {
         track,
         tags: entries,
-    })
+    };
+    Ok((read, raws, taken))
+}
+
+/// The metadata that holds a file's tags and pictures: the only one of an MP3, and a FLAC's own
+/// rather than that of an `ID3v2` tag in front of it, which comes first.
+pub(crate) fn revision<'a>(
+    container: FormatId,
+    metadata: &'a mut Metadata<'_>,
+) -> Option<&'a MetadataRevision> {
+    if container == FORMAT_ID_FLAC {
+        metadata.skip_to_latest()
+    } else {
+        metadata.current()
+    }
 }
 
 pub(crate) fn convert(error: SymphoniaError, path: &Path) -> ReadError {
@@ -319,7 +393,7 @@ pub(crate) fn convert(error: SymphoniaError, path: &Path) -> ReadError {
 }
 
 /// The strings of a tag: one, or several for a list.
-fn strings(value: &RawValue) -> Vec<&str> {
+pub(crate) fn strings(value: &RawValue) -> Vec<&str> {
     match value {
         RawValue::String(text) => vec![text.as_str()],
         RawValue::StringList(list) => list.iter().map(String::as_str).collect(),
@@ -327,7 +401,7 @@ fn strings(value: &RawValue) -> Vec<&str> {
     }
 }
 
-fn sub_field<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
+pub(crate) fn sub_field<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
     tag.raw
         .sub_fields
         .as_deref()?
@@ -337,56 +411,103 @@ fn sub_field<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
 }
 
 fn vorbis_raws<'a>(tags: impl Iterator<Item = &'a Tag>) -> Vec<Raw> {
-    tags.flat_map(|tag| {
-        strings(&tag.raw.value)
-            .into_iter()
-            .map(|value| Raw::spelled(&tag.raw.key, value))
-    })
-    .collect()
+    let mut raws = Vec::new();
+    let mut numbered: Option<&Tag> = None;
+    for (frame, tag) in tags.enumerate() {
+        // `symphonia` gives `3/10` under a number's key twice: as the number and as the total.
+        let echo = matches!(
+            tag.std,
+            Some(StandardTag::TrackTotal(_) | StandardTag::DiscTotal(_))
+        ) && numbered.is_some_and(|number| {
+            number.raw.key == tag.raw.key && number.raw.value == tag.raw.value
+        });
+        numbered = matches!(
+            tag.std,
+            Some(StandardTag::TrackNumber(_) | StandardTag::DiscNumber(_))
+        )
+        .then_some(tag);
+        if !echo {
+            for value in strings(&tag.raw.value) {
+                raws.push(Raw::spelled(&tag.raw.key, value, Origin::Vorbis, frame));
+            }
+        }
+    }
+    raws
 }
 
-fn id3_raws<'a>(tags: impl Iterator<Item = &'a Tag>) -> Vec<Raw> {
+/// One `ID3v2` frame that holds text, as either parser gives it.
+pub(crate) struct Id3Frame<'a> {
+    /// The id, of three or four letters.
+    pub(crate) id: &'a str,
+    /// The description of a `TXXX` or `COMM` frame.
+    pub(crate) description: &'a str,
+    pub(crate) text: Vec<&'a str>,
+}
+
+fn id3_frame(tag: &Tag) -> Id3Frame<'_> {
+    let description = match four_letter_id(&tag.raw.key) {
+        "TXXX" => sub_field(tag, "DESCRIPTION"),
+        "COMM" => sub_field(tag, "SHORT_DESCRIPTION"),
+        _ => None,
+    };
+    Id3Frame {
+        id: &tag.raw.key,
+        description: description.unwrap_or_default(),
+        text: strings(&tag.raw.value),
+    }
+}
+
+pub(crate) fn id3_raws<'a>(frames: impl Iterator<Item = Id3Frame<'a>>) -> Vec<Raw> {
     let mut raws = Vec::new();
     let mut pairs: Vec<(&str, &str)> = Vec::new();
-    for tag in tags {
-        let key = four_letter_id(&tag.raw.key);
+    for (
+        frame,
+        Id3Frame {
+            id,
+            description,
+            text,
+        },
+    ) in frames.enumerate()
+    {
+        let key = four_letter_id(id);
+        let values = || text.iter().flat_map(|text| text.split('\0'));
         match key {
             "TXXX" => {
-                let description = sub_field(tag, "DESCRIPTION").unwrap_or_default();
                 if !description.is_empty() {
-                    for value in values(&tag.raw.value) {
-                        raws.push(Raw::user_text(description, value));
+                    for value in values() {
+                        raws.push(Raw::user_text(description, value, frame));
                     }
                 }
             }
             "COMM" => {
-                let description = sub_field(tag, "SHORT_DESCRIPTION").unwrap_or_default();
-                for value in strings(&tag.raw.value) {
+                for value in &text {
                     raws.push(if description.is_empty() {
-                        Raw::spelled("COMM", value)
+                        Raw::spelled("COMM", value, Origin::Comment, frame)
                     } else {
-                        Raw::described_comment(description, value)
+                        Raw::described_comment(description, value, frame)
                     });
                 }
             }
             "TRCK" | "TPOS" => {
-                for value in strings(&tag.raw.value) {
+                for value in values() {
                     if !pairs.contains(&(key, value)) {
                         pairs.push((key, value));
                         let (number, total) = value.split_once('/').unwrap_or((value, ""));
-                        raws.push(Raw::spelled(&format!("{key}/NUMBER"), number.trim()));
-                        raws.push(Raw::spelled(&format!("{key}/TOTAL"), total.trim()));
+                        for (half, value) in [("NUMBER", number), ("TOTAL", total)] {
+                            let key = format!("{key}/{half}");
+                            raws.push(Raw::spelled(&key, value.trim(), Origin::Text, frame));
+                        }
                     }
                 }
             }
             "TCON" => {
-                for name in values(&tag.raw.value).flat_map(genre::names) {
-                    raws.push(Raw::spelled(key, &name));
+                for name in values().flat_map(genre::names) {
+                    raws.push(Raw::spelled(key, &name, Origin::Text, frame));
                 }
             }
             _ => {
-                for value in values(&tag.raw.value) {
-                    raws.push(Raw::spelled(key, value));
+                for value in values() {
+                    raws.push(Raw::spelled(key, value, Origin::of(key), frame));
                 }
             }
         }
@@ -396,7 +517,7 @@ fn id3_raws<'a>(tags: impl Iterator<Item = &'a Tag>) -> Vec<Raw> {
 }
 
 /// The `ID3v2.3` name of a frame `ID3v2.2` gave three letters. Any other id is returned as it is.
-fn four_letter_id(id: &str) -> &str {
+pub(crate) fn four_letter_id(id: &str) -> &str {
     // `upgrade_v2` goes on to `ID3v2.4`, where `TYE` cannot be joined with its date, and it does
     // not know every id.
     match id {
@@ -413,18 +534,13 @@ fn four_letter_id(id: &str) -> &str {
     }
 }
 
-/// The values of a text frame, which `ID3v2` separates with NUL.
-fn values(value: &RawValue) -> impl Iterator<Item = &str> {
-    strings(value).into_iter().flat_map(|text| text.split('\0'))
-}
-
 /// Reads `ID3v2.3`'s date frames as their `ID3v2.4` successors, unless the tag has those.
 fn upgrade_dates(raws: &mut Vec<Raw>) {
     if !raws.iter().any(|raw| raw.key == "TDOR") {
         for raw in raws.iter_mut().filter(|raw| raw.key == "TORY") {
             *raw = Raw {
                 source: "TORY".to_owned(),
-                ..Raw::spelled("TDOR", &raw.value)
+                ..Raw::spelled("TDOR", &raw.value, Origin::Timestamp, raw.frame)
             };
         }
     }

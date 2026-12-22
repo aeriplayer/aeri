@@ -1,5 +1,6 @@
 //! The music library: a SQLite database on one writer thread, and the snapshot of its tracks
-//! that readers hold. [`WritableTags`] is the form tags must take to be written to a file.
+//! that readers hold. [`WritableTags`] is the form tags must take to be written to a file,
+//! and [`check()`] says what writing them would change.
 //!
 //! This crate depends on `aeri-core` only. `aeri-player` owns a [`Library`] on behalf of
 //! every frontend.
@@ -29,4 +30,4 @@ pub use read::{ReadError, TagEntry, TrackRead, read_track};
 pub use scan::ScanReport;
 pub use session::{Edit, Resume, Session, State, StoredEntry, StoredPlaylist};
 pub use snapshot::Snapshot;
-pub use write::{TagProblem, TagsError, WritableTags};
+pub use write::{Normalization, OtherTag, TagProblem, TagsError, WritableTags, WriteError, check};

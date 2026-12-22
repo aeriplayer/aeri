@@ -2,9 +2,12 @@
 [default.extend-identifiers]
 # pipewire::buffer::Buffer::datas_mut.
 datas_mut = "datas_mut"
-# ID3v2 frame identifiers: TPE1 and TPE2 are the artist and album artist frames, TPOS the disc number,
-# TYE ID3v2.2's year frame.
+# ID3v2 frame identifiers: TPE1 and TPE2 are the artist and album artist frames, TPE3 the conductor,
+# TPE4 the remixer, TOAL the original album, TPOS the disc number, TYE ID3v2.2's year frame.
+TOAL = "TOAL"
 TPE1 = "TPE1"
 TPE2 = "TPE2"
+TPE3 = "TPE3"
+TPE4 = "TPE4"
 TPOS = "TPOS"
 TYE  = "TYE"

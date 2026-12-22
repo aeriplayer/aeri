@@ -1,0 +1,740 @@
+use std::sync::Arc;
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::read::read_track;
+use crate::testing::fixture;
+use crate::write::{OtherTag, walk};
+
+fn bytes(name: &str) -> Vec<u8> {
+    fs_err::read(fixture(name)).expect("the fixture is there")
+}
+
+fn parse(bytes: &[u8]) -> Contents {
+    contents(Cursor::new(bytes.to_vec()), Path::new("track")).expect("it reads")
+}
+
+fn own(bytes: &[u8]) -> Tags {
+    parse(bytes).read.track.tags
+}
+
+/// `tags` with `field` holding `values` alone.
+fn with(tags: &Tags, field: &str, values: &[&str]) -> Tags {
+    let others = tags
+        .iter()
+        .filter(|(name, _)| name.as_str() != field)
+        .flat_map(|(name, values)| values.iter().map(|value| (name.clone(), Arc::clone(value))));
+    let new = values
+        .iter()
+        .map(|value| (FieldName::from(field), Arc::from(*value)));
+    others.chain(new).collect()
+}
+
+fn writable(tags: &Tags) -> WritableTags {
+    WritableTags::try_from(tags).expect("the tags are writable")
+}
+
+/// The three steps of a check, and the file they make.
+fn run(original: &[u8], tags: &Tags) -> Result<(Vec<u8>, Vec<Normalization>), WriteError> {
+    let tags = writable(tags);
+    let before = contents(Cursor::new(original.to_vec()), Path::new("track"))?;
+    let mut file = Cursor::new(original.to_vec());
+    let done = rewrite(&mut file, &before, &tags)?;
+    let written = file.into_inner();
+    let after = contents(Cursor::new(written.clone()), Path::new("track"))?;
+    verify(&before, &after, &tags, &done)?;
+    Ok((written, done.into()))
+}
+
+fn written(original: &[u8], tags: &Tags) -> (Vec<u8>, Vec<Normalization>) {
+    run(original, tags).expect("it can be written")
+}
+
+fn refused(original: &[u8], tags: &Tags) -> WriteError {
+    run(original, tags).expect_err("it is refused")
+}
+
+fn said(done: &[Normalization]) -> Vec<String> {
+    done.iter().map(ToString::to_string).collect()
+}
+
+fn values<'a>(tags: &'a Tags, field: &str) -> Vec<&'a str> {
+    tags.get(field).iter().map(|value| &**value).collect()
+}
+
+fn syncsafe(n: usize) -> [u8; 4] {
+    let n = u32::try_from(n).expect("a small tag");
+    [21, 14, 7, 0].map(|shift| u8::try_from((n >> shift) & 0x7F).expect("seven bits"))
+}
+
+fn frame(version: u8, id: &str, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len()).expect("a small frame");
+    let size = match version {
+        2 => length.to_be_bytes()[1..].to_vec(),
+        3 => length.to_be_bytes().to_vec(),
+        _ => syncsafe(payload.len()).to_vec(),
+    };
+    let flags: &[u8] = if version == 2 { &[] } else { &[0, 0] };
+    [id.as_bytes(), &size, flags, payload].concat()
+}
+
+fn text(id: &str, value: &str) -> Vec<u8> {
+    frame(4, id, &[&[3], value.as_bytes()].concat())
+}
+
+fn user_text(description: &str, value: &str) -> Vec<u8> {
+    let payload = [&[3], description.as_bytes(), &[0], value.as_bytes()].concat();
+    frame(4, "TXXX", &payload)
+}
+
+fn comment(description: &str, value: &str) -> Vec<u8> {
+    let payload = [b"\x03eng", description.as_bytes(), &[0], value.as_bytes()].concat();
+    frame(4, "COMM", &payload)
+}
+
+fn tag(version: u8, flags: u8, body: &[u8]) -> Vec<u8> {
+    let size = syncsafe(body.len());
+    [b"ID3".as_slice(), &[version, 0, flags], &size, body].concat()
+}
+
+fn mp3(version: u8, frames: &[Vec<u8>]) -> Vec<u8> {
+    [tag(version, 0, &frames.concat()), bytes("no-tags.mp3")].concat()
+}
+
+fn flac(comments: &[&[u8]]) -> Vec<u8> {
+    let base = bytes("no-tags.flac");
+    let length = |n: usize| u32::try_from(n).expect("short").to_le_bytes();
+    let mut block = [length(0), length(comments.len())].concat();
+    for comment in comments {
+        block.extend(length(comment.len()));
+        block.extend_from_slice(comment);
+    }
+    // `STREAMINFO`, no longer the last block, then the comments as the last.
+    let size = u32::try_from(block.len()).expect("short").to_be_bytes();
+    [
+        &base[..4],
+        &[0],
+        &base[5..42],
+        &[0x84],
+        &size[1..],
+        &block,
+        &base[42..],
+    ]
+    .concat()
+}
+
+#[test]
+fn every_field_with_a_rule_is_written_and_read_back() {
+    for (name, rules) in [("no-tags.mp3", map::ID3), ("no-tags.flac", map::VORBIS)] {
+        let tags: Tags = rules
+            .iter()
+            .map(|rule| {
+                let value = match rule.field {
+                    "DATE" => "2001-02-03",
+                    "TRACKNUMBER" => "3",
+                    "TOTALTRACKS" => "12",
+                    "DISCNUMBER" => "1",
+                    "TOTALDISCS" => "2",
+                    "REPLAYGAIN_TRACK_GAIN" | "REPLAYGAIN_ALBUM_GAIN" => "-6.48 dB",
+                    "REPLAYGAIN_TRACK_PEAK" | "REPLAYGAIN_ALBUM_PEAK" => "0.988553",
+                    other => other,
+                };
+                (FieldName::from(rule.field), Arc::from(value))
+            })
+            .collect();
+
+        let (file, done) = written(&bytes(name), &tags);
+
+        assert_eq!(own(&file), tags, "{name}");
+        assert_eq!(done, [], "{name}");
+    }
+}
+
+#[test]
+fn a_field_without_a_rule_is_written_to_a_frame_of_its_name_or_a_user_text() {
+    let tags: Tags = [
+        ("TSRC", "USRC17607839"),
+        ("TDRL", "2001"),
+        ("TSST", "Side A"),
+        ("MOOD", "calm"),
+        ("MOOD", "slow"),
+        ("TDRC", "1999"),
+    ]
+    .map(|(name, value)| (FieldName::from(name), Arc::from(value)))
+    .into_iter()
+    .collect();
+
+    let (file, _) = written(&bytes("no-tags.mp3"), &with(&tags, "TDRC", &[]));
+
+    let after = own(&file);
+    for name in ["TSRC", "TDRL", "MOOD"] {
+        assert_eq!(after.get(name), tags.get(name), "{name}");
+    }
+}
+
+#[test]
+fn an_older_tag_becomes_2_4_in_utf_8_without_the_frames_2_4_removed() {
+    let original = bytes("id3v23-legacy.mp3");
+
+    let (file, done) = written(&original, &own(&original));
+
+    assert_eq!(file[3], 4);
+    let after = own(&file);
+    assert_eq!(values(&after, "DATE"), ["1999-04-03T12:30"]);
+    assert_eq!(after.get("TRDA"), [] as [Arc<str>; 0]);
+    assert_eq!(after.get("TSIZ"), [] as [Arc<str>; 0]);
+    assert_eq!(
+        said(&done),
+        [
+            "ID3v2.3 tag upgraded to ID3v2.4",
+            "text re-encoded as UTF-8",
+            "`TRDA` frame dropped",
+            "`TSIZ` frame dropped",
+            "genre \"(17)(31)\" written as \"Rock, Trance\"",
+            "`TYER` renamed to `TDRC`",
+        ]
+    );
+}
+
+#[test]
+fn a_2_2_tag_keeps_every_field_and_picture() {
+    let original = bytes("id3v22.mp3");
+    let before = parse(&original);
+
+    let (file, done) = written(&original, &before.read.track.tags);
+
+    assert!(done.contains(&Normalization::Id3v2Upgraded { from_minor: 2 }));
+    let after = parse(&file);
+    assert_eq!(after.read.track.tags, before.read.track.tags);
+    assert_eq!(after.pictures, before.pictures);
+    let frames = walk::frames(&file).expect("the frames walk");
+    assert_eq!(file[3], 4);
+    assert!(
+        frames.iter().all(|frame| frame.written.len() == 4),
+        "{frames:?}"
+    );
+}
+
+#[test]
+fn an_id3v1_and_an_ape_tag_go_and_the_audio_stays_byte_for_byte() {
+    let original = bytes("mp3-v1-ape.mp3");
+
+    let (file, done) = written(&original, &own(&original));
+
+    let length = walk::id3v2_len(&file).expect("it starts with a tag");
+    assert!(file[length..] == bytes("no-tags.mp3"), "the audio changed");
+    assert!(done.contains(&Normalization::TagRemoved(OtherTag::Id3v1)));
+    assert!(done.contains(&Normalization::TagRemoved(OtherTag::Ape)));
+}
+
+/// An `ID3v1` tag with `year` in its year field.
+fn id3v1(year: [u8; 4]) -> Vec<u8> {
+    let mut tag = [0; 128];
+    tag[..3].copy_from_slice(b"TAG");
+    tag[93..97].copy_from_slice(&year);
+    tag.to_vec()
+}
+
+/// An APE tag with a header, a footer and one item.
+fn ape() -> Vec<u8> {
+    let item = [&1_u32.to_le_bytes()[..], &[0; 4], b"Mood\0", b"x"].concat();
+    let block = |flags: u32| {
+        let size = u32::try_from(item.len() + 32).expect("short");
+        let fields = [2000, size, 1, flags].map(u32::to_le_bytes).concat();
+        [b"APETAGEX".as_slice(), &fields, &[0; 8]].concat()
+    };
+    [block(0xA000_0000), item.clone(), block(0x8000_0000)].concat()
+}
+
+#[test]
+fn an_id3v1_tag_goes_whatever_its_year_and_wherever_it_is() {
+    let tagged = mp3(4, &[text("TIT2", "T")]);
+    let expected = bytes("no-tags.mp3");
+    for (case, after, removed) in [
+        ("blank year", id3v1([0; 4]), 1),
+        ("no number", id3v1(*b"soon"), 1),
+        ("twice", [id3v1([0; 4]), id3v1(*b"2001")].concat(), 1),
+        ("behind APE", [ape(), id3v1([0; 4])].concat(), 2),
+        ("in front of APE", [id3v1([0; 4]), ape()].concat(), 2),
+        ("APE alone", ape(), 1),
+    ] {
+        let original = [tagged.clone(), after].concat();
+
+        let (file, done) = written(&original, &own(&original));
+
+        let length = walk::id3v2_len(&file).expect("it starts with a tag");
+        assert!(file[length..] == expected, "{case}: the audio changed");
+        let tags = done
+            .iter()
+            .filter(|change| matches!(change, Normalization::TagRemoved(_)));
+        assert_eq!(tags.count(), removed, "{case}: {done:?}");
+    }
+}
+
+#[test]
+fn a_flac_merges_equal_totals_and_spells_each_key_as_its_field() {
+    let original = bytes("flac-picard-totals.flac");
+
+    let (file, done) = written(&original, &own(&original));
+
+    let after = own(&file);
+    assert_eq!(values(&after, "TOTALTRACKS"), ["10"]);
+    assert_eq!(values(&after, "TRACKNUMBER"), ["03"]);
+    assert_eq!(after.get("TRACKTOTAL"), [] as [Arc<str>; 0]);
+    assert_eq!(
+        said(&done),
+        [
+            "`TRACKTOTAL` merged into `TOTALTRACKS`, which holds the same values",
+            "`artist` renamed to `ARTIST`",
+        ]
+    );
+}
+
+#[test]
+fn a_variant_alone_moves_to_its_fields_frame() {
+    let original = bytes("id3v24-variant-only.mp3");
+
+    let (file, done) = written(&original, &own(&original));
+
+    assert_eq!(said(&done), ["`TXXX:ALBUMARTIST` renamed to `TPE2`"]);
+    let ids: Vec<String> = walk::frames(&file)
+        .expect("the frames walk")
+        .into_iter()
+        .map(|frame| frame.written)
+        .collect();
+    assert_eq!(ids, ["TPE2", "TIT2"]);
+}
+
+#[test]
+fn pictures_and_the_frames_aeri_does_not_read_are_kept() {
+    for name in [
+        "cover-embedded.flac",
+        "cover-embedded.mp3",
+        "id3v24-unread-frames.mp3",
+    ] {
+        let original = bytes(name);
+        let before = parse(&original);
+        let tags = with(&before.read.track.tags, "TITLE", &["New"]);
+
+        let (file, _) = written(&original, &tags);
+
+        let after = parse(&file);
+        assert_eq!(after.pictures, before.pictures, "{name}");
+        assert!(!before.pictures.is_empty(), "{name}");
+        assert_eq!(after.rest.len(), before.rest.len(), "{name}");
+    }
+    let file = bytes("id3v24-unread-frames.mp3");
+    let (after, _) = written(&file, &with(&own(&file), "TITLE", &["New"]));
+    let ids = |bytes: &[u8]| {
+        let mut ids: Vec<String> = walk::frames(bytes)
+            .expect("the frames walk")
+            .into_iter()
+            .map(|frame| frame.written)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(&after), ids(&file));
+}
+
+#[test]
+fn the_id3v2_tag_in_front_of_a_flac_goes_and_the_flac_stays() {
+    let original = bytes("flac-with-id3v2.flac");
+    let length = walk::id3v2_len(&original).expect("it starts with a tag");
+
+    let (file, done) = written(&original, &own(&original));
+
+    assert!(file == original[length..], "the FLAC changed");
+    assert_eq!(said(&done), ["ID3v2 tag in front of the FLAC removed"]);
+    let read = read_track(&fixture("flac-with-id3v2.flac")).expect("it reads");
+    assert_eq!(values(&read.track.tags, "TITLE"), ["From FLAC"]);
+}
+
+#[test]
+fn a_comment_frame_holds_one_value() {
+    let one = mp3(4, &[comment("", "one")]);
+    let two = mp3(4, &[comment("", "one"), comment("", "two")]);
+    for (original, tags) in [
+        (&one, with(&own(&one), "COMMENT", &["one", "two"])),
+        (&two, own(&two)),
+    ] {
+        let error = refused(original, &tags);
+
+        assert!(
+            matches!(&error, WriteError::OneValueOnly { field, count: 2, .. } if field.as_str() == "COMMENT"),
+            "{error}"
+        );
+    }
+}
+
+/// `symphonia` stops at the NUL, so writing what it read would lose the rest.
+#[test]
+fn a_comment_holding_a_nul_is_refused() {
+    let original = mp3(4, &[comment("", "one\0two")]);
+
+    let error = refused(&original, &own(&original));
+
+    assert!(matches!(error, WriteError::ReadersDiffer { .. }), "{error}");
+}
+
+#[test]
+fn repeated_frames_are_joined_and_every_value_kept() {
+    let original = mp3(
+        4,
+        &[
+            text("TPE1", "One"),
+            text("TPE1", "Two"),
+            user_text("MOOD", "calm"),
+            user_text("MOOD", "slow"),
+            text("TIT2", "Old"),
+        ],
+    );
+
+    let (file, done) = written(&original, &with(&own(&original), "TITLE", &["New"]));
+
+    let after = own(&file);
+    assert_eq!(values(&after, "ARTIST"), ["One", "Two"]);
+    assert_eq!(values(&after, "MOOD"), ["calm", "slow"]);
+    assert_eq!(
+        said(&done),
+        [
+            "2 `ARTIST` frames joined into one",
+            "2 `MOOD` frames joined into one"
+        ]
+    );
+}
+
+#[test]
+fn a_frame_lofty_keeps_one_of_is_refused_when_repeated() {
+    let ufid = |id: u8| {
+        let owner = [b"http://aeri.example/".as_slice(), &[0], &[id; 70]].concat();
+        frame(4, "UFID", &owner)
+    };
+    let popm = |rating: u8| {
+        frame(
+            4,
+            "POPM",
+            &[b"a@aeri.example\0".as_slice(), &[rating, 1]].concat(),
+        )
+    };
+    let seek = frame(4, "SEEK", &[0, 0, 0, 1]);
+    for (id, frames) in [
+        ("UFID", [ufid(b'a'), ufid(b'b')]),
+        ("POPM", [popm(1), popm(2)]),
+        ("SEEK", [seek.clone(), seek]),
+    ] {
+        let original = mp3(4, &[&[text("TIT2", "T")], frames.as_slice()].concat());
+
+        let error = refused(&original, &own(&original));
+
+        assert!(
+            matches!(&error, WriteError::WouldLose { what, .. } if what.contains(id)),
+            "{id}: {error}"
+        );
+    }
+}
+
+#[test]
+fn frames_lofty_keeps_every_one_of_are_kept() {
+    let private = |byte: u8| frame(4, "PRIV", &[b"aeri\0".as_slice(), &[byte]].concat());
+    let object = |name: &str| {
+        let payload = [
+            b"\x03text/plain\0".as_slice(),
+            name.as_bytes(),
+            b"\0",
+            name.as_bytes(),
+            b"\0x",
+        ];
+        frame(4, "GEOB", &payload.concat())
+    };
+    let picture = |kind: u8| {
+        frame(
+            4,
+            "APIC",
+            &[b"\0image/png\0".as_slice(), &[kind], b"\0picture"].concat(),
+        )
+    };
+    let original = mp3(
+        4,
+        &[
+            private(1),
+            private(2),
+            object("a"),
+            object("b"),
+            picture(3),
+            picture(4),
+        ],
+    );
+
+    let (file, _) = written(&original, &with(&own(&original), "TITLE", &["T"]));
+
+    assert_eq!(walk::frames(&file).expect("the frames walk").len(), 7);
+}
+
+#[test]
+fn two_tags_in_a_row_are_not_strict() {
+    let second = tag(4, 0, &text("TALB", "B"));
+    let original = [tag(4, 0, &text("TIT2", "A")), second, bytes("no-tags.mp3")].concat();
+
+    let error = refused(&original, &own(&original));
+
+    assert!(matches!(error, WriteError::NotStrict { .. }), "{error}");
+}
+
+#[test]
+fn a_comment_symphonia_does_not_give_is_refused() {
+    for comment in ["COVERART=abc", "coverart=", "CHAPTER001=00:00:00.000"] {
+        let original = flac(&[b"TITLE=T", comment.as_bytes()]);
+
+        let error = refused(&original, &own(&original));
+
+        assert!(
+            matches!(error, WriteError::WouldLose { .. }),
+            "{comment}: {error}"
+        );
+    }
+    let original = bytes("cover-in-comment.flac");
+    let error = refused(&original, &own(&original));
+    assert!(
+        matches!(&error, WriteError::WouldLose { what, .. } if what.contains("METADATA_BLOCK_PICTURE")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_comment_block_that_cannot_be_walked_is_not_strict() {
+    let mut original = flac(&[b"TITLE=T"]);
+    let at = original
+        .windows(7)
+        .position(|window| window == b"TITLE=T")
+        .expect("the comment is there");
+    // One comment more than the block holds.
+    original[at - 8] = 2;
+    let before = parse(&flac(&[b"TITLE=T"]));
+
+    let error = rewrite(
+        &mut Cursor::new(original),
+        &before,
+        &writable(&Tags::default()),
+    )
+    .expect_err("it is refused");
+
+    assert!(matches!(error, WriteError::NotStrict { .. }), "{error}");
+}
+
+#[test]
+fn what_the_two_parsers_read_differently_is_refused() {
+    let tdat = |value: &str| frame(3, "TDAT", &[b"\0".as_slice(), value.as_bytes()].concat());
+    let year = frame(3, "TYER", b"\x001999");
+    for (original, expected) in [
+        (bytes("corrupt-frame.mp3"), "ARTIST"),
+        (mp3(3, &[year, tdat("9999")]), "DATE"),
+    ] {
+        let error = refused(&original, &Tags::default());
+
+        assert!(
+            matches!(&error, WriteError::ReadersDiffer { field, .. } if field.as_str() == expected)
+                || matches!(error, WriteError::NotStrict { .. }),
+            "{expected}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_frame_aeri_cannot_write_is_left_and_editing_it_is_refused() {
+    let lyrics = frame(4, "USLT", b"\x03eng\0la la");
+    let original = mp3(4, &[text("TIT2", "T"), lyrics]);
+
+    let (file, _) = written(&original, &with(&own(&original), "TITLE", &["New"]));
+    let error = refused(&original, &with(&own(&original), "USLT", &["other"]));
+
+    assert_eq!(values(&own(&file), "USLT"), ["la la"]);
+    assert!(
+        matches!(&error, WriteError::ReadBack { field, .. } if field.as_str() == "USLT"),
+        "{error}"
+    );
+}
+
+#[test]
+fn verify_names_the_field_frame_or_picture_that_differs() {
+    let original = bytes("id3v24-unread-frames.mp3");
+    let before = parse(&original);
+    let tags = writable(&before.read.track.tags);
+    let error = |after: &Contents| {
+        verify(&before, after, &tags, &[])
+            .expect_err("they differ")
+            .to_string()
+    };
+
+    let mut tag = parse(&original);
+    tag.read.track.tags = with(&before.read.track.tags, "TITLE", &["Other"]);
+    assert!(error(&tag).contains("TITLE"), "{}", error(&tag));
+
+    let mut rest = parse(&original);
+    let gone = rest.rest.remove(0);
+    assert!(error(&rest).contains(&gone.key), "{}", error(&rest));
+
+    let mut added = parse(&original);
+    added.rest.push(Rest {
+        key: "ZZZZ".to_owned(),
+        ..gone
+    });
+    assert!(error(&added).contains("ZZZZ"), "{}", error(&added));
+
+    let mut picture = parse(&original);
+    picture.pictures.clear();
+    assert!(error(&picture).contains("a picture"), "{}", error(&picture));
+}
+
+#[test]
+fn check_reads_the_file_and_leaves_it_alone() {
+    let directory = tempfile::tempdir().expect("the directory is made");
+    for name in [
+        "id3v23-legacy.mp3",
+        "flac-picard-totals.flac",
+        "invalid-utf8.flac",
+    ] {
+        let path = directory.path().join(name);
+        fs_err::copy(fixture(name), &path).expect("the fixture is copied");
+        let stamp =
+            || FileStamp::of(&fs_err::metadata(&path).expect("it is there")).expect("stamp");
+        let planned = stamp();
+        let tags = read_track(&path).expect("it reads").track.tags;
+        let tags = writable(&with(&tags, "ARTIST", &["A"]));
+
+        let result = check(&path, planned, &tags);
+
+        match name {
+            "invalid-utf8.flac" => {
+                assert!(
+                    matches!(result, Err(WriteError::NotStrict { .. })),
+                    "{result:?}"
+                );
+            }
+            _ => assert!(result.is_ok(), "{name}: {result:?}"),
+        }
+        assert!(
+            fs_err::read(&path).expect("it reads") == bytes(name),
+            "{name}"
+        );
+        assert_eq!(stamp(), planned, "{name}");
+    }
+}
+
+#[test]
+fn check_refuses_a_file_that_changed_is_missing_or_is_neither_format() {
+    let path = fixture("no-tags.mp3");
+    let stamp = FileStamp::of(&fs_err::metadata(&path).expect("there")).expect("stamp");
+    let tags = writable(&Tags::default());
+    let stale = FileStamp {
+        size: stamp.size + 1,
+        ..stamp
+    };
+    let readme = fixture("README.md");
+    let readme_stamp = FileStamp::of(&fs_err::metadata(&readme).expect("there")).expect("stamp");
+
+    assert!(matches!(
+        check(&path, stale, &tags),
+        Err(WriteError::Changed { .. })
+    ));
+    assert!(matches!(
+        check(&fixture("missing.mp3"), stamp, &tags),
+        Err(WriteError::Io { .. })
+    ));
+    assert!(matches!(
+        check(&readme, readme_stamp, &tags),
+        Err(WriteError::Unsupported { .. })
+    ));
+}
+
+fn walked(version: u8, flags: u8, body: &[u8]) -> Option<Vec<String>> {
+    let frames = walk::frames(&tag(version, flags, body))?;
+    Some(frames.into_iter().map(|frame| frame.written).collect())
+}
+
+#[test]
+fn the_frame_walk_reads_every_header_form() {
+    let two = |version| {
+        [
+            frame(version, "AAAA", b"x"),
+            frame(version, "BBBB", &[0xFF; 200]),
+        ]
+        .concat()
+    };
+    let ids = Some(vec!["AAAA".to_owned(), "BBBB".to_owned()]);
+
+    assert_eq!(walked(3, 0, &two(3)), ids);
+    assert_eq!(walked(4, 0, &two(4)), ids);
+    assert_eq!(walked(4, 0, &[two(4), vec![0; 20]].concat()), ids);
+    assert_eq!(
+        walked(2, 0, &frame(2, "TT2", b"x")),
+        Some(vec!["TT2".to_owned()])
+    );
+    // The whole tag unsynchronised: a zero follows each 0xFF, which the sizes leave out.
+    let unsynchronised: Vec<u8> = two(3)
+        .into_iter()
+        .flat_map(|byte| {
+            if byte == 0xFF {
+                vec![0xFF, 0]
+            } else {
+                vec![byte]
+            }
+        })
+        .collect();
+    assert_eq!(walked(3, 0x80, &unsynchronised), ids);
+    let extended_3 = [&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0][..], &two(3)].concat();
+    assert_eq!(walked(3, 0x40, &extended_3), ids);
+    let extended_4 = [&[0, 0, 0, 6, 1, 0][..], &two(4)].concat();
+    assert_eq!(walked(4, 0x40, &extended_4), ids);
+}
+
+#[test]
+fn the_frame_walk_refuses_what_it_cannot_follow() {
+    let whole = frame(4, "AAAA", b"xyz");
+
+    assert_eq!(walked(4, 0, &whole[..whole.len() - 1]), None);
+    assert_eq!(walked(4, 0, &whole[..5]), None);
+    assert_eq!(walked(4, 0, b"a b \0\0\0\x01\0\0x"), None);
+    assert_eq!(walk::frames(&tag(5, 0, &whole)), None);
+    assert_eq!(walk::frames(b"ID3"), None);
+}
+
+#[test]
+fn the_tag_length_counts_header_and_footer() {
+    assert_eq!(walk::id3v2_len(&tag(4, 0, &[0; 200])), Some(210));
+    assert_eq!(walk::id3v2_len(&tag(4, 0x10, &[0; 200])), Some(220));
+    assert_eq!(walk::id3v2_len(&tag(2, 0x10, &[0; 3])), Some(13));
+    assert_eq!(walk::id3v2_len(b"fLaC\0\0\0\0\0\0"), None);
+}
+
+#[test]
+fn the_comment_walk_gives_each_key() {
+    let file = flac(&[b"A=1", b"b=2=3", b"bare"]);
+
+    let blocks = walk::comment_blocks(&file).expect("the blocks walk");
+
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(
+        walk::comment_keys(blocks[0]),
+        Some(vec![&b"A"[..], b"b", b"bare"])
+    );
+    assert_eq!(walk::comment_keys(&[blocks[0], b"x"].concat()), None);
+    assert_eq!(walk::comment_keys(&blocks[0][..blocks[0].len() - 1]), None);
+    assert_eq!(walk::comment_blocks(&file[..20]), None);
+}
+
+proptest! {
+    #[test]
+    fn the_walks_take_any_bytes(
+        version in 0..6u8,
+        flags: u8,
+        body in prop::collection::vec(any::<u8>(), 0..200),
+    ) {
+        walk::frames(&tag(version, flags, &body));
+        walk::frames(&body);
+        walk::id3v2_len(&body);
+        walk::comment_keys(&body);
+        walk::comment_blocks(&[b"fLaC".as_slice(), &body].concat());
+    }
+}

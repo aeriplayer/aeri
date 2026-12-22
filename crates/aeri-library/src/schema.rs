@@ -13,6 +13,7 @@ const STEPS: &[M<'static>] = &[
     M::up(include_str!("migrations/0002_player_state.sql")),
     M::up(include_str!("migrations/0003_autoplaylists.sql")),
     M::up(include_str!("migrations/0004_reread_mp3.sql")),
+    M::up(include_str!("migrations/0005_reread_flac.sql")),
 ];
 
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
@@ -64,7 +65,7 @@ mod tests {
 
     #[test]
     fn the_schema_version_is_the_number_of_migrations() {
-        assert_eq!(STEPS.len(), 4);
+        assert_eq!(STEPS.len(), 5);
     }
 
     #[test]
@@ -93,6 +94,34 @@ mod tests {
     }
 
     #[test]
+    fn the_flac_reread_migration_marks_only_flac_rows_as_changed() {
+        let mut connection = Connection::open_in_memory().expect("opens");
+        MIGRATIONS
+            .to_version(&mut connection, 4)
+            .expect("the first four migrations apply");
+        connection
+            .execute_batch(
+                "INSERT INTO track (id, path, size, mtime_ns, codec) VALUES
+                     (7, x'61', 1, 100, 'mp3'),
+                     (8, x'62', 1, 200, 'flac');",
+            )
+            .expect("the rows are inserted");
+
+        MIGRATIONS
+            .to_latest(&mut connection)
+            .expect("the rest apply");
+
+        let tracks: Vec<(i64, i64)> = connection
+            .prepare("SELECT id, mtime_ns FROM track ORDER BY id")
+            .expect("prepares")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("queries")
+            .collect::<rusqlite::Result<_>>()
+            .expect("the rows are there");
+        assert_eq!(tracks, [(7, 100), (8, -1)]);
+    }
+
+    #[test]
     fn the_reread_migration_marks_only_mp3_rows_as_changed_and_keeps_their_places() {
         let mut connection = Connection::open_in_memory().expect("opens");
         MIGRATIONS
@@ -110,8 +139,8 @@ mod tests {
             .expect("the rows are inserted");
 
         MIGRATIONS
-            .to_latest(&mut connection)
-            .expect("the rest apply");
+            .to_version(&mut connection, 4)
+            .expect("the fourth applies");
 
         let tracks: Vec<(i64, i64)> = connection
             .prepare("SELECT id, mtime_ns FROM track ORDER BY id")

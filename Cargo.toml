@@ -81,7 +81,11 @@ thiserror = { version = "2.0.21", default-features = false }
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
 tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = [
+    "fmt",
+    "std",
+    "tracing-log",
+] }
 unicode-width = { version = "0.2.3", default-features = false }
 
 [workspace.lints.cargo]

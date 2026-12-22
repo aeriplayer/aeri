@@ -145,9 +145,9 @@ fn embedded(path: &Path) -> Result<Option<Cover>, ReadError> {
     let mut reader = symphonia::default::get_probe()
         .probe(&hint, stream, FormatOptions::default(), options)
         .map_err(|error| crate::read::convert(error, path))?;
-    let metadata = reader.metadata();
-    Ok(metadata
-        .current()
+    let container = reader.format_info().format;
+    let mut metadata = reader.metadata();
+    Ok(crate::read::revision(container, &mut metadata)
         .and_then(|revision| front_cover(&revision.media.visuals)))
 }
 

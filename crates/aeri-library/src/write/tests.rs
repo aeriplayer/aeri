@@ -379,6 +379,39 @@ fn a_variant_that_differs_from_its_field_is_reported() {
 }
 
 #[test]
+fn a_genre_that_refers_to_another_is_reported_with_what_to_write() {
+    for (value, means) in [
+        ("17", &["Rock"][..]),
+        ("RX", &["Remix"]),
+        ("(17)", &["Rock"]),
+        ("(4)Eurodisco", &["Eurodisco"]),
+    ] {
+        let reference = TagProblem::GenreReference {
+            field: field("GENRE"),
+            value: value.into(),
+            means: means.iter().map(ToString::to_string).collect(),
+        };
+
+        assert_eq!(problems(&[("GENRE", value)]), [reference], "{value}");
+    }
+    let message = problems(&[("GENRE", "17")])[0].to_string();
+    assert_eq!(
+        message,
+        "GENRE: \"17\" refers to a genre; write [\"Rock\"] instead"
+    );
+}
+
+#[test]
+fn a_genre_name_is_writable() {
+    for value in ["Rock", "1980s Pop"] {
+        assert!(
+            WritableTags::try_from(&tags(&[("GENRE", value)])).is_ok(),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn every_problem_is_reported_in_field_order() {
     assert_eq!(
         problems(&[
@@ -566,6 +599,7 @@ enum Break {
     Gain,
     Peak,
     Variant,
+    Genre,
 }
 
 /// Breaks one rule in `fields`, which keep every rule, and returns the problem that makes.
@@ -615,6 +649,11 @@ fn apply(broken: Break, fields: &mut Fields) -> TagProblem {
             field: set("REPLAYGAIN_TRACK_PEAK", &["loud"]),
             value: "loud".into(),
         },
+        Break::Genre => TagProblem::GenreReference {
+            field: set("GENRE", &["17"]),
+            value: "17".into(),
+            means: ["Rock".to_owned()].into(),
+        },
         Break::Variant => {
             set("ALBUMARTIST", &["A"]);
             TagProblem::Variant {
@@ -640,7 +679,7 @@ proptest! {
         mut fields in keeping_every_rule(),
         broken in prop::sample::select(&[
             Break::Name, Break::Empty, Break::Nul, Break::Twice, Break::Timestamp,
-            Break::Number, Break::Total, Break::Gain, Break::Peak, Break::Variant,
+            Break::Number, Break::Total, Break::Gain, Break::Peak, Break::Variant, Break::Genre,
         ][..]),
     ) {
         let expected = apply(broken, &mut fields);

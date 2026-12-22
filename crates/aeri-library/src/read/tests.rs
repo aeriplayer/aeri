@@ -185,6 +185,8 @@ fn an_id3v23_tags_date_frames_and_genre_references_read_as_id3v24_would_hold_the
             ("DATE", &["1999-04-03T12:30"]),
             ("GENRE", &["Rock", "Trance"]),
             ("TSOP", &["Sort Artist"]),
+            ("TRDA", &["4th March"]),
+            ("TSIZ", &["4096"]),
         ])
     );
     let date = read
@@ -257,7 +259,7 @@ fn each_value_of_a_genre_frame_is_resolved_on_its_own() {
 fn upgraded(frames: &[(&str, &str)]) -> Vec<(String, String, String)> {
     let mut raws: Vec<Raw> = frames
         .iter()
-        .map(|(key, value)| Raw::spelled(key, value))
+        .map(|(key, value)| Raw::spelled(key, value, Origin::of(key), 0))
         .collect();
     upgrade_dates(&mut raws);
     raws.into_iter()
@@ -349,7 +351,7 @@ fn an_original_year_is_read_as_the_original_release_time_unless_the_tag_has_one(
 
 #[test]
 fn a_renamed_original_year_fills_the_field_its_successor_would() {
-    let mut raws = vec![Raw::spelled("TORY", "1970")];
+    let mut raws = vec![Raw::spelled("TORY", "1970", Origin::Text, 0)];
     upgrade_dates(&mut raws);
 
     let fields: Vec<String> = map::name(map::ID3, &raws)
@@ -573,12 +575,48 @@ fn reading_a_file_leaves_its_bytes_and_modification_time_alone() {
     assert_eq!(before, after);
 }
 
+#[test]
+fn a_flacs_own_tags_are_read_past_an_id3v2_tag_in_front() {
+    let read = read("flac-with-id3v2.flac");
+
+    assert_eq!(fields(&read), expected([("TITLE", &["From FLAC"])]));
+}
+
+#[test]
+fn a_flac_track_number_written_with_its_total_is_read_once() {
+    let base = fs_err::read(fixture("no-tags.flac")).expect("the fixture is there");
+    let comment = b"TRACKNUMBER=3/10";
+    let length = u32::try_from(comment.len()).expect("short").to_le_bytes();
+    let block = [&[0; 4][..], &1_u32.to_le_bytes(), &length, comment].concat();
+    let size = u32::try_from(block.len()).expect("short").to_be_bytes();
+    let file = [
+        &base[..4],
+        &[0],
+        &base[5..42],
+        &[0x84],
+        &size[1..],
+        &block,
+        &base[42..],
+    ]
+    .concat();
+    let directory = tempfile::tempdir().expect("the directory is made");
+    let path = directory.path().join("track.flac");
+    fs_err::write(&path, file).expect("it is written");
+
+    let read = read_track(&path).expect("it reads");
+
+    assert_eq!(fields(&read), expected([("TRACKNUMBER", &["3/10"])]));
+}
+
 mod mapping {
-    use super::super::Raw;
     use super::super::map::{ID3, VORBIS, name};
+    use super::super::{Origin, Raw};
 
     fn names(rules: &[super::super::map::Rule], keys: &[&str]) -> Vec<String> {
-        let raws: Vec<Raw> = keys.iter().map(|key| Raw::spelled(key, "v")).collect();
+        let raws: Vec<Raw> = keys
+            .iter()
+            .map(|key| Raw::spelled(key, "v", Origin::Vorbis, 0))
+            .collect();
         name(rules, &raws)
             .into_iter()
             .map(|named| named.field)
@@ -611,9 +649,9 @@ mod mapping {
     #[test]
     fn a_lost_user_text_frame_is_prefixed_so_it_cannot_pass_for_the_field() {
         let raws = [
-            Raw::spelled("TPE2", "x"),
-            Raw::user_text("ALBUMARTIST", "y"),
-            Raw::user_text("Mood", "z"),
+            Raw::spelled("TPE2", "x", Origin::Text, 0),
+            Raw::user_text("ALBUMARTIST", "y", 0),
+            Raw::user_text("Mood", "z", 0),
         ];
 
         let named: Vec<String> = name(ID3, &raws).into_iter().map(|n| n.field).collect();

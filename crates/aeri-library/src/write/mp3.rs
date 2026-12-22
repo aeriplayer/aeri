@@ -1,0 +1,508 @@
+//! An MP3's canonical form: one `ID3v2.4` tag, its text in UTF-8, and no `ID3v1` or APE tag.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Cursor;
+use std::sync::Arc;
+
+use aeri_core::FieldName;
+use lofty::TextEncoding;
+use lofty::config::ParsingMode;
+use lofty::file::AudioFile as _;
+use lofty::id3::v2::{
+    CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2Version, TextInformationFrame,
+    TimestampFrame,
+};
+use lofty::io::FileLike;
+use lofty::mpeg::MpegFile;
+use lofty::tag::items::Timestamp;
+use lofty::tag::{TagExt as _, TagType};
+
+use crate::read::{self, Id3Frame, Origin, Raw, genre, map};
+use crate::write::check::{Contents, agree, chain, parse_options, write_options};
+use crate::write::{Normalization, OtherTag, WritableTags, WriteError, walk};
+
+/// The frames `ID3v2.4` removed without a successor.
+const REMOVED: [&str; 4] = ["EQUA", "RVAD", "TRDA", "TSIZ"];
+
+/// The frames `ID3v2.4` replaced, which are never written.
+const REPLACED: [&str; 4] = ["TYER", "TDAT", "TIME", "TORY"];
+
+/// The text frames a new field is written as, when its name is one. Any other name without a
+/// rule is a `TXXX` description.
+const NEW_TEXT: [&str; 29] = [
+    "TIT1", "TIT3", "TOAL", "TSRC", "TPE3", "TPE4", "TOPE", "TEXT", "TOLY", "TENC", "TBPM", "TLEN",
+    "TKEY", "TLAN", "TFLT", "TMED", "TMOO", "TCOP", "TPRO", "TPUB", "TOWN", "TRSN", "TRSO", "TOFN",
+    "TDLY", "TSSE", "TSOA", "TSOP", "TSOT",
+];
+
+/// The text of an `ID3v2.2` frame `lofty` leaves as bytes: an encoding, then Latin-1 or UTF-16.
+fn legacy_text(data: &[u8]) -> Option<String> {
+    let (&encoding, text) = data.split_first()?;
+    let text = match encoding {
+        0 => text.iter().map(|&byte| char::from(byte)).collect(),
+        1 => {
+            let (mark, units) = text.split_first_chunk::<2>()?;
+            let unit = if *mark == [0xFF, 0xFE] {
+                u16::from_le_bytes
+            } else {
+                u16::from_be_bytes
+            };
+            let units = units.as_chunks::<2>().0.iter().map(|&pair| unit(pair));
+            char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .ok()?
+        }
+        _ => return None,
+    };
+    Some(text.trim_end_matches('\0').to_owned())
+}
+
+/// What a frame holds, when a write builds it anew from the fields.
+struct Field<'a> {
+    id: &'a str,
+    description: &'a str,
+    text: Cow<'a, str>,
+    encoding: TextEncoding,
+}
+
+fn field_of<'a>(frame: &'a Frame<'_>) -> Option<Field<'a>> {
+    let id = frame.id_str();
+    let written = || Origin::of(read::four_letter_id(id)) != Origin::Kept;
+    let (description, text, encoding) = match frame {
+        Frame::Text(frame) if written() => ("", Cow::from(&*frame.value), frame.encoding),
+        Frame::Timestamp(frame) => ("", frame.timestamp.to_string().into(), frame.encoding),
+        Frame::UserText(frame) if !frame.description.is_empty() => (
+            &*frame.description,
+            Cow::from(&*frame.content),
+            frame.encoding,
+        ),
+        Frame::Comment(frame) => (
+            &*frame.description,
+            Cow::from(&*frame.content),
+            frame.encoding,
+        ),
+        Frame::Binary(frame) if matches!(id, "TDA" | "TIM") => {
+            ("", legacy_text(&frame.data)?.into(), TextEncoding::Latin1)
+        }
+        _ => return None,
+    };
+    Some(Field {
+        id,
+        description,
+        text,
+        encoding,
+    })
+}
+
+/// `lofty`'s frames as the reader's raw tags, named and dated by the reader's own functions.
+fn raws(tag: &Id3v2Tag) -> Vec<Raw> {
+    let fields: Vec<Field<'_>> = tag.into_iter().filter_map(field_of).collect();
+    read::id3_raws(fields.iter().map(|field| Id3Frame {
+        // `lofty` upgrades `ID3v2.2`'s year to `TDRC`, which the reader cannot join a date to.
+        id: if tag.original_version() == Id3v2Version::V2 && field.id == "TDRC" {
+            "TYER"
+        } else {
+            field.id
+        },
+        description: field.description,
+        text: vec![&field.text],
+    }))
+}
+
+/// Refuses a file of which `lofty` holds fewer frames than it has. `symphonia` passes over some
+/// that `lofty` keeps one of, so reading the written file back cannot see one go.
+fn count_frames(bytes: &[u8], tag: &Id3v2Tag, before: &Contents) -> Result<(), WriteError> {
+    let frames = walk::frames(bytes).ok_or_else(|| WriteError::NotStrict {
+        path: before.path(),
+        reason: "its ID3v2 frames do not fill the tag".into(),
+    })?;
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for frame in &frames {
+        let id = read::four_letter_id(&frame.written);
+        // Those aeri reads are built from what `symphonia` read.
+        if Origin::of(id) == Origin::Kept && !REMOVED.contains(&id) {
+            *counts.entry(&frame.parsed).or_default() += 1;
+        }
+    }
+    for (id, count) in counts {
+        let parsed = tag.into_iter().filter(|frame| frame.id_str() == id).count();
+        if parsed < count {
+            return Err(WriteError::WouldLose {
+                path: before.path(),
+                what: format!("a repeated {id} frame").into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Where a field is written.
+enum Target<'a> {
+    Text(&'a str),
+    Timestamp(&'a str),
+    UserText(&'a str),
+    Comment(&'a str),
+    /// One half of `TRCK` or `TPOS`.
+    Pair {
+        id: &'a str,
+        total: bool,
+    },
+}
+
+impl<'a> Target<'a> {
+    /// The place `key` of a rule in `map` names.
+    fn of_rule(key: &'a str) -> Self {
+        if let Some((id, half)) = key.split_once('/') {
+            Self::Pair {
+                id,
+                total: half == "TOTAL",
+            }
+        } else if let Some(description) = key.strip_prefix("TXXX:") {
+            Self::UserText(description)
+        } else {
+            match Origin::of(key) {
+                Origin::Comment => Self::Comment(""),
+                Origin::Timestamp => Self::Timestamp(key),
+                _ => Self::Text(key),
+            }
+        }
+    }
+
+    /// The place the file holds `raw`, if a write can put a value there.
+    fn of_raw(raw: &'a Raw) -> Option<Self> {
+        match raw.origin {
+            Origin::Text if !REPLACED.contains(&raw.key.as_str()) => Some(Self::Text(&raw.key)),
+            Origin::Timestamp => Some(Self::Timestamp(&raw.key)),
+            Origin::UserText => Some(Self::UserText(&raw.source)),
+            Origin::Comment if raw.key == "COMM" => Some(Self::Comment("")),
+            Origin::Comment => Some(Self::Comment(&raw.source)),
+            Origin::Text | Origin::Kept | Origin::Vorbis => None,
+        }
+    }
+
+    /// The place of a field the file does not have.
+    fn new_field(name: &'a str) -> Self {
+        if NEW_TEXT.contains(&name) {
+            Self::Text(name)
+        } else if Origin::of(name) == Origin::Timestamp && name != "TDRC" {
+            Self::Timestamp(name)
+        } else {
+            Self::UserText(name)
+        }
+    }
+
+    fn label(&self) -> Cow<'a, str> {
+        match *self {
+            Self::Text(id) | Self::Timestamp(id) | Self::Pair { id, .. } => id.into(),
+            Self::UserText(description) => format!("TXXX:{description}").into(),
+            Self::Comment("") => "COMM".into(),
+            Self::Comment(description) => format!("COMM:{description}").into(),
+        }
+    }
+}
+
+/// The frame the file holds `raw` in, spelled as it has it.
+fn label_of(raw: &Raw) -> Cow<'_, str> {
+    match raw.origin {
+        Origin::UserText => format!("TXXX:{}", raw.source).into(),
+        Origin::Comment if raw.key != "COMM" => format!("COMM:{}", raw.source).into(),
+        _ => raw.source.split('/').next().unwrap_or(&raw.source).into(),
+    }
+}
+
+/// What the move of `field`'s values from `origins` to `target` changes.
+fn moved(field: &FieldName, origins: &[&Raw], target: &Target<'_>, done: &mut Vec<Normalization>) {
+    let to = target.label();
+    let mut frames = BTreeSet::new();
+    for raw in origins.iter().filter(|raw| raw.origin != Origin::Kept) {
+        let from = label_of(raw);
+        if from == to {
+            frames.insert(raw.frame);
+            continue;
+        }
+        let change = Normalization::KeyChanged {
+            field: field.clone(),
+            from: from.into(),
+            to: (&*to).into(),
+        };
+        if !done.contains(&change) {
+            done.push(change);
+        }
+    }
+    if frames.len() > 1 {
+        done.push(Normalization::FramesJoined {
+            field: field.clone(),
+            frames: frames.len(),
+        });
+    }
+}
+
+fn frame_id(id: &str, before: &Contents) -> Result<FrameId<'static>, WriteError> {
+    FrameId::new(id.to_owned()).map_err(|error| WriteError::Encode {
+        path: before.path(),
+        reason: chain(&error),
+    })
+}
+
+fn text_frame(id: &str, text: String, before: &Contents) -> Result<Frame<'static>, WriteError> {
+    let id = frame_id(id, before)?;
+    Ok(Frame::Text(TextInformationFrame::new(
+        id,
+        TextEncoding::UTF8,
+        text,
+    )))
+}
+
+/// Puts the frames `tags` give into `tag`, from which those of the file have been taken.
+fn build(
+    tag: &mut Id3v2Tag,
+    languages: &BTreeMap<String, [u8; 3]>,
+    before: &Contents,
+    tags: &WritableTags,
+    done: &mut Vec<Normalization>,
+) -> Result<(), WriteError> {
+    let dropped: BTreeSet<Box<str>> = done
+        .iter()
+        .filter_map(|change| match change {
+            Normalization::FrameDropped { id } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let named = map::name(map::ID3, &before.raws);
+    let mut pairs: BTreeMap<&str, [Option<&str>; 2]> = BTreeMap::new();
+    for (field, values) in tags.tags().iter() {
+        let name = field.as_str();
+        if dropped.contains(name) {
+            continue;
+        }
+        let origins: Vec<&Raw> = named
+            .iter()
+            .filter(|named| named.field == name && !named.raw.value.is_empty())
+            .map(|named| named.raw)
+            .collect();
+        let rule = map::ID3.iter().find(|rule| rule.field == name);
+        let target = match rule.and_then(|rule| rule.keys.first()) {
+            Some(key) => Target::of_rule(key),
+            None if origins.is_empty() => Target::new_field(name),
+            // What cannot be written stays in the frame it is in.
+            None => match origins.iter().find_map(|raw| Target::of_raw(raw)) {
+                Some(target) => target,
+                None => continue,
+            },
+        };
+        moved(field, &origins, &target, done);
+        let joined = || {
+            let values: Vec<&str> = values.iter().map(|value| &**value).collect();
+            values.join("\0")
+        };
+        match target {
+            Target::Pair { id, total } => {
+                pairs.entry(id).or_default()[usize::from(total)] = values.first().map(Arc::as_ref);
+            }
+            Target::Text(id) => drop(tag.insert(text_frame(id, joined(), before)?)),
+            Target::Timestamp(id) => {
+                let timestamp = Timestamp::parse(&mut joined().as_bytes(), ParsingMode::Strict);
+                let timestamp = timestamp.ok().flatten().ok_or_else(|| WriteError::Encode {
+                    path: before.path(),
+                    reason: format!("{name} is not a date").into(),
+                })?;
+                let id = frame_id(id, before)?;
+                drop(tag.insert(Frame::Timestamp(TimestampFrame::new(
+                    id,
+                    TextEncoding::UTF8,
+                    timestamp,
+                ))));
+            }
+            Target::UserText(description) => {
+                drop(tag.insert(Frame::UserText(ExtendedTextFrame::new(
+                    TextEncoding::UTF8,
+                    description.to_owned(),
+                    joined(),
+                ))));
+            }
+            Target::Comment(description) => {
+                if values.len() > 1 {
+                    return Err(WriteError::OneValueOnly {
+                        path: before.path(),
+                        field: field.clone(),
+                        count: values.len(),
+                    });
+                }
+                let language = languages.get(description).copied().unwrap_or(*b"eng");
+                drop(tag.insert(Frame::Comment(CommentFrame::new(
+                    TextEncoding::UTF8,
+                    language,
+                    description.to_owned(),
+                    joined(),
+                ))));
+            }
+        }
+    }
+    for (id, [number, total]) in pairs {
+        let number = number.unwrap_or_default();
+        let text = total.map_or_else(|| number.to_owned(), |total| format!("{number}/{total}"));
+        drop(tag.insert(text_frame(id, text, before)?));
+    }
+    Ok(())
+}
+
+/// What becomes of the file's frames: those a write builds anew or `ID3v2.4` has no place for are
+/// left out, and every other is kept as `lofty` parsed it.
+fn kept(parsed: Id3v2Tag) -> Id3v2Tag {
+    let mut kept = Id3v2Tag::default();
+    for frame in parsed {
+        let removed = REMOVED.contains(&read::four_letter_id(frame.id_str()));
+        if !removed && field_of(&frame).is_none() {
+            drop(kept.insert(frame));
+        }
+    }
+    kept
+}
+
+/// Records what the frames of `parsed` and of the file lose by being written as `ID3v2.4`.
+fn upgrades(parsed: &Id3v2Tag, before: &Contents, done: &mut Vec<Normalization>) {
+    let from_minor = match parsed.original_version() {
+        Id3v2Version::V2 => Some(2),
+        Id3v2Version::V3 => Some(3),
+        Id3v2Version::V4 => None,
+    };
+    if let Some(from_minor) = from_minor {
+        done.push(Normalization::Id3v2Upgraded { from_minor });
+    }
+    if parsed
+        .into_iter()
+        .filter_map(field_of)
+        .any(|field| field.encoding != TextEncoding::UTF8)
+    {
+        done.push(Normalization::ReencodedUtf8);
+    }
+    for id in ["EQUA", "RVAD", "TRDA", "TSIZ", "TDAT", "TIME"] {
+        let in_raws = before
+            .raws
+            .iter()
+            .any(|raw| raw.origin == Origin::Text && raw.key == id);
+        if in_raws || before.rest.iter().any(|tag| tag.key == id) {
+            done.push(Normalization::FrameDropped { id: id.into() });
+        }
+    }
+    for field in parsed.into_iter().filter_map(field_of) {
+        if read::four_letter_id(field.id) != "TCON" {
+            continue;
+        }
+        for value in field.text.split('\0') {
+            let names = genre::names(value);
+            if names != [value] {
+                done.push(Normalization::GenreResolved {
+                    from: value.into(),
+                    to: names.join(", ").into(),
+                });
+            }
+        }
+    }
+    let involved = |raw: &Raw| raw.origin == Origin::Kept && raw.key == "IPLS";
+    if from_minor.is_some() && before.raws.iter().any(involved) {
+        done.push(Normalization::KeyChanged {
+            field: "TIPL".into(),
+            from: "IPLS".into(),
+            to: "TIPL".into(),
+        });
+    }
+}
+
+/// The length of `bytes` without the `ID3v1` tags they end with.
+///
+/// An APE footer's preamble, `APETAGEX`, holds `TAG` where such a tag would start.
+fn without_id3v1(bytes: &[u8]) -> usize {
+    let start = walk::id3v2_len(bytes).unwrap_or(0);
+    let mut end = bytes.len();
+    while let Some(at) = end.checked_sub(128).filter(|&at| at >= start)
+        && bytes[at..end].starts_with(b"TAG")
+        && !at
+            .checked_sub(3)
+            .is_some_and(|preamble| bytes[preamble..end].starts_with(b"APETAGEX"))
+    {
+        end = at;
+    }
+    end
+}
+
+/// Cuts `file`, which holds `bytes`, to `length`, and says whether that removed anything.
+fn cut<F: FileLike>(file: &mut F, bytes: &[u8], length: usize) -> std::io::Result<bool> {
+    if length == bytes.len() {
+        return Ok(false);
+    }
+    file.truncate(length as u64)?;
+    Ok(true)
+}
+
+pub(super) fn rewrite<F>(
+    file: &mut F,
+    bytes: &[u8],
+    before: &Contents,
+    tags: &WritableTags,
+    done: &mut Vec<Normalization>,
+) -> Result<(), WriteError>
+where
+    F: FileLike,
+{
+    let not_strict = |reason| WriteError::NotStrict {
+        path: before.path(),
+        reason,
+    };
+    // `lofty`'s strict parse refuses an `ID3v1` tag without a four-digit year, and the write
+    // removes the tag anyway, so it goes before the parse.
+    let kept_bytes = &bytes[..without_id3v1(bytes)];
+    let mpeg = MpegFile::read_from(&mut Cursor::new(kept_bytes), parse_options(true))
+        .map_err(|error| not_strict(chain(&error)))?;
+    let has_frames =
+        !(before.raws.is_empty() && before.rest.is_empty() && before.pictures.is_empty());
+    // A tag anywhere else would be left behind the one written.
+    if has_frames && !bytes.starts_with(b"ID3") {
+        return Err(not_strict("its ID3v2 tag is not at the start".into()));
+    }
+    let parsed = mpeg.id3v2().cloned().unwrap_or_default();
+    agree(before, map::ID3, &raws(&parsed), false)?;
+    if mpeg.id3v2().is_some() {
+        count_frames(bytes, &parsed, before)?;
+        upgrades(&parsed, before, done);
+    }
+
+    let languages = (&parsed)
+        .into_iter()
+        .filter_map(|frame| match frame {
+            Frame::Comment(frame) => Some((frame.description.to_string(), frame.language)),
+            _ => None,
+        })
+        .collect();
+    let mut tag = kept(parsed);
+    build(&mut tag, &languages, before, tags, done)?;
+
+    let encode = |error: &dyn std::error::Error| WriteError::Encode {
+        path: before.path(),
+        reason: chain(error),
+    };
+    let mut id3v1 = cut(file, bytes, kept_bytes.len()).map_err(|error| encode(&error))?;
+    file.rewind().map_err(|error| encode(&error))?;
+    tag.save_to(file, write_options())
+        .map_err(|error| encode(&error))?;
+    if mpeg.ape().is_some() {
+        file.rewind().map_err(|error| encode(&error))?;
+        TagType::Ape
+            .remove_from(file, write_options())
+            .map_err(|error| encode(&error))?;
+        // One that was in front of the APE tag is at the end now.
+        let mut left = Vec::new();
+        file.rewind().map_err(|error| encode(&error))?;
+        file.read_to_end(&mut left)
+            .map_err(|error| encode(&error))?;
+        id3v1 |= cut(file, &left, without_id3v1(&left)).map_err(|error| encode(&error))?;
+    }
+    if id3v1 {
+        done.push(Normalization::TagRemoved(OtherTag::Id3v1));
+    }
+    if mpeg.ape().is_some() {
+        done.push(Normalization::TagRemoved(OtherTag::Ape));
+    }
+    Ok(())
+}
