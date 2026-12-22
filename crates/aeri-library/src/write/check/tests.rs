@@ -387,8 +387,13 @@ fn an_ape_tag_at_the_end_of_a_flac_goes_and_the_audio_stays_byte_for_byte() {
         &["ID3v1 tag removed", "APE tag removed"][..],
         &["APE tag removed"][..],
     );
+    // Without the header, and with the footer not announcing one.
+    let mut headerless = ape().split_off(32);
+    let flags = headerless.len() - 12;
+    headerless[flags..flags + 4].fill(0);
     for (case, end, removed) in [
         ("alone", ape(), one),
+        ("without a header", headerless, one),
         ("twice", [ape(), ape()].concat(), one),
         ("behind ID3v1", [v1.clone(), ape()].concat(), both),
         ("in front of ID3v1", [ape(), v1].concat(), both),
