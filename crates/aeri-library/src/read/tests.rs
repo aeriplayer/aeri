@@ -195,6 +195,56 @@ fn an_id3v23_tags_date_frames_and_genre_references_read_as_id3v24_would_hold_the
 }
 
 #[test]
+fn an_id3v22_tags_frames_fill_the_same_fields_as_their_four_letter_successors() {
+    let read = read("id3v22.mp3");
+
+    assert_eq!(
+        fields(&read),
+        expected([
+            ("ALBUM", &["Old Album"]),
+            ("ALBUMARTIST", &["Old Band"]),
+            ("ARTIST", &["Old Artist"]),
+            ("COMMENT", &["an old comment"]),
+            ("DATE", &["1999-04-03T12:30"]),
+            ("DISCNUMBER", &["1"]),
+            ("GENRE", &["Rock"]),
+            ("MOOD", &["calm"]),
+            ("TDOR", &["1980"]),
+            ("TITLE", &["Old Title"]),
+            ("TOTALDISCS", &["2"]),
+            ("TOTALTRACKS", &["10"]),
+            ("TRACKNUMBER", &["3"]),
+            ("USLT", &["la la"]),
+        ])
+    );
+    let title = read
+        .tags
+        .iter()
+        .find(|entry| entry.field.as_str() == "TITLE");
+    assert_eq!(title.map(|entry| &*entry.source_key), Some("TIT2"));
+}
+
+#[test]
+fn a_three_letter_frame_id_takes_its_id3v23_name() {
+    for (old, new) in [
+        ("TYE", "TYER"),
+        ("TDA", "TDAT"),
+        ("TIM", "TIME"),
+        ("TOR", "TORY"),
+        ("TRD", "TRDA"),
+        ("TSI", "TSIZ"),
+        ("IPL", "IPLS"),
+        ("EQU", "EQUA"),
+        ("RVA", "RVAD"),
+        ("TT2", "TIT2"),
+        ("ZZZ", "ZZZ"),
+        ("TYER", "TYER"),
+    ] {
+        assert_eq!(four_letter_id(old), new, "{old}");
+    }
+}
+
+#[test]
 fn each_value_of_a_genre_frame_is_resolved_on_its_own() {
     assert_eq!(
         fields(&read("id3v24-genres.mp3")),

@@ -5,6 +5,7 @@
 //!
 //! - An empty value is dropped. A value that is not UTF-8 keeps the replacement character
 //!   `symphonia` put in its place, so the damage stays visible.
+//! - An `ID3v2.2` frame is read under its `ID3v2.3` name, so `TT2` is `TIT2`.
 //! - An `ID3v2` text frame's NUL-separated values are several values. `TRCK` and `TPOS` split at
 //!   the slash into a number and a total.
 //! - A `TCON` value that names an `ID3v1` genre by number reads as that genre's name.
@@ -346,7 +347,7 @@ fn id3_raws<'a>(tags: impl Iterator<Item = &'a Tag>) -> Vec<Raw> {
     let mut raws = Vec::new();
     let mut pairs: Vec<(&str, &str)> = Vec::new();
     for tag in tags {
-        let key = tag.raw.key.as_str();
+        let key = four_letter_id(&tag.raw.key);
         match key {
             "TXXX" => {
                 let description = sub_field(tag, "DESCRIPTION").unwrap_or_default();
@@ -390,6 +391,24 @@ fn id3_raws<'a>(tags: impl Iterator<Item = &'a Tag>) -> Vec<Raw> {
     }
     upgrade_dates(&mut raws);
     raws
+}
+
+/// The `ID3v2.3` name of a frame `ID3v2.2` gave three letters. Any other id is returned as it is.
+fn four_letter_id(id: &str) -> &str {
+    // `upgrade_v2` goes on to `ID3v2.4`, where `TYE` cannot be joined with its date, and it does
+    // not know every id.
+    match id {
+        "TYE" => "TYER",
+        "TDA" => "TDAT",
+        "TIM" => "TIME",
+        "TOR" => "TORY",
+        "TRD" => "TRDA",
+        "TSI" => "TSIZ",
+        "IPL" => "IPLS",
+        "EQU" => "EQUA",
+        "RVA" => "RVAD",
+        _ => lofty::id3::v2::upgrade_v2(id).unwrap_or(id),
+    }
 }
 
 /// The values of a text frame, which `ID3v2` separates with NUL.
