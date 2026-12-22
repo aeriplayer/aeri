@@ -31,11 +31,12 @@ const COVERAGE_STEPS: [&[&str]; 2] = [
 ];
 
 /// Fuzz targets with the directory of seed inputs each starts from, relative to `fuzz/`.
-const FUZZ_TARGETS: [(&str, &str); 4] = [
+const FUZZ_TARGETS: [(&str, &str); 5] = [
     ("decode", "../crates/aeri-decode/tests/fixtures"),
     ("m3u", "../crates/aeri-player/tests/fixtures"),
     ("script", "../crates/aeri-script/tests/fixtures"),
     ("tags", "../crates/aeri-library/tests/fixtures"),
+    ("tag_write", "../crates/aeri-library/tests/fixtures"),
 ];
 
 const DEFAULT_MUTANTS_BASE: &str = "origin/main";
