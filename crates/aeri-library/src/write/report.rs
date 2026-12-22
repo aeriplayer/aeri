@@ -60,6 +60,11 @@ pub enum Normalization {
         /// The field.
         field: FieldName,
     },
+    /// The slash of a track or disc number that has no total after it is not written.
+    SlashDropped {
+        /// The total's field.
+        field: FieldName,
+    },
     /// A genre the file gives by number is written by name.
     GenreResolved {
         /// What the file holds.
@@ -119,6 +124,11 @@ impl fmt::Display for Normalization {
             Self::NumberTrimmed { field } => write!(
                 f,
                 "spaces around `{}` trimmed",
+                field.as_str().escape_debug()
+            ),
+            Self::SlashDropped { field } => write!(
+                f,
+                "slash before the empty `{}` dropped",
                 field.as_str().escape_debug()
             ),
             Self::GenreResolved { from, to } => write!(f, "genre {from:?} written as {to:?}"),

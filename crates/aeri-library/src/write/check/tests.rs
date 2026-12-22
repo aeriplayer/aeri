@@ -1509,3 +1509,70 @@ fn a_dropped_frames_group_identifier_is_not_reported_again() {
         ]
     );
 }
+
+#[test]
+fn check_and_write_both_report_a_slash_dropped_before_an_empty_total() {
+    for (id, stored, field) in [("TRCK", "3/", "TOTALTRACKS"), ("TPOS", "1/", "TOTALDISCS")] {
+        let directory = tempfile::tempdir().expect("the directory is made");
+        let path = directory.path().join("track.mp3");
+        fs_err::write(&path, mp3(4, &[text(id, stored)])).expect("it is written");
+        let planned = FileStamp::of(&fs_err::metadata(&path).expect("it is there")).expect("stamp");
+        let tags = read_track(&path).expect("it reads").track.tags;
+        let tags = writable(&with(&tags, "TITLE", &["New"]));
+
+        let checked = check(&path, planned, &tags).expect("it can be written");
+        let written = write(&path, planned, &tags).expect("it is written");
+
+        let expected = [format!("slash before the empty `{field}` dropped")];
+        assert_eq!(said(&checked), expected, "{id}");
+        assert_eq!(said(&written.normalizations), expected, "{id}");
+        let planned = FileStamp::of(&fs_err::metadata(&path).expect("it is there")).expect("stamp");
+        let tags = writable(&read_track(&path).expect("it reads").track.tags);
+        let checked = check(&path, planned, &tags).expect("it can be written");
+        let again = write(&path, planned, &tags).expect("it is written");
+        assert_eq!(said(&checked), [] as [&str; 0], "{id}");
+        assert_eq!(said(&again.normalizations), [] as [&str; 0], "{id}");
+    }
+}
+
+#[test]
+fn a_slash_dropped_before_an_empty_total_is_reported_once() {
+    for (stored, fields) in [
+        (
+            "/",
+            &["slash before the empty `TOTALTRACKS` dropped"] as &[&str],
+        ),
+        (
+            "3/ ",
+            &[
+                "spaces around `TOTALTRACKS` trimmed",
+                "slash before the empty `TOTALTRACKS` dropped",
+            ],
+        ),
+    ] {
+        let original = mp3(4, &[text("TRCK", stored), text("TIT2", "T")]);
+        let tags = with(&own(&original), "TITLE", &["New"]);
+
+        let (file, done) = written(&original, &tags);
+
+        assert_eq!(said(&done), fields, "{stored:?}");
+        let (_, again) = written(&file, &own(&file));
+        assert_eq!(again, [], "{stored:?}");
+    }
+}
+
+#[test]
+fn a_number_without_a_slash_or_a_total_the_edit_adds_reports_no_slash() {
+    for (id, stored, field, value) in [
+        ("TRCK", "3", "TITLE", "New"),
+        ("TPOS", "1", "TITLE", "New"),
+        ("TRCK", "3/", "TOTALTRACKS", "10"),
+    ] {
+        let original = mp3(4, &[text(id, stored)]);
+        let tags = with(&own(&original), field, &[value]);
+
+        let (_, done) = written(&original, &tags);
+
+        assert_eq!(done, [], "{id} {stored:?}");
+    }
+}

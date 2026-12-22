@@ -146,15 +146,23 @@ fn ungrouped(frames: &[walk::FrameId], written: &[walk::FrameId], done: &mut Vec
     }
 }
 
-/// Records each number the file holds with spaces around it, where the number written is the same
-/// without them.
-fn trimmed(before: &Contents, tags: &WritableTags, done: &mut Vec<Normalization>) {
+/// Records each number the file holds with spaces around it, or with a slash and no total, where
+/// the number written is the same without them.
+fn numbers(before: &Contents, tags: &WritableTags, done: &mut Vec<Normalization>) {
     for named in map::name(map::ID3, &before.raws) {
         let written = tags.tags().get(&named.field).first();
-        if named.raw.padded && written.map_or("", |value| value) == named.raw.value {
-            let change = Normalization::NumberTrimmed {
-                field: named.field.as_str().into(),
-            };
+        if written.map_or("", |value| value) != named.raw.value {
+            continue;
+        }
+        let field: FieldName = named.field.as_str().into();
+        let trimmed = named.raw.padded.then(|| Normalization::NumberTrimmed {
+            field: field.clone(),
+        });
+        let slash = named
+            .raw
+            .bare_slash
+            .then_some(Normalization::SlashDropped { field });
+        for change in trimmed.into_iter().chain(slash) {
             if !done.contains(&change) {
                 done.push(change);
             }
@@ -530,7 +538,7 @@ where
         .collect();
     let mut tag = kept(parsed);
     build(&mut tag, &languages, before, tags, done)?;
-    trimmed(before, tags, done);
+    numbers(before, tags, done);
 
     let io = |source| WriteError::Io {
         path: before.path(),
