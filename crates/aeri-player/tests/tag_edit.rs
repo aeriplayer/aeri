@@ -9,6 +9,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use aeri_core::{Change, FieldName, Source, Tags, Track};
+    use aeri_library::WritableTags;
     use aeri_player::{
         ChangeSet, FieldState, FileStamp, Snapshot, TagEdits, TagSelection, UnplannableError,
     };
@@ -299,6 +300,138 @@ mod tests {
         assert_eq!(names(edits.fields()), ["MOOD"]);
     }
 
+    /// A file as Picard writes its totals: the same value under two names.
+    const BOTH_TOTALS: [(&str, &str); 4] = [
+        ("TITLE", "t"),
+        ("TOTALTRACKS", "10"),
+        ("TRACKNUMBER", "1"),
+        ("TRACKTOTAL", "10"),
+    ];
+
+    #[test]
+    fn setting_a_field_drops_its_other_name_that_held_the_same_values() {
+        let selection = selection(&[("a", tags(&BOTH_TOTALS))]);
+        let mut edits = TagEdits::default();
+        edits.set("TOTALTRACKS".into(), values(&["11"]));
+
+        let set = selection.plan(&edits);
+
+        let expected = tags(&[("TITLE", "t"), ("TOTALTRACKS", "11"), ("TRACKNUMBER", "1")]);
+        assert_eq!(planned(&set), [(Path::new("a"), &expected)]);
+        WritableTags::try_from(&expected).expect("the file can be written");
+    }
+
+    #[test]
+    fn removing_a_field_removes_its_other_name() {
+        let selection = selection(&[("a", tags(&BOTH_TOTALS))]);
+        let mut edits = TagEdits::default();
+        edits.remove("TOTALTRACKS".into());
+
+        let set = selection.plan(&edits);
+
+        let expected = tags(&[("TITLE", "t"), ("TRACKNUMBER", "1")]);
+        assert_eq!(planned(&set), [(Path::new("a"), &expected)]);
+    }
+
+    #[test]
+    fn adding_to_a_field_drops_its_other_name_that_held_the_same_values() {
+        let selection = selection(&[("a", tags(&[("ALBUMARTIST", "A"), ("ALBUM ARTIST", "A")]))]);
+        let mut edits = TagEdits::default();
+        edits.add("ALBUMARTIST".into(), values(&["B"]));
+
+        let set = selection.plan(&edits);
+
+        let expected = tags(&[("ALBUMARTIST", "A"), ("ALBUMARTIST", "B")]);
+        assert_eq!(planned(&set), [(Path::new("a"), &expected)]);
+    }
+
+    #[test]
+    fn an_other_name_that_held_other_values_is_kept() {
+        let selection = selection(&[("a", tags(&[("TOTALTRACKS", "10"), ("TRACKTOTAL", "12")]))]);
+        let mut edits = TagEdits::default();
+        edits.set("TOTALTRACKS".into(), values(&["11"]));
+
+        let set = selection.plan(&edits);
+
+        let expected = tags(&[("TOTALTRACKS", "11"), ("TRACKTOTAL", "12")]);
+        assert_eq!(planned(&set), [(Path::new("a"), &expected)]);
+    }
+
+    #[test]
+    fn an_other_name_with_the_same_values_in_another_order_is_kept() {
+        let selection = selection(&[(
+            "a",
+            tags(&[
+                ("ALBUMARTIST", "A"),
+                ("ALBUMARTIST", "B"),
+                ("ALBUM ARTIST", "B"),
+                ("ALBUM ARTIST", "A"),
+            ]),
+        )]);
+        let mut edits = TagEdits::default();
+        edits.set("ALBUMARTIST".into(), values(&["C"]));
+
+        let set = selection.plan(&edits);
+
+        let expected = tags(&[
+            ("ALBUMARTIST", "C"),
+            ("ALBUM ARTIST", "B"),
+            ("ALBUM ARTIST", "A"),
+        ]);
+        assert_eq!(planned(&set), [(Path::new("a"), &expected)]);
+    }
+
+    #[test]
+    fn an_other_name_with_its_own_edit_gets_that_edit() {
+        let selection = selection(&[("a", tags(&BOTH_TOTALS))]);
+        let mut edits = TagEdits::default();
+        edits.set("TOTALTRACKS".into(), values(&["11"]));
+        edits.set("TRACKTOTAL".into(), values(&["12"]));
+
+        let set = selection.plan(&edits);
+
+        let expected = tags(&[
+            ("TITLE", "t"),
+            ("TOTALTRACKS", "11"),
+            ("TRACKNUMBER", "1"),
+            ("TRACKTOTAL", "12"),
+        ]);
+        assert_eq!(planned(&set), [(Path::new("a"), &expected)]);
+    }
+
+    #[test]
+    fn setting_a_field_to_its_own_values_keeps_its_other_name() {
+        let selection = selection(&[("a", tags(&BOTH_TOTALS))]);
+        let mut edits = TagEdits::default();
+        edits.set("TOTALTRACKS".into(), values(&["10"]));
+
+        assert!(selection.plan(&edits).is_empty());
+    }
+
+    #[test]
+    fn each_file_loses_the_other_name_by_its_own_values() {
+        let selection = selection(&[
+            ("one", tags(&[("TOTALDISCS", "2"), ("DISCTOTAL", "2")])),
+            ("three", tags(&[("TOTALDISCS", "3"), ("DISCTOTAL", "2")])),
+            ("two", tags(&[("TOTALDISCS", "2")])),
+        ]);
+        let mut edits = TagEdits::default();
+        edits.set("TOTALDISCS".into(), values(&["4"]));
+
+        let set = selection.plan(&edits);
+
+        let alone = tags(&[("TOTALDISCS", "4")]);
+        let differed = tags(&[("TOTALDISCS", "4"), ("DISCTOTAL", "2")]);
+        assert_eq!(
+            planned(&set),
+            [
+                (Path::new("one"), &alone),
+                (Path::new("three"), &differed),
+                (Path::new("two"), &alone),
+            ]
+        );
+    }
+
     const NAMES: [&str; 4] = ["ALBUM", "GENRE", "MOOD", "TITLE"];
 
     fn any_pairs() -> impl Strategy<Value = Vec<(&'static str, String)>> {
@@ -401,6 +534,31 @@ mod tests {
                 prop_assert_eq!(after.get(field), &*expected);
                 prop_assert_eq!(without(after, field), without(before, field));
             }
+        }
+
+        #[test]
+        fn an_other_name_goes_only_if_it_held_the_values_of_a_field_that_changes(
+            field in any_values(),
+            other in any_values(),
+            new in any_values(),
+        ) {
+            let pairs: Vec<_> = field
+                .iter()
+                .map(|value| ("TOTALTRACKS", &**value))
+                .chain(other.iter().map(|value| ("TRACKTOTAL", &**value)))
+                .collect();
+            let files = [("a".to_owned(), tags(&pairs))];
+            let mut edits = TagEdits::default();
+            edits.set("TOTALTRACKS".into(), new.clone());
+
+            let set = selection(&borrowed(&files)).plan(&edits);
+
+            let expected = if field != new && other == field {
+                &[][..]
+            } else {
+                &other[..]
+            };
+            prop_assert_eq!(after(&files, &set)[0].get("TRACKTOTAL"), expected);
         }
 
         #[test]

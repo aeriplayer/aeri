@@ -29,4 +29,4 @@ pub use read::{ReadError, TagEntry, TrackRead, read_track};
 pub use scan::ScanReport;
 pub use session::{Edit, Resume, Session, State, StoredEntry, StoredPlaylist};
 pub use snapshot::Snapshot;
-pub use write::{TagProblem, TagsError, WritableTags};
+pub use write::{TagProblem, TagsError, WritableTags, other_names};
