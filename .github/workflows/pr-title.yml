@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,3 +30,16 @@ jobs:
         run: |
           printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
           prek run committed-title --stage manual --files "$RUNNER_TEMP/title"
+
+      # Renovate cannot file an issue for each update.
+      - name: Check that it closes an issue
+        if: github.event.pull_request.user.login != 'renovate[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          closes="$(gh pr view "$URL" --json closingIssuesReferences --jq '.closingIssuesReferences | length')"
+          if [[ "$closes" -eq 0 ]]; then
+            echo "::error::This pull request closes no issue. File one if there is none, then end the description with: Closes #<issue>"
+            exit 1
+          fi

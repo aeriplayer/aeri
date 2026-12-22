@@ -43,7 +43,7 @@ The `mutants` hook diffs committed history against `origin/main`; to test uncomm
 
 - `just check` passes. If you touched `aeri-audio`, the `loom` and `miri` hooks pass too.
 - New behaviour has the tests [`CONTRIBUTING.md`](docs/CONTRIBUTING.md#tests) requires for that kind of code.
-- The README's Status section, and the task's issue if it has one, say what is now true.
+- The README's Status section, and the task's issue, say what is now true.
 
 ## Branches and pull requests
 
@@ -54,11 +54,13 @@ feat(engine): preload next track 5s before end of current
 fix(decode): skip corrupt packets instead of ending the track
 ```
 
+Every pull request closes an issue, small fixes, chores and docs included: file one first if there is none, and end the description with `Closes #<issue>`. The `title` check fails without it.
+
 A feature lands as a series of tasks, each merged green, so `main` may hold a feature that is not finished yet.
 
 ## Where things are tracked
 
 - **README › Status:** what works now.
-- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work. Features are `Feature` issues and tasks are `Task` sub-issues.
+- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work. Features are `Feature` issues, tasks are `Task` sub-issues and bugs are `Bug` issues.
 - **[Milestones](https://github.com/aeriplayer/aeri/milestones):** named for what each delivers, in the order the README's Status gives. The next piece of work is an open, unblocked task in the current milestone. An open issue with no milestone is in the backlog; one ruled out is closed as not planned.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md):** the invariants. A crate's own design is its rustdoc.
