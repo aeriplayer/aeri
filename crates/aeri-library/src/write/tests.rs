@@ -422,6 +422,7 @@ fn every_problem_is_reported_in_field_order() {
 #[test]
 fn the_message_names_each_field_and_how_to_fix_it() {
     let given = tags(&[
+        ("", "x"),
         ("A=\u{1b}", ""),
         ("B", "\0"),
         ("DATE", "1\n"),
@@ -439,7 +440,8 @@ fn the_message_names_each_field_and_how_to_fix_it() {
         error.to_string(),
         [
             "these tags cannot be written:",
-            "  A=\\u{1b}: not a name a file can hold; rename it using printable ASCII up to `}`, without `=`",
+            "  \"\": not a name a file can hold; rename it using printable ASCII up to `}`, without `=`",
+            "  \"A=\\u{1b}\": not a name a file can hold; rename it using printable ASCII up to `}`, without `=`",
             "  A=\\u{1b}: a value is empty; give it text, or remove it",
             "  B: a value holds a NUL character; delete the character",
             "  DATE: \"1\\n\" is not a date; write a real one as YYYY, YYYY-MM or YYYY-MM-DD, the last optionally followed by THH, THH:MM or THH:MM:SS",
@@ -675,6 +677,13 @@ proptest! {
             &*error.problems,
             [TagProblem::Variant { name: field(variant), of: field(of) }]
         );
+    }
+
+    #[test]
+    fn no_value_makes_the_checks_panic(value in any::<String>()) {
+        for (name, _) in ONE_VALUE {
+            let _ = problems(&[(name, &value)]);
+        }
     }
 
     #[test]

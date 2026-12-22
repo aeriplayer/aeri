@@ -1,7 +1,7 @@
-//! Writing tags to a file.
+//! The tags a file may be given.
 //!
 //! aeri reads what it can of any file and writes only the correct form. [`WritableTags`] holds
-//! that form for every format at once, so tags it refuses reach no file.
+//! that form for every format at once.
 
 use std::fmt;
 use std::sync::Arc;
@@ -111,8 +111,8 @@ impl fmt::Display for Lines<'_> {
 pub enum TagProblem {
     /// The name cannot be a key in a file.
     #[error(
-        "{}: not a name a file can hold; rename it using printable ASCII up to `}}`, without `=`",
-        .name.as_str().escape_debug()
+        "{:?}: not a name a file can hold; rename it using printable ASCII up to `}}`, without `=`",
+        .name.as_str()
     )]
     InvalidName {
         /// The field.

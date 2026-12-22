@@ -1,5 +1,5 @@
 //! The music library: a SQLite database on one writer thread, and the snapshot of its tracks
-//! that readers hold.
+//! that readers hold. [`WritableTags`] is the form tags must take to be written to a file.
 //!
 //! This crate depends on `aeri-core` only. `aeri-player` owns a [`Library`] on behalf of
 //! every frontend.
