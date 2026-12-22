@@ -21,7 +21,8 @@ jobs:
   decode:
     name: fuzz
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Each target runs for ten minutes, one after another, after the build.
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
@@ -38,7 +39,7 @@ jobs:
         working-directory: fuzz
         run: rustup toolchain install # reads fuzz/rust-toolchain.toml
 
-      - name: Fuzz the decoder and the playlist parser for 10 minutes each
+      - name: Fuzz each target for 10 minutes
         env:
           FUZZ_SECONDS: "600"
         run: prek run fuzz --all-files --stage manual
