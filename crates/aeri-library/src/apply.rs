@@ -216,8 +216,9 @@ fn as_this_files_error<T>(
 /// `AssertUnwindSafe` holds for the work this thread gives it, because a panic leaves nothing
 /// half-changed that is used again. [`Seen`] takes one insert, after everything that can fail.
 /// [`Interner`] only adds to two caches that are each valid at any length. The change set is
-/// only read. All else the work makes is its own, and unwinding drops it: the temporary copy of
-/// a file removes itself when dropped.
+/// only read, and the parsers share nothing between files but tables built once. All else the
+/// work makes is its own, and unwinding drops it: the temporary copy of a file removes itself
+/// when dropped.
 fn caught<T>(work: impl FnOnce() -> T) -> Result<T, Box<str>> {
     panic::catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
         payload
