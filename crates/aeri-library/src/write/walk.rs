@@ -1,6 +1,6 @@
 //! Counting what a file holds from its bytes alone, so that nothing a parser passes over is lost
-//! unnoticed, and comparing what a write must leave as it was. Of a tag only ids, keys and sizes
-//! are read.
+//! unnoticed, and comparing what a write must leave as it was. Of a tag only ids, keys, sizes and
+//! whether a frame is grouped are read.
 
 use std::borrow::Cow;
 use std::io::Read as _;
@@ -15,6 +15,8 @@ pub(super) struct FrameId {
     pub(super) parsed: String,
     /// The id as the file has it.
     pub(super) written: String,
+    /// Whether it has a group identifier.
+    pub(super) grouped: bool,
 }
 
 /// The length of the `ID3v2` tag `bytes` start with, its header and footer included.
@@ -103,9 +105,15 @@ pub(super) fn frames(bytes: &[u8]) -> Option<Vec<FrameId>> {
             3 => upgrade_v3(id),
             _ => None,
         };
+        let grouped = match version {
+            3 => head[9] & 0x20 != 0,
+            4 => head[9] & 0x40 != 0,
+            _ => false,
+        };
         frames.push(FrameId {
             parsed: parsed.unwrap_or(id).to_owned(),
             written: id.to_owned(),
+            grouped,
         });
         rest = rest.get(header_len.checked_add(size)?..)?;
     }

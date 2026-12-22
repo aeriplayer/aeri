@@ -125,6 +125,43 @@ fn all_written(
     Ok(())
 }
 
+/// Records each id with fewer grouped frames in what was written than the file had. A frame kept
+/// as it is keeps its group identifier; one built anew does not. A dropped frame is already said.
+fn ungrouped(frames: &[walk::FrameId], written: &[walk::FrameId], done: &mut Vec<Normalization>) {
+    let grouped = |frames: &[walk::FrameId], id: &str| {
+        frames
+            .iter()
+            .filter(|frame| frame.grouped && frame.parsed == id)
+            .count()
+    };
+    for frame in frames.iter().filter(|frame| frame.grouped) {
+        let id = read::four_letter_id(&frame.written);
+        let change = Normalization::GroupDropped { id: id.into() };
+        if grouped(written, &frame.parsed) < grouped(frames, &frame.parsed)
+            && !done.contains(&change)
+            && !done.contains(&Normalization::FrameDropped { id: id.into() })
+        {
+            done.push(change);
+        }
+    }
+}
+
+/// Records each number the file holds with spaces around it, where the number written is the same
+/// without them.
+fn trimmed(before: &Contents, tags: &WritableTags, done: &mut Vec<Normalization>) {
+    for named in map::name(map::ID3, &before.raws) {
+        let written = tags.tags().get(&named.field).first();
+        if named.raw.padded && written.map_or("", |value| value) == named.raw.value {
+            let change = Normalization::NumberTrimmed {
+                field: named.field.as_str().into(),
+            };
+            if !done.contains(&change) {
+                done.push(change);
+            }
+        }
+    }
+}
+
 /// The fields a write leaves out: those whose every value is from a frame it drops.
 pub(super) fn dropped(before: &Contents, done: &[Normalization]) -> BTreeSet<String> {
     let named = map::name(map::ID3, &before.raws);
@@ -493,6 +530,7 @@ where
         .collect();
     let mut tag = kept(parsed);
     build(&mut tag, &languages, before, tags, done)?;
+    trimmed(before, tags, done);
 
     let io = |source| WriteError::Io {
         path: before.path(),
@@ -524,6 +562,7 @@ where
         Vec::new()
     };
     all_written(&frames, &left, before)?;
+    ungrouped(&frames, &left, done);
 
     if id3v1 {
         done.push(Normalization::TagRemoved(OtherTag::Id3v1));
