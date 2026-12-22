@@ -1,4 +1,5 @@
-//! A FLAC's canonical form: one `VORBIS_COMMENT` block whose keys are the field names.
+//! A FLAC's canonical form: one `VORBIS_COMMENT` block whose keys are the field names, and no
+//! `ID3v2` tag in front and no `ID3v1` or APE tag at the end.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -11,7 +12,7 @@ use lofty::tag::TagType;
 
 use crate::read::{Origin, Raw, map};
 use crate::write::check::{Contents, agree, chain, failed, parse_options, write_options};
-use crate::write::{Normalization, OtherTag, WritableTags, WriteError, walk};
+use crate::write::{Normalization, OtherTag, WritableTags, WriteError, mp3, walk};
 
 /// Refuses a file with more comments of a key than `symphonia` gives tags of it: one it takes for
 /// a picture or a chapter, or cannot read, would not be carried over. This comes before `lofty`,
@@ -44,16 +45,26 @@ fn count_comments(bytes: &[u8], before: &Contents) -> Result<(), WriteError> {
     Ok(())
 }
 
+/// Writes `tags` into `file`, and gives the length of `bytes` whose audio the write keeps: all
+/// of it but the tags at its end.
 pub(super) fn rewrite<F>(
     file: &mut F,
     bytes: &[u8],
     before: &Contents,
     tags: &WritableTags,
     done: &mut Vec<Normalization>,
-) -> Result<(), WriteError>
+) -> Result<usize, WriteError>
 where
     F: FileLike,
 {
+    let not_strict = |reason: &str| WriteError::NotStrict {
+        path: before.path(),
+        reason: reason.into(),
+    };
+    // Neither parser reads a tag there, so a write would leave it behind, unseen.
+    if walk::has_id3v2_at_end(bytes) {
+        return Err(not_strict("it has an ID3v2 tag at the end"));
+    }
     count_comments(bytes, before)?;
     let mut flac =
         FlacFile::read_from(&mut Cursor::new(bytes), parse_options(false)).map_err(|error| {
@@ -103,11 +114,17 @@ where
     }
     flac.set_vorbis_comments(written);
 
+    // Looked for behind the metadata blocks only, so that nothing in one is taken for a tag.
+    let audio = walk::flac_audio(bytes).ok_or_else(|| not_strict("its blocks cannot be walked"))?;
+    let end = walk::end_tags(audio).ok_or_else(|| not_strict("its APE tag is damaged"))?;
+    let kept = bytes.len() - audio.len() + end.before;
+
     let had_id3v2 = flac.remove_id3v2().is_some();
     let io = |source| WriteError::Io {
         path: before.path(),
         source,
     };
+    mp3::cut(file, bytes, kept).map_err(io)?;
     // `lofty` adds padding after the comments of a FLAC that has none, and moves them behind it
     // on the next save. Saving twice gives the layout a later write keeps.
     for _ in 0..2 {
@@ -122,5 +139,11 @@ where
             .map_err(|error| failed(before.path(), &error))?;
         done.push(Normalization::TagRemoved(OtherTag::Id3v2InFlac));
     }
-    Ok(())
+    if end.id3v1 {
+        done.push(Normalization::TagRemoved(OtherTag::Id3v1));
+    }
+    if end.ape {
+        done.push(Normalization::TagRemoved(OtherTag::Ape));
+    }
+    Ok(kept)
 }

@@ -284,18 +284,20 @@ where
             into: into.clone(),
         })
         .collect();
-    if before.is_flac() {
-        flac::rewrite(file, &bytes, before, tags, &mut done)?;
+    // The length of `bytes` whose audio a FLAC keeps.
+    let kept = if before.is_flac() {
+        flac::rewrite(file, &bytes, before, tags, &mut done)?
     } else {
         mp3::rewrite(file, &bytes, before, tags, &mut done)?;
-    }
+        bytes.len()
+    };
 
     // `verify` reads tags and pictures, so the rest of the file is compared here.
     let mut written = Vec::new();
     file.rewind().map_err(io)?;
     file.read_to_end(&mut written).map_err(io)?;
     let difference = if before.is_flac() {
-        walk::flac_difference(&bytes, &written)
+        walk::flac_difference(&bytes[..kept], &written)
     } else {
         let tag_removed = done.iter().any(|change| {
             matches!(

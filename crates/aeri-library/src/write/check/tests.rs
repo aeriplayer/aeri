@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::read::read_track;
 use crate::testing::fixture;
-use crate::write::{OtherTag, mp3::has_id3v2_at_end, walk, write};
+use crate::write::{OtherTag, walk, walk::has_id3v2_at_end, write};
 
 fn bytes(name: &str) -> Vec<u8> {
     fs_err::read(fixture(name)).expect("the fixture is there")
@@ -358,6 +358,114 @@ fn the_id3v2_tag_in_front_of_a_flac_goes_and_the_flac_stays() {
 }
 
 #[test]
+fn an_id3v1_tag_at_the_end_of_a_flac_goes_and_the_audio_stays_byte_for_byte() {
+    let untagged = flac(&[b"TITLE=T"]);
+    let tags = with(&own(&untagged), "ALBUM", &["X"]);
+    let (expected, done) = written(&untagged, &tags);
+    assert_eq!(done, []);
+    for (case, end) in [
+        ("once", id3v1(*b"2001")),
+        ("blank year", id3v1([0; 4])),
+        ("twice", [id3v1([0; 4]), id3v1(*b"2001")].concat()),
+    ] {
+        let original = [untagged.clone(), end].concat();
+
+        let (file, done) = written(&original, &tags);
+
+        assert!(file == expected, "{case}");
+        assert_eq!(said(&done), ["ID3v1 tag removed"], "{case}");
+    }
+}
+
+#[test]
+fn an_ape_tag_at_the_end_of_a_flac_goes_and_the_audio_stays_byte_for_byte() {
+    let untagged = flac(&[b"TITLE=T"]);
+    let tags = with(&own(&untagged), "ALBUM", &["X"]);
+    let (expected, _) = written(&untagged, &tags);
+    let v1 = id3v1(*b"2001");
+    let (both, one) = (
+        &["ID3v1 tag removed", "APE tag removed"][..],
+        &["APE tag removed"][..],
+    );
+    for (case, end, removed) in [
+        ("alone", ape(), one),
+        ("twice", [ape(), ape()].concat(), one),
+        ("behind ID3v1", [v1.clone(), ape()].concat(), both),
+        ("in front of ID3v1", [ape(), v1].concat(), both),
+    ] {
+        let original = [untagged.clone(), end].concat();
+
+        let (file, done) = written(&original, &tags);
+
+        assert!(file == expected, "{case}");
+        assert_eq!(said(&done), removed, "{case}");
+    }
+}
+
+#[test]
+fn check_and_write_say_the_same_of_the_tags_at_the_end_of_a_flac() {
+    let directory = tempfile::tempdir().expect("the directory is made");
+    let path = directory.path().join("track.flac");
+    let original = [flac(&[b"TITLE=T"]), ape(), id3v1(*b"2001")].concat();
+    fs_err::write(&path, &original).expect("it is written");
+    let planned = FileStamp::of(&fs_err::metadata(&path).expect("there")).expect("stamp");
+    let tags = writable(&with(&own(&original), "ALBUM", &["X"]));
+
+    let checked = check(&path, planned, &tags).expect("it can be written");
+    assert!(fs_err::read(&path).expect("it reads") == original);
+    let done = write(&path, planned, &tags)
+        .expect("it is written")
+        .normalizations;
+
+    assert_eq!(said(&checked), ["ID3v1 tag removed", "APE tag removed"]);
+    assert_eq!(done, checked);
+}
+
+#[test]
+fn a_flac_ape_tag_whose_footer_does_not_fit_its_items_is_refused() {
+    let untagged = flac(&[b"TITLE=T"]);
+    // The size and the item count are the footer's fourth and fifth words.
+    let damaged = |at: usize, value: u32| {
+        let mut tag = ape();
+        let at = tag.len() - 32 + at;
+        tag[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        tag
+    };
+    let size = u32::try_from(ape().len() - 32).expect("short");
+    for (case, end) in [
+        ("a size that reaches into the audio", damaged(12, size + 8)),
+        ("a size that stops short", damaged(12, size - 1)),
+        ("a size smaller than its footer", damaged(12, 0)),
+        ("an item too many", damaged(16, 2)),
+        ("an item too few", damaged(16, 0)),
+    ] {
+        let original = [untagged.clone(), end].concat();
+
+        let error = refused(&original, &own(&original));
+
+        assert!(
+            matches!(&error, WriteError::NotStrict { reason, .. } if reason.contains("APE tag")),
+            "{case}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_id3v1_mark_in_a_flac_metadata_block_is_not_cut_as_a_tag() {
+    // A FLAC with so little audio that its last 128 bytes start in a comment, with `TAG`.
+    let title = [b"TITLE=TAG".as_slice(), &[b'x'; 105]].concat();
+    let with_audio = flac(&[&title]);
+    let original =
+        with_audio[..with_audio.len() - (bytes("no-tags.flac").len() - 42) + 20].to_vec();
+    assert!(original[original.len() - 128..].starts_with(b"TAG"));
+
+    let (file, done) = written(&original, &own(&original));
+
+    assert_eq!(done, []);
+    assert!(file.ends_with(&original[original.len() - 128..]));
+}
+
+#[test]
 fn a_comment_frame_holds_one_value() {
     let one = mp3(4, &[comment("", "one")]);
     let two = mp3(4, &[comment("", "one"), comment("", "two")]);
@@ -501,7 +609,11 @@ fn an_id3v2_tag_at_the_end_is_refused_and_the_file_left_as_it_was() {
     let path = directory.path().join("track.mp3");
     let end = appended(&text("TIT2", "Appended"));
     let v1 = id3v1(*b"2001");
-    for leading in [mp3(4, &[text("TIT2", "T")]), bytes("no-tags.mp3")] {
+    for leading in [
+        mp3(4, &[text("TIT2", "T")]),
+        bytes("no-tags.mp3"),
+        flac(&[b"TITLE=T"]),
+    ] {
         for (case, after) in [
             ("last", Vec::new()),
             ("before ID3v1", v1.clone()),
@@ -597,7 +709,11 @@ proptest! {
         tail in prop::collection::vec(any::<u8>(), 0..140),
     ) {
         has_id3v2_at_end(&bytes);
-        has_id3v2_at_end(&[&bytes, mark, &tail].concat());
+        let marked = [&bytes, mark, &tail].concat();
+        has_id3v2_at_end(&marked);
+        if let Some(end) = walk::end_tags(&marked) {
+            prop_assert!(end.before <= marked.len());
+        }
     }
 
     #[test]

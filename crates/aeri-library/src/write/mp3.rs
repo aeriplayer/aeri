@@ -462,42 +462,8 @@ fn upgrades(
     }
 }
 
-/// The length of `bytes` without the `ID3v1` tags they end with.
-///
-/// An APE footer's preamble, `APETAGEX`, holds `TAG` where such a tag would start, and an APE
-/// tag that ends the bytes may hold it anywhere.
-fn without_id3v1(bytes: &[u8]) -> usize {
-    let start = walk::id3v2_len(bytes).unwrap_or(0);
-    let mut end = bytes.len();
-    while let Some(at) = end.checked_sub(128).filter(|&at| at >= start)
-        && bytes[at..end].starts_with(b"TAG")
-        && !bytes[..end]
-            .last_chunk::<32>()
-            .is_some_and(|footer| footer.starts_with(b"APETAGEX"))
-        && !at
-            .checked_sub(3)
-            .is_some_and(|preamble| bytes[preamble..end].starts_with(b"APETAGEX"))
-    {
-        end = at;
-    }
-    end
-}
-
-/// Whether an `ID3v2` tag ends `bytes`, or has only `ID3v1` and APE tags after it.
-pub(super) fn has_id3v2_at_end(bytes: &[u8]) -> bool {
-    let mut end = bytes.len();
-    loop {
-        let rest = &bytes[..end];
-        let shorter = walk::without_ape(rest).unwrap_or_else(|| without_id3v1(rest));
-        if shorter == end {
-            return walk::ends_with_id3v2_footer(rest);
-        }
-        end = shorter;
-    }
-}
-
 /// Cuts `file`, which holds `bytes`, to `length`, and says whether that removed anything.
-fn cut<F: FileLike>(file: &mut F, bytes: &[u8], length: usize) -> std::io::Result<bool> {
+pub(super) fn cut<F: FileLike>(file: &mut F, bytes: &[u8], length: usize) -> std::io::Result<bool> {
     if length == bytes.len() {
         return Ok(false);
     }
@@ -520,12 +486,12 @@ where
         reason,
     };
     // Neither parser reads a tag there, so a write would leave it behind, unseen.
-    if has_id3v2_at_end(bytes) {
+    if walk::has_id3v2_at_end(bytes) {
         return Err(not_strict("it has an ID3v2 tag at the end".into()));
     }
     // `lofty`'s strict parse refuses an `ID3v1` tag without a four-digit year, and the write
     // removes the tag anyway, so it goes before the parse.
-    let kept_bytes = &bytes[..without_id3v1(bytes)];
+    let kept_bytes = &bytes[..walk::without_id3v1(bytes)];
     let mpeg = MpegFile::read_from(&mut Cursor::new(kept_bytes), parse_options(true))
         .map_err(|error| not_strict(chain(&error)))?;
     let has_frames =
@@ -575,7 +541,7 @@ where
     file.rewind().map_err(io)?;
     file.read_to_end(&mut written).map_err(io)?;
     // One that was in front of the APE tag is at the end now.
-    id3v1 |= cut(file, &written, without_id3v1(&written)).map_err(io)?;
+    id3v1 |= cut(file, &written, walk::without_id3v1(&written)).map_err(io)?;
 
     // A tag without frames is not written at all.
     let left = if written.starts_with(b"ID3") {
