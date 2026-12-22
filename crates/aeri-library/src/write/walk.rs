@@ -31,6 +31,36 @@ pub(super) fn id3v2_len(bytes: &[u8]) -> Option<usize> {
     Some(10 + syncsafe(&header[6..])? + footer)
 }
 
+/// Whether `bytes` end with an `ID3v2` tag that starts after the one they begin with: a footer
+/// whose size leads back to a header.
+pub(super) fn ends_with_id3v2_footer(bytes: &[u8]) -> bool {
+    let Some(footer) = bytes.last_chunk::<10>() else {
+        return false;
+    };
+    // No version byte is ever 0xFF.
+    footer.starts_with(b"3DI")
+        && footer[3] < 0xFF
+        && footer[4] < 0xFF
+        && syncsafe(&footer[6..])
+            .and_then(|size| bytes.len().checked_sub(size.checked_add(20)?))
+            .filter(|&at| at >= id3v2_len(bytes).unwrap_or(0))
+            .is_some_and(|at| bytes[at..].starts_with(b"ID3"))
+}
+
+/// The length of `bytes` without the APE tag they end with, by the size its footer gives. `None`
+/// when they end with none.
+pub(super) fn without_ape(bytes: &[u8]) -> Option<usize> {
+    let footer: &[u8; 32] = bytes.last_chunk()?;
+    if !footer.starts_with(b"APETAGEX") {
+        return None;
+    }
+    // The size counts the items and this footer, not the header the flags may announce.
+    let size = usize::try_from(u32::from_le_bytes(*footer[12..].first_chunk()?)).ok()?;
+    let header = if footer[23] & 0x80 != 0 { 32 } else { 0 };
+    let length = (size >= 32).then(|| size.checked_add(header))??;
+    bytes.len().checked_sub(length)
+}
+
 /// Four bytes of seven bits each.
 fn syncsafe(bytes: &[u8]) -> Option<usize> {
     let bytes: &[u8; 4] = bytes.first_chunk()?;

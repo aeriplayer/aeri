@@ -438,6 +438,19 @@ fn without_id3v1(bytes: &[u8]) -> usize {
     end
 }
 
+/// Whether an `ID3v2` tag ends `bytes`, or has only `ID3v1` and APE tags after it.
+pub(super) fn has_id3v2_at_end(bytes: &[u8]) -> bool {
+    let mut end = bytes.len();
+    loop {
+        let rest = &bytes[..end];
+        let shorter = walk::without_ape(rest).unwrap_or_else(|| without_id3v1(rest));
+        if shorter == end {
+            return walk::ends_with_id3v2_footer(rest);
+        }
+        end = shorter;
+    }
+}
+
 /// Cuts `file`, which holds `bytes`, to `length`, and says whether that removed anything.
 fn cut<F: FileLike>(file: &mut F, bytes: &[u8], length: usize) -> std::io::Result<bool> {
     if length == bytes.len() {
@@ -461,6 +474,10 @@ where
         path: before.path(),
         reason,
     };
+    // Neither parser reads a tag there, so a write would leave it behind, unseen.
+    if has_id3v2_at_end(bytes) {
+        return Err(not_strict("it has an ID3v2 tag at the end".into()));
+    }
     // `lofty`'s strict parse refuses an `ID3v1` tag without a four-digit year, and the write
     // removes the tag anyway, so it goes before the parse.
     let kept_bytes = &bytes[..without_id3v1(bytes)];
