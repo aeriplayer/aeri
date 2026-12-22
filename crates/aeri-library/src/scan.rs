@@ -19,7 +19,7 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use aeri_core::Codec;
+use aeri_core::{Codec, FileStamp};
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
 use rusqlite::{Connection, Statement, Transaction, params};
 use tokio::sync::oneshot;
@@ -365,9 +365,24 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
 /// The size and modification time (nanoseconds after the epoch) the library compares.
 pub(crate) fn stat(path: &Path) -> Option<(i64, i64)> {
     let metadata = fs_err::metadata(path).ok()?;
-    let size = i64::try_from(metadata.len()).ok()?;
-    let since_epoch = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    stamp_columns(FileStamp::of(&metadata).ok()?)
+}
+
+/// A stamp as the `size` and `mtime_ns` columns hold it. `None` for one they cannot hold: a time
+/// before the epoch, or a number past `i64`.
+pub(crate) fn stamp_columns(stamp: FileStamp) -> Option<(i64, i64)> {
+    let size = i64::try_from(stamp.size).ok()?;
+    let since_epoch = stamp.modified.duration_since(UNIX_EPOCH).ok()?;
     Some((size, i64::try_from(since_epoch.as_nanos()).ok()?))
+}
+
+/// The stamp the columns hold. `None` for a negative number, which no stamp is stored as.
+pub(crate) fn stamp_of(size: i64, mtime_ns: i64) -> Option<FileStamp> {
+    let since_epoch = Duration::from_nanos(u64::try_from(mtime_ns).ok()?);
+    Some(FileStamp {
+        size: u64::try_from(size).ok()?,
+        modified: UNIX_EPOCH.checked_add(since_epoch)?,
+    })
 }
 
 /// Writes one batch in one transaction, shows it in the catalogue, publishes, and counts it.
@@ -414,7 +429,18 @@ fn remember(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result
 /// Shows what one committed write did in the catalogue.
 pub(crate) fn remember_one(store: &mut Store, found: &Found, id: i64) -> rusqlite::Result<()> {
     match found {
-        Found::New { read, .. } | Found::Rewritten { read, .. } => store.written(id, read),
+        Found::New {
+            size,
+            mtime_ns,
+            read,
+            ..
+        }
+        | Found::Rewritten {
+            size,
+            mtime_ns,
+            read,
+            ..
+        } => store.written(id, read, stamp_of(*size, *mtime_ns)),
         Found::Returned { .. } => store.returned(id)?,
     }
     Ok(())
