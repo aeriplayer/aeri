@@ -18,6 +18,7 @@ mod store;
 mod testing;
 mod tracks;
 mod watch;
+mod write;
 
 pub use cover::{Cover, CoverError, CoverFormat, MAX_COVER_BYTES, cover};
 pub use error::{DatabaseError, LibraryError};
@@ -28,3 +29,4 @@ pub use read::{ReadError, TagEntry, TrackRead, read_track};
 pub use scan::ScanReport;
 pub use session::{Edit, Resume, Session, State, StoredEntry, StoredPlaylist};
 pub use snapshot::Snapshot;
+pub use write::{TagProblem, TagsError, WritableTags};
