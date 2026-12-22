@@ -724,6 +724,90 @@ fn escape_and_space_still_work_once_the_focused_field_is_removed(app: &TestAppCo
     assert!(!dialog_is_open(cx));
 }
 
+/// Presses Tab until the button `id` has the focus.
+fn tab_to(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    for _ in 0..60 {
+        let focused = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id.clone()).focused()
+        });
+        if focused == Some(true) {
+            return;
+        }
+        key(cx, "tab");
+    }
+    panic!("Tab never reaches {id:?}");
+}
+
+#[gpui_kit::test]
+fn enter_on_a_fields_button_removes_the_field_and_enter_again_undoes(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    let title = row_of(cx, "TITLE").expect("a row");
+    tab_to(cx, ("field-action", title));
+
+    tap(cx, "enter");
+
+    assert_eq!(edits(cx), removed("TITLE"));
+
+    tap(cx, "enter");
+
+    assert_eq!(edits(cx), TagEdits::default());
+    assert_eq!(value(cx, "TITLE"), "c");
+    assert!(has_focus(cx, "TITLE"));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_add_button_adds_the_named_field(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    name_new_field(cx, "mood");
+    tab_to(cx, "add-field");
+
+    tap(cx, "enter");
+
+    assert!(has_focus(cx, "MOOD"));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_close_button_closes_the_dialog(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    tab_to(cx, "close-tag-editor");
+
+    tap(cx, "enter");
+
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_save_button_opens_the_preview(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    tab_to(cx, "save-tags");
+
+    tap(cx, "enter");
+
+    assert!(previewing(cx));
+    assert_eq!(calls.borrow().len(), 1, "the check alone");
+}
+
+#[gpui_kit::test]
+fn enter_in_a_text_area_adds_a_line(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+
+    key(cx, "end");
+    tap(cx, "enter");
+    type_text(cx, "d");
+
+    assert!(dialog_is_open(cx));
+    assert_eq!(value(cx, "TITLE"), "c\nd");
+}
+
 #[gpui_kit::test]
 fn enter_in_the_box_adds_a_field_at_the_end_and_focuses_it(app: &TestAppContext) {
     let (_rig, cx) = harness(app, read());
