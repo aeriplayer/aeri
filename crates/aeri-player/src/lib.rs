@@ -4,6 +4,10 @@
 //! plays after what, and the playback engine, whose slot it keeps filled
 //!. Frontends depend on this crate and on nothing beneath it.
 //!
+//! What the tag editor decides is here too, as pure code, so that both frontends decide it
+//! alike: a [`TagSelection`] says what each field of some files holds, and turns [`TagEdits`]
+//! into a [`ChangeSet`].
+//!
 //! The player also owns the library and keeps its playlists, queue and state in it
 //!.
 //!
@@ -27,9 +31,10 @@ mod sequence;
 mod settings;
 mod shuffle;
 mod state;
+mod tag_edit;
 mod volume;
 
-pub use aeri_core::PlaybackOrder;
+pub use aeri_core::{ChangeSet, FileStamp, PlaybackOrder};
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
 pub use aeri_library::{Cover, CoverError, CoverFormat, LibraryError, ScanReport, Snapshot};
@@ -43,4 +48,5 @@ pub use playlist::{Entry, Playlist};
 pub use sequence::Sequence;
 pub use settings::SettingsError;
 pub use state::{PlayerState, ResumePoint, Seek};
+pub use tag_edit::{FieldState, TagEdits, TagSelection, UnplannableError};
 pub use volume::{VOLUME_STEP_DB, step_volume};

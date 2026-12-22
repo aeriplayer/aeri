@@ -3,8 +3,10 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aeri_core::FileStamp;
+use proptest::prelude::*;
 use rusqlite::Connection;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -631,4 +633,260 @@ async fn a_dropped_receiver_does_not_stop_the_library() {
     let report = world.scan().await;
 
     assert_eq!(report.added, 1);
+}
+
+/// What `stat` of the file says now, to compare with what the snapshot says.
+fn on_disk(path: &Path) -> FileStamp {
+    FileStamp::of(&fs_err::metadata(path).expect("metadata")).expect("a modification time")
+}
+
+fn modify_at(path: &Path, modified: SystemTime) {
+    fs_err::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("the file opens")
+        .file()
+        .set_modified(modified)
+        .expect("the time is set");
+}
+
+impl World {
+    /// The snapshot's stamp for `path`, spelt as the library knows it.
+    fn stamp(&self, path: &Path) -> Option<FileStamp> {
+        let canonical = fs_err::canonicalize(path).expect("the path resolves");
+        self.library.snapshot().borrow().stamp(&canonical)
+    }
+}
+
+#[tokio::test]
+async fn the_snapshot_has_the_stamp_of_a_scanned_file_before_and_after_reopening() {
+    let mut world = World::new();
+    let path = world.put("custom-field.flac", "one.flac");
+    modify_at(
+        &path,
+        UNIX_EPOCH + Duration::new(1_600_000_000, 123_456_789),
+    );
+    let stamp = on_disk(&path);
+
+    world.scan().await;
+
+    assert_eq!(world.stamp(&path), Some(stamp));
+
+    world.library =
+        Library::open(&world.directory.path().join("library.db"), silent()).expect("reopens");
+
+    assert_eq!(world.stamp(&path), Some(stamp));
+}
+
+#[tokio::test]
+async fn the_stamp_stays_that_of_the_tags_until_the_file_is_read_again() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "one.flac");
+    world.scan().await;
+    let read_at = on_disk(&path);
+
+    fs_err::copy(fixture("custom-field.flac"), &path).expect("the file is rewritten");
+    let rewritten = on_disk(&path);
+    assert_ne!(rewritten, read_at);
+
+    assert_eq!(world.stamp(&path), Some(read_at));
+    world.scan().await;
+    assert_eq!(world.stamp(&path), Some(rewritten));
+}
+
+#[tokio::test]
+async fn a_file_read_without_a_scan_has_its_stamp() {
+    let world = World::new();
+    let path = world.put("custom-field.flac", "one.flac");
+    let canonical = fs_err::canonicalize(&path).expect("the path resolves");
+
+    world
+        .library
+        .tracks(vec![canonical])
+        .await
+        .expect("resolves");
+
+    assert_eq!(world.stamp(&path), Some(on_disk(&path)));
+}
+
+#[tokio::test]
+async fn a_file_that_comes_back_has_its_stamp() {
+    let world = World::new();
+    let path = world.put("custom-field.flac", "one.flac");
+    let stamp = on_disk(&path);
+    let bytes = fs_err::read(&path).expect("the bytes are read");
+    world.scan().await;
+    fs_err::remove_file(&path).expect("the file is removed");
+    world.scan().await;
+
+    fs_err::write(&path, bytes).expect("the file is back");
+    modify_at(&path, stamp.modified);
+    world.scan().await;
+
+    assert_eq!(world.stamp(&path), Some(stamp));
+}
+
+#[tokio::test]
+async fn a_path_the_library_does_not_have_has_no_stamp() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "one.flac");
+
+    assert_eq!(world.stamp(&path), None);
+}
+
+#[tokio::test]
+async fn a_row_with_a_damaged_time_loads_and_has_no_stamp() {
+    let mut world = World::new();
+    let path = world.put("custom-field.flac", "one.flac");
+    world.scan().await;
+    world
+        .database()
+        .execute("UPDATE track SET mtime_ns = -1", [])
+        .expect("the row is damaged");
+
+    world.library =
+        Library::open(&world.directory.path().join("library.db"), silent()).expect("it opens");
+
+    assert_eq!(world.present(), 1);
+    assert_eq!(world.stamp(&path), None);
+}
+
+#[tokio::test]
+async fn a_file_whose_tags_were_never_read_has_no_stamp() {
+    let mut world = World::new();
+    let path = world.put("custom-field.flac", "one.flac");
+    fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let canonical = fs_err::canonicalize(&path).expect("the path resolves");
+    world
+        .library
+        .tracks(vec![canonical])
+        .await
+        .expect("resolves");
+    fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+
+    assert_eq!(world.present(), 1);
+    assert_eq!(world.stamp(&path), None);
+
+    world.library =
+        Library::open(&world.directory.path().join("library.db"), silent()).expect("reopens");
+
+    assert_eq!(world.stamp(&path), None);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs_err::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// Adds a file while it cannot be opened, so it gets a row that was never read.
+async fn add_unreadable(world: &World) -> PathBuf {
+    let path = world.put("id3v23-utf16.mp3", "one.mp3");
+    let path = fs_err::canonicalize(path).expect("the path resolves");
+    set_mode(&path, 0o000);
+    world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+    path
+}
+
+#[tokio::test]
+async fn a_file_that_could_not_be_read_is_read_by_the_next_scan() {
+    let world = World::new();
+    let path = add_unreadable(&world).await;
+    set_mode(&path, 0o644);
+
+    assert_eq!(world.scan().await, report(0, 1, 0, 0, 0));
+    assert_ne!(world.titles(), [""]);
+    assert_eq!(world.stamp(&path), Some(on_disk(&path)));
+    world.agrees_with_the_database();
+    assert_eq!(world.scan().await, report(0, 0, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_file_that_still_cannot_be_read_is_counted_and_nothing_is_written() {
+    let world = World::new();
+    let path = add_unreadable(&world).await;
+    world.scan().await;
+    let database = world.database();
+    let before = data_version(&database);
+
+    assert_eq!(world.scan().await, report(0, 0, 0, 0, 1));
+    assert_eq!(data_version(&database), before);
+    assert_eq!(world.present(), 1);
+    set_mode(&path, 0o644);
+}
+
+#[tokio::test]
+async fn a_never_read_file_that_comes_back_still_unreadable_is_shown_again() {
+    let world = World::new();
+    let path = add_unreadable(&world).await;
+    world.scan().await;
+    let away = world.directory.path().join("away.mp3");
+    fs_err::rename(&path, &away).expect("the file is moved away");
+    world.scan().await;
+    assert_eq!(world.present(), 0);
+    fs_err::rename(&away, &path).expect("the file is moved back");
+
+    assert_eq!(world.scan().await, report(1, 0, 0, 0, 1));
+    assert_eq!(world.present(), 1);
+    world.agrees_with_the_database();
+    set_mode(&path, 0o644);
+}
+
+#[tokio::test]
+async fn a_never_read_file_that_comes_back_readable_is_read() {
+    let world = World::new();
+    let path = add_unreadable(&world).await;
+    world.scan().await;
+    let away = world.directory.path().join("away.mp3");
+    fs_err::rename(&path, &away).expect("the file is moved away");
+    world.scan().await;
+    set_mode(&away, 0o644);
+    fs_err::rename(&away, &path).expect("the file is moved back");
+
+    assert_eq!(world.scan().await, report(1, 0, 0, 0, 0));
+    assert_ne!(world.titles(), [""]);
+    assert_eq!(world.stamp(&path), Some(on_disk(&path)));
+}
+
+#[test]
+fn a_stamp_the_columns_cannot_hold_has_no_columns() {
+    let too_long = FileStamp {
+        size: u64::MAX,
+        modified: UNIX_EPOCH,
+    };
+    let before_the_epoch = FileStamp {
+        size: 1,
+        modified: UNIX_EPOCH - Duration::from_nanos(1),
+    };
+    let too_late = FileStamp {
+        size: 1,
+        modified: UNIX_EPOCH + Duration::from_nanos(u64::MAX),
+    };
+
+    assert_eq!(stamp_columns(too_long), None);
+    assert_eq!(stamp_columns(before_the_epoch), None);
+    assert_eq!(stamp_columns(too_late), None);
+}
+
+#[test]
+fn a_negative_column_is_no_stamp() {
+    assert_eq!(stamp_of(-1, 0), None);
+    assert_eq!(stamp_of(0, -1), None);
+}
+
+proptest! {
+    #[test]
+    fn the_columns_give_back_the_stamp(size in 0..=i64::MAX, mtime_ns in 0..=i64::MAX) {
+        let stamp = FileStamp {
+            size: size.unsigned_abs(),
+            modified: UNIX_EPOCH + Duration::from_nanos(mtime_ns.unsigned_abs()),
+        };
+
+        let columns = stamp_columns(stamp);
+
+        prop_assert_eq!(columns, Some((size, mtime_ns)));
+        prop_assert_eq!(stamp_of(size, mtime_ns), Some(stamp));
+    }
 }

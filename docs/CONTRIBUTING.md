@@ -51,7 +51,7 @@ Measured on an Apple M5 (macOS); no Linux numbers yet. A pull request that moves
 | Measure | Budget | Last result | How |
 | --- | --- | --- | --- |
 | Library load, 100,000 tracks | under 1 s | 646 ms | `cargo run --release -p aeri-library --example measure -- <empty dir>` |
-| Resident memory after that load | under 300 MB | 171 MB | the same |
+| Resident memory after that load | under 300 MB | 177 MB | the same |
 | Three-term query over 100,000 tracks | under 50 ms | 30 ms | `cargo bench -p aeri-script` |
 | Render a format for 100,000 tracks | under 50 ms | 6 ms | the same |
 | Sort by a format | under 150 ms | 12 ms | the same |

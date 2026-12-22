@@ -5,7 +5,9 @@
 //! between them is short, so a fast scanner waits for a slow disk instead of filling memory, and
 //! between batches the writer checks its own queue, so a shutdown or an abandoned scan ends it.
 //!
-//! - A file whose size and modification time equal the stored ones is never opened.
+//! - A file whose tags were read, and whose size and modification time equal the stored ones, is
+//!   never opened. One that could not be read is tried again by every scan, since a change of
+//!   permissions or a newer reader alters neither.
 //! - Symlinks are not followed. Names that start with a dot are skipped, because macOS writes
 //!   `._name.flac` companions with no audio on exFAT and network volumes.
 //! - A walk that could not list a directory marks nothing missing, since its files would look gone.
@@ -19,7 +21,7 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use aeri_core::Codec;
+use aeri_core::{Codec, FileStamp};
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
 use rusqlite::{Connection, Statement, Transaction, params};
 use tokio::sync::oneshot;
@@ -37,13 +39,16 @@ use crate::watch::Watcher;
 pub struct ScanReport {
     /// Files with no row yet, and files marked missing whose file is back.
     pub added: u64,
-    /// Files whose size or modification time differs from the stored ones, read again.
+    /// Files with a row, read again: their size or modification time differs from the stored
+    /// ones, or they had never been read.
     pub changed: u64,
-    /// Files whose size and modification time both equal the stored ones: never opened.
+    /// Files already read whose size and modification time both equal the stored ones: never
+    /// opened.
     pub unchanged: u64,
     /// Rows newly marked missing: their file was not in the tree.
     pub missing: u64,
-    /// Files that could not be read. One with a row keeps it, unchanged.
+    /// Files that could not be read. One with a row keeps its tags; one that was never read and
+    /// is back where it was is counted in `added` too.
     pub unreadable: u64,
 }
 
@@ -65,6 +70,8 @@ pub(crate) struct Known {
     pub(crate) id: i64,
     pub(crate) size: i64,
     pub(crate) mtime_ns: i64,
+    /// Whether the tags came from the file: a row can hold its size and time without that.
+    pub(crate) was_read: bool,
     pub(crate) missing: bool,
 }
 
@@ -244,7 +251,8 @@ fn prepare(connection: &Connection, root: &Path) -> rusqlite::Result<KnownFiles>
     let from = [base, b"/"].concat();
     let until = [base, b"0"].concat();
     let mut statement = connection.prepare(
-        "SELECT path, id, size, mtime_ns, missing FROM track WHERE path >= ?1 AND path < ?2",
+        "SELECT path, id, size, mtime_ns, missing, codec IS NOT NULL FROM track \
+         WHERE path >= ?1 AND path < ?2",
     )?;
     let rows = statement.query_map([from, until], |row| {
         Ok((
@@ -254,6 +262,7 @@ fn prepare(connection: &Connection, root: &Path) -> rusqlite::Result<KnownFiles>
                 size: row.get(2)?,
                 mtime_ns: row.get(3)?,
                 missing: row.get::<_, i64>(4)? != 0,
+                was_read: row.get(5)?,
             },
         ))
     })?;
@@ -328,9 +337,9 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
         return;
     };
     let row = known.get(path.as_os_str().as_bytes());
-    if let Some(row) = row
-        && row.size == size
-        && row.mtime_ns == mtime_ns
+    let same = row.filter(|row| row.size == size && row.mtime_ns == mtime_ns);
+    if let Some(row) = same
+        && row.was_read
     {
         if row.missing {
             batch.files.push(Found::Returned { id: row.id });
@@ -358,6 +367,12 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "cannot read the file");
             batch.unreadable += 1;
+            // Never read, and back as it was: it is there, though still without tags.
+            if let Some(row) = same
+                && row.missing
+            {
+                batch.files.push(Found::Returned { id: row.id });
+            }
         }
     }
 }
@@ -365,9 +380,24 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
 /// The size and modification time (nanoseconds after the epoch) the library compares.
 pub(crate) fn stat(path: &Path) -> Option<(i64, i64)> {
     let metadata = fs_err::metadata(path).ok()?;
-    let size = i64::try_from(metadata.len()).ok()?;
-    let since_epoch = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    stamp_columns(FileStamp::of(&metadata).ok()?)
+}
+
+/// A stamp as the `size` and `mtime_ns` columns hold it. `None` for one they cannot hold: a time
+/// before the epoch, or a number past `i64`.
+pub(crate) fn stamp_columns(stamp: FileStamp) -> Option<(i64, i64)> {
+    let size = i64::try_from(stamp.size).ok()?;
+    let since_epoch = stamp.modified.duration_since(UNIX_EPOCH).ok()?;
     Some((size, i64::try_from(since_epoch.as_nanos()).ok()?))
+}
+
+/// The stamp the columns hold. `None` for a negative number, which no stamp is stored as.
+pub(crate) fn stamp_of(size: i64, mtime_ns: i64) -> Option<FileStamp> {
+    let since_epoch = Duration::from_nanos(u64::try_from(mtime_ns).ok()?);
+    Some(FileStamp {
+        size: u64::try_from(size).ok()?,
+        modified: UNIX_EPOCH.checked_add(since_epoch)?,
+    })
 }
 
 /// Writes one batch in one transaction, shows it in the catalogue, publishes, and counts it.
@@ -414,7 +444,18 @@ fn remember(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result
 /// Shows what one committed write did in the catalogue.
 pub(crate) fn remember_one(store: &mut Store, found: &Found, id: i64) -> rusqlite::Result<()> {
     match found {
-        Found::New { read, .. } | Found::Rewritten { read, .. } => store.written(id, read),
+        Found::New {
+            size,
+            mtime_ns,
+            read,
+            ..
+        }
+        | Found::Rewritten {
+            size,
+            mtime_ns,
+            read,
+            ..
+        } => store.written(id, read, stamp_of(*size, *mtime_ns)),
         Found::Returned { .. } => store.returned(id)?,
     }
     Ok(())

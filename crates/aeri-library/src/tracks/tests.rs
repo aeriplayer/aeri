@@ -278,3 +278,27 @@ async fn a_file_that_changed_into_something_unreadable_keeps_the_tags_it_had() {
     assert!(tracks[0].tags.title().is_some());
     assert_eq!(world.snapshot().len(), 1);
 }
+
+#[tokio::test]
+async fn a_file_that_could_not_be_read_is_read_when_it_is_added_again() {
+    let world = World::new();
+    let path = world.put("id3v23-utf16.mp3", "a.mp3");
+    fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let first = world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+    assert!(first[0].tags.title().is_none());
+    fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+
+    let again = world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+
+    assert!(again[0].tags.title().is_some());
+    assert!(world.library.snapshot().borrow().stamp(&path).is_some());
+    assert_eq!(rows(&world), 1);
+}

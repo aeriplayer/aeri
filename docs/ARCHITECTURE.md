@@ -5,7 +5,7 @@ The map and the invariants. Each crate's own design is in its rustdoc (`cargo do
 ## Codemap
 
 ```text
-aeri-core       playback and track types, tag names, text folding; no workspace dependencies
+aeri-core       playback and track types, tag names, text folding, planned file changes; no workspace dependencies
 aeri-script     formats and queries over a track; no I/O (the language: SCRIPTING.md)
 aeri-layout     the layout and keys files, parsed without a toolkit
 aeri-audio      OutputSink, CoreAudioSink, PipeWireSink, the real-time bridge, FakeSink
@@ -13,7 +13,7 @@ aeri-decode     Decoder over symphonia: FLAC and MP3
 aeri-dsp        DspNode, the chain, the registry
 aeri-engine     the engine actor: decode, DSP, sink; a current track and a next slot
 aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot, tag-write checks
-aeri-player     the Player handle: playlists, queue, order, settings; owns engine and library
+aeri-player     the Player handle: playlists, queue, order, settings, tag edits; owns engine and library
 aeri-gui        the aeri-gui binary: GPUI views drawn from the layout
 aeri-cli        the aeri binary
 xtask           repository checks that hooks and CI run

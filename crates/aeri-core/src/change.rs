@@ -1,0 +1,521 @@
+//! Planned changes to files, as plain values: what would change is built and shown in full
+//! before anything is written.
+
+use std::error::Error;
+use std::fmt;
+use std::iter;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::stamp::FileStamp;
+use crate::tags::{FieldName, Tags};
+
+/// One planned change to one file.
+///
+/// The stamp is that of the file as `before` was read from it, so a file edited since is noticed
+/// rather than overwritten. Take both from the same reading, never from the disk at planning
+/// time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    path: PathBuf,
+    stamp: FileStamp,
+    change: Change,
+}
+
+impl FileChange {
+    /// Changes the tags of the file at `path` from `before` to `after`.
+    ///
+    /// `None` when `before` equals `after`.
+    #[must_use]
+    pub fn tags(path: PathBuf, stamp: FileStamp, before: Tags, after: Tags) -> Option<Self> {
+        (before != after).then_some(Self {
+            path,
+            stamp,
+            change: Change::Tags(TagChange { before, after }),
+        })
+    }
+
+    /// The file to change.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file's stamp when the change was planned.
+    #[must_use]
+    pub fn stamp(&self) -> FileStamp {
+        self.stamp
+    }
+
+    /// What to change.
+    #[must_use]
+    pub fn change(&self) -> &Change {
+        &self.change
+    }
+}
+
+/// What a [`FileChange`] does to its file.
+///
+/// Deliberately not `#[non_exhaustive]`: a new kind of change must fail to compile wherever a
+/// change set is checked, written or drawn, until that place handles it. Match it without a
+/// wildcard arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// Rewrites the file's tags.
+    Tags(TagChange),
+}
+
+/// A file's tags before and after a change, which always differ.
+///
+/// Only [`FileChange::tags`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagChange {
+    before: Tags,
+    after: Tags,
+}
+
+impl TagChange {
+    /// The tags the change was planned from.
+    #[must_use]
+    pub fn before(&self) -> &Tags {
+        &self.before
+    }
+
+    /// The tags the file is to have.
+    #[must_use]
+    pub fn after(&self) -> &Tags {
+        &self.after
+    }
+
+    /// Each field whose values differ, in name order. Never empty.
+    ///
+    /// Values are compared as [`Tags`] compares them, so putting them in another order is a
+    /// change.
+    pub fn fields(&self) -> impl Iterator<Item = FieldChange<'_>> {
+        let mut before = self.before.iter().peekable();
+        let mut after = self.after.iter().peekable();
+        iter::from_fn(move || {
+            let name = match (before.peek(), after.peek()) {
+                (Some(&(old, _)), Some(&(new, _))) => old.min(new),
+                (Some(&(name, _)), None) | (None, Some(&(name, _))) => name,
+                (None, None) => return None,
+            };
+            Some(FieldChange {
+                name,
+                before: before
+                    .next_if(|&(next, _)| next == name)
+                    .map_or(&[], |(_, values)| values),
+                after: after
+                    .next_if(|&(next, _)| next == name)
+                    .map_or(&[], |(_, values)| values),
+            })
+        })
+        .filter(|field| field.before != field.after)
+    }
+}
+
+/// One field that a [`TagChange`] changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldChange<'a> {
+    /// The field.
+    pub name: &'a FieldName,
+    /// Its values now. Empty when the field is added.
+    pub before: &'a [Arc<str>],
+    /// Its values after the change. Empty when the field is removed.
+    pub after: &'a [Arc<str>],
+}
+
+/// Planned changes, one per path, in path order.
+///
+/// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, one
+/// line each, with every line ended. Paths, names and values come from outside aeri, so they
+/// are escaped and can send no control character to a terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChangeSet(Box<[FileChange]>);
+
+impl ChangeSet {
+    /// Puts `changes` in path order.
+    ///
+    /// # Errors
+    ///
+    /// [`DuplicatePathError`] when two changes have the same path: the first such path in path
+    /// order.
+    pub fn new(changes: impl IntoIterator<Item = FileChange>) -> Result<Self, DuplicatePathError> {
+        let mut changes: Box<[FileChange]> = changes.into_iter().collect();
+        changes.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        if let Some([first, _]) = changes.array_windows().find(|[a, b]| a.path == b.path) {
+            return Err(DuplicatePathError {
+                path: first.path.clone(),
+            });
+        }
+        Ok(Self(changes))
+    }
+
+    /// The change to each file, in path order.
+    #[must_use]
+    pub fn files(&self) -> &[FileChange] {
+        &self.0
+    }
+
+    /// Whether no file is to be changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Display for ChangeSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for file in &self.0 {
+            // Clippy refuses `{:?}` on a path, but its `display()` would not escape it.
+            fmt::Debug::fmt(&file.path, f)?;
+            f.write_str("\n")?;
+            match &file.change {
+                Change::Tags(tags) => {
+                    for field in tags.fields() {
+                        write!(f, "  {}: ", field.name.as_str().escape_debug())?;
+                        write_values(f, field.before)?;
+                        f.write_str(" → ")?;
+                        write_values(f, field.after)?;
+                        f.write_str("\n")?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Quotes each value, which also keeps an absent field apart from the value `(none)`.
+fn write_values(f: &mut fmt::Formatter<'_>, values: &[Arc<str>]) -> fmt::Result {
+    let Some((first, rest)) = values.split_first() else {
+        return f.write_str("(none)");
+    };
+    write!(f, "{first:?}")?;
+    rest.iter().try_for_each(|value| write!(f, ", {value:?}"))
+}
+
+/// Two changes in one [`ChangeSet`] had the same path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DuplicatePathError {
+    /// The path with more than one change.
+    pub path: PathBuf,
+}
+
+impl fmt::Display for DuplicatePathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("two changes for ")?;
+        fmt::Debug::fmt(&self.path, f)?;
+        f.write_str("; plan one change per file")
+    }
+}
+
+impl Error for DuplicatePathError {}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::time::{Duration, SystemTime};
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const STAMP: FileStamp = FileStamp {
+        size: 7,
+        modified: SystemTime::UNIX_EPOCH,
+    };
+
+    fn tags(pairs: &[(&str, &str)]) -> Tags {
+        pairs
+            .iter()
+            .map(|&(name, value)| (FieldName::from(name), Arc::<str>::from(value)))
+            .collect()
+    }
+
+    fn change(path: &str, before: &[(&str, &str)], after: &[(&str, &str)]) -> FileChange {
+        FileChange::tags(PathBuf::from(path), STAMP, tags(before), tags(after))
+            .expect("the tags differ")
+    }
+
+    fn retitle(path: &str) -> FileChange {
+        change(path, &[("TITLE", "a")], &[("TITLE", "b")])
+    }
+
+    fn tag_change(file: &FileChange) -> &TagChange {
+        match file.change() {
+            Change::Tags(tags) => tags,
+        }
+    }
+
+    fn strs(values: &[Arc<str>]) -> Vec<&str> {
+        values.iter().map(|value| &**value).collect()
+    }
+
+    /// Each changed field as its name and both sides' values.
+    fn fields(file: &FileChange) -> Vec<(&str, Vec<&str>, Vec<&str>)> {
+        tag_change(file)
+            .fields()
+            .map(|field| (field.name.as_str(), strs(field.before), strs(field.after)))
+            .collect()
+    }
+
+    #[test]
+    fn equal_tags_make_no_change() {
+        let same = tags(&[("TITLE", "a")]);
+
+        let file = FileChange::tags(PathBuf::from("a.flac"), STAMP, same.clone(), same);
+
+        assert_eq!(file, None);
+    }
+
+    #[test]
+    fn a_change_keeps_what_it_was_planned_from() {
+        let stamp = FileStamp {
+            size: 42,
+            modified: SystemTime::UNIX_EPOCH + Duration::from_secs(9),
+        };
+        let before = tags(&[("TITLE", "a")]);
+        let after = tags(&[("TITLE", "b")]);
+
+        let file = FileChange::tags(
+            PathBuf::from("a.flac"),
+            stamp,
+            before.clone(),
+            after.clone(),
+        )
+        .expect("the tags differ");
+
+        assert_eq!(file.path(), Path::new("a.flac"));
+        assert_eq!(file.stamp(), stamp);
+        assert_eq!(tag_change(&file).before(), &before);
+        assert_eq!(tag_change(&file).after(), &after);
+    }
+
+    #[test]
+    fn reordered_values_are_a_change() {
+        let file = change(
+            "a.flac",
+            &[("ARTIST", "A"), ("ARTIST", "B")],
+            &[("ARTIST", "B"), ("ARTIST", "A")],
+        );
+
+        assert_eq!(fields(&file), [("ARTIST", vec!["A", "B"], vec!["B", "A"])]);
+    }
+
+    #[test]
+    fn an_added_or_removed_field_is_empty_on_the_other_side() {
+        let file = change(
+            "a.flac",
+            &[("COMMENT", "old"), ("TITLE", "t")],
+            &[("MOOD", "new"), ("TITLE", "t")],
+        );
+
+        assert_eq!(
+            fields(&file),
+            [
+                ("COMMENT", vec!["old"], vec![]),
+                ("MOOD", vec![], vec!["new"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_changes_for_one_path_are_an_error_that_names_it() {
+        let error = ChangeSet::new([retitle("/m/b"), retitle("/m/a"), retitle("/m/b")])
+            .expect_err("one path twice");
+
+        assert_eq!(error.path, Path::new("/m/b"));
+        assert_eq!(
+            error.to_string(),
+            "two changes for \"/m/b\"; plan one change per file"
+        );
+    }
+
+    #[test]
+    fn the_first_repeated_path_in_path_order_is_the_one_reported() {
+        let error = ChangeSet::new([
+            retitle("z"),
+            retitle("z"),
+            retitle("a"),
+            retitle("m"),
+            retitle("m"),
+        ])
+        .expect_err("two paths twice");
+
+        assert_eq!(error.path, Path::new("m"));
+    }
+
+    #[test]
+    fn a_duplicate_path_message_escapes_the_path() {
+        let error =
+            ChangeSet::new([retitle("a\x1b\n"), retitle("a\x1b\n")]).expect_err("one path twice");
+
+        assert_eq!(
+            error.to_string(),
+            "two changes for \"a\\u{1b}\\n\"; plan one change per file"
+        );
+    }
+
+    #[test]
+    fn files_are_ordered_by_path_components_not_by_bytes() {
+        let set = ChangeSet::new([retitle("a-b"), retitle("a/b")]).expect("distinct paths");
+
+        let paths: Vec<_> = set.files().iter().map(FileChange::path).collect();
+
+        assert_eq!(paths, [Path::new("a/b"), Path::new("a-b")]);
+        assert!(!set.is_empty());
+    }
+
+    #[test]
+    fn an_empty_set_has_no_files_and_prints_nothing() {
+        let set = ChangeSet::new([]).expect("no paths to repeat");
+
+        assert!(set.is_empty());
+        assert_eq!(set.files(), []);
+        assert_eq!(set.to_string(), "");
+        assert_eq!(set, ChangeSet::default());
+    }
+
+    #[test]
+    fn a_set_prints_each_file_and_its_changed_fields() {
+        let flac = change(
+            "/music/a.flac",
+            &[("ALBUM", "Abandon"), ("GENRE", "Metal"), ("TITLE", "t")],
+            &[
+                ("ALBUM", "Abandoned"),
+                ("GENRE", "Metal"),
+                ("GENRE", "Death Metal"),
+                ("MOOD", "Bleak"),
+                ("TITLE", "t"),
+            ],
+        );
+        let mp3 = change("/music/b.mp3", &[("COMMENT", "(none)")], &[]);
+        let set = ChangeSet::new([mp3, flac]).expect("distinct paths");
+
+        assert_eq!(
+            set.to_string(),
+            concat!(
+                "\"/music/a.flac\"\n",
+                "  ALBUM: \"Abandon\" → \"Abandoned\"\n",
+                "  GENRE: \"Metal\" → \"Metal\", \"Death Metal\"\n",
+                "  MOOD: (none) → \"Bleak\"\n",
+                "\"/music/b.mp3\"\n",
+                "  COMMENT: \"(none)\" → (none)\n",
+            )
+        );
+    }
+
+    #[test]
+    fn hostile_text_is_printed_escaped() {
+        let file = change(
+            "/m/\n\x1b[2J.flac",
+            &[("X\x1b\nY", "a\nb")],
+            &[("X\x1b\nY", "\x1b[31m\u{9b}\u{202e}")],
+        );
+        let set = ChangeSet::new([file]).expect("one path");
+
+        assert_eq!(
+            set.to_string(),
+            concat!(
+                "\"/m/\\n\\u{1b}[2J.flac\"\n",
+                "  X\\u{1b}\\nY: \"a\\nb\" → \"\\u{1b}[31m\\u{9b}\\u{202e}\"\n",
+            )
+        );
+    }
+
+    /// Tags over few names and values, so that two of them often share a field.
+    fn any_tags() -> impl Strategy<Value = Tags> {
+        let name = prop::sample::select(vec!["ALBUM", "ARTIST", "MOOD", "TITLE"]);
+        prop::collection::vec((name, "[ab]{0,1}"), 0..8).prop_map(|pairs| {
+            pairs
+                .into_iter()
+                .map(|(name, value)| (FieldName::from(name), Arc::<str>::from(value)))
+                .collect()
+        })
+    }
+
+    /// Text of any characters, with those a terminal acts on made common.
+    fn any_text() -> impl Strategy<Value = String> {
+        let hostile = prop::sample::select(vec!['\n', '\r', '\x1b', '\u{9b}', '\u{202e}', '"']);
+        prop::collection::vec(prop_oneof![any::<char>(), hostile], 0..8).prop_map(String::from_iter)
+    }
+
+    proptest! {
+        #[test]
+        fn no_text_from_outside_can_control_a_terminal(
+            path in prop::collection::vec(any::<u8>(), 0..8),
+            name in any_text(),
+            value in any_text(),
+        ) {
+            let field = (FieldName::from(name.as_str()), Arc::<str>::from(value));
+            let once: Tags = iter::once(field.clone()).collect();
+            let twice: Tags = [field.clone(), field].into_iter().collect();
+            let path = PathBuf::from(OsString::from_vec(path));
+            let file = FileChange::tags(path, STAMP, once, twice).expect("the tags differ");
+
+            let printed = ChangeSet::new([file]).expect("one path").to_string();
+
+            prop_assert_eq!(printed.matches('\n').count(), 2, "{:?}", printed);
+            prop_assert!(
+                printed
+                    .chars()
+                    .all(|c| c == '\n' || !(c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c))),
+                "{:?}",
+                printed
+            );
+        }
+
+        #[test]
+        fn fields_are_exactly_the_names_whose_values_differ(
+            before in any_tags(),
+            after in any_tags(),
+        ) {
+            let names: BTreeSet<&FieldName> =
+                before.iter().chain(after.iter()).map(|(name, _)| name).collect();
+            let expected: Vec<_> = names
+                .into_iter()
+                .map(|name| FieldChange {
+                    name,
+                    before: before.get(name.as_str()),
+                    after: after.get(name.as_str()),
+                })
+                .filter(|field| field.before != field.after)
+                .collect();
+
+            let file = FileChange::tags(PathBuf::from("f"), STAMP, before.clone(), after.clone());
+
+            prop_assert_eq!(file.is_none(), expected.is_empty());
+            if let Some(file) = file {
+                prop_assert_eq!(tag_change(&file).fields().collect::<Vec<_>>(), expected);
+            }
+        }
+
+        #[test]
+        fn files_are_sorted_by_path_and_each_kept_once(
+            paths in prop::collection::btree_set("[a-c/.-]{0,5}", 0..8)
+                .prop_map(|paths| paths.into_iter().map(PathBuf::from).collect::<BTreeSet<_>>())
+                .prop_map(|paths| paths.into_iter().collect::<Vec<_>>())
+                .prop_shuffle(),
+        ) {
+            let changes: BTreeMap<PathBuf, FileChange> = paths
+                .iter()
+                .map(|path| {
+                    let before = tags(&[("TITLE", "a")]);
+                    let after = tags(&[("TITLE", "b")]);
+                    let file = FileChange::tags(path.clone(), STAMP, before, after)
+                        .expect("the tags differ");
+                    (path.clone(), file)
+                })
+                .collect();
+            let shuffled = paths.iter().map(|path| changes[path].clone());
+
+            let set = ChangeSet::new(shuffled).expect("distinct paths");
+
+            prop_assert_eq!(set.files(), changes.into_values().collect::<Vec<_>>());
+        }
+    }
+}
