@@ -10,6 +10,7 @@ mod models;
 mod presentation;
 mod shell;
 mod startup;
+mod tag_editor;
 mod tokens;
 mod widget;
 mod widgets;
