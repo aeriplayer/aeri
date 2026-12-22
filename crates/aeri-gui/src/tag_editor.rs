@@ -114,7 +114,7 @@ fn line(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Label {
         .text_ellipsis()
 }
 
-/// `text` with each character that could end its line, or draw as nothing, written as an escape.
+/// `text` with each control character, and each line or paragraph separator, written as an escape.
 fn one_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len());
     for character in text.chars() {

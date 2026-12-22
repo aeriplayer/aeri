@@ -88,12 +88,13 @@ fn dialog_is_open(cx: &mut VisualTestContext) -> bool {
     cx.update(WindowExt::has_active_dialog)
 }
 
-/// Every piece of text the dialog draws, in the order it is drawn.
+/// Every piece of text the dialog shows, in the order it is drawn; what is clipped away is left out.
 fn drawn(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|window, cx| {
         window.render_frame(cx);
         gpui_kit::base::test_support::texts(window)
             .iter()
+            .filter(|text| text.visible())
             .map(|text| text.text().to_owned())
             .collect()
     })
@@ -215,6 +216,33 @@ fn each_value_is_one_line_whatever_it_holds(app: &TestAppContext) {
     assert!(first.bottom() <= second.top(), "{first:?} {second:?}");
 }
 
+/// How tall the drawn `value` is.
+fn height(cx: &mut VisualTestContext, value: &str) -> Pixels {
+    cx.update(|window, _| {
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .find(|text| text.text() == value)
+            .expect("it is drawn")
+            .bounds()
+            .size
+            .height
+    })
+}
+
+#[gpui_kit::test]
+fn a_value_longer_than_the_dialog_is_wide_stays_on_one_line(app: &TestAppContext) {
+    let long = "word ".repeat(200);
+    let mut library = read();
+    library[0] = tagged("c.flac", &[("ARTIST", &long), ("ALBUM", "A")]);
+    let (_rig, cx) = harness(app, library);
+    select(cx, 0, 0);
+
+    key(cx, "secondary-i");
+
+    assert!(drawn(cx).contains(&long));
+    assert_eq!(height(cx, &long), height(cx, "A"));
+}
+
 #[gpui_kit::test]
 fn the_tags_on_show_come_from_the_library_not_from_the_entry(app: &TestAppContext) {
     let mut library = read();
@@ -297,6 +325,7 @@ fn space_enter_and_a_click_beside_the_dialog_neither_play_nor_close_it(app: &Tes
     key(cx, "enter");
     click(cx, point(px(5.0), px(300.0)));
     redraw(cx);
+    key(cx, "space");
 
     assert_eq!(rig.sent(), []);
     assert!(dialog_is_open(cx));
@@ -368,4 +397,17 @@ fn only_what_would_break_or_hide_a_line_is_escaped() {
         r"a\nb\r\tc\u{85}\0\u{2028}\u{2029}"
     );
     assert_eq!(one_line(r#"AC\DC 'n' "é" 日本"#), r#"AC\DC 'n' "é" 日本"#);
+}
+
+#[test]
+fn no_character_leaves_a_control_or_a_line_break_on_the_line() {
+    let every: String = ('\0'..=char::MAX).collect();
+
+    let line = one_line(&every);
+
+    assert!(
+        !line
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    );
 }
