@@ -81,7 +81,8 @@ pub(crate) async fn tag(
     }
 
     let report = player.apply(changes).await?;
-    writeln!(io::stdout(), "{}", output::wrote(report.applied.len()))?;
+    let said = writeln!(io::stdout(), "{}", output::wrote(report.applied.len()));
+    // A closed stdout must not hide where a write stopped.
     if let Some(failed) = report.failed {
         bail!(output::stopped(
             &failed.path,
@@ -89,7 +90,7 @@ pub(crate) async fn tag(
             &report.not_attempted
         ));
     }
-    Ok(())
+    Ok(said?)
 }
 
 /// Makes the autoplaylist and the playlist `play` plays.
