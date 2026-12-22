@@ -738,3 +738,227 @@ proptest! {
         walk::comment_blocks(&[b"fLaC".as_slice(), &body].concat());
     }
 }
+
+#[test]
+fn a_frame_lofty_would_not_write_is_refused() {
+    for id in ["CRM", "LNK"] {
+        let original = mp3(
+            2,
+            &[frame(2, "TT2", b"\0T"), frame(2, id, b"\x00123456789012")],
+        );
+
+        let error = refused(&original, &own(&original));
+
+        assert!(
+            matches!(error, WriteError::WouldLose { .. }),
+            "{id}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_frame_symphonia_passes_over_is_refused() {
+    // A description, no text, and a language of three NULs.
+    let silent = frame(4, "COMM", b"\x03\0\0\0note\0");
+    let original = mp3(4, &[text("TALB", "A"), silent]);
+
+    let error = refused(&original, &own(&original));
+
+    assert!(
+        matches!(&error, WriteError::WouldLose { what, .. } if what.contains("COMM")),
+        "{error}"
+    );
+}
+
+#[test]
+fn every_nameless_user_text_is_kept_or_the_write_is_refused() {
+    let one = mp3(4, &[text("TIT2", "T"), user_text("", "one")]);
+    let two = mp3(
+        4,
+        &[
+            text("TIT2", "T"),
+            user_text("", "one"),
+            user_text("", "two"),
+        ],
+    );
+
+    let (file, _) = written(&one, &with(&own(&one), "TITLE", &["New"]));
+    let error = refused(&two, &own(&two));
+
+    assert_eq!(walk::frames(&file).expect("the frames walk").len(), 2);
+    assert!(matches!(error, WriteError::WouldLose { .. }), "{error}");
+}
+
+#[test]
+fn a_user_text_named_as_a_dropped_frame_keeps_every_value() {
+    for id in ["TSIZ", "TRDA"] {
+        let original = mp3(
+            3,
+            &[
+                frame(3, id, b"\x0010"),
+                frame(
+                    3,
+                    "TXXX",
+                    &[b"\0".as_slice(), id.as_bytes(), b"\0keep me"].concat(),
+                ),
+            ],
+        );
+
+        let (file, done) = written(&original, &own(&original));
+
+        assert_eq!(values(&own(&file), id), ["10", "keep me"]);
+        assert!(done.contains(&Normalization::FrameDropped { id: id.into() }));
+    }
+}
+
+#[test]
+fn an_empty_frame_or_comment_is_reported_when_it_goes() {
+    let frames = mp3(
+        4,
+        &[
+            text("TIT2", "T"),
+            text("TALB", ""),
+            comment("note", ""),
+            user_text("Mood", ""),
+        ],
+    );
+    let comments = flac(&[b"TITLE=T", b"album=", b"album="]);
+
+    let (_, from_mp3) = written(&frames, &own(&frames));
+    let (_, from_flac) = written(&comments, &own(&comments));
+
+    assert_eq!(
+        said(&from_mp3),
+        [
+            "empty `TALB` removed",
+            "empty `COMM:note` removed",
+            "empty `TXXX:Mood` removed",
+        ]
+    );
+    assert_eq!(said(&from_flac), ["empty `album` removed"]);
+}
+
+#[test]
+fn a_tag_that_is_not_where_lofty_removes_it_is_refused() {
+    let first = tag(4, 0, &text("TIT2", "A"));
+    let apart = [
+        first.clone(),
+        vec![0; 8],
+        tag(4, 0, &text("TALB", "B")),
+        bytes("no-tags.mp3"),
+    ];
+    let leading = [first, ape(), bytes("no-tags.mp3")];
+    for (original, reason) in [
+        (apart.concat(), "more than one ID3v2 tag"),
+        (leading.concat(), "APE tag at the start"),
+    ] {
+        let error = refused(&original, &own(&original));
+
+        assert!(
+            matches!(&error, WriteError::NotStrict { reason: found, .. } if found.contains(reason)),
+            "{reason}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_ape_tag_that_holds_an_id3v1_mark_is_not_cut_as_one() {
+    // `TAG` 128 bytes before the end, inside an item of the APE tag.
+    let value = [b"TAG".as_slice(), &[b'x'; 93]].concat();
+    let length = |n: usize| u32::try_from(n).expect("short").to_le_bytes();
+    let item = [&length(value.len())[..], &[0; 4], b"Mood\0", &value].concat();
+    let fields = [length(2000), length(item.len() + 32), length(1), [0; 4]].concat();
+    let footer = [b"APETAGEX".as_slice(), &fields, &[0; 8]].concat();
+    let tagged = mp3(4, &[text("TIT2", "T")]);
+    let original = [tagged, item, footer].concat();
+    assert!(original[original.len() - 128..].starts_with(b"TAG"));
+
+    // `lofty` takes the mark for an `ID3v1` tag too, so the file is refused, whole.
+    let error = refused(&original, &own(&original));
+
+    assert!(matches!(error, WriteError::NotStrict { .. }), "{error}");
+}
+
+/// A file on a disk with no room left.
+struct Full(Cursor<Vec<u8>>);
+
+impl io::Read for Full {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.0.read(into)
+    }
+}
+
+impl io::Seek for Full {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+impl io::Write for Full {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(28))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl lofty::io::Truncate for Full {
+    fn truncate(&mut self, _: u64) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(28))
+    }
+}
+
+impl lofty::io::Length for Full {
+    fn len(&self) -> io::Result<u64> {
+        lofty::io::Length::len(&self.0)
+    }
+}
+
+#[test]
+fn a_disk_that_is_full_is_not_reported_as_tags_that_cannot_be_written() {
+    for name in [
+        "id3v23-legacy.mp3",
+        "flac-picard-totals.flac",
+        "mp3-v1-ape.mp3",
+    ] {
+        let original = bytes(name);
+        let before = parse(&original);
+        let tags = writable(&before.read.track.tags);
+
+        let error = rewrite(&mut Full(Cursor::new(original)), &before, &tags)
+            .expect_err("nothing can be written");
+
+        assert!(matches!(error, WriteError::Io { .. }), "{name}: {error}");
+    }
+}
+
+#[test]
+fn a_second_write_changes_nothing() {
+    let mut written_once = 0;
+    for entry in fs_err::read_dir(fixture("")).expect("the fixtures are there") {
+        let path = entry.expect("an entry").path();
+        let original = fs_err::read(&path).expect("it is read");
+        let Ok(before) = contents(Cursor::new(original.clone()), &path) else {
+            continue;
+        };
+        let tags = &before.read.track.tags;
+        if WritableTags::try_from(tags).is_err() {
+            continue;
+        }
+        let Ok((first, _)) = run(&original, tags) else {
+            continue;
+        };
+        written_once += 1;
+
+        let (second, done) = written(&first, &own(&first));
+
+        assert_eq!(done, [], "{}", path.display());
+        assert!(second == first, "{} changed", path.display());
+    }
+    assert!(
+        written_once > 15,
+        "only {written_once} fixtures could be written"
+    );
+}

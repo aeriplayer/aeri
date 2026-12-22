@@ -1,9 +1,9 @@
 //! The dry run: a write made in memory, then compared with what the file held.
 //!
 //! `symphonia` is the only reader. `lofty` only writes, because it keeps one frame per id and
-//! deletes a repeat without saying so. So [`rewrite`] first refuses a file in which the two read a
-//! field differently or `lofty` passes over something, and [`verify`] reads what was written
-//! back with `symphonia`.
+//! deletes a repeat without saying so. So [`rewrite`] refuses a file in which the two read a field
+//! differently, and one holding more frames or comments than either of them accounts for, counted
+//! from the bytes. [`verify`] then reads what was written back with `symphonia`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor};
@@ -13,7 +13,7 @@ use aeri_core::{Codec, FieldName, FileStamp, Source, Tags};
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::io::FileLike;
 use symphonia::core::io::MediaSource;
-use symphonia::core::meta::{MetadataRevision, RawValue, StandardVisualKey, Tag};
+use symphonia::core::meta::{MetadataRevision, RawValue, StandardTag, StandardVisualKey, Tag};
 
 use crate::intern::Interner;
 use crate::read::{self, Origin, Raw, ReadError, TrackRead, map};
@@ -29,6 +29,8 @@ pub(crate) struct Contents {
     /// The tags outside aeri's fields, which a write leaves as they are.
     pub(super) rest: Vec<Rest>,
     pub(super) pictures: Vec<Picture>,
+    /// How many `ID3v2` tags there are under each four-letter id.
+    pub(super) ids: BTreeMap<String, usize>,
 }
 
 impl Contents {
@@ -79,15 +81,37 @@ fn rest_of(tag: &Tag) -> Rest {
 /// Whether a write builds this `ID3v2` tag anew from the fields it gives.
 fn is_field(tag: &Rest) -> bool {
     let text = matches!(tag.value, RawValue::String(_) | RawValue::StringList(_));
-    let nameless =
-        tag.key == "TXXX" && !tag.sub_fields.iter().any(|(name, _)| name == "DESCRIPTION");
+    let described = tag.sub_fields.iter().any(|(name, value)| {
+        name == "DESCRIPTION" && !matches!(value, RawValue::String(text) if text.is_empty())
+    });
+    let nameless = tag.key == "TXXX" && !described;
     text && !nameless && Origin::of(&tag.key) != Origin::Kept
 }
 
-fn everything_else(revision: Option<&MetadataRevision>) -> (Vec<Rest>, Vec<Picture>) {
+/// What `symphonia` sees beside the raw tags.
+#[derive(Default)]
+struct Seen {
+    tags: Vec<Rest>,
+    pictures: Vec<Picture>,
+    ids: BTreeMap<String, usize>,
+}
+
+fn everything_else(revision: Option<&MetadataRevision>) -> Seen {
     let Some(revision) = revision else {
-        return (Vec::new(), Vec::new());
+        return Seen::default();
     };
+    let mut ids = BTreeMap::new();
+    for tag in &revision.media.tags {
+        // A number's total is a second tag from the same frame.
+        let echo = matches!(
+            tag.std,
+            Some(StandardTag::TrackTotal(_) | StandardTag::DiscTotal(_))
+        );
+        if !echo {
+            *ids.entry(read::four_letter_id(&tag.raw.key).to_owned())
+                .or_default() += 1;
+        }
+    }
     let tags = revision.media.tags.iter().map(rest_of).collect();
     let pictures = revision.media.visuals.iter().map(|visual| Picture {
         media_type: visual.media_type.clone(),
@@ -99,14 +123,18 @@ fn everything_else(revision: Option<&MetadataRevision>) -> (Vec<Rest>, Vec<Pictu
             .collect(),
         data: visual.data.clone(),
     });
-    (tags, pictures.collect())
+    Seen {
+        tags,
+        pictures: pictures.collect(),
+        ids,
+    }
 }
 
 pub(crate) fn contents(
     source: impl MediaSource + 'static,
     path: &Path,
 ) -> Result<Contents, WriteError> {
-    let (read, raws, (mut rest, pictures)) =
+    let (read, raws, mut seen) =
         read::inspect(source, path, &mut Interner::default(), everything_else).map_err(
             |error| match error {
                 ReadError::Io { path, source } => WriteError::Io { path, source },
@@ -121,12 +149,13 @@ pub(crate) fn contents(
         read,
         raws,
         rest: Vec::new(),
-        pictures,
+        pictures: seen.pictures,
+        ids: seen.ids,
     };
     // Every Vorbis comment is a field.
     if !contents.is_flac() {
-        rest.retain(|tag| !is_field(tag));
-        contents.rest = rest;
+        seen.tags.retain(|tag| !is_field(tag));
+        contents.rest = seen.tags;
     }
     Ok(contents)
 }
@@ -141,6 +170,23 @@ pub(super) fn parse_options(implicit_conversions: bool) -> ParseOptions {
 
 pub(super) fn write_options() -> WriteOptions {
     WriteOptions::new().lossy_text_encoding(false)
+}
+
+/// Why `lofty` could not write: the operating system, or what was to be written.
+pub(super) fn failed(path: PathBuf, error: &(dyn std::error::Error + 'static)) -> WriteError {
+    let code = std::iter::successors(Some(error), |error| error.source())
+        .filter_map(|error| error.downcast_ref::<io::Error>())
+        .find_map(io::Error::raw_os_error);
+    match code {
+        Some(code) => WriteError::Io {
+            path,
+            source: io::Error::from_raw_os_error(code),
+        },
+        None => WriteError::Encode {
+            path,
+            reason: chain(error),
+        },
+    }
 }
 
 /// An error and everything that caused it.
@@ -206,12 +252,26 @@ where
     file.read_to_end(&mut bytes).map_err(io)?;
     file.rewind().map_err(io)?;
 
-    // `lofty` merges tags that follow one another, and leaves all but the first in the file.
-    let second = walk::id3v2_len(&bytes).and_then(|length| bytes.get(length..));
-    if second.is_some_and(|rest| rest.starts_with(b"ID3")) {
+    // `lofty` merges tags that follow one another, and leaves all but the first in the file. It
+    // removes an APE tag only from the end.
+    let after = bytes.get(walk::id3v2_len(&bytes).unwrap_or(0)..);
+    let next = after.map(|rest| {
+        let zeros = rest.iter().take_while(|&&byte| byte == 0).count();
+        &rest[zeros..]
+    });
+    let misplaced = next.and_then(|next| {
+        if next.starts_with(b"ID3") {
+            Some("it has more than one ID3v2 tag")
+        } else if next.starts_with(b"APETAGEX") {
+            Some("it has an APE tag at the start")
+        } else {
+            None
+        }
+    });
+    if let Some(reason) = misplaced {
         return Err(WriteError::NotStrict {
             path,
-            reason: "it has more than one ID3v2 tag".into(),
+            reason: reason.into(),
         });
     }
 
@@ -260,17 +320,15 @@ pub(crate) fn verify(
 ) -> Result<(), WriteError> {
     let path = || before.path();
     let mut expected = fields(tags.tags());
+    for field in mp3::dropped(before, done) {
+        expected.remove(field.as_str());
+    }
     for change in done {
-        match change {
-            Normalization::FrameDropped { id } => {
-                expected.remove(&**id);
-            }
-            Normalization::KeyChanged { from, to, .. } if &**from == "IPLS" => {
-                if let Some(values) = expected.remove(&**from) {
-                    expected.insert(to, values);
-                }
-            }
-            _ => {}
+        if let Normalization::KeyChanged { from, to, .. } = change
+            && &**from == "IPLS"
+            && let Some(values) = expected.remove(&**from)
+        {
+            expected.insert(to, values);
         }
     }
     let found = fields(&after.read.track.tags);

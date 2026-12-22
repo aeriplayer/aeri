@@ -45,6 +45,11 @@ pub enum Normalization {
         /// The frame's id.
         id: Box<str>,
     },
+    /// A frame or comment that holds no value is not written.
+    EmptyDropped {
+        /// The frame or the comment's key.
+        key: Box<str>,
+    },
     /// A genre the file gives by number is written by name.
     GenreResolved {
         /// What the file holds.
@@ -93,6 +98,7 @@ impl fmt::Display for Normalization {
                 field.as_str().escape_debug()
             ),
             Self::FrameDropped { id } => write!(f, "`{}` frame dropped", id.escape_debug()),
+            Self::EmptyDropped { key } => write!(f, "empty `{}` removed", key.escape_debug()),
             Self::GenreResolved { from, to } => write!(f, "genre {from:?} written as {to:?}"),
             Self::TagRemoved(OtherTag::Id3v1) => f.write_str("ID3v1 tag removed"),
             Self::TagRemoved(OtherTag::Ape) => f.write_str("APE tag removed"),
@@ -109,7 +115,7 @@ impl fmt::Display for Normalization {
 pub enum WriteError {
     /// The file could not be read or written.
     #[error(
-        "cannot read {}; check that it is there and that aeri may read it",
+        "cannot read or write {}; check that it is there, that aeri may, and that the disk has room",
         .path.display()
     )]
     Io {
@@ -128,7 +134,10 @@ pub enum WriteError {
     },
 
     /// The file is not FLAC or MP3.
-    #[error("cannot write {}: it is not a FLAC or MP3 file", .path.display())]
+    #[error(
+        "cannot write {}: it is not a FLAC or MP3 file, the only ones aeri writes",
+        .path.display()
+    )]
     Unsupported {
         /// The file.
         path: PathBuf,

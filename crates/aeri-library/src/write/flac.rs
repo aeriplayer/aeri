@@ -10,7 +10,7 @@ use lofty::ogg::tag::VorbisComments;
 use lofty::tag::TagType;
 
 use crate::read::{Origin, Raw, map};
-use crate::write::check::{Contents, agree, chain, parse_options, write_options};
+use crate::write::check::{Contents, agree, chain, failed, parse_options, write_options};
 use crate::write::{Normalization, OtherTag, WritableTags, WriteError, walk};
 
 /// Refuses a file with more comments of a key than `symphonia` gives tags of it: one it takes for
@@ -93,20 +93,33 @@ where
             done.push(change);
         }
     }
+    for raw in before.raws.iter().filter(|raw| raw.value.is_empty()) {
+        let change = Normalization::EmptyDropped {
+            key: raw.source.as_str().into(),
+        };
+        if !done.contains(&change) {
+            done.push(change);
+        }
+    }
     flac.set_vorbis_comments(written);
 
-    let encode = |error: &dyn std::error::Error| WriteError::Encode {
-        path: before.path(),
-        reason: chain(error),
-    };
     let had_id3v2 = flac.remove_id3v2().is_some();
-    flac.save_to(file, write_options())
-        .map_err(|error| encode(&error))?;
+    let io = |source| WriteError::Io {
+        path: before.path(),
+        source,
+    };
+    // `lofty` adds padding after the comments of a FLAC that has none, and moves them behind it
+    // on the next save. Saving twice gives the layout a later write keeps.
+    for _ in 0..2 {
+        file.rewind().map_err(io)?;
+        flac.save_to(file, write_options())
+            .map_err(|error| failed(before.path(), &error))?;
+    }
     if had_id3v2 {
-        file.rewind().map_err(|error| encode(&error))?;
+        file.rewind().map_err(io)?;
         TagType::Id3v2
             .remove_from(file, write_options())
-            .map_err(|error| encode(&error))?;
+            .map_err(|error| failed(before.path(), &error))?;
         done.push(Normalization::TagRemoved(OtherTag::Id3v2InFlac));
     }
     Ok(())

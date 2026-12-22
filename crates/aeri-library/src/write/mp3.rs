@@ -19,7 +19,7 @@ use lofty::tag::items::Timestamp;
 use lofty::tag::{TagExt as _, TagType};
 
 use crate::read::{self, Id3Frame, Origin, Raw, genre, map};
-use crate::write::check::{Contents, agree, chain, parse_options, write_options};
+use crate::write::check::{Contents, agree, chain, failed, parse_options, write_options};
 use crate::write::{Normalization, OtherTag, WritableTags, WriteError, walk};
 
 /// The frames `ID3v2.4` removed without a successor.
@@ -110,31 +110,72 @@ fn raws(tag: &Id3v2Tag) -> Vec<Raw> {
     }))
 }
 
-/// Refuses a file of which `lofty` holds fewer frames than it has. `symphonia` passes over some
-/// that `lofty` keeps one of, so reading the written file back cannot see one go.
-fn count_frames(bytes: &[u8], tag: &Id3v2Tag, before: &Contents) -> Result<(), WriteError> {
-    let frames = walk::frames(bytes).ok_or_else(|| WriteError::NotStrict {
-        path: before.path(),
-        reason: "its ID3v2 frames do not fill the tag".into(),
-    })?;
+/// Refuses a file with more frames of an id aeri reads than `symphonia` gives tags of it: one it
+/// passes over is not among those a write builds the tag from.
+fn all_seen(frames: &[walk::FrameId], before: &Contents) -> Result<(), WriteError> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for frame in &frames {
+    for frame in frames {
         let id = read::four_letter_id(&frame.written);
-        // Those aeri reads are built from what `symphonia` read.
+        if Origin::of(id) != Origin::Kept && !REMOVED.contains(&id) {
+            *counts.entry(id).or_default() += 1;
+        }
+    }
+    for (id, count) in counts {
+        if before.ids.get(id).copied().unwrap_or(0) < count {
+            return Err(WriteError::WouldLose {
+                path: before.path(),
+                what: format!("a {id} frame aeri cannot read").into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a write whose tag holds fewer frames of an id aeri does not read than the file had.
+/// `lofty` keeps one of some repeats and does not write some frames at all, and `symphonia` passes
+/// over some of those, so reading the written file back cannot see each one go.
+fn all_written(
+    frames: &[walk::FrameId],
+    written: &[walk::FrameId],
+    before: &Contents,
+) -> Result<(), WriteError> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for frame in frames {
+        let id = read::four_letter_id(&frame.written);
         if Origin::of(id) == Origin::Kept && !REMOVED.contains(&id) {
             *counts.entry(&frame.parsed).or_default() += 1;
         }
     }
     for (id, count) in counts {
-        let parsed = tag.into_iter().filter(|frame| frame.id_str() == id).count();
-        if parsed < count {
+        if written.iter().filter(|frame| frame.written == id).count() < count {
             return Err(WriteError::WouldLose {
                 path: before.path(),
-                what: format!("a repeated {id} frame").into(),
+                what: format!("a {id} frame").into(),
             });
         }
     }
     Ok(())
+}
+
+/// The fields a write leaves out: those whose every value is from a frame it drops.
+pub(super) fn dropped(before: &Contents, done: &[Normalization]) -> BTreeSet<String> {
+    let named = map::name(map::ID3, &before.raws);
+    let (gone, stays): (Vec<_>, Vec<_>) = named
+        .into_iter()
+        .filter(|named| !named.raw.value.is_empty())
+        .partition(|named| is_dropped(named.raw, done));
+    gone.into_iter()
+        .filter(|gone| !stays.iter().any(|stays| stays.field == gone.field))
+        .map(|named| named.field)
+        .collect()
+}
+
+/// Whether `raw` is from a frame `done` drops.
+fn is_dropped(raw: &Raw, done: &[Normalization]) -> bool {
+    raw.origin == Origin::Text
+        && done
+            .iter()
+            .any(|change| matches!(change, Normalization::FrameDropped { id } if **id == *raw.key))
 }
 
 /// Where a field is written.
@@ -262,13 +303,7 @@ fn build(
     tags: &WritableTags,
     done: &mut Vec<Normalization>,
 ) -> Result<(), WriteError> {
-    let dropped: BTreeSet<Box<str>> = done
-        .iter()
-        .filter_map(|change| match change {
-            Normalization::FrameDropped { id } => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
+    let dropped = dropped(before, done);
     let named = map::name(map::ID3, &before.raws);
     let mut pairs: BTreeMap<&str, [Option<&str>; 2]> = BTreeMap::new();
     for (field, values) in tags.tags().iter() {
@@ -280,6 +315,7 @@ fn build(
             .iter()
             .filter(|named| named.field == name && !named.raw.value.is_empty())
             .map(|named| named.raw)
+            .filter(|raw| !is_dropped(raw, done))
             .collect();
         let rule = map::ID3.iter().find(|rule| rule.field == name);
         let target = match rule.and_then(|rule| rule.keys.first()) {
@@ -361,7 +397,12 @@ fn kept(parsed: Id3v2Tag) -> Id3v2Tag {
 }
 
 /// Records what the frames of `parsed` and of the file lose by being written as `ID3v2.4`.
-fn upgrades(parsed: &Id3v2Tag, before: &Contents, done: &mut Vec<Normalization>) {
+fn upgrades(
+    parsed: &Id3v2Tag,
+    frames: &[walk::FrameId],
+    before: &Contents,
+    done: &mut Vec<Normalization>,
+) {
     let from_minor = match parsed.original_version() {
         Id3v2Version::V2 => Some(2),
         Id3v2Version::V3 => Some(3),
@@ -382,11 +423,25 @@ fn upgrades(parsed: &Id3v2Tag, before: &Contents, done: &mut Vec<Normalization>)
             .raws
             .iter()
             .any(|raw| raw.origin == Origin::Text && raw.key == id);
-        if in_raws || before.rest.iter().any(|tag| tag.key == id) {
+        let removed = REMOVED.contains(&id)
+            && frames
+                .iter()
+                .any(|frame| read::four_letter_id(&frame.written) == id);
+        if in_raws || removed {
             done.push(Normalization::FrameDropped { id: id.into() });
         }
     }
     for field in parsed.into_iter().filter_map(field_of) {
+        if field.text.split('\0').all(str::is_empty) {
+            let key = match field.description {
+                "" => field.id.to_owned(),
+                description => format!("{}:{description}", field.id),
+            };
+            let change = Normalization::EmptyDropped { key: key.into() };
+            if !done.contains(&change) {
+                done.push(change);
+            }
+        }
         if read::four_letter_id(field.id) != "TCON" {
             continue;
         }
@@ -412,12 +467,16 @@ fn upgrades(parsed: &Id3v2Tag, before: &Contents, done: &mut Vec<Normalization>)
 
 /// The length of `bytes` without the `ID3v1` tags they end with.
 ///
-/// An APE footer's preamble, `APETAGEX`, holds `TAG` where such a tag would start.
+/// An APE footer's preamble, `APETAGEX`, holds `TAG` where such a tag would start, and an APE
+/// tag that ends the bytes may hold it anywhere.
 fn without_id3v1(bytes: &[u8]) -> usize {
     let start = walk::id3v2_len(bytes).unwrap_or(0);
     let mut end = bytes.len();
     while let Some(at) = end.checked_sub(128).filter(|&at| at >= start)
         && bytes[at..end].starts_with(b"TAG")
+        && !bytes[..end]
+            .last_chunk::<32>()
+            .is_some_and(|footer| footer.starts_with(b"APETAGEX"))
         && !at
             .checked_sub(3)
             .is_some_and(|preamble| bytes[preamble..end].starts_with(b"APETAGEX"))
@@ -463,10 +522,15 @@ where
     }
     let parsed = mpeg.id3v2().cloned().unwrap_or_default();
     agree(before, map::ID3, &raws(&parsed), false)?;
-    if mpeg.id3v2().is_some() {
-        count_frames(bytes, &parsed, before)?;
-        upgrades(&parsed, before, done);
-    }
+    let frames = if mpeg.id3v2().is_some() {
+        let frames = walk::frames(bytes)
+            .ok_or_else(|| not_strict("its ID3v2 frames do not fill the tag".into()))?;
+        all_seen(&frames, before)?;
+        upgrades(&parsed, &frames, before, done);
+        frames
+    } else {
+        Vec::new()
+    };
 
     let languages = (&parsed)
         .into_iter()
@@ -478,26 +542,37 @@ where
     let mut tag = kept(parsed);
     build(&mut tag, &languages, before, tags, done)?;
 
-    let encode = |error: &dyn std::error::Error| WriteError::Encode {
+    let io = |source| WriteError::Io {
         path: before.path(),
-        reason: chain(error),
+        source,
     };
-    let mut id3v1 = cut(file, bytes, kept_bytes.len()).map_err(|error| encode(&error))?;
-    file.rewind().map_err(|error| encode(&error))?;
+    let mut id3v1 = cut(file, bytes, kept_bytes.len()).map_err(io)?;
+    file.rewind().map_err(io)?;
     tag.save_to(file, write_options())
-        .map_err(|error| encode(&error))?;
+        .map_err(|error| failed(before.path(), &error))?;
     if mpeg.ape().is_some() {
-        file.rewind().map_err(|error| encode(&error))?;
+        file.rewind().map_err(io)?;
         TagType::Ape
             .remove_from(file, write_options())
-            .map_err(|error| encode(&error))?;
-        // One that was in front of the APE tag is at the end now.
-        let mut left = Vec::new();
-        file.rewind().map_err(|error| encode(&error))?;
-        file.read_to_end(&mut left)
-            .map_err(|error| encode(&error))?;
-        id3v1 |= cut(file, &left, without_id3v1(&left)).map_err(|error| encode(&error))?;
+            .map_err(|error| failed(before.path(), &error))?;
     }
+    let mut written = Vec::new();
+    file.rewind().map_err(io)?;
+    file.read_to_end(&mut written).map_err(io)?;
+    // One that was in front of the APE tag is at the end now.
+    id3v1 |= cut(file, &written, without_id3v1(&written)).map_err(io)?;
+
+    // A tag without frames is not written at all.
+    let left = if written.starts_with(b"ID3") {
+        walk::frames(&written).ok_or_else(|| WriteError::Encode {
+            path: before.path(),
+            reason: "the frames written do not fill the tag".into(),
+        })?
+    } else {
+        Vec::new()
+    };
+    all_written(&frames, &left, before)?;
+
     if id3v1 {
         done.push(Normalization::TagRemoved(OtherTag::Id3v1));
     }
