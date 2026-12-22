@@ -9,12 +9,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use aeri_core::{
-    AudioProperties, Channels, Codec, FieldName, Keyed, SampleRate, Source, Tags, Track,
+    AudioProperties, Channels, Codec, FieldName, FileStamp, Keyed, SampleRate, Source, Tags, Track,
 };
 use rusqlite::{Connection, Row};
 
 use crate::intern::Interner;
 use crate::read::TrackRead;
+use crate::scan;
 
 /// Every track whose file is present, immutable and shared by `Arc`.
 ///
@@ -22,6 +23,8 @@ use crate::read::TrackRead;
 #[derive(Debug, Default)]
 pub struct Snapshot {
     tracks: Box<[Arc<Track>]>,
+    /// Index for index with `tracks`.
+    stamps: Box<[Option<FileStamp>]>,
     /// Indices into `tracks`, ordered by path; built the first time a path is looked up.
     by_path: OnceLock<Box<[usize]>>,
 }
@@ -33,6 +36,7 @@ impl Snapshot {
     #[must_use]
     pub fn from_tracks(tracks: Vec<Arc<Track>>) -> Self {
         Self {
+            stamps: vec![None; tracks.len()].into(),
             tracks: tracks.into(),
             by_path: OnceLock::new(),
         }
@@ -50,6 +54,20 @@ impl Snapshot {
     /// search, and a snapshot nobody looks a path up in never pays for the order.
     #[must_use]
     pub fn get(&self, path: &Path) -> Option<&Arc<Track>> {
+        self.tracks.get(self.index_of(path)?)
+    }
+
+    /// The size and modification time the file at `path` had when its tags in this snapshot were
+    /// read. `None` when the library does not have the file, or has not read it.
+    ///
+    /// Take a track's tags and its stamp from the same snapshot: a later one may hold newer tags,
+    /// and a change planned from old tags with a new stamp would overwrite them.
+    #[must_use]
+    pub fn stamp(&self, path: &Path) -> Option<FileStamp> {
+        self.stamps.get(self.index_of(path)?).copied().flatten()
+    }
+
+    fn index_of(&self, path: &Path) -> Option<usize> {
         let order = self.by_path.get_or_init(|| {
             let mut order: Vec<usize> = (0..self.tracks.len()).collect();
             order.sort_unstable_by(|a, b| {
@@ -61,7 +79,7 @@ impl Snapshot {
         let found = order
             .binary_search_by(|index| path_bytes(&self.tracks[*index]).cmp(wanted))
             .ok()?;
-        order.get(found).and_then(|index| self.tracks.get(*index))
+        order.get(found).copied()
     }
 }
 
@@ -72,26 +90,52 @@ fn path_bytes(track: &Track) -> &[u8] {
     }
 }
 
+/// A track, and the stamp its file had when its tags were read.
+#[derive(Debug)]
+pub(crate) struct Entry {
+    track: Arc<Track>,
+    stamp: Option<FileStamp>,
+}
+
+impl Entry {
+    fn new(track: Arc<Track>, stamp: Option<FileStamp>) -> Self {
+        // A file that could not be read has a row with its size and time but no codec: its empty
+        // tags did not come from it, so a change must not be planned against them.
+        let stamp = stamp.filter(|_| track.properties.codec.is_some());
+        Self { track, stamp }
+    }
+
+    pub(crate) fn into_track(self) -> Arc<Track> {
+        self.track
+    }
+}
+
 /// Every present track by its row id, in id order: what snapshots are built from, and what the
-/// writer updates as batches commit, so that publishing copies pointers and queries nothing.
+/// writer updates as batches commit, so that publishing copies and queries nothing.
 #[derive(Debug, Default)]
-pub(crate) struct Catalogue(BTreeMap<i64, Arc<Track>>);
+pub(crate) struct Catalogue(BTreeMap<i64, Entry>);
 
 impl Catalogue {
-    /// A snapshot of the catalogue: one pointer per track.
+    /// A snapshot of the catalogue: one pointer and one stamp per track.
     pub(crate) fn snapshot(&self) -> Snapshot {
+        let (tracks, stamps): (Vec<_>, Vec<_>) = self
+            .0
+            .values()
+            .map(|entry| (Arc::clone(&entry.track), entry.stamp))
+            .unzip();
         Snapshot {
-            tracks: self.0.values().cloned().collect(),
+            tracks: tracks.into(),
+            stamps: stamps.into(),
             by_path: OnceLock::new(),
         }
     }
 
-    pub(crate) fn insert(&mut self, id: i64, track: Arc<Track>) {
-        self.0.insert(id, track);
+    pub(crate) fn insert(&mut self, id: i64, entry: Entry) {
+        self.0.insert(id, entry);
     }
 
     pub(crate) fn get(&self, id: i64) -> Option<&Arc<Track>> {
-        self.0.get(&id)
+        self.0.get(&id).map(|entry| &entry.track)
     }
 
     pub(crate) fn remove(&mut self, id: i64) {
@@ -99,8 +143,8 @@ impl Catalogue {
     }
 }
 
-/// A track built from what the reader found, with its strings shared through `interner`.
-pub(crate) fn built(read: &TrackRead, interner: &mut Interner) -> Arc<Track> {
+/// An entry built from what the reader found, with its strings shared through `interner`.
+pub(crate) fn built(read: &TrackRead, stamp: Option<FileStamp>, interner: &mut Interner) -> Entry {
     let mut track = Track::new(read.track.source.clone());
     track.properties = read.track.properties.clone();
     track.tags = read
@@ -113,18 +157,18 @@ pub(crate) fn built(read: &TrackRead, interner: &mut Interner) -> Arc<Track> {
             )
         })
         .collect();
-    Arc::new(track)
+    Entry::new(Arc::new(track), stamp)
 }
 
-const TRACKS: &str = "SELECT id, path, duration_ns, sample_rate, channels, bit_depth, bitrate, codec \
-                      FROM track WHERE missing = 0 ORDER BY id";
+const TRACKS: &str = "SELECT id, path, duration_ns, sample_rate, channels, bit_depth, bitrate, codec, \
+                      size, mtime_ns FROM track WHERE missing = 0 ORDER BY id";
 
 const TAGS: &str = "SELECT track_id, field, value FROM tag \
                     WHERE track_id IN (SELECT id FROM track WHERE missing = 0) \
                     ORDER BY track_id, field, ordinal";
 
-const ONE_TRACK: &str = "SELECT id, path, duration_ns, sample_rate, channels, bit_depth, bitrate, codec \
-                         FROM track WHERE id = ?1";
+const ONE_TRACK: &str = "SELECT id, path, duration_ns, sample_rate, channels, bit_depth, bitrate, codec, \
+                         size, mtime_ns FROM track WHERE id = ?1";
 
 const ONE_TRACKS_TAGS: &str = "SELECT track_id, field, value FROM tag WHERE track_id = ?1 \
                                ORDER BY field, ordinal";
@@ -147,7 +191,7 @@ pub(crate) fn load(
 
     let mut catalogue = Catalogue::default();
     for row in track_rows {
-        let (id, mut track) = row?;
+        let (id, (mut track, stamp)) = row?;
         let mut pairs = Vec::new();
         while let Some(tag) =
             tag_rows.next_if(|tag| tag.as_ref().map_or(true, |(owner, ..)| *owner == id))
@@ -156,7 +200,7 @@ pub(crate) fn load(
             pairs.push((field, value));
         }
         track.tags = pairs.into_iter().collect::<Tags>();
-        catalogue.insert(id, Arc::new(track));
+        catalogue.insert(id, Entry::new(Arc::new(track), stamp));
     }
     Ok(catalogue)
 }
@@ -167,11 +211,11 @@ pub(crate) fn load_one(
     connection: &Connection,
     interner: &mut Interner,
     id: i64,
-) -> rusqlite::Result<Option<Arc<Track>>> {
+) -> rusqlite::Result<Option<Entry>> {
     let mut statement = connection.prepare(ONE_TRACK)?;
     let found = statement.query_row([id], track);
-    let mut track = match found {
-        Ok(track) => track,
+    let (mut track, stamp) = match found {
+        Ok(found) => found,
         Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
         Err(error) => return Err(error),
     };
@@ -181,7 +225,7 @@ pub(crate) fn load_one(
         .query_map([id], |row| tag_pair(row, interner))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     track.tags = pairs.into_iter().collect::<Tags>();
-    Ok(Some(Arc::new(track)))
+    Ok(Some(Entry::new(Arc::new(track), stamp)))
 }
 
 /// A tag row's field and value, borrowed from SQLite and shared through `interner`.
@@ -194,11 +238,12 @@ fn tag_pair(row: &Row<'_>, interner: &mut Interner) -> rusqlite::Result<(FieldNa
     ))
 }
 
-fn track(row: &Row<'_>) -> rusqlite::Result<Track> {
+fn track(row: &Row<'_>) -> rusqlite::Result<(Track, Option<FileStamp>)> {
     let path: Vec<u8> = row.get(1)?;
     let mut track = Track::new(Source::File(PathBuf::from(OsStr::from_bytes(&path))));
     track.properties = properties(row)?;
-    Ok(track)
+    let stamp = scan::stamp_of(row.get(8)?, row.get(9)?);
+    Ok((track, stamp))
 }
 
 fn properties(row: &Row<'_>) -> rusqlite::Result<AudioProperties> {
@@ -225,10 +270,18 @@ mod tests {
         Arc::new(Track::new(Source::File(PathBuf::from(path))))
     }
 
+    fn stamp_of_size(size: u64) -> FileStamp {
+        FileStamp {
+            size,
+            modified: std::time::UNIX_EPOCH,
+        }
+    }
+
     fn snapshot_of(paths: &[&str]) -> Snapshot {
         let mut catalogue = Catalogue::default();
         for (id, path) in paths.iter().enumerate() {
-            catalogue.insert(i64::try_from(id).expect("small"), track(path));
+            let entry = Entry::new(track(path), None);
+            catalogue.insert(i64::try_from(id).expect("small"), entry);
         }
         catalogue.snapshot()
     }
@@ -244,6 +297,7 @@ mod tests {
             Source::File(PathBuf::from("/m/b.flac"))
         );
         assert!(snapshot.get(Path::new("/m/a.flac")).is_some());
+        assert_eq!(snapshot.stamp(Path::new("/m/a.flac")), None);
     }
 
     #[test]
@@ -264,6 +318,23 @@ mod tests {
         assert!(snapshot.get(Path::new("/m")).is_none());
         assert!(snapshot.get(Path::new("/m/a.flac/x")).is_none());
         assert!(Snapshot::default().get(Path::new("/m/a.flac")).is_none());
+    }
+
+    #[test]
+    fn each_path_has_its_own_stamp_whatever_order_it_was_added_in() {
+        let mut catalogue = Catalogue::default();
+        for (id, path, size) in [(1, "/m/c.flac", 3), (2, "/m/a.flac", 1), (3, "/m/b.mp3", 2)] {
+            let mut read = Track::new(Source::File(PathBuf::from(path)));
+            read.properties.codec = Some(Codec::Flac);
+            let entry = Entry::new(Arc::new(read), Some(stamp_of_size(size)));
+            catalogue.insert(id, entry);
+        }
+        let snapshot = catalogue.snapshot();
+
+        for (path, size) in [("/m/a.flac", 1), ("/m/b.mp3", 2), ("/m/c.flac", 3)] {
+            assert_eq!(snapshot.stamp(Path::new(path)), Some(stamp_of_size(size)));
+        }
+        assert_eq!(snapshot.stamp(Path::new("/m/d.flac")), None);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! What the writer thread owns: the connection, the shared strings, and what the snapshot is
 //! built from.
 //!
-//! The catalogue maps each row id to the `Arc<Track>` of every present track. A committed batch
-//! updates it, and publishing copies one pointer per track without a query. If an update fails after
-//! a commit, the store is marked stale and the next publish rebuilds the catalogue from the database.
-//! The interner lives as long as the library and never evicts.
+//! The catalogue maps each row id to every present track's `Arc<Track>` and the stamp its file had
+//! when it was read. A committed batch updates it, and publishing copies one pointer and one stamp
+//! per track without a query. If an update fails after a commit, the store is marked stale and the
+//! next publish rebuilds the catalogue from the database. The interner lives as long as the library
+//! and never evicts.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tokio::sync::watch;
 
-use aeri_core::Track;
+use aeri_core::{FileStamp, Track};
 
 use crate::error::LibraryError;
 use crate::intern::Interner;
@@ -65,16 +66,17 @@ impl Store {
         rows.collect()
     }
 
-    /// Records a track that a committed batch wrote or rewrote.
-    pub(crate) fn written(&mut self, id: i64, read: &TrackRead) {
-        let track = snapshot::built(read, &mut self.interner);
-        self.catalogue.insert(id, track);
+    /// Records a track that a committed batch wrote or rewrote, and the stamp its file had when
+    /// it was read.
+    pub(crate) fn written(&mut self, id: i64, read: &TrackRead, stamp: Option<FileStamp>) {
+        let entry = snapshot::built(read, stamp, &mut self.interner);
+        self.catalogue.insert(id, entry);
     }
 
     /// Records that a file is back, from the row the database holds for it.
     pub(crate) fn returned(&mut self, id: i64) -> rusqlite::Result<()> {
-        if let Some(track) = snapshot::load_one(&self.connection, &mut self.interner, id)? {
-            self.catalogue.insert(id, track);
+        if let Some(entry) = snapshot::load_one(&self.connection, &mut self.interner, id)? {
+            self.catalogue.insert(id, entry);
         }
         Ok(())
     }
@@ -85,7 +87,8 @@ impl Store {
         if let Some(track) = self.catalogue.get(id) {
             return Ok(Some(Arc::clone(track)));
         }
-        snapshot::load_one(&self.connection, &mut self.interner, id)
+        let entry = snapshot::load_one(&self.connection, &mut self.interner, id)?;
+        Ok(entry.map(snapshot::Entry::into_track))
     }
 
     /// What SQLite reported, as the library's error.
@@ -109,7 +112,7 @@ impl Store {
         self.stale = true;
     }
 
-    /// Publishes a snapshot of the catalogue: one pointer per track, no query.
+    /// Publishes a snapshot of the catalogue: one pointer and one stamp per track, no query.
     pub(crate) fn publish(&mut self) -> rusqlite::Result<()> {
         if self.stale {
             self.catalogue = snapshot::load(&self.connection, &mut self.interner)?;
@@ -173,7 +176,7 @@ mod tests {
         let (mut store, receiver, _directory) = store();
         let read = read_track(&fixture("id3v24-multi-artist.mp3")).expect("the file reads");
 
-        store.written(7, &read);
+        store.written(7, &read, None);
         store.publish().expect("publishes");
 
         let published = receiver.borrow().clone();
@@ -210,7 +213,7 @@ mod tests {
     fn a_distrusted_catalogue_is_rebuilt_from_the_database_when_published() {
         let (mut store, receiver, _directory) = store();
         let read = read_track(&fixture("no-tags.flac")).expect("the file reads");
-        store.written(1, &read);
+        store.written(1, &read, None);
         insert_row(&store, 2, "/music/b.flac", "From the database");
 
         store.distrust();
