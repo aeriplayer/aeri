@@ -1,9 +1,10 @@
-//! The commands that read or change the library and play nothing: `scan`, `import`, `export`.
+//! The commands that read or change the library and play nothing: `scan`, `tag`, `import`, `export`.
 
 use std::io::{self, Write as _};
 use std::path::Path;
+use std::sync::Arc;
 
-use aeri_player::{PlayerError, PlaylistId};
+use aeri_player::{PlayerError, PlaylistId, TagEdits, TagSelection};
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::output;
@@ -31,6 +32,62 @@ pub(crate) fn search(
     let mut stdout = io::stdout().lock();
     for track in aeri_script::search(&query, snapshot.tracks()) {
         writeln!(stdout, "{}", format.render(&track))?;
+    }
+    Ok(())
+}
+
+/// Shows what `edits` would change in the tracks `query` matches, checks each file that would
+/// change, and with `write` writes them. One file that fails its check stops all of them.
+pub(crate) async fn tag(
+    player: &aeri_player::Player,
+    query: &str,
+    edits: &TagEdits,
+    write: bool,
+) -> Result<()> {
+    let query = script::query(query, &player.fallbacks())?;
+    // The paths, their tags and their stamps must all come from this one snapshot.
+    let snapshot = player.library().borrow().clone();
+    let matched = aeri_script::search(&query, snapshot.tracks());
+    let paths = matched
+        .iter()
+        .filter_map(|track| track.source.file().map(Path::to_owned));
+    let changes = TagSelection::new(&snapshot, paths)?.plan(edits);
+    write!(io::stdout(), "{changes}")?;
+    if changes.is_empty() {
+        writeln!(io::stdout(), "{}", output::would_change(0))?;
+        return Ok(());
+    }
+
+    let changes = Arc::new(changes);
+    let report = player.check(Arc::clone(&changes)).await?;
+    for file in &report.files {
+        write!(
+            io::stdout(),
+            "{}",
+            output::checked(&file.path, file.other_links, &file.result)
+        )?;
+    }
+    let unwritable = report
+        .files
+        .iter()
+        .filter(|file| file.result.is_err())
+        .count();
+    if unwritable > 0 {
+        bail!(output::refused(unwritable, report.files.len()));
+    }
+    if !write {
+        writeln!(io::stdout(), "{}", output::would_change(report.files.len()))?;
+        return Ok(());
+    }
+
+    let report = player.apply(changes).await?;
+    writeln!(io::stdout(), "{}", output::wrote(report.applied.len()))?;
+    if let Some(failed) = report.failed {
+        bail!(output::stopped(
+            &failed.path,
+            &failed.error,
+            &report.not_attempted
+        ));
     }
     Ok(())
 }

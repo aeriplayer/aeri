@@ -1,10 +1,13 @@
 //! The command line, as `clap` reads it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use aeri_core::ReplayGainMode;
-use aeri_player::PlaybackOrder;
-use clap::{Parser, Subcommand, ValueEnum};
+use aeri_core::{FieldName, ReplayGainMode};
+use aeri_player::{PlaybackOrder, TagEdits};
+use anyhow::{Result, bail};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -59,6 +62,22 @@ pub(crate) enum Command {
         format: Option<String>,
     },
 
+    /// Edit the tags of the tracks of the library that a query matches. Shows what would change;
+    /// nothing is written without `--write`.
+    Tag {
+        /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
+        /// One that starts with `-` must follow `--`.
+        #[arg(value_name = "QUERY")]
+        query: String,
+
+        #[command(flatten)]
+        edits: Edits,
+
+        /// Write the changes to the files.
+        #[arg(long)]
+        write: bool,
+    },
+
     /// Make a playlist that a query fills and keeps current, and make it the one `play` plays.
     Autoplaylist {
         /// The playlist's name.
@@ -98,6 +117,95 @@ pub(crate) enum Command {
         #[arg(long)]
         force: bool,
     },
+}
+
+/// What `tag` does to each matched track. Each flag can be repeated.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = true)]
+pub(crate) struct Edits {
+    /// Give the field exactly this value. Repeat it to give several.
+    #[arg(long, value_name = "FIELD=VALUE", value_parser = assignment)]
+    set: Vec<(FieldName, Arc<str>)>,
+
+    /// Append this value where the field does not have it.
+    #[arg(long, value_name = "FIELD=VALUE", value_parser = assignment)]
+    add: Vec<(FieldName, Arc<str>)>,
+
+    /// Remove the field.
+    #[arg(long, value_name = "FIELD", value_parser = removed)]
+    remove: Vec<FieldName>,
+}
+
+impl Edits {
+    /// One edit to a field, with all of its values in the order given.
+    ///
+    /// A field in two of `--set`, `--add` and `--remove` is an error: their order on the command
+    /// line is not kept, so either reading would be a guess.
+    pub(crate) fn into_tag_edits(self) -> Result<TagEdits> {
+        let set = by_field(self.set);
+        let add = by_field(self.add);
+        let remove: BTreeSet<FieldName> = self.remove.into_iter().collect();
+        let clash = set
+            .keys()
+            .filter(|field| add.contains_key(field))
+            .map(|field| (field, "--set and --add"))
+            .chain(
+                set.keys()
+                    .filter(|field| remove.contains(field))
+                    .map(|field| (field, "--set and --remove")),
+            )
+            .chain(
+                add.keys()
+                    .filter(|field| remove.contains(field))
+                    .map(|field| (field, "--add and --remove")),
+            )
+            .next();
+        if let Some((field, flags)) = clash {
+            bail!(
+                "`{}` is in both {flags}; edit a field in only one way",
+                field.as_str().escape_debug()
+            );
+        }
+        let mut edits = TagEdits::default();
+        for (field, values) in set {
+            edits.set(field, values);
+        }
+        for (field, values) in add {
+            edits.add(field, values);
+        }
+        for field in remove {
+            edits.remove(field);
+        }
+        Ok(edits)
+    }
+}
+
+fn by_field(pairs: Vec<(FieldName, Arc<str>)>) -> BTreeMap<FieldName, Vec<Arc<str>>> {
+    let mut fields: BTreeMap<FieldName, Vec<Arc<str>>> = BTreeMap::new();
+    for (field, value) in pairs {
+        fields.entry(field).or_default().push(value);
+    }
+    fields
+}
+
+/// `FIELD=VALUE`, split at the first `=`, so that a value may hold one.
+fn assignment(text: &str) -> Result<(FieldName, Arc<str>), String> {
+    let (field, value) = text
+        .split_once('=')
+        .filter(|(field, _)| !field.trim().is_empty())
+        .ok_or("write FIELD=VALUE, such as GENRE=Metal")?;
+    if value.is_empty() {
+        return Err("to remove the field, use --remove FIELD".to_owned());
+    }
+    Ok((FieldName::from(field.trim()), Arc::from(value)))
+}
+
+/// The field of a `--remove`.
+fn removed(text: &str) -> Result<FieldName, &'static str> {
+    Some(text.trim())
+        .filter(|field| !field.is_empty())
+        .map(FieldName::from)
+        .ok_or("name the field to remove")
 }
 
 /// `--order`.
@@ -347,6 +455,105 @@ mod tests {
         ));
         assert!(parsed(&["search"]).is_err());
         assert!(parsed(&["autoplaylist", "only-a-name"]).is_err());
+    }
+
+    #[test]
+    fn tag_takes_repeated_edits_and_splits_each_at_its_first_equals_sign() {
+        let cli = parsed(&[
+            "tag", "q", "--set", "A=b=c", "--set", " a = d ", "--add", "G=-x", "--remove", " M ",
+            "--write",
+        ])
+        .expect("parses");
+
+        let Command::Tag {
+            query,
+            edits,
+            write,
+        } = cli.command
+        else {
+            panic!("not tag");
+        };
+        assert_eq!(query, "q");
+        assert!(write);
+        assert_eq!(edits.set, [pair("A", "b=c"), pair("A", " d ")]);
+        assert_eq!(edits.add, [pair("G", "-x")]);
+        assert_eq!(edits.remove, [FieldName::from("M")]);
+    }
+
+    fn pair(field: &str, value: &str) -> (FieldName, Arc<str>) {
+        (FieldName::from(field), Arc::from(value))
+    }
+
+    fn tag_edits(arguments: &[&str]) -> Result<TagEdits> {
+        let mut line = vec!["tag", ""];
+        line.extend(arguments);
+        match parsed(&line).expect("parses").command {
+            Command::Tag { edits, .. } => edits.into_tag_edits(),
+            other => panic!("not tag: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_field_given_several_times_gets_every_value_in_order() {
+        let edits = tag_edits(&[
+            "--set", "genre=b", "--set", "GENRE=a", "--add", "mood=c", "--add", "Mood=d",
+            "--remove", "x", "--remove", "X",
+        ])
+        .expect("each field has one kind of edit");
+
+        let mut expected = TagEdits::default();
+        expected.set("GENRE".into(), vec!["b".into(), "a".into()]);
+        expected.add("MOOD".into(), vec!["c".into(), "d".into()]);
+        expected.remove("X".into());
+        assert_eq!(edits, expected);
+    }
+
+    #[test]
+    fn one_field_in_two_kinds_of_edit_is_refused_and_named() {
+        for (arguments, kinds) in [
+            (["--set", "A=b", "--add", "a=c"], "--set and --add"),
+            (["--set", "A=b", "--remove", "a"], "--set and --remove"),
+            (["--add", "A=b", "--remove", "a"], "--add and --remove"),
+        ] {
+            let error = tag_edits(&arguments).expect_err(kinds);
+
+            assert_eq!(
+                error.to_string(),
+                format!("`A` is in both {kinds}; edit a field in only one way")
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_that_cannot_be_read_is_a_usage_error_saying_what_to_write() {
+        for (arguments, needle) in [
+            (
+                &[][..],
+                "--set <FIELD=VALUE>|--add <FIELD=VALUE>|--remove <FIELD>",
+            ),
+            (&["--set", "nope"], "write FIELD=VALUE"),
+            (&["--set", " =x"], "write FIELD=VALUE"),
+            (&["--add", "A="], "to remove the field, use --remove FIELD"),
+            (&["--remove", " "], "name the field to remove"),
+        ] {
+            let mut line = vec!["tag", ""];
+            line.extend(arguments);
+
+            let error = parsed(&line).expect_err(needle);
+
+            assert_eq!(error.exit_code(), 2, "{arguments:?}");
+            assert!(error.to_string().contains(needle), "{arguments:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_query_that_starts_with_a_dash_follows_two_dashes() {
+        let cli = parsed(&["tag", "--remove", "MOOD", "--", "-live"]).expect("parses");
+
+        assert!(matches!(
+            cli.command,
+            Command::Tag { query, write: false, .. } if query == "-live"
+        ));
     }
 
     #[test]

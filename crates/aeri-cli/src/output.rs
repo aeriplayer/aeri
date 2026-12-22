@@ -1,11 +1,15 @@
 //! Everything `aeri` shows the user, written to whatever the caller passes (stdout in
 //! `main`, a buffer in tests). Diagnostics go to stderr through `tracing`.
 
+use std::error::Error;
+use std::fmt::{self, Write as _};
 use std::io::{self, Write};
+use std::iter;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aeri_core::{PlaybackState, Transport, Volume};
-use aeri_player::{PlaybackOrder, PlayerState, Playlist, Position};
+use aeri_player::{ApplyError, Normalization, PlaybackOrder, PlayerState, Playlist, Position};
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
 #[derive(Debug, Clone, Copy)]
@@ -149,6 +153,109 @@ pub(crate) fn exported(count: usize, file: &str) -> String {
     format!("wrote {} to {file}", tracks(count))
 }
 
+/// How many files a dry run found to change.
+pub(crate) fn would_change(files: usize) -> String {
+    match files {
+        0 => "0 files would change".to_owned(),
+        1 => "1 file would change; nothing was written. Use --write to write it".to_owned(),
+        files => {
+            format!("{files} files would change; nothing was written. Use --write to write them")
+        }
+    }
+}
+
+/// What the check found for one file, one line each; nothing for a file with nothing to say.
+pub(crate) fn checked(
+    path: &Path,
+    other_links: u64,
+    result: &Result<Box<[Normalization]>, ApplyError>,
+) -> String {
+    let normalizations = result.iter().flatten().map(ToString::to_string);
+    let links = match other_links {
+        0 => None,
+        1 => Some("1 other link keeps the old tags".to_owned()),
+        links => Some(format!("{links} other links keep the old tags")),
+    };
+    let error = result
+        .as_ref()
+        .err()
+        .map(|error| format!("cannot be written: {}", causes(error)));
+    let mut said = String::new();
+    for text in normalizations.chain(links).chain(error) {
+        // Writing to a String cannot fail.
+        writeln!(said, "{}: {}", Quoted(path), Printable(&text)).ok();
+    }
+    said
+}
+
+/// Why nothing was written.
+pub(crate) fn refused(unwritable: usize, files: usize) -> String {
+    format!(
+        "{unwritable} of {} cannot be written; nothing was written",
+        counted_files(files)
+    )
+}
+
+/// How many files were written.
+pub(crate) fn wrote(files: usize) -> String {
+    format!("wrote {}", counted_files(files))
+}
+
+/// Where a write stopped, why, and which files it left as they were.
+pub(crate) fn stopped(path: &Path, error: &ApplyError, not_attempted: &[PathBuf]) -> String {
+    let mut text = format!(
+        "the write stopped at {}: {}",
+        Quoted(path),
+        Printable(&causes(error))
+    );
+    for path in not_attempted {
+        // Writing to a String cannot fail.
+        write!(text, "\nnot attempted: {}", Quoted(path)).ok();
+    }
+    text
+}
+
+/// An error and its causes on one line.
+fn causes(error: &dyn Error) -> String {
+    iter::successors(Some(error), |&error| error.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// A path quoted and escaped. Clippy refuses `{:?}` on a path, but its `display()` would not
+/// escape it.
+struct Quoted<'a>(&'a Path);
+
+impl fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.0, f)
+    }
+}
+
+/// Text with each control character escaped: an error can quote a tag.
+struct Printable<'a>(&'a str);
+
+impl fmt::Display for Printable<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.chars().try_for_each(|character| {
+            if character.is_control() {
+                write!(f, "{}", character.escape_debug())
+            } else {
+                fmt::Write::write_char(f, character)
+            }
+        })
+    }
+}
+
+fn counted_files(count: usize) -> String {
+    if count == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{count} files")
+    }
+}
+
 fn tracks(count: usize) -> String {
     if count == 1 {
         "1 track".to_owned()
@@ -176,11 +283,12 @@ fn clock(position: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     use aeri_core::{Source, Track};
     use aeri_player::Sequence;
+
+    use aeri_player::WriteError;
 
     use super::*;
 
@@ -337,6 +445,84 @@ mod tests {
         assert_eq!(
             exported(12, "/x/out.m3u8"),
             "wrote 12 tracks to /x/out.m3u8"
+        );
+    }
+
+    #[test]
+    fn a_check_says_one_line_for_each_thing_about_a_file() {
+        let path = Path::new("/m/a.mp3");
+        let passed = Ok(Box::from([Normalization::ReencodedUtf8]));
+
+        assert_eq!(
+            checked(path, 0, &passed),
+            "\"/m/a.mp3\": text re-encoded as UTF-8\n"
+        );
+        assert_eq!(
+            checked(path, 1, &passed),
+            "\"/m/a.mp3\": text re-encoded as UTF-8\n\"/m/a.mp3\": 1 other link keeps the old tags\n"
+        );
+        assert_eq!(
+            checked(path, 2, &Ok(Box::default())),
+            "\"/m/a.mp3\": 2 other links keep the old tags\n"
+        );
+        assert_eq!(checked(path, 0, &Ok(Box::default())), "");
+    }
+
+    /// An error with a cause, both holding control characters.
+    fn hostile() -> ApplyError {
+        ApplyError::Write(WriteError::Io {
+            path: PathBuf::from("a\x1b\n"),
+            source: io::Error::other("gone\x1b[2J"),
+        })
+    }
+
+    const HOSTILE: &str = "cannot read or write a\\u{1b}\\n; check that it is there, that aeri may, \
+                           and that the disk has room: gone\\u{1b}[2J";
+
+    #[test]
+    fn a_file_that_cannot_be_written_is_said_with_every_cause_and_no_control_character() {
+        assert_eq!(
+            checked(Path::new("a\x1b\n"), 0, &Err(hostile())),
+            format!("\"a\\u{{1b}}\\n\": cannot be written: {HOSTILE}\n")
+        );
+    }
+
+    #[test]
+    fn a_write_that_stopped_names_the_file_its_error_and_the_files_not_attempted() {
+        let rest = [PathBuf::from("b\n"), PathBuf::from("c")];
+
+        assert_eq!(
+            stopped(Path::new("a"), &hostile(), &rest),
+            format!(
+                "the write stopped at \"a\": {HOSTILE}\nnot attempted: \"b\\n\"\nnot attempted: \"c\""
+            )
+        );
+        assert_eq!(
+            stopped(Path::new("a"), &hostile(), &[]),
+            format!("the write stopped at \"a\": {HOSTILE}")
+        );
+    }
+
+    #[test]
+    fn counts_of_files_read_as_english() {
+        assert_eq!(would_change(0), "0 files would change");
+        assert_eq!(
+            would_change(1),
+            "1 file would change; nothing was written. Use --write to write it"
+        );
+        assert_eq!(
+            would_change(2),
+            "2 files would change; nothing was written. Use --write to write them"
+        );
+        assert_eq!(wrote(1), "wrote 1 file");
+        assert_eq!(wrote(2), "wrote 2 files");
+        assert_eq!(
+            refused(1, 3),
+            "1 of 3 files cannot be written; nothing was written"
+        );
+        assert_eq!(
+            refused(1, 1),
+            "1 of 1 file cannot be written; nothing was written"
         );
     }
 

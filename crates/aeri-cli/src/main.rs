@@ -75,6 +75,21 @@ async fn run(cli: Cli) -> Result<()> {
             &query,
             format.as_deref(),
         ),
+        Command::Tag {
+            query,
+            edits,
+            write,
+        } => {
+            // Refuse edits that contradict each other before opening the library.
+            let edits = edits.into_tag_edits()?;
+            commands::tag(
+                &open(cli.database, cli.config.clone())?,
+                &query,
+                &edits,
+                write,
+            )
+            .await
+        }
         Command::Autoplaylist { name, query } => {
             commands::autoplaylist(&open(cli.database, cli.config.clone())?, &name, &query).await
         }
