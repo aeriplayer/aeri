@@ -308,6 +308,22 @@ fn a_value_longer_than_the_dialog_is_wide_stays_on_one_line(app: &TestAppContext
 }
 
 #[gpui_kit::test]
+fn each_of_a_fields_values_has_a_line(app: &TestAppContext) {
+    let mut library = read();
+    library[0] = tagged(
+        "c.flac",
+        &[("ARTIST", "Ann"), ("ARTIST", "Bo"), ("ALBUM", "A")],
+    );
+    let (_rig, cx) = harness(app, library);
+    select(cx, 0, 0);
+
+    key(cx, "secondary-i");
+    redraw(cx);
+
+    assert!(apart(cx, "ARTIST", "ALBUM") > apart(cx, "ALBUM", "ALBUMARTIST"));
+}
+
+#[gpui_kit::test]
 fn the_tags_on_show_come_from_the_library_not_from_the_entry(app: &TestAppContext) {
     let mut library = read();
     library[0] = tagged("c.flac", &[("TITLE", "read again since")]);
@@ -638,6 +654,7 @@ fn undo_puts_the_first_text_back(app: &TestAppContext) {
 
     assert_eq!(value(cx, "TITLE"), "c");
     assert_eq!(edits(cx), TagEdits::default());
+    assert!(has_focus(cx, "TITLE"));
 }
 
 #[gpui_kit::test]
@@ -665,6 +682,11 @@ fn a_field_with_line_breaks_has_no_text_area_but_can_be_removed(app: &TestAppCon
     assert_eq!(edits(cx), removed("TITLE"));
     assert_eq!(values_of(&drawn(cx), "TITLE", "ARTIST"), ["removed"]);
     assert_eq!(rig.sent(), []);
+
+    click_button(cx, "TITLE");
+    key(cx, "escape");
+
+    assert!(!dialog_is_open(cx), "the dialog still has the focus");
 }
 
 #[gpui_kit::test]

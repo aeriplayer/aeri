@@ -118,12 +118,13 @@ impl Row {
                 FieldState::Same(_) => "",
             };
             let area = cx.new(|cx| {
-                TextareaState::new(window, cx)
+                let mut area = TextareaState::new(window, cx)
                     .auto_grow(1, 6)
-                    // A wrapped value would look like two.
-                    .soft_wrap(false)
                     .placeholder(placeholder)
-                    .default_value(text)
+                    .default_value(text);
+                // A wrapped value would look like two.
+                area.set_soft_wrap(false, window, cx);
+                area
             });
             let events = cx.subscribe_in(
                 &area,
@@ -256,9 +257,14 @@ impl TagEditor {
         };
         row.removed = false;
         self.edits.keep(&row.name);
+        // The button may not be drawn again, so it must not keep the focus.
         if let (Some(area), Some(text)) = (&row.area, first_text(&row.state)) {
-            area.state
-                .update(cx, |area, cx| area.set_value(text, window, cx));
+            area.state.update(cx, |area, cx| {
+                area.set_value(text, window, cx);
+                area.focus(window, cx);
+            });
+        } else {
+            self.focus.focus(window, cx);
         }
         cx.notify();
     }
