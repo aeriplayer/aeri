@@ -1,7 +1,7 @@
 //! The tags a file may be given.
 //!
 //! aeri reads what it can of any file and writes only the correct form. [`WritableTags`] holds
-//! that form for every format at once.
+//! that form for every format at once, and [`check()`] says whether a file can be given it.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -11,7 +11,16 @@ use aeri_core::{FieldName, Tags};
 use lofty::config::ParsingMode;
 use lofty::tag::items::Timestamp;
 
-use crate::read::variants;
+use crate::read::{genre, variants};
+
+mod check;
+mod flac;
+mod mp3;
+mod report;
+mod walk;
+
+pub use check::check;
+pub use report::{Normalization, OtherTag, WriteError};
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +43,7 @@ pub fn other_names(field: &str) -> impl Iterator<Item = &'static str> + use<> {
 /// - A value is not empty and holds no NUL.
 /// - `DATE`, `TDEN`, `TDOR`, `TDRL` and `TDTG` hold one real date as `YYYY`, `YYYY-MM` or
 ///   `YYYY-MM-DD`, the last optionally followed by `THH`, `THH:MM` or `THH:MM:SS`.
+/// - A `GENRE` value does not refer to an `ID3v1` genre, as `17` and `(17)` do.
 /// - `TRACKNUMBER`, `TOTALTRACKS`, `DISCNUMBER` and `TOTALDISCS` hold one number above zero,
 ///   and a total comes with its number.
 /// - A `ReplayGain` gain holds one value like `-6.48 dB`, and a peak one like `0.988553`.
@@ -175,6 +185,20 @@ pub enum TagProblem {
         field: FieldName,
         /// The value.
         value: Arc<str>,
+    },
+
+    /// A genre value refers to an `ID3v1` genre, and every reader of an MP3 takes it so.
+    #[error(
+        "{}: {value:?} refers to a genre; write {means:?} instead",
+        .field.as_str().escape_debug()
+    )]
+    GenreReference {
+        /// The field.
+        field: FieldName,
+        /// The value.
+        value: Arc<str>,
+        /// The genres it refers to.
+        means: Box<[String]>,
     },
 
     /// A track or disc number or total holds something other than a number above zero.
@@ -331,6 +355,18 @@ fn check_field(
             total: field.clone(),
             number: FieldName::from(number),
         });
+    }
+    if name == "GENRE" {
+        for value in values {
+            let means = genre::names(value);
+            if means != [&**value] {
+                problems.push(TagProblem::GenreReference {
+                    field: field.clone(),
+                    value: Arc::clone(value),
+                    means: means.into(),
+                });
+            }
+        }
     }
     problems.extend(
         values

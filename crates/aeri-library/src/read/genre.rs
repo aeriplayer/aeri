@@ -6,7 +6,7 @@ use lofty::id3::v1::GENRES;
 ///
 /// A value is a number or `RX` or `CR`, or else `ID3v2.3`'s references in parentheses. Text after
 /// the references is the genre, and replaces them. Anything else is kept as written.
-pub(super) fn names(value: &str) -> Vec<String> {
+pub(crate) fn names(value: &str) -> Vec<String> {
     if let Some(name) = name(value) {
         return vec![name.to_owned()];
     }

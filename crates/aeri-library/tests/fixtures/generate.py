@@ -2,9 +2,11 @@
 
 Usage: python3 generate.py BASE.flac BASE.mp3 OUTPUT_DIR
 
-Standard library only. The output is byte-identical across runs.
+Standard library only. The output is byte-identical across runs. `no-tags.flac` and
+`no-tags.mp3` serve as the base files too.
 """
 
+import base64
 import struct
 import sys
 import zlib
@@ -113,7 +115,7 @@ def apic(version, kind, image, mime=b"image/png"):
     return frame(version, "APIC", payload)
 
 
-def flac(base, comments=None, pictures=()):
+def flac(base, comments=None, pictures=(), padding=0):
     data = base.read_bytes()
     assert data[:4] == b"fLaC"
     position = 4
@@ -129,11 +131,27 @@ def flac(base, comments=None, pictures=()):
     if comments is not None:
         kept.append((4, vorbis_block(comments)))
     kept.extend((6, picture) for picture in pictures)
+    if padding:
+        kept.insert(1, (1, bytes(padding)))
     out = b"fLaC"
     for index, (kind, body) in enumerate(kept):
         last = 0x80 if index == len(kept) - 1 else 0
         out += bytes([last | kind]) + len(body).to_bytes(3, "big") + body
     return out + data[position:]
+
+
+def ape(items):
+    """An APE version 2 tag with a header and a footer."""
+    body = b"".join(
+        struct.pack("<II", len(value), 0) + key.encode("ascii") + b"\x00" + value.encode("utf-8")
+        for key, value in items
+    )
+
+    def block(flags):
+        fields = struct.pack("<IIII", 2000, len(body) + 32, len(items), flags)
+        return b"APETAGEX" + fields + bytes(8)
+
+    return block(0xA0000000) + body + block(0x80000000)
 
 
 def main():
@@ -204,6 +222,8 @@ def main():
         text_frame(3, "TIME", "1230", 1),
         text_frame(3, "TCON", "(17)(31)", 1),
         text_frame(3, "TSOP", "Sort Artist", 1),
+        text_frame(3, "TRDA", "4th March", 1),
+        text_frame(3, "TSIZ", "4096", 1),
     ]
     write("id3v23-legacy.mp3", id3v2(3, legacy) + audio)
     write("id3v24-genres.mp3", id3v2(4, [text_frame(4, "TCON", "17\0(4)Eurodisco\0Synthwave")]) + audio)
@@ -264,6 +284,40 @@ def main():
         "cover-embedded.mp3",
         id3v2(3, [text_frame(3, "TIT2", "Covered"), apic(3, 3, image)]) + audio,
     )
+
+    write(
+        "mp3-v1-ape.mp3",
+        id3v2(4, [text_frame(4, "TIT2", "Both Ends")])
+        + audio
+        + ape([("REPLAYGAIN_TRACK_GAIN", "-3.00 dB")])
+        + id3v1("Both Ends", "", "", "2001", "", 1, 255),
+    )
+    write(
+        "flac-picard-totals.flac",
+        flac(base_flac, ["TITLE=Totals", "artist=One", "TRACKNUMBER=03", "TOTALTRACKS=10", "TRACKTOTAL=10"]),
+    )
+    write(
+        "id3v24-variant-only.mp3",
+        id3v2(4, [text_frame(4, "TIT2", "Variant"), user_text(4, "ALBUMARTIST", "Only Here")]) + audio,
+    )
+
+    unread = [
+        text_frame(4, "TIT2", "Unread"),
+        apic(4, 3, image),
+        frame(4, "PRIV", b"aeri.example\x00\x01\x02\x03"),
+        frame(4, "UFID", b"http://musicbrainz.org\x00" + b"f0f0f0f0-0000-4000-8000-000000000000"),
+        frame(4, "POPM", b"listener@aeri.example\x00\xc4\x00\x00\x01\x00"),
+        frame(4, "USLT", b"\x03eng\x00la la la"),
+        frame(4, "WXXX", b"\x03home\x00http://aeri.example/"),
+        frame(4, "GEOB", b"\x03text/plain\x00note.txt\x00a note\x00contents"),
+    ]
+    write("id3v24-unread-frames.mp3", id3v2(4, unread) + audio)
+
+    in_front = id3v2(4, [text_frame(4, "TIT2", "From ID3v2"), text_frame(4, "TALB", "ID3v2 Album")])
+    write("flac-with-id3v2.flac", in_front + flac(base_flac, ["TITLE=From FLAC"], [flac_picture(3, image)], padding=1024))
+
+    picture = base64.b64encode(flac_picture(3, image)).decode("ascii")
+    write("cover-in-comment.flac", flac(base_flac, ["TITLE=Comment Cover", "METADATA_BLOCK_PICTURE=" + picture]))
 
 
 main()

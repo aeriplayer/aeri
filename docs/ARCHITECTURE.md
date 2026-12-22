@@ -12,7 +12,7 @@ aeri-audio      OutputSink, CoreAudioSink, PipeWireSink, the real-time bridge, F
 aeri-decode     Decoder over symphonia: FLAC and MP3
 aeri-dsp        DspNode, the chain, the registry
 aeri-engine     the engine actor: decode, DSP, sink; a current track and a next slot
-aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot
+aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot, tag-write checks
 aeri-player     the Player handle: playlists, queue, order, settings, tag edits; owns engine and library
 aeri-gui        the aeri-gui binary: GPUI views drawn from the layout
 aeri-cli        the aeri binary
@@ -85,6 +85,7 @@ Each holds everywhere. Changing one is the owner's decision, made in the pull re
 13. **The script language is a compatibility surface.** [`SCRIPTING.md`](SCRIPTING.md) is its specification. Names resolve at parse time, evaluation never panics, and a change to what a script accepts or means is breaking. *Users' columns and autoplaylists outlive any release.*
 14. **`unsafe` lives only in `aeri-audio`**, opted into item by item, each block with a `// SAFETY:` comment, under Miri and `loom`.
 15. **Dependencies are few and earn their place,** under permissive licences, with default features off, and each new version reviewed after a week's wait. *Every crate is code we ship and must answer for.*
+16. **aeri reads leniently and writes only the correct form.** It reads what it can of any file, so it can show it and help fix it. It writes only the canonical form of each format and refuses a file it cannot write correctly, saying why; it keeps no legacy form so that a file can stay as it was. The preview lists every change the canonical form makes. *A library is curated toward correct, not preserved as found.*
 
 ## Platforms
 

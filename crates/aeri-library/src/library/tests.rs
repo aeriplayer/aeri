@@ -112,7 +112,7 @@ fn a_new_database_is_created_at_the_current_version_with_an_empty_snapshot() {
     assert_eq!(tracks(&library), Vec::new());
     drop(library);
     let connection = raw(&tree.database());
-    assert_eq!(user_version(&connection), 4);
+    assert_eq!(user_version(&connection), 5);
     let tables: Vec<String> = connection
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .and_then(|mut statement| {
@@ -143,7 +143,7 @@ fn reopening_keeps_the_version_and_does_not_migrate_again() {
     let library = Library::open(&tree.database(), silent()).expect("the database reopens");
 
     drop(library);
-    assert_eq!(user_version(&raw(&tree.database())), 4);
+    assert_eq!(user_version(&raw(&tree.database())), 5);
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn a_database_from_a_newer_aeri_is_refused_and_left_alone() {
             &error,
             LibraryError::NewerSchema {
                 found: 99,
-                supported: 4,
+                supported: 5,
                 ..
             }
         ),

@@ -2,9 +2,9 @@
 
 use crate::read::Raw;
 
-pub(super) struct Rule {
-    pub(super) field: &'static str,
-    pub(super) keys: &'static [&'static str],
+pub(crate) struct Rule {
+    pub(crate) field: &'static str,
+    pub(crate) keys: &'static [&'static str],
 }
 
 const fn rule(field: &'static str, keys: &'static [&'static str]) -> Rule {
@@ -12,7 +12,7 @@ const fn rule(field: &'static str, keys: &'static [&'static str]) -> Rule {
 }
 
 /// Vorbis comment keys, in precedence order within a rule.
-pub(super) const VORBIS: &[Rule] = &[
+pub(crate) const VORBIS: &[Rule] = &[
     rule("TITLE", &["TITLE"]),
     rule("ARTIST", &["ARTIST"]),
     rule("ALBUM", &["ALBUM"]),
@@ -35,7 +35,7 @@ pub(super) const VORBIS: &[Rule] = &[
 
 /// ID3 frame ids and `TXXX:` descriptions. `/NUMBER` and `/TOTAL` name the two halves of `TRCK`
 /// and `TPOS`.
-pub(super) const ID3: &[Rule] = &[
+pub(crate) const ID3: &[Rule] = &[
     rule("TITLE", &["TIT2"]),
     rule("ARTIST", &["TPE1"]),
     rule("ALBUM", &["TALB"]),
@@ -67,16 +67,16 @@ pub(crate) fn variants() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// What a raw entry becomes: the field it fills and the key it was found under.
-pub(super) struct Named<'a> {
-    pub(super) field: String,
-    pub(super) raw: &'a Raw,
+pub(crate) struct Named<'a> {
+    pub(crate) field: String,
+    pub(crate) raw: &'a Raw,
 }
 
 /// Names every raw entry, in order.
 ///
 /// Within a rule, the first key in table order that the file has fills the field. Any other key
 /// of the rule that the file has keeps a field of its own, named by its `lost` name.
-pub(super) fn name<'a>(rules: &[Rule], raws: &'a [Raw]) -> Vec<Named<'a>> {
+pub(crate) fn name<'a>(rules: &[Rule], raws: &'a [Raw]) -> Vec<Named<'a>> {
     let winners: Vec<Option<&str>> = rules
         .iter()
         .map(|rule| {

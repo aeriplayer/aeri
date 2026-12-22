@@ -217,3 +217,13 @@ async fn the_cover_is_read_off_the_calling_thread() {
 
     assert_eq!(cover.format, CoverFormat::Png);
 }
+
+#[test]
+fn a_flacs_own_picture_is_read_past_an_id3v2_tag_in_front() {
+    let world = World::new();
+    let track = world.put("flac-with-id3v2.flac", "a.flac");
+
+    let cover = found(&world, &track).expect("a cover");
+
+    assert_eq!(*cover.bytes, fixture_png()[..]);
+}
