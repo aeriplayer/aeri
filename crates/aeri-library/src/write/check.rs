@@ -284,7 +284,6 @@ where
             into: into.clone(),
         })
         .collect();
-    // The length of `bytes` whose audio a FLAC keeps.
     let kept = if before.is_flac() {
         flac::rewrite(file, &bytes, before, tags, &mut done)?
     } else {
