@@ -21,6 +21,9 @@ use clap::Parser as _;
 use crossterm::event::KeyEvent;
 use tokio::sync::mpsc;
 use tracing::Level;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::args::{Cli, Command, Gain, Order};
 use crate::keys::{Action, Keys};
@@ -28,9 +31,14 @@ use crate::output::{Status, Style};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_writer(log::LogWriter)
-        .with_max_level(Level::WARN)
+    // lofty's warnings name no file and ask nothing of the user, and a dry run sets them off;
+    // what a write changes is already in aeri's own report.
+    let shown = Targets::new()
+        .with_default(Level::WARN)
+        .with_target("lofty", Level::ERROR);
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(log::LogWriter))
+        .with(shown)
         .init();
     match run(Cli::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
