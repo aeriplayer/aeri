@@ -116,7 +116,7 @@ where
 
     // Looked for behind the metadata blocks only, so that nothing in one is taken for a tag.
     let audio = walk::flac_audio(bytes).ok_or_else(|| not_strict("its blocks cannot be walked"))?;
-    let end = walk::end_tags(audio).ok_or_else(|| not_strict("its APE tag is damaged"))?;
+    let end = walk::end_tags(audio).map_err(not_strict)?;
     let kept = bytes.len() - audio.len() + end.before;
 
     let had_id3v2 = flac.remove_id3v2().is_some();

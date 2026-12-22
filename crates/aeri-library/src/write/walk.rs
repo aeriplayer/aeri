@@ -106,9 +106,25 @@ pub(super) struct EndTags {
     pub(super) ape: bool,
 }
 
-/// The tags `bytes` end with. `None` when an APE tag there is not whole, so that its size cannot
-/// be trusted to say where it starts.
-pub(super) fn end_tags(bytes: &[u8]) -> Option<EndTags> {
+/// Whether the 128 bytes of `tag`, which start with `TAG`, are laid out as an `ID3v1` tag. FLAC
+/// audio can hold any bytes, so the mark alone is not enough to cut them.
+fn is_id3v1(tag: &[u8]) -> bool {
+    // Title, artist, album, year and comment, which `ID3v1.1` ends with a NUL and a track number
+    // of any value. The genre that follows may be any byte too.
+    tag.get(3..127).is_some_and(|text| {
+        let text = match text {
+            [text @ .., 0, _track] => text,
+            text => text,
+        };
+        text.iter()
+            .all(|&byte| byte == 0 || !byte.is_ascii_control())
+    })
+}
+
+/// The tags `bytes` end with. The error says why they cannot be told from what comes before them:
+/// an APE tag that is not whole, so that its size cannot be trusted to say where it starts, or
+/// bytes with the mark of an `ID3v1` tag that are none.
+pub(super) fn end_tags(bytes: &[u8]) -> Result<EndTags, &'static str> {
     let mut tags = EndTags {
         before: bytes.len(),
         id3v1: false,
@@ -120,12 +136,15 @@ pub(super) fn end_tags(bytes: &[u8]) -> Option<EndTags> {
             .last_chunk::<32>()
             .is_some_and(|footer| footer.starts_with(b"APETAGEX"))
         {
-            tags.before = whole_ape(rest)?;
+            tags.before = whole_ape(rest).ok_or("its APE tag is damaged")?;
             tags.ape = true;
         } else {
             let shorter = without_id3v1(rest);
             if shorter == tags.before {
-                return Some(tags);
+                return Ok(tags);
+            }
+            if !rest[shorter..].chunks(128).all(is_id3v1) {
+                return Err("the 128 bytes at its end start with TAG but are no ID3v1 tag");
             }
             tags.before = shorter;
             tags.id3v1 = true;

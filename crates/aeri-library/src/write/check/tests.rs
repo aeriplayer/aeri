@@ -470,6 +470,63 @@ fn an_id3v1_mark_in_a_flac_metadata_block_is_not_cut_as_a_tag() {
     assert!(file.ends_with(&original[original.len() - 128..]));
 }
 
+/// An `ID3v1` tag with `bytes` from `at` on.
+fn id3v1_with(at: usize, bytes: &[u8]) -> Vec<u8> {
+    let mut tag = id3v1(*b"2001");
+    tag[at..at + bytes.len()].copy_from_slice(bytes);
+    tag
+}
+
+#[test]
+fn an_id3v1_tag_of_a_flac_may_hold_a_track_number_latin_1_text_and_any_genre() {
+    let untagged = flac(&[b"TITLE=T"]);
+    let tags = with(&own(&untagged), "ALBUM", &["X"]);
+    let (expected, _) = written(&untagged, &tags);
+    for (case, end) in [
+        // The title, artist, album and year start at 3, 33, 63 and 93, the comment at 97.
+        ("a track number", id3v1_with(125, &[0, 7])),
+        ("Latin-1 text", id3v1_with(3, b"\xc9t\xe9 \x96 \xe0")),
+        ("any genre", id3v1_with(127, &[1])),
+    ] {
+        let original = [untagged.clone(), end].concat();
+
+        let (file, done) = written(&original, &tags);
+
+        assert!(file == expected, "{case}");
+        assert_eq!(said(&done), ["ID3v1 tag removed"], "{case}");
+    }
+}
+
+#[test]
+fn a_flac_that_ends_with_the_id3v1_mark_and_no_id3v1_tag_is_refused() {
+    let untagged = flac(&[b"TITLE=T"]);
+    let audio = id3v1_with(3, &[1; 124]);
+    for (case, end) in [
+        ("audio", audio.clone()),
+        ("a control byte in the title", id3v1_with(3, b"\x01")),
+        ("a delete byte in the year", id3v1_with(96, b"\x7f")),
+        (
+            "a track number without its NUL",
+            id3v1_with(125, &[b'x', 7]),
+        ),
+        (
+            "in front of a tag",
+            [audio.clone(), id3v1(*b"2001")].concat(),
+        ),
+        ("behind a tag", [id3v1(*b"2001"), audio.clone()].concat()),
+        ("in front of an APE tag", [audio, ape()].concat()),
+    ] {
+        let original = [untagged.clone(), end].concat();
+
+        let error = refused(&original, &own(&original));
+
+        assert!(
+            matches!(&error, WriteError::NotStrict { reason, .. } if reason.contains("start with TAG")),
+            "{case}: {error}"
+        );
+    }
+}
+
 #[test]
 fn a_comment_frame_holds_one_value() {
     let one = mp3(4, &[comment("", "one")]);
@@ -716,7 +773,7 @@ proptest! {
         has_id3v2_at_end(&bytes);
         let marked = [&bytes, mark, &tail].concat();
         has_id3v2_at_end(&marked);
-        if let Some(end) = walk::end_tags(&marked) {
+        if let Ok(end) = walk::end_tags(&marked) {
             prop_assert!(end.before <= marked.len());
         }
     }
