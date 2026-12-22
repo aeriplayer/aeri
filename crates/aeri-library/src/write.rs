@@ -3,6 +3,7 @@
 //! aeri reads what it can of any file and writes only the correct form. [`WritableTags`] holds
 //! that form for every format at once.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,6 +15,18 @@ use crate::read::variants;
 
 #[cfg(test)]
 mod tests;
+
+/// The names that are another name for `field`, as `TRACKTOTAL` is for `TOTALTRACKS`: the ones
+/// [`WritableTags`] merges into it or refuses beside it. Each comes once, in name order.
+///
+/// `field` is matched case-insensitively.
+pub fn other_names(field: &str) -> impl Iterator<Item = &'static str> + use<> {
+    variants()
+        .filter(|(_, of)| field.eq_ignore_ascii_case(of))
+        .map(|(name, _)| name)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+}
 
 /// Tags a write may hold.
 ///

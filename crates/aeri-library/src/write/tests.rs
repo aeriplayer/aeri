@@ -323,6 +323,18 @@ fn the_variants_are_the_later_keys_of_the_readers_rules() {
 }
 
 #[test]
+fn the_other_names_of_a_field_are_its_variants() {
+    let names = |field| other_names(field).collect::<Vec<_>>();
+
+    assert_eq!(
+        names("albumartist"),
+        ["ALBUM ARTIST", "TXXX:ALBUM ARTIST", "TXXX:ALBUMARTIST"]
+    );
+    assert_eq!(names("TOTALTRACKS"), ["TRACKTOTAL"]);
+    assert_eq!(names("TRACKTOTAL"), [""; 0]);
+}
+
+#[test]
 fn a_variant_with_its_fields_values_is_merged_into_it() {
     let given = tags(&[
         ("ALBUM ARTIST", "A"),
