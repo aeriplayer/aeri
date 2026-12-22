@@ -22,9 +22,6 @@ use crate::write::{Normalization, OtherTag, WritableTags, WriteError, walk};
 /// The frames `ID3v2.4` removed without a successor.
 const REMOVED: [&str; 4] = ["EQUA", "RVAD", "TRDA", "TSIZ"];
 
-/// The frames `ID3v2.4` replaced, which are never written.
-const REPLACED: [&str; 4] = ["TYER", "TDAT", "TIME", "TORY"];
-
 /// The text frames a new field is written as, when its name is one. Any other name without a
 /// rule is a `TXXX` description.
 const NEW_TEXT: [&str; 29] = [
@@ -43,9 +40,8 @@ struct Field<'a> {
 
 fn field_of<'a>(frame: &'a Frame<'_>) -> Option<Field<'a>> {
     let id = frame.id_str();
-    let written = || Origin::of(read::four_letter_id(id)) != Origin::Kept;
     let (description, text, encoding) = match frame {
-        Frame::Text(frame) if written() => ("", Cow::from(&*frame.value), frame.encoding),
+        Frame::Text(frame) => ("", Cow::from(&*frame.value), frame.encoding),
         Frame::Timestamp(frame) => ("", frame.timestamp.to_string().into(), frame.encoding),
         Frame::UserText(frame) if !frame.description.is_empty() => (
             &*frame.description,
@@ -184,12 +180,11 @@ impl<'a> Target<'a> {
     /// The place the file holds `raw`, if a write can put a value there.
     fn of_raw(raw: &'a Raw) -> Option<Self> {
         match raw.origin {
-            Origin::Text if !REPLACED.contains(&raw.key.as_str()) => Some(Self::Text(&raw.key)),
-            Origin::Timestamp => Some(Self::Text(&raw.key)),
+            Origin::Text | Origin::Timestamp => Some(Self::Text(&raw.key)),
             Origin::UserText => Some(Self::UserText(&raw.source)),
             // A comment without a description has a rule, so this one has one.
             Origin::Comment => Some(Self::Comment(&raw.source)),
-            Origin::Text | Origin::Kept | Origin::Vorbis => None,
+            Origin::Kept | Origin::Vorbis => None,
         }
     }
 

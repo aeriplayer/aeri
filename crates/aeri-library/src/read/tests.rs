@@ -610,10 +610,30 @@ fn a_flac_track_number_written_with_its_total_is_read_once() {
 
 #[test]
 fn a_flac_comment_written_twice_is_read_twice() {
+    let read = read_comments(&[b"TRACKNUMBER=3", b"TRACKNUMBER=3"]);
+
+    assert_eq!(fields(&read), expected([("TRACKNUMBER", &["3", "3"])]));
+}
+
+#[test]
+fn a_total_equal_to_its_number_is_read_beside_it() {
+    let read = read_comments(&[b"TRACKNUMBER=1", b"TOTALTRACKS=1"]);
+
+    assert_eq!(
+        fields(&read),
+        expected([("TRACKNUMBER", &["1"]), ("TOTALTRACKS", &["1"])])
+    );
+}
+
+/// A FLAC holding `comments`, read.
+fn read_comments(comments: &[&[u8]]) -> TrackRead {
     let base = fs_err::read(fixture("no-tags.flac")).expect("the fixture is there");
     let length = |n: usize| u32::try_from(n).expect("short").to_le_bytes();
-    let comment = [&length(13)[..], b"TRACKNUMBER=3"].concat();
-    let block = [&[0; 4][..], &length(2), &comment, &comment].concat();
+    let mut block = [length(0), length(comments.len())].concat();
+    for comment in comments {
+        block.extend(length(comment.len()));
+        block.extend_from_slice(comment);
+    }
     let size = u32::try_from(block.len()).expect("short").to_be_bytes();
     let file = [
         &base[..4],
@@ -628,10 +648,7 @@ fn a_flac_comment_written_twice_is_read_twice() {
     let directory = tempfile::tempdir().expect("the directory is made");
     let path = directory.path().join("track.flac");
     fs_err::write(&path, file).expect("it is written");
-
-    let read = read_track(&path).expect("it reads");
-
-    assert_eq!(fields(&read), expected([("TRACKNUMBER", &["3", "3"])]));
+    read_track(&path).expect("it reads")
 }
 
 #[test]

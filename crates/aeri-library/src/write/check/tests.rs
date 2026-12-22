@@ -1131,7 +1131,7 @@ fn a_replaced_frame_beside_its_successor_is_refused() {
 }
 
 #[test]
-fn a_text_frame_aeri_does_not_write_is_left_as_it_is() {
+fn a_url_frame_filed_with_text_is_left_as_it_is() {
     let original = mp3(
         4,
         &[text("TIT2", "T"), text("WFED", "http://aeri.example/")],
@@ -1206,4 +1206,17 @@ fn a_2_2_tags_date_frames_become_one_date() {
     let (file, _) = written(&original, &own(&original));
 
     assert_eq!(values(&own(&file), "DATE"), ["1999-12-31"]);
+}
+
+#[test]
+fn only_a_list_of_people_is_reported_as_renamed() {
+    let lyrics = frame(3, "USLT", b"\0eng\0words");
+    let original = mp3(3, &[text("TIT2", "T"), lyrics]);
+
+    let (_, done) = written(&original, &own(&original));
+
+    assert!(
+        !said(&done).iter().any(|change| change.contains("TIPL")),
+        "{done:?}"
+    );
 }
