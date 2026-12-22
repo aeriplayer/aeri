@@ -1,5 +1,6 @@
 //! Counting what a file holds from its bytes alone, so that nothing a parser passes over is lost
-//! unnoticed. Only ids, keys and sizes are read.
+//! unnoticed, and comparing what a write must leave as it was. Of a tag only ids, keys and sizes
+//! are read.
 
 use std::borrow::Cow;
 use std::io::Read as _;
@@ -111,24 +112,76 @@ pub(super) fn frames(bytes: &[u8]) -> Option<Vec<FrameId>> {
     Some(frames)
 }
 
-/// The bytes of each `VORBIS_COMMENT` block of the FLAC file `bytes`, after any `ID3v2` tag.
-/// `None` when its metadata blocks cannot be walked.
-pub(super) fn comment_blocks(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+/// A FLAC's metadata blocks as `(type, body)`, and what follows the last.
+type Blocks<'a> = (Vec<(u8, &'a [u8])>, &'a [u8]);
+
+/// The blocks of the FLAC file `bytes`, after any `ID3v2` tag. `None` when they cannot be walked.
+fn blocks(bytes: &[u8]) -> Option<Blocks<'_>> {
     let start = id3v2_len(bytes).unwrap_or(0);
     let mut rest = bytes.get(start..)?.strip_prefix(b"fLaC")?;
     let mut blocks = Vec::new();
     loop {
         let (header, after) = rest.split_first_chunk::<4>()?;
         let length = big_endian(&header[1..]);
-        let block = after.get(..length)?;
-        if header[0] & 0x7F == 4 {
-            blocks.push(block);
-        }
+        let (block, after) = after.split_at_checked(length)?;
+        blocks.push((header[0] & 0x7F, block));
         if header[0] & 0x80 != 0 {
-            return Some(blocks);
+            return Some((blocks, after));
         }
-        rest = &after[length..];
+        rest = after;
     }
+}
+
+/// The bytes of each `VORBIS_COMMENT` block of the FLAC file `bytes`, after any `ID3v2` tag.
+/// `None` when its metadata blocks cannot be walked.
+pub(super) fn comment_blocks(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let (blocks, _) = blocks(bytes)?;
+    Some(
+        blocks
+            .into_iter()
+            .filter_map(|(kind, block)| (kind == 4).then_some(block))
+            .collect(),
+    )
+}
+
+/// What the FLAC `written` changed of `original` that a write must not: any metadata block but
+/// padding, comments and pictures, or anything after the last block.
+pub(super) fn flac_difference(original: &[u8], written: &[u8]) -> Option<&'static str> {
+    const BLOCK: &str = "a metadata block";
+    let kept = |bytes| {
+        let (mut blocks, audio) = blocks(bytes)?;
+        // `PADDING`, `VORBIS_COMMENT` and `PICTURE`.
+        blocks.retain(|(kind, _)| !matches!(kind, 1 | 4 | 6));
+        Some((blocks, audio))
+    };
+    let (Some((blocks, audio)), Some((new_blocks, new_audio))) = (kept(original), kept(written))
+    else {
+        return Some(BLOCK);
+    };
+    if blocks == new_blocks {
+        (audio != new_audio).then_some("the audio")
+    } else {
+        Some(BLOCK)
+    }
+}
+
+/// What follows the `ID3v2` tag, if any. `None` when the tag says it is longer than the file.
+fn after_id3v2(bytes: &[u8]) -> Option<&[u8]> {
+    bytes.get(id3v2_len(bytes).unwrap_or(0)..)
+}
+
+/// What the MP3 `written` changed of `original` after the `ID3v2` tag. With `may_shorten`, as
+/// when a tag at the end is removed, what follows may be only the start of what did.
+pub(super) fn mp3_difference(
+    original: &[u8],
+    written: &[u8],
+    may_shorten: bool,
+) -> Option<&'static str> {
+    let kept = match (after_id3v2(original), after_id3v2(written)) {
+        (Some(old), Some(new)) => old.starts_with(new) && (may_shorten || old.len() == new.len()),
+        _ => false,
+    };
+    (!kept).then_some("the audio")
 }
 
 /// The key of each comment in a `VORBIS_COMMENT` block: what comes before `=`, or all of a

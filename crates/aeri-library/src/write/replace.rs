@@ -1,0 +1,167 @@
+//! The write: a copy of the file, rewritten and checked, put in the file's place.
+
+use std::ffi::OsStr;
+use std::fs::Metadata;
+use std::io;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
+
+use aeri_core::FileStamp;
+
+use crate::write::check::{contents, rewrite, verify};
+use crate::write::{Normalization, WritableTags, WriteError};
+
+#[cfg(test)]
+mod tests;
+
+/// Ends the name of the copy a write works on. A crash can leave one beside the file.
+const SUFFIX: &str = ".aeri-tmp";
+
+/// What [`write()`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Written {
+    /// The stamp of the file as it is now.
+    pub stamp: FileStamp,
+    /// What the write changed beside the tags, as [`check()`](crate::check) says it would.
+    pub normalizations: Box<[Normalization]>,
+}
+
+/// Gives the file at `path` the tags `tags`.
+///
+/// The tags are written into a copy beside the file, the copy is read back and checked, and then
+/// it takes the file's place, so a crash leaves the old file or the new one. A symlink stays, and
+/// what it points to is replaced. The copy keeps the permissions and extended attributes. It is a
+/// new file, so a hard link to the old one keeps the old tags.
+///
+/// `planned` is the stamp of the file as it was when the change was planned.
+///
+/// # Errors
+///
+/// [`WriteError::Changed`] when the file no longer has that stamp, or changes during the write;
+/// [`WriteError::Io`] when it, or its folder, cannot be read or written; and otherwise why it
+/// cannot be written without loss. The file is as it was after every error but one: an
+/// [`WriteError::Io`] naming the folder can also mean that the file was replaced and the folder
+/// could not then be flushed to disk.
+pub fn write(path: &Path, planned: FileStamp, tags: &WritableTags) -> Result<Written, WriteError> {
+    let target = fs_err::canonicalize(path).map_err(failed_at(path))?;
+    let first = fs_err::metadata(&target).map_err(failed_at(path))?;
+    if FileStamp::of(&first).map_err(failed_at(path))? != planned {
+        return Err(changed(path));
+    }
+    // Only read, but opened for writing too, so that a read-only or locked file is refused before
+    // there is a copy of it: the copy would be as locked, and could not be removed.
+    let original = open(&target).map_err(failed_at(path))?;
+    #[cfg(target_os = "linux")]
+    let attributed = original.try_clone().map_err(failed_at(path))?;
+    let before = contents(original.into_file(), path)?;
+
+    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(WriteError::Unsupported {
+            path: path.to_owned(),
+        });
+    };
+    let copy = tempfile::Builder::new()
+        .prefix(&prefix(name))
+        .suffix(SUFFIX)
+        .make_in(folder, |copy| {
+            // `std::fs::copy` keeps the permissions, and on macOS the attributes and ACLs.
+            fs_err::copy(&target, copy).map(drop).inspect_err(|_| {
+                // What a full disk cuts short is not yet `tempfile`'s to remove.
+                drop(fs_err::remove_file(copy));
+            })
+        })
+        .map_err(failed_at(folder))?;
+    let mut file = open(copy.path()).map_err(failed_at(path))?.into_file();
+    #[cfg(target_os = "linux")]
+    attributes::copy(&attributed, &file).map_err(failed_at(path))?;
+
+    let normalizations = rewrite(&mut file, &before, tags)?;
+    let written = fs_err::File::open(copy.path()).map_err(failed_at(path))?;
+    let after = contents(written.into_file(), path)?;
+    verify(&before, &after, tags, &normalizations)?;
+
+    file.sync_all().map_err(failed_at(path))?;
+    let stamp = file
+        .metadata()
+        .and_then(|metadata| FileStamp::of(&metadata))
+        .map_err(failed_at(path))?;
+    let now = fs_err::metadata(&target).map_err(failed_at(path))?;
+    if !unchanged(&first, &now) {
+        return Err(changed(path));
+    }
+    copy.persist(&target)
+        .map_err(|error| failed_at(path)(error.error))?;
+    fs_err::File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(failed_at(folder))?;
+    Ok(Written {
+        stamp,
+        normalizations,
+    })
+}
+
+fn failed_at(path: &Path) -> impl FnOnce(io::Error) -> WriteError {
+    let path = path.to_owned();
+    |source| WriteError::Io { path, source }
+}
+
+fn changed(path: &Path) -> WriteError {
+    WriteError::Changed {
+        path: path.to_owned(),
+    }
+}
+
+fn open(path: &Path) -> io::Result<fs_err::File> {
+    fs_err::OpenOptions::new().read(true).write(true).open(path)
+}
+
+/// The start of the name of the copy of the file `name`: `.<name>.`, with as much of the name as
+/// leaves the whole within the 255 bytes a filesystem allows.
+fn prefix(name: &OsStr) -> String {
+    // Two dots, six random characters and the suffix.
+    const ROOM: usize = 255 - 2 - 6 - SUFFIX.len();
+    let name = name.to_string_lossy();
+    format!(".{}.", &name[..name.floor_char_boundary(ROOM)])
+}
+
+/// Whether `now` is the file `first` was, with the same contents as far as a stat tells.
+fn unchanged(first: &Metadata, now: &Metadata) -> bool {
+    let of = |file: &Metadata| {
+        (
+            file.dev(),
+            file.ino(),
+            file.size(),
+            file.mtime(),
+            file.mtime_nsec(),
+        )
+    };
+    of(first) == of(now)
+}
+
+/// What `std::fs::copy` leaves behind on Linux.
+#[cfg(target_os = "linux")]
+mod attributes {
+    use std::io;
+    use std::os::fd::AsFd;
+
+    use rustix::fs::{
+        XattrFlags, fgetxattr, fgetxattr_query, flistxattr, flistxattr_query, fsetxattr,
+    };
+
+    /// Gives `to` the `user.*` attributes and the access ACL of `from`.
+    pub(super) fn copy(from: &impl AsFd, to: &impl AsFd) -> io::Result<()> {
+        let mut names = vec![0; flistxattr_query(from)?];
+        let length = flistxattr(from, names.as_mut_slice())?;
+        // Each name ends with a NUL.
+        for name in names[..length].split(|&byte| byte == 0) {
+            if !name.starts_with(b"user.") && name != b"system.posix_acl_access" {
+                continue;
+            }
+            let mut value = vec![0; fgetxattr_query(from, name)?];
+            let length = fgetxattr(from, name, value.as_mut_slice())?;
+            fsetxattr(to, name, &value[..length], XattrFlags::empty())?;
+        }
+        Ok(())
+    }
+}
