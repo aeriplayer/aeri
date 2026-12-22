@@ -143,8 +143,9 @@ impl Library {
     }
 
     /// Adds `root` to the library and scans it: new files are read, files whose size or modification
-    /// time changed are read again, files that are gone are marked missing and kept, and files that
-    /// have not changed are not opened. Completes when the scan has been committed.
+    /// time changed are read again, as are files that could not be read before, files that are gone
+    /// are marked missing and kept, and files already read that have not changed are not opened.
+    /// Completes when the scan has been committed.
     ///
     /// # Errors
     ///
@@ -160,9 +161,10 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
 
-    /// A track for each path, in order. A file the library has not read, or that changed, is read
-    /// now; one that cannot be read is given a row without tags, and one that is not there a row
-    /// marked missing, so that a playlist entry can always point at it.
+    /// A track for each path, in order. A file the library has not read (never, or not yet
+    /// successfully), or that changed, is read now; one that cannot be read is given a row without
+    /// tags, and one that is not there a row marked missing, so that a playlist entry can always
+    /// point at it.
     ///
     /// # Errors
     ///
