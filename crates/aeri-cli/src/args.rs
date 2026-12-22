@@ -202,10 +202,16 @@ fn assignment(text: &str) -> Result<(FieldName, Arc<str>), String> {
 
 /// The field of a `--remove`.
 fn removed(text: &str) -> Result<FieldName, &'static str> {
-    Some(text.trim())
-        .filter(|field| !field.is_empty())
-        .map(FieldName::from)
-        .ok_or("name the field to remove")
+    let field = text.trim();
+    if field.is_empty() {
+        return Err("name the field to remove");
+    }
+    if field.contains('=') {
+        return Err(
+            "name only the field, such as GENRE; to keep some of its values, give them with --set",
+        );
+    }
+    Ok(FieldName::from(field))
 }
 
 /// `--order`.
@@ -535,6 +541,7 @@ mod tests {
             (&["--set", " =x"], "write FIELD=VALUE"),
             (&["--add", "A="], "to remove the field, use --remove FIELD"),
             (&["--remove", " "], "name the field to remove"),
+            (&["--remove", "GENRE=Metal"], "name only the field"),
         ] {
             let mut line = vec!["tag", ""];
             line.extend(arguments);
