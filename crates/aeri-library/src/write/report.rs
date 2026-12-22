@@ -50,6 +50,16 @@ pub enum Normalization {
         /// The frame or the comment's key.
         key: Box<str>,
     },
+    /// A frame aeri rebuilds is written without the group identifier it has.
+    GroupDropped {
+        /// The frame's id.
+        id: Box<str>,
+    },
+    /// Spaces around a track or disc number, or its total, are not written.
+    NumberTrimmed {
+        /// The field.
+        field: FieldName,
+    },
     /// A genre the file gives by number is written by name.
     GenreResolved {
         /// What the file holds.
@@ -99,6 +109,18 @@ impl fmt::Display for Normalization {
             ),
             Self::FrameDropped { id } => write!(f, "`{}` frame dropped", id.escape_debug()),
             Self::EmptyDropped { key } => write!(f, "empty `{}` removed", key.escape_debug()),
+            Self::GroupDropped { id } => {
+                write!(
+                    f,
+                    "`{}` frame's group identifier dropped",
+                    id.escape_debug()
+                )
+            }
+            Self::NumberTrimmed { field } => write!(
+                f,
+                "spaces around `{}` trimmed",
+                field.as_str().escape_debug()
+            ),
             Self::GenreResolved { from, to } => write!(f, "genre {from:?} written as {to:?}"),
             Self::TagRemoved(OtherTag::Id3v1) => f.write_str("ID3v1 tag removed"),
             Self::TagRemoved(OtherTag::Ape) => f.write_str("APE tag removed"),

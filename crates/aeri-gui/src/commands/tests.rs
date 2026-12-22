@@ -4,7 +4,7 @@ use aeri_core::Volume;
 use gpui_kit::{AppContext as _, TestAppContext};
 
 use super::{Command, Commands, carry_out};
-use crate::testing::{Library, block_on, seed};
+use crate::testing::{Library, PAUSED_AT, block_on, pause_part_way, seed, stored_position};
 
 #[test]
 fn a_command_is_carried_out_by_the_player() {
@@ -47,4 +47,25 @@ fn a_change_set_is_checked_and_applied_by_the_player_until_it_is_released(app: &
     assert!(executor.block_test(check).is_none());
     let apply = app.update(|cx| commands.apply(changes, cx));
     assert!(executor.block_test(apply).is_none());
+}
+
+#[gpui_kit::test]
+fn releasing_during_a_write_lets_go_of_the_player_at_once(app: &TestAppContext) {
+    app.executor().allow_parking();
+    let fixture = "cover-embedded.flac";
+    let library = Library::new(&[("a.flac", fixture), ("b.flac", fixture)]);
+    let changes = Arc::new(library.retitle(&["a.flac", "b.flac"]));
+    pause_part_way(&library.player);
+    let error = app.update(|cx| cx.new(|_| None));
+    let commands = Commands::to(library.player, error);
+    let write = app.update(|cx| commands.apply(Arc::clone(&changes), cx));
+    // One step hands the write to the player, and nothing runs it again, as when quitting.
+    app.executor().tick();
+    // More work in flight, which must not make the earlier one forgotten.
+    let check = app.update(|cx| commands.check(changes, cx));
+
+    commands.release();
+
+    assert_eq!(stored_position(library.directory.path()), Some(PAUSED_AT));
+    drop((write, check));
 }
