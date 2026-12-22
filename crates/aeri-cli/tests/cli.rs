@@ -7,6 +7,9 @@ mod tests {
     fn aeri(args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_aeri"))
             .args(args)
+            // CI sets these, and they append a stack trace a user would not see.
+            .env_remove("RUST_BACKTRACE")
+            .env_remove("RUST_LIB_BACKTRACE")
             .output()
             .expect("the aeri binary starts")
     }
