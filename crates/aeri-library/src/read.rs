@@ -16,7 +16,6 @@
 //! - `ID3v1` tags are not read. Frames that are not text, user text, or comments are ignored.
 
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 use std::io;
 use std::num::NonZeroU8;
 use std::ops::RangeInclusive;
@@ -419,22 +418,24 @@ fn join_date(raws: &mut Vec<Raw>) {
     let (Some(year), Some(date)) = (find("TYER"), find("TDAT")) else {
         return;
     };
-    let is_year = four_digits(&raws[year].value).is_some();
-    let Some((day, month)) = two_pairs(&raws[date].value, 1..=31, 1..=12).filter(|_| is_year)
-    else {
+    let (Some(_), Some((day, month))) = (
+        four_digits(&raws[year].value),
+        two_pairs(&raws[date].value, 1..=31, 1..=12),
+    ) else {
         return;
     };
     let time = find("TIME")
         .and_then(|time| two_pairs(&raws[time].value, 0..=23, 0..=59).map(|pairs| (time, pairs)));
 
-    let mut joined = format!("{}-{month:02}-{day:02}", raws[year].value);
-    let mut used = vec![date];
-    if let Some((time, (hour, minute))) = time {
-        // Writing to a `String` cannot fail.
-        let _ = write!(joined, "T{hour:02}:{minute:02}");
-        used.push(time);
-    }
-    raws[year].value = joined;
+    let clock = time.map(|(_, (hour, minute))| format!("T{hour:02}:{minute:02}"));
+    raws[year].value = format!(
+        "{}-{month:02}-{day:02}{}",
+        raws[year].value,
+        clock.unwrap_or_default()
+    );
+    let mut used: Vec<usize> = std::iter::once(date)
+        .chain(time.map(|(at, _)| at))
+        .collect();
     used.sort_unstable();
     for index in used.into_iter().rev() {
         raws.remove(index);
