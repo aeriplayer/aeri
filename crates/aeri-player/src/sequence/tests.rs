@@ -1762,3 +1762,168 @@ proptest! {
         }
     }
 }
+
+// ---- following the library ----
+
+/// The track for `file`.flac, titled `title`.
+fn titled(file: &str, title: &str) -> Arc<Track> {
+    Arc::new(Track {
+        source: Source::File(format!("{file}.flac").into()),
+        ..(*track(title)).clone()
+    })
+}
+
+/// A library that has `titles`, each a file and the title it has now.
+fn library<'a>(titles: &'a [(&str, &str)]) -> impl Fn(&Path) -> Option<Arc<Track>> + 'a {
+    move |path| {
+        titles
+            .iter()
+            .find(|(file, _)| path == Path::new(&format!("{file}.flac")))
+            .map(|(file, title)| titled(file, title))
+    }
+}
+
+#[test]
+fn an_entry_takes_the_new_track_and_keeps_its_id() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a"]);
+
+    assert!(sequence.follow(library(&[("a", "new")])));
+
+    assert_eq!(titles_of(&sequence, list), ["new"]);
+    assert_eq!(ids_of(&sequence, list), ids);
+}
+
+#[test]
+fn every_entry_of_a_file_takes_its_new_track() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Default, &["a", "b", "a"]);
+
+    assert!(sequence.follow(library(&[("a", "new")])));
+
+    assert_eq!(titles_of(&sequence, list), ["new", "b", "new"]);
+}
+
+#[test]
+fn an_equal_track_behind_another_pointer_changes_nothing() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Default, &["a", "b"]);
+    let before = Arc::clone(sequence.playlist(list).expect("exists"));
+
+    assert!(!sequence.follow(library(&[("a", "a"), ("b", "b")])));
+
+    assert!(Arc::ptr_eq(
+        &before,
+        sequence.playlist(list).expect("exists")
+    ));
+}
+
+#[test]
+fn an_entry_whose_file_the_library_does_not_have_keeps_its_track() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Default, &["a"]);
+    let before = Arc::clone(sequence.playlist(list).expect("exists"));
+
+    assert!(!sequence.follow(|_| None));
+
+    assert!(Arc::ptr_eq(
+        &before,
+        sequence.playlist(list).expect("exists")
+    ));
+}
+
+#[test]
+fn a_playlist_with_nothing_newer_is_not_copied() {
+    let (mut sequence, affected, _) = with(PlaybackOrder::Default, &["a"]);
+    let other = sequence.create_playlist("other".to_owned());
+    sequence.append(other, tracks(&["b"])).expect("exists");
+    let before = Arc::clone(sequence.playlist(other).expect("exists"));
+
+    assert!(sequence.follow(library(&[("a", "new"), ("b", "b")])));
+
+    assert_eq!(titles_of(&sequence, affected), ["new"]);
+    assert!(Arc::ptr_eq(
+        &before,
+        sequence.playlist(other).expect("exists")
+    ));
+}
+
+#[test]
+fn an_autoplaylist_is_left_to_its_query() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Default, &["a"]);
+    sequence
+        .set_fill(list, Some(Fill::Stale("a".to_owned())))
+        .expect("exists");
+
+    assert!(!sequence.follow(library(&[("a", "new")])));
+
+    assert_eq!(titles_of(&sequence, list), ["a"]);
+}
+
+proptest! {
+    #[test]
+    fn following_the_library_changes_tracks_and_nothing_else(
+        lists in prop::collection::vec((prop::collection::vec(0_u8..5, 0..8), any::<bool>()), 0..4),
+        queued in prop::collection::vec((any::<usize>(), any::<usize>()), 0..6),
+        newest in prop::collection::btree_map(0_u8..5, 0_u8..3, 0..5),
+    ) {
+        // A file's title is its number; `newest` retitles some and leaves others as they were.
+        let file = |n: u8| format!("t{n}");
+        let retitled = |n: u8, title: u8| titled(&file(n), &format!("t{title}"));
+        let mut sequence = Sequence::new(7);
+        for (files, automatic) in &lists {
+            let list = sequence.create_playlist("p".to_owned());
+            let added = files.iter().map(|&n| retitled(n, n)).collect();
+            sequence.append(list, added).expect("exists");
+            if *automatic {
+                sequence.set_fill(list, Some(Fill::Stale(String::new()))).expect("exists");
+            }
+        }
+        for (list, entry) in queued {
+            if let Some(list) = pick_list(&sequence, list)
+                && let Some(entry) = pick_entry(&sequence, list, entry)
+            {
+                sequence.enqueue(at(list, entry)).expect("exists");
+            }
+        }
+        sequence.advance();
+        let shape = |sequence: &Sequence| {
+            let ids: Vec<_> = sequence
+                .playlists()
+                .iter()
+                .map(|list| (list.id(), ids_of(sequence, list.id())))
+                .collect();
+            let queue: Vec<_> = sequence.queue().collect();
+            (ids, queue, sequence.active(), sequence.current(), sequence.peek_next())
+        };
+        let titles = |sequence: &Sequence| -> Vec<Vec<String>> {
+            sequence
+                .playlists()
+                .iter()
+                .map(|list| titles_of(sequence, list.id()))
+                .collect()
+        };
+        let before = shape(&sequence);
+        let expected: Vec<Vec<String>> = lists
+            .iter()
+            .map(|(files, automatic)| {
+                files
+                    .iter()
+                    .map(|n| match newest.get(n) {
+                        Some(&title) if !automatic => format!("t{title}"),
+                        _ => file(*n),
+                    })
+                    .collect()
+            })
+            .collect();
+        let differs = titles(&sequence) != expected;
+
+        let changed = sequence.follow(|path| {
+            newest
+                .iter()
+                .find(|&(&n, _)| path == Path::new(&format!("{}.flac", file(n))))
+                .map(|(&n, &title)| retitled(n, title))
+        });
+
+        prop_assert_eq!(changed, differs);
+        prop_assert_eq!(titles(&sequence), expected);
+        prop_assert_eq!(shape(&sequence), before);
+        check(&sequence);
+    }
+}
