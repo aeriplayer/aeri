@@ -6,16 +6,15 @@ mod text;
 
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_core::FieldName;
 use aeri_player::{FieldState, Snapshot, TagEdits, TagSelection};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::{Confirm, DialogFooter};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, WindowExt};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
@@ -23,6 +22,7 @@ use gpui_kit::{
 };
 
 use crate::commands::{Commands, LastError};
+use crate::keys::BUTTON_CONTEXT;
 use crate::preview::{self, one_line};
 use crate::tokens;
 use text::{text_of, values_of};
@@ -77,11 +77,12 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
             .footer(
                 DialogFooter::new()
                     .children(edited)
-                    .child(pressable(
-                        Button::new("close-tag-editor").label("Close"),
-                        WindowExt::close_dialog,
+                    .child(enter_clicks(
+                        Button::new("close-tag-editor")
+                            .label("Close")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
                     ))
-                    .child(save_button(&editor, &commands)),
+                    .child(enter_clicks(save_button(&editor, &commands))),
             )
             .overlay_closable(false)
             .on_ok(|_, _, _| false)
@@ -89,27 +90,25 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
 }
 
 /// Opens the preview of the edits, or closes the editor when they change no file.
-fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Div {
+fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Button {
     let (editor, commands) = (editor.clone(), commands.clone());
-    pressable(Button::new("save-tags").label("Save"), move |window, cx| {
-        let editor = editor.read(cx);
-        let changes = editor.selection.plan(&editor.edits);
-        if changes.is_empty() {
-            window.close_dialog(cx);
-        } else {
-            preview::open(changes, &commands, window, cx);
-        }
-    })
+    Button::new("save-tags")
+        .label("Save")
+        .on_click(move |_, window, cx| {
+            let editor = editor.read(cx);
+            let changes = editor.selection.plan(&editor.edits);
+            if changes.is_empty() {
+                window.close_dialog(cx);
+            } else {
+                preview::open(changes, &commands, window, cx);
+            }
+        })
 }
 
-/// `button`, doing `press` on a click and on Enter while it has the focus. The dialog takes
-/// Enter as [`Confirm`] before the button can take it as a click.
-fn pressable(button: Button, press: impl Fn(&mut Window, &mut App) + 'static) -> Div {
-    let clicked = Rc::new(press);
-    let entered = Rc::clone(&clicked);
-    div()
-        .on_action(move |_: &Confirm, window, cx| entered(window, cx))
-        .child(button.on_click(move |_, window, cx| clicked(window, cx)))
+/// `button`, which Enter clicks when the key is released. The dialog would otherwise take the
+/// press, and a key held down would repeat into whatever the click leads to.
+fn enter_clicks(button: Button) -> Div {
+    div().key_context(BUTTON_CONTEXT).child(button)
 }
 
 /// The fields of a selection, and what the user has done to them.
@@ -328,17 +327,22 @@ impl TagEditor {
     /// One field: its name, its values, and the button that removes it or undoes its edit.
     fn row(&self, index: usize, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
         let muted = cx.theme().muted_foreground;
-        let editor = cx.entity();
         let button = Button::new(("field-action", index));
         let button = if self.has_edit(&row.name) {
-            Some(pressable(button.label("Undo"), move |window, cx| {
-                editor.update(cx, |editor, cx| editor.undo(index, window, cx));
-            }))
+            Some(
+                button
+                    .label("Undo")
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        editor.undo(index, window, cx);
+                    })),
+            )
         } else {
             row.is_present().then(|| {
-                pressable(button.label("Remove"), move |window, cx| {
-                    editor.update(cx, |editor, cx| editor.remove(index, window, cx));
-                })
+                button
+                    .label("Remove")
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        editor.remove(index, window, cx);
+                    }))
             })
         };
         div()
@@ -353,7 +357,12 @@ impl TagEditor {
                     .child(line("name", one_line(row.name.as_str()))),
             )
             .child(values(row, muted))
-            .child(div().w(BUTTON_WIDTH).flex_none().children(button))
+            .child(
+                div()
+                    .w(BUTTON_WIDTH)
+                    .flex_none()
+                    .children(button.map(enter_clicks)),
+            )
     }
 }
 
@@ -384,7 +393,6 @@ fn values(row: &Row, muted: Hsla) -> Stateful<Div> {
 
 impl Render for TagEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editor = cx.entity();
         div()
             .track_focus(&self.focus)
             .flex()
@@ -401,11 +409,12 @@ impl Render for TagEditor {
                     .flex()
                     .gap(tokens::SPACE_2)
                     .child(div().flex_1().child(Input::new(&self.new_field)))
-                    .child(pressable(
-                        Button::new("add-field").label("Add field"),
-                        move |window, cx| {
-                            editor.update(cx, |editor, cx| editor.add_field(window, cx));
-                        },
+                    .child(enter_clicks(
+                        Button::new("add-field")
+                            .label("Add field")
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.add_field(window, cx);
+                            })),
                     )),
             )
     }

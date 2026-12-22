@@ -11,8 +11,9 @@ use aeri_script::{Fallbacks, Key};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-    VisualTestContext, WindowOptions, open_window, point, px,
+    AppContext as _, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, Pixels, Point, TestAppContext, VisualTestContext, WindowOptions, open_window,
+    point, px,
 };
 
 use super::{TagEditor, one_line, title};
@@ -806,6 +807,62 @@ fn enter_in_a_text_area_adds_a_line(app: &TestAppContext) {
 
     assert!(dialog_is_open(cx));
     assert_eq!(value(cx, "TITLE"), "c\nd");
+}
+
+/// Presses Enter and keeps it down long enough to repeat.
+fn hold_enter(cx: &mut VisualTestContext) {
+    for is_held in [false, true, true] {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter(),
+            is_held,
+            prefer_character_input: false,
+        });
+        redraw(cx);
+    }
+}
+
+fn release_enter(cx: &mut VisualTestContext) {
+    cx.simulate_event(KeyUpEvent { keystroke: enter() });
+    redraw(cx);
+}
+
+fn enter() -> Keystroke {
+    Keystroke::parse("enter").expect("a keystroke")
+}
+
+#[gpui_kit::test]
+fn a_held_enter_on_save_opens_the_preview_on_release_and_writes_nothing(app: &TestAppContext) {
+    let (_library, check, apply) = reports(false);
+    let (calls, cx) = reviewing(app, check, Some(apply));
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    tab_to(cx, "save-tags");
+
+    hold_enter(cx);
+
+    assert!(!previewing(cx));
+
+    release_enter(cx);
+
+    assert!(previewing(cx));
+    assert!(
+        matches!(calls.borrow().as_slice(), [Review::Check(_)]),
+        "the check alone"
+    );
+}
+
+#[gpui_kit::test]
+fn a_held_enter_on_remove_removes_the_field_once_and_adds_no_line(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    let title = row_of(cx, "TITLE").expect("a row");
+    tab_to(cx, ("field-action", title));
+
+    hold_enter(cx);
+    release_enter(cx);
+
+    assert_eq!(edits(cx), removed("TITLE"));
+    assert_eq!(value(cx, "TITLE"), "c");
 }
 
 #[gpui_kit::test]
