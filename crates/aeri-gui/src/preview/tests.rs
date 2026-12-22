@@ -89,15 +89,13 @@ fn harness(
         answers.apply,
         sent,
     );
-    (calls, preview_window(app, changes, &commands))
+    let cx = empty_window(app);
+    cx.update(|window, cx| super::open(changes, &commands, window, cx));
+    redraw(cx);
+    (calls, cx)
 }
 
-/// A window with the preview of `changes` open over `commands`.
-fn preview_window<'app>(
-    app: &'app TestAppContext,
-    changes: ChangeSet,
-    commands: &Commands,
-) -> &'app mut VisualTestContext {
+fn empty_window(app: &TestAppContext) -> &mut VisualTestContext {
     let (window, _) = app.update(|cx| {
         open_window(WindowOptions::default(), cx, |window, cx| {
             let view = cx.new(|_| Empty);
@@ -106,8 +104,6 @@ fn preview_window<'app>(
         .expect("the window opens")
     });
     let cx = VisualTestContext::from_window(window, app).into_mut();
-    redraw(cx);
-    cx.update(|window, cx| super::open(changes, commands, window, cx));
     redraw(cx);
     cx
 }
@@ -620,7 +616,9 @@ fn closing_the_window_during_a_check_stores_the_position(app: &TestAppContext) {
     let error = app.update(|cx| cx.new(|_| None));
     let commands = Commands::to(library.player, error);
     app.update(|cx| commands.release_on_quit(cx));
-    let cx = preview_window(app, changes, &commands);
+    let cx = empty_window(app);
+    // No redraw, which would run the tasks: the check stays unanswered.
+    cx.update(|window, cx| super::open(changes, &commands, window, cx));
 
     assert!(cx.simulate_close());
     cx.update(|window, _| window.remove_window());

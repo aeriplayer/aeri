@@ -122,7 +122,8 @@ struct Lender {
 
 impl Lender {
     /// Runs on GPUI's executor what `work` makes of a handle on the player. `None` once the
-    /// player is released. Work that [`recall`](Self::recall) drops never answers.
+    /// player is released. Work that [`recall`](Self::recall) drops has no answer: its task
+    /// yields `None` if it runs again, and nothing wakes it to.
     fn lend<T: 'static, F: Future<Output = Option<T>> + 'static>(
         &self,
         cx: &App,
@@ -134,7 +135,7 @@ impl Lender {
         let loan = Rc::new(Loan(RefCell::new(Some(Box::pin(work(player))))));
         let recall = Rc::downgrade(&loan);
         let mut lent = self.lent.borrow_mut();
-        lent.retain(|loan| loan.strong_count() > 0);
+        lent.retain(|loan| loan.upgrade().is_some());
         lent.push(recall);
         cx.spawn(async move |_| poll_fn(move |cx| loan.poll(cx)).await)
     }
@@ -287,8 +288,8 @@ impl Commands {
         .detach();
     }
 
-    /// Lets go of the player, which stops at once: what is in flight is dropped, and never
-    /// answers. A write ends after the file it is on.
+    /// Lets go of the player and drops what is in flight, and returns once the player has
+    /// stopped. A write ends after the file it is on, which this waits for.
     pub(crate) fn release(&self) {
         self.lender.recall();
     }

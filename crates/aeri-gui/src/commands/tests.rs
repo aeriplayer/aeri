@@ -58,12 +58,14 @@ fn releasing_during_a_write_lets_go_of_the_player_at_once(app: &TestAppContext) 
     pause_part_way(&library.player);
     let error = app.update(|cx| cx.new(|_| None));
     let commands = Commands::to(library.player, error);
-    let write = app.update(|cx| commands.apply(changes, cx));
+    let write = app.update(|cx| commands.apply(Arc::clone(&changes), cx));
     // One step hands the write to the player, and nothing runs it again, as when quitting.
     app.executor().tick();
+    // More work in flight, which must not make the earlier one forgotten.
+    let check = app.update(|cx| commands.check(changes, cx));
 
     commands.release();
 
     assert_eq!(stored_position(library.directory.path()), Some(PAUSED_AT));
-    drop(write);
+    drop((write, check));
 }
