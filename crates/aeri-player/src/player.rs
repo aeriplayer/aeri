@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use aeri_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
+use aeri_core::{ChangeSet, PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
 use aeri_engine::{Engine, EngineError};
-use aeri_library::{Cover, Library, ScanReport, Snapshot};
+use aeri_library::{ApplyReport, CheckReport, Cover, Library, ScanReport, Snapshot};
 use aeri_script::{Fallbacks, Query, SortKey};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -358,6 +358,28 @@ impl Player {
     /// [`PlayerError::Library`] if the directory cannot be scanned.
     pub async fn scan(&self, root: PathBuf) -> Result<ScanReport, PlayerError> {
         Ok(self.library.scan(root).await?)
+    }
+
+    /// Says what [`apply`](Self::apply) would do to each file of `changes`, and writes nothing,
+    /// as [`Library::check`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] if the library has stopped. What is wrong with a file is in the
+    /// report.
+    pub async fn check(&self, changes: Arc<ChangeSet>) -> Result<CheckReport, PlayerError> {
+        Ok(self.library.check(changes).await?)
+    }
+
+    /// Writes the files of `changes`, stopping at the first that fails, as [`Library::apply`]
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] if the library has stopped. A file that cannot be written is in
+    /// the report.
+    pub async fn apply(&self, changes: Arc<ChangeSet>) -> Result<ApplyReport, PlayerError> {
+        Ok(self.library.apply(changes).await?)
     }
 
     /// The library's snapshot, passed through: the newest, and a way to wait for the next.

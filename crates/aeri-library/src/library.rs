@@ -4,6 +4,9 @@
 //! writer, `aeri-library-writer`, which owns every write. Jobs arrive on an unbounded channel, so
 //! dropping a handle can always send `Shutdown`, and dropping the last handle joins the thread.
 //! Snapshots go out on a `watch` channel whose only sender is the writer.
+//!
+//! Change sets are checked and written on a second thread, `aeri-library-apply`, which dropping
+//! the last handle joins first, so that the writer outlives it.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -11,9 +14,10 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use aeri_core::Track;
+use aeri_core::{ChangeSet, Track};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::apply::{self, ApplyReport, CheckReport};
 use crate::error::LibraryError;
 use crate::scan::{self, Flow, ScanReport};
 use crate::schema;
@@ -37,8 +41,8 @@ pub(crate) type Notify = Box<dyn Fn(LibraryEvent) + Send>;
 
 /// A cheap, cloneable handle to the library.
 ///
-/// When the last handle is dropped, the writer thread finishes the jobs already queued and
-/// exits, and the drop waits for it. There is no shutdown method to forget.
+/// When the last handle is dropped, the library's threads finish the jobs already queued and
+/// exit, and the drop waits for them. There is no shutdown method to forget.
 #[derive(Debug, Clone)]
 pub struct Library {
     inner: Arc<Inner>,
@@ -49,6 +53,8 @@ struct Inner {
     jobs: mpsc::UnboundedSender<Job>,
     snapshot: watch::Receiver<Arc<Snapshot>>,
     thread: Option<JoinHandle<()>>,
+    /// Taken when the handle is dropped: the apply thread ends when its sender is gone.
+    apply: Option<(std::sync::mpsc::Sender<apply::Job>, JoinHandle<()>)>,
 }
 
 #[derive(Debug)]
@@ -68,6 +74,13 @@ pub(crate) enum Job {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // Before the writer is told to stop: the apply thread may be waiting on it.
+        if let Some((jobs, thread)) = self.apply.take() {
+            drop(jobs);
+            if thread.join().is_err() {
+                tracing::error!("the library apply thread panicked");
+            }
+        }
         // Clones of the sender may outlive every handle, so the channel does not close by itself.
         if self.jobs.send(Job::Shutdown).is_err() {
             tracing::debug!("the library writer had already exited");
@@ -96,7 +109,7 @@ impl Library {
     ///
     /// [`LibraryError::Database`] when SQLite cannot open, configure, migrate, or read the
     /// file, [`LibraryError::NewerSchema`] when a newer aeri wrote it, and
-    /// [`LibraryError::Spawn`] when the operating system refuses the writer thread.
+    /// [`LibraryError::Spawn`] when the operating system refuses one of the library's threads.
     pub fn open<E>(path: &Path, events: mpsc::UnboundedSender<E>) -> Result<Self, LibraryError>
     where
         E: From<LibraryEvent> + Send + 'static,
@@ -129,6 +142,13 @@ impl Library {
         {
             watcher.add(&root);
         }
+        // Before the writer: if the writer then fails to start, this one ends with its sender,
+        // while the writer's channel is also held by the watcher and would never close.
+        let (change_sets, inbox) = std::sync::mpsc::channel();
+        let applier = thread::Builder::new()
+            .name("aeri-library-apply".into())
+            .spawn(move || apply::serve(inbox))
+            .map_err(LibraryError::Spawn)?;
         let thread = thread::Builder::new()
             .name("aeri-library-writer".into())
             .spawn(move || write(store, watcher, receiver, &notify))
@@ -138,6 +158,7 @@ impl Library {
                 jobs,
                 snapshot,
                 thread: Some(thread),
+                apply: Some((change_sets, applier)),
             }),
         })
     }
@@ -177,6 +198,44 @@ impl Library {
             .send(Job::Tracks { paths, reply })
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// Says what [`apply`](Self::apply) would do to each file of `changes`, and writes nothing.
+    ///
+    /// Each file is checked in turn, a failure of one not stopping the next. Dropping the
+    /// future ends the check between files.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Stopped`] when the library has shut down. What is wrong with a file is
+    /// in the report, not an error.
+    pub async fn check(&self, changes: Arc<ChangeSet>) -> Result<CheckReport, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.hand_over(apply::Job::Check { changes, reply })?;
+        answer.await.map_err(|_| LibraryError::Stopped)
+    }
+
+    /// Writes the files of `changes`, in order, each replaced whole as [`write()`](crate::write())
+    /// does, and stops at the first that fails. There is no rollback: the report says which
+    /// files were written.
+    ///
+    /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
+    /// Dropping the future ends the write between files, never within one, and logs how many
+    /// were written.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Stopped`] when the library has shut down. A file that cannot be written
+    /// is in the report, not an error.
+    pub async fn apply(&self, changes: Arc<ChangeSet>) -> Result<ApplyReport, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.hand_over(apply::Job::Apply { changes, reply })?;
+        answer.await.map_err(|_| LibraryError::Stopped)
+    }
+
+    fn hand_over(&self, job: apply::Job) -> Result<(), LibraryError> {
+        let (jobs, _) = self.inner.apply.as_ref().ok_or(LibraryError::Stopped)?;
+        jobs.send(job).map_err(|_| LibraryError::Stopped)
     }
 
     /// Queues one change to what the player keeps across restarts. It is written in
