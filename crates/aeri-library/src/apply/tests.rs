@@ -469,7 +469,7 @@ async fn an_applied_change_set_is_published_once() {
         .scan(world.music())
         .await
         .expect("it is scanned");
-    while inbox.try_recv().is_ok() {}
+    assert_eq!(inbox.recv().await, Some(LibraryEvent::Changed));
 
     applied(
         &world,
