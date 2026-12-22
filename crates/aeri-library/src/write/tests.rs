@@ -1,8 +1,21 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
 
+use aeri_core::FileStamp;
+use lofty::file::AudioFile as _;
+use lofty::id3::v2::Frame;
+use lofty::mpeg::MpegFile;
 use proptest::prelude::*;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::FORMAT_ID_FLAC;
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::meta::MetadataOptions;
 
 use super::*;
+use crate::read::{self, Origin, map, read_track};
+use crate::testing::fixture;
 
 fn tags(pairs: &[(&str, &str)]) -> Tags {
     pairs
@@ -598,6 +611,15 @@ fn collect(fields: &Fields) -> Tags {
         .collect()
 }
 
+fn fields_of(tags: &Tags) -> Fields {
+    tags.iter()
+        .map(|(name, values)| {
+            let values = values.iter().map(ToString::to_string).collect();
+            (name.as_str().to_owned(), values)
+        })
+        .collect()
+}
+
 /// One way to break one rule.
 #[derive(Debug, Clone, Copy)]
 enum Break {
@@ -756,6 +778,487 @@ proptest! {
             let again = WritableTags::try_from(writable.tags()).expect("it was writable");
             prop_assert_eq!(again.tags(), writable.tags());
             prop_assert_eq!(again.merged(), []);
+        }
+    }
+}
+
+/// Every FLAC and MP3 fixture that can be given its own tags. A new fixture joins it or the
+/// refused ones on purpose.
+const WRITABLE: [&str; 17] = [
+    "cover-back-only.flac",
+    "cover-embedded.flac",
+    "cover-embedded.mp3",
+    "custom-field.flac",
+    "flac-picard-totals.flac",
+    "flac-with-id3v2.flac",
+    "id3-v1-and-v2-disagree.mp3",
+    "id3v1-only.mp3",
+    "id3v22.mp3",
+    "id3v23-legacy.mp3",
+    "id3v23-utf16.mp3",
+    "id3v24-genres.mp3",
+    "id3v24-unread-frames.mp3",
+    "id3v24-variant-only.mp3",
+    "mp3-v1-ape.mp3",
+    "no-tags.flac",
+    "no-tags.mp3",
+];
+
+fn stamp(path: &Path) -> FileStamp {
+    FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("it has a stamp")
+}
+
+fn accepts_its_own_tags(path: &Path) -> bool {
+    read_track(path).is_ok_and(|read| {
+        WritableTags::try_from(&read.track.tags)
+            .is_ok_and(|tags| check(path, stamp(path), &tags).is_ok())
+    })
+}
+
+#[test]
+fn the_writable_fixtures_are_the_ones_listed() {
+    let found: BTreeSet<String> = fs_err::read_dir(fixture(""))
+        .expect("the fixtures are there")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "flac" || extension == "mp3")
+        })
+        .filter(|path| accepts_its_own_tags(path))
+        .filter_map(|path| Some(path.file_name()?.to_str()?.to_owned()))
+        .collect();
+
+    assert_eq!(found.iter().collect::<Vec<_>>(), WRITABLE);
+}
+
+/// What an edit of one fixture has to respect.
+struct Original {
+    fields: Fields,
+    /// Fields held only in frames aeri cannot write, so that an edit of one is refused.
+    unwritable: BTreeSet<String>,
+    /// Fields an MP3 holds in a comment frame, which takes one value.
+    comments: BTreeSet<String>,
+}
+
+impl Original {
+    fn of(name: &str) -> Self {
+        let path = fixture(name);
+        let bytes = fs_err::read(&path).expect("the fixture is there");
+        let before = check::contents(Cursor::new(bytes), &path).expect("it reads");
+        let mp3 = !before.is_flac();
+        let rules = if mp3 { map::ID3 } else { map::VORBIS };
+        let named = map::name(rules, &before.raws);
+        let held = |origin| {
+            named
+                .iter()
+                .filter(move |named| named.raw.origin == origin)
+                .map(|named| named.field.clone())
+        };
+        let mut unwritable: BTreeSet<String> = held(Origin::Kept).collect();
+        for named in &named {
+            if named.raw.origin != Origin::Kept {
+                unwritable.remove(&named.field);
+            }
+        }
+        let mut comments: BTreeSet<String> = held(Origin::Comment).collect();
+        if mp3 {
+            comments.insert("COMMENT".to_owned());
+        }
+        let fields = fields_of(&before.read.track.tags);
+        Self {
+            fields,
+            unwritable,
+            comments,
+        }
+    }
+
+    fn takes_one_value(&self, name: &str) -> bool {
+        Kind::of(name) != Kind::Text || self.comments.contains(name)
+    }
+
+    fn may_edit(&self, name: &str) -> bool {
+        !self.unwritable.contains(name) && variants().all(|(variant, _)| name != variant)
+    }
+
+    /// Any name an edit may take: a rule's field, a timestamp, a text frame, one the file has,
+    /// or one nobody has heard of.
+    fn names(&self) -> impl Strategy<Value = String> + use<> {
+        let known: Vec<String> = map::VORBIS
+            .iter()
+            .chain(map::ID3)
+            .map(|rule| rule.field)
+            .chain(["TDEN", "TDOR", "TDRL", "TDTG", "TDRC"])
+            .chain(["TSRC", "TSOP", "TBPM", "MOOD"])
+            .map(str::to_owned)
+            .chain(self.fields.keys().cloned())
+            .filter(|name| self.may_edit(name))
+            .collect();
+        let excluded: BTreeSet<String> = self
+            .unwritable
+            .iter()
+            .cloned()
+            .chain(variants().map(|(variant, _)| variant.to_owned()))
+            .collect();
+        let unmapped = "[ -<>-`{-}]{1,20}".prop_filter("a name an edit may take", move |name| {
+            !excluded.contains(name)
+        });
+        prop_oneof![3 => prop::sample::select(known), 1 => unmapped]
+    }
+
+    fn edits(&self) -> impl Strategy<Value = Vec<(String, Change)>> + use<> {
+        let edit = self.names().prop_flat_map(|name| {
+            let value = value_for(&name);
+            let change = prop_oneof![
+                prop::collection::vec(value_for(&name), 1..4).prop_map(Change::Set),
+                value.prop_map(Change::Add),
+                Just(Change::Remove),
+            ];
+            (Just(name), change)
+        });
+        prop::collection::vec(edit, 0..8)
+    }
+
+    /// The tags after `edits`, kept writable: a total goes with its number, and a variant stays
+    /// only while it agrees with its field.
+    fn edited(&self, edits: Vec<(String, Change)>) -> Tags {
+        let mut fields = self.fields.clone();
+        for (name, change) in edits {
+            let limit = if self.takes_one_value(&name) { 1 } else { 3 };
+            match change {
+                Change::Set(mut values) => {
+                    values.truncate(limit);
+                    fields.insert(name, values);
+                }
+                Change::Add(value) => {
+                    let values = fields.entry(name).or_default();
+                    if values.len() < limit {
+                        values.push(value);
+                    }
+                }
+                Change::Remove => {
+                    fields.remove(&name);
+                }
+            }
+        }
+        for (number, total) in [("TRACKNUMBER", "TOTALTRACKS"), ("DISCNUMBER", "TOTALDISCS")] {
+            if !fields.contains_key(number) {
+                fields.remove(total);
+            }
+        }
+        for (variant, of) in variants() {
+            if fields.get(variant) != fields.get(of) {
+                fields.remove(variant);
+            }
+        }
+        collect(&fields)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Change {
+    Set(Vec<String>),
+    Add(String),
+    Remove,
+}
+
+fn value_for(name: &str) -> BoxedStrategy<String> {
+    const ANY: &str = "[^\0]{1,12}";
+    match Kind::of(name) {
+        Kind::Text if name == "GENRE" => ANY
+            .prop_filter("not a reference to a genre", |value| {
+                genre::names(value) == [value.as_str()]
+            })
+            .boxed(),
+        Kind::Text => ANY.boxed(),
+        Kind::Timestamp => timestamp().boxed(),
+        Kind::Number | Kind::Total { .. } => NUMBER.boxed(),
+        Kind::Gain => GAIN.boxed(),
+        Kind::Peak => PEAK.boxed(),
+    }
+}
+
+/// A writable fixture and the tags it is to be given.
+fn case() -> impl Strategy<Value = (&'static str, Tags)> {
+    prop::sample::select(&WRITABLE[..]).prop_flat_map(|name| {
+        let original = Original::of(name);
+        original
+            .edits()
+            .prop_map(move |edits| (name, original.edited(edits)))
+    })
+}
+
+/// Like [`case`], but sometimes with an edit that a write refuses.
+fn case_perhaps_refused() -> impl Strategy<Value = (&'static str, Tags)> {
+    (case(), any::<bool>()).prop_map(|((name, tags), refused)| {
+        let original = Original::of(name);
+        let unwritable = original.unwritable.first().cloned();
+        let comment = original
+            .comments
+            .contains("COMMENT")
+            .then(|| "COMMENT".to_owned());
+        match unwritable.or(comment) {
+            Some(field) if refused => {
+                let mut fields = fields_of(&tags);
+                fields.insert(field, vec!["one".to_owned(), "two".to_owned()]);
+                (name, collect(&fields))
+            }
+            _ => (name, tags),
+        }
+    })
+}
+
+/// A copy of a fixture in a folder of its own.
+struct Copy {
+    _folder: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl Copy {
+    fn of(name: &str) -> Self {
+        let folder = tempfile::tempdir().expect("the folder is made");
+        let path = folder.path().join(name);
+        fs_err::copy(fixture(name), &path).expect("the fixture is copied");
+        Self {
+            _folder: folder,
+            path,
+        }
+    }
+
+    fn write(&self, tags: &WritableTags) -> Result<Written, WriteError> {
+        write(&self.path, stamp(&self.path), tags)
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        fs_err::read(&self.path).expect("it is read")
+    }
+}
+
+fn is_flac(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|extension| extension == "flac")
+}
+
+/// A fixture as it was, a copy of it given `tags`, and what the write said it changed.
+fn written(name: &str, tags: &Tags) -> (Vec<u8>, Copy, Box<[Normalization]>) {
+    let writable = WritableTags::try_from(tags).expect("the tags are writable");
+    let copy = Copy::of(name);
+    let original = copy.bytes();
+    let done = copy
+        .write(&writable)
+        .expect("a valid edit is written")
+        .normalizations;
+    (original, copy, done)
+}
+
+/// The length of the `ID3v2` tag, without a footer, that `bytes` start with.
+fn tag_length(bytes: &[u8]) -> usize {
+    match bytes {
+        [b'I', b'D', b'3', _, _, _, a, b, c, d, ..] => {
+            10 + [a, b, c, d]
+                .iter()
+                .fold(0, |length, &&byte| length * 128 + usize::from(byte))
+        }
+        _ => 0,
+    }
+}
+
+/// A FLAC's metadata blocks as `(type, body)`, and its audio.
+fn flac_parts(bytes: &[u8]) -> (Vec<(u8, &[u8])>, &[u8]) {
+    let mut rest = bytes[tag_length(bytes)..]
+        .strip_prefix(b"fLaC")
+        .expect("a FLAC");
+    let mut blocks = Vec::new();
+    loop {
+        let (&[kind, a, b, c], after) = rest.split_first_chunk().expect("a block header");
+        let (body, after) = after.split_at(u32::from_be_bytes([0, a, b, c]) as usize);
+        blocks.push((kind & 0x7F, body));
+        rest = after;
+        if kind & 0x80 != 0 {
+            return (blocks, rest);
+        }
+    }
+}
+
+/// What an MP3 holds between its `ID3v2` tag and any APE or `ID3v1` tag.
+fn mpeg_audio(bytes: &[u8]) -> &[u8] {
+    let mut audio = &bytes[tag_length(bytes)..];
+    if let Some((before, tag)) = audio.split_last_chunk::<128>()
+        && tag.starts_with(b"TAG")
+    {
+        audio = before;
+    }
+    if let Some((_, footer)) = audio.split_last_chunk::<32>()
+        && footer.starts_with(b"APETAGEX")
+    {
+        let word = |at: usize| u32::from_le_bytes(*footer[at..].first_chunk().expect("four bytes"));
+        let header = if word(20) & 0x8000_0000 == 0 { 0 } else { 32 };
+        audio = &audio[..audio.len() - word(12) as usize - header];
+    }
+    audio
+}
+
+/// A picture: what is said about it, as text, and its bytes.
+type PictureSeen = (String, Box<[u8]>);
+
+/// What `symphonia` sees outside aeri's fields, as text, and every picture.
+fn outside_fields(bytes: &[u8]) -> (Vec<String>, Vec<PictureSeen>) {
+    let stream = MediaSourceStream::new(
+        Box::new(Cursor::new(bytes.to_vec())),
+        MediaSourceStreamOptions::default(),
+    );
+    let mut reader = symphonia::default::get_probe()
+        .probe(
+            &Hint::new(),
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .expect("it is probed");
+    let container = reader.format_info().format;
+    let flac = container == FORMAT_ID_FLAC;
+    let mut metadata = reader.metadata();
+    let Some(revision) = read::revision(container, &mut metadata) else {
+        return (Vec::new(), Vec::new());
+    };
+
+    let mut tags = Vec::new();
+    // Every Vorbis comment is a field.
+    for tag in revision.media.tags.iter().filter(|_| !flac) {
+        let id = match read::four_letter_id(&tag.raw.key) {
+            "IPLS" => "TIPL",
+            id => id,
+        };
+        let described = read::sub_field(tag, "DESCRIPTION").is_some_and(|text| !text.is_empty());
+        let field = Origin::of(id) != Origin::Kept && (id != "TXXX" || described);
+        // `ID3v2.4` has no place for these two.
+        if !field && !matches!(id, "EQUA" | "RVAD") {
+            tags.push(format!("{id} {:?} {:?}", tag.raw.value, tag.raw.sub_fields));
+        }
+    }
+    tags.sort();
+    let mut pictures: Vec<PictureSeen> = revision
+        .media
+        .visuals
+        .iter()
+        .map(|visual| {
+            let about = format!(
+                "{:?} {:?} {:?}",
+                visual.media_type, visual.usage, visual.tags
+            );
+            (about, visual.data.clone())
+        })
+        .collect();
+    pictures.sort();
+    (tags, pictures)
+}
+
+/// Each `ID3v2` frame aeri does not read, as `lofty` parses it. As text, because `lofty` calls
+/// some frames equal when only what identifies them is.
+fn unread_frames(bytes: &[u8]) -> Vec<String> {
+    let mpeg = MpegFile::read_from(&mut Cursor::new(bytes), check::parse_options(true))
+        .expect("lofty parses it");
+    let mut frames: Vec<String> = mpeg
+        .id3v2()
+        .into_iter()
+        .flat_map(IntoIterator::into_iter)
+        .filter(|frame| match frame {
+            Frame::Text(_) | Frame::Timestamp(_) | Frame::Comment(_) => false,
+            Frame::UserText(frame) => frame.description.is_empty(),
+            _ => !matches!(frame.id_str(), "EQUA" | "RVAD"),
+        })
+        .map(|frame| format!("{frame:?}"))
+        .collect();
+    frames.sort();
+    frames
+}
+
+proptest! {
+    #[test]
+    fn the_strategy_builds_only_writable_tags((name, tags) in case()) {
+        let writable = WritableTags::try_from(&tags);
+
+        prop_assert!(writable.is_ok(), "{}: {:?}", name, writable);
+    }
+
+    #[test]
+    fn what_is_written_is_read_back((name, tags) in case()) {
+        let (_, copy, done) = written(name, &tags);
+
+        let writable = WritableTags::try_from(&tags).expect("the tags are writable");
+        let mut expected = fields_of(writable.tags());
+        for change in &done {
+            // A dropped frame's field has the frame's id for a name.
+            if let Normalization::FrameDropped { id } = change {
+                expected.remove(&**id);
+            }
+        }
+        let read = read_track(&copy.path).expect("it reads");
+        prop_assert_eq!(read.track.tags, collect(&expected));
+    }
+
+    #[test]
+    fn a_write_leaves_the_audio_as_it_was((name, tags) in case()) {
+        let (original, copy, _) = written(name, &tags);
+
+        let after = copy.bytes();
+        if is_flac(name) {
+            prop_assert_eq!(flac_parts(&after).1, flac_parts(&original).1);
+        } else {
+            prop_assert_eq!(&after[tag_length(&after)..], mpeg_audio(&original));
+        }
+    }
+
+    #[test]
+    fn a_write_leaves_everything_but_the_fields_as_it_was((name, tags) in case()) {
+        let (original, copy, _) = written(name, &tags);
+
+        let after = copy.bytes();
+        prop_assert_eq!(outside_fields(&after), outside_fields(&original));
+        if is_flac(name) {
+            // All but `PADDING`, `VORBIS_COMMENT` and `PICTURE`.
+            let others = |bytes| {
+                let mut blocks = flac_parts(bytes).0;
+                blocks.retain(|(kind, _)| !matches!(kind, 1 | 4 | 6));
+                blocks
+            };
+            prop_assert_eq!(others(&after), others(&original));
+        } else {
+            prop_assert_eq!(unread_frames(&after), unread_frames(&original));
+        }
+    }
+
+    #[test]
+    fn a_second_write_of_the_same_tags_changes_nothing((name, tags) in case()) {
+        let (_, copy, _) = written(name, &tags);
+        let first = copy.bytes();
+        let held = read_track(&copy.path).expect("it reads").track.tags;
+
+        let again = copy
+            .write(&WritableTags::try_from(&held).expect("what was written is writable"))
+            .expect("it is written again");
+
+        prop_assert_eq!(&*again.normalizations, []);
+        prop_assert!(copy.bytes() == first, "{} changed", name);
+    }
+
+    #[test]
+    fn check_says_what_write_does((name, tags) in case_perhaps_refused()) {
+        let Ok(writable) = WritableTags::try_from(&tags) else {
+            // Two values where the rules, not the file, allow one.
+            return Ok(());
+        };
+        let copy = Copy::of(name);
+
+        let checked = check(&copy.path, stamp(&copy.path), &writable);
+        let done = copy.write(&writable);
+
+        match (checked, done) {
+            (Ok(checked), Ok(done)) => prop_assert_eq!(checked, done.normalizations),
+            (Err(checked), Err(done)) => {
+                prop_assert_eq!(format!("{checked:?}"), format!("{done:?}"));
+            }
+            (checked, done) => prop_assert!(false, "check: {checked:?}, write: {done:?}"),
         }
     }
 }

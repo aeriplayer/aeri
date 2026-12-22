@@ -557,6 +557,28 @@ fn a_frame_aeri_cannot_write_is_left_and_editing_it_is_refused() {
 }
 
 #[test]
+fn editing_a_url_or_a_list_of_people_is_refused() {
+    let url = frame(4, "WOAR", b"http://aeri.example/");
+    let described = frame(4, "WXXX", b"\x03home\0http://aeri.example/");
+    let people = frame(4, "TIPL", b"\x03producer\0Someone");
+    for held in [url, described, people] {
+        let original = mp3(4, &[text("TIT2", "T"), held]);
+        let tags = own(&original);
+        let (name, _) = tags
+            .iter()
+            .find(|(name, _)| name.as_str() != "TITLE")
+            .expect("the frame reads as a field");
+
+        let error = refused(&original, &with(&tags, name.as_str(), &["other"]));
+
+        assert!(
+            matches!(&error, WriteError::ReadBack { field, .. } if field == name),
+            "{name:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn verify_names_the_field_frame_or_picture_that_differs() {
     let original = bytes("id3v24-unread-frames.mp3");
     let before = parse(&original);
