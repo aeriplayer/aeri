@@ -45,8 +45,8 @@ pub enum LibraryError {
     #[error("the library stopped before the request finished")]
     Stopped,
 
-    /// The writer thread could not be started.
-    #[error("failed to start the library writer thread")]
+    /// One of the library's threads could not be started.
+    #[error("failed to start a library thread")]
     Spawn(#[source] io::Error),
 }
 

@@ -37,7 +37,10 @@ mod volume;
 pub use aeri_core::{ChangeSet, FileStamp, PlaybackOrder};
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
-pub use aeri_library::{Cover, CoverError, CoverFormat, LibraryError, ScanReport, Snapshot};
+pub use aeri_library::{
+    Applied, ApplyError, ApplyReport, CheckReport, Checked, Cover, CoverError, CoverFormat, Failed,
+    LibraryError, Normalization, OtherTag, ScanReport, Snapshot, TagProblem, TagsError, WriteError,
+};
 pub use aeri_script::{Fallbacks, Query};
 pub use error::{PlayerError, SequenceError};
 pub use ids::{EntryId, PlaylistId, Position};

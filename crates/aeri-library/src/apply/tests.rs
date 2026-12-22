@@ -1,0 +1,313 @@
+use std::fs::Permissions;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Tags};
+
+use super::*;
+use crate::read::read_track;
+use crate::testing::World;
+use crate::write::{TagProblem, WriteError};
+
+fn stamp(path: &Path) -> FileStamp {
+    FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("it has a time")
+}
+
+fn bytes(path: &Path) -> Vec<u8> {
+    fs_err::read(path).expect("it reads")
+}
+
+fn own_tags(path: &Path) -> Tags {
+    read_track(path).expect("it reads").track.tags
+}
+
+/// `tags` with `name` holding only `value`.
+fn with(tags: &Tags, name: &str, value: &str) -> Tags {
+    let others = tags
+        .iter()
+        .filter(|(other, _)| other.as_str() != name)
+        .flat_map(|(name, values)| values.iter().map(|value| (name.clone(), Arc::clone(value))));
+    others
+        .chain([(FieldName::from(name), Arc::from(value))])
+        .collect()
+}
+
+/// A change of the file at `path`, as it is now, to the tags `after`.
+fn change_to(path: &Path, after: Tags) -> FileChange {
+    FileChange::tags(path.to_owned(), stamp(path), own_tags(path), after).expect("the tags differ")
+}
+
+fn retitled(path: &Path) -> FileChange {
+    change_to(path, with(&own_tags(path), "TITLE", "New"))
+}
+
+fn set<const N: usize>(changes: [FileChange; N]) -> Arc<ChangeSet> {
+    Arc::new(ChangeSet::new(changes).expect("one change per file"))
+}
+
+#[tokio::test]
+async fn a_check_that_passes_says_what_a_write_would_change_and_writes_nothing() {
+    let world = World::new();
+    let flac = world.put("flac-picard-totals.flac", "a.flac");
+    let mp3 = world.put("id3v24-variant-only.mp3", "b.mp3");
+    let paths = [&flac, &mp3];
+    let before = paths.map(|path| (bytes(path), stamp(path)));
+    let expected = paths.map(|path| {
+        let tags = with(&own_tags(path), "TITLE", "New");
+        let tags = WritableTags::try_from(&tags).expect("they are writable");
+        check(path, stamp(path), &tags).expect("it can be written")
+    });
+
+    let report = world
+        .library
+        .check(set([retitled(&flac), retitled(&mp3)]))
+        .await
+        .expect("it is checked");
+
+    assert!(report.passed());
+    let found: Vec<(&PathBuf, u64)> = report
+        .files
+        .iter()
+        .map(|file| (&file.path, file.other_links))
+        .collect();
+    assert_eq!(found, [(&flac, 0), (&mp3, 0)]);
+    for (file, expected) in report.files.iter().zip(&expected) {
+        assert_eq!(file.result.as_ref().expect("it passes"), expected);
+    }
+    assert_eq!(paths.map(|path| (bytes(path), stamp(path))), before);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs_err::set_permissions(path, Permissions::from_mode(mode)).expect("the mode is set");
+}
+
+/// Changes the file's size, as another program writing it would.
+fn edit_elsewhere(path: &Path) {
+    let mut contents = bytes(path);
+    contents.push(0);
+    fs_err::write(path, contents).expect("it is written");
+}
+
+async fn checked<const N: usize>(world: &World, changes: [FileChange; N]) -> CheckReport {
+    world
+        .library
+        .check(set(changes))
+        .await
+        .expect("it is checked")
+}
+
+#[tokio::test]
+async fn a_check_gives_every_file_a_result() {
+    let world = World::new();
+    let locked = world.put("no-tags.flac", "a.flac");
+    let good = world.put("no-tags.flac", "b.flac");
+    let edited = world.put("no-tags.flac", "c.flac");
+    let changes = [retitled(&locked), retitled(&good), retitled(&edited)];
+    set_mode(&locked, 0o444);
+    edit_elsewhere(&edited);
+
+    let report = checked(&world, changes).await;
+
+    assert!(!report.passed());
+    let results: Vec<_> = report.files.iter().map(|file| &file.result).collect();
+    assert!(
+        matches!(
+            results.as_slice(),
+            [
+                Err(ApplyError::ReadOnlyFile { path }),
+                Ok(_),
+                Err(ApplyError::Write(WriteError::Changed { .. })),
+            ] if *path == locked
+        ),
+        "{results:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_in_a_read_only_folder_is_refused_naming_the_folder() {
+    let world = World::new();
+    let folder = world.music().join("locked");
+    fs_err::create_dir(&folder).expect("the folder is made");
+    let file = world.put("no-tags.flac", "locked/a.flac");
+    let change = retitled(&file);
+    set_mode(&folder, 0o555);
+
+    let report = checked(&world, [change]).await;
+    set_mode(&folder, 0o755);
+
+    let result = &report.files[0].result;
+    assert!(
+        matches!(result, Err(ApplyError::ReadOnlyFolder { path }) if *path == folder),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_is_gone_cannot_be_read() {
+    let world = World::new();
+    let file = world.put("no-tags.flac", "a.flac");
+    let change = retitled(&file);
+    fs_err::remove_file(&file).expect("it is removed");
+
+    let report = checked(&world, [change]).await;
+
+    let file_report = &report.files[0];
+    assert_eq!(file_report.other_links, 0);
+    assert!(
+        matches!(
+            &file_report.result,
+            Err(ApplyError::Write(WriteError::Io { path, .. })) if *path == file
+        ),
+        "{:?}",
+        file_report.result
+    );
+}
+
+/// The file can go between being resolved and being asked about, which no change set can set up.
+#[test]
+fn a_file_gone_when_asked_about_is_not_called_read_only() {
+    let world = World::new();
+    let gone = world.music().join("a.flac");
+
+    let result = writable(&gone, Access::WRITE_OK, || ApplyError::ReadOnlyFile {
+        path: gone.clone(),
+    });
+
+    assert!(
+        matches!(result, Err(ApplyError::Write(WriteError::Io { .. }))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn tags_that_cannot_be_written_are_refused_with_every_problem() {
+    let world = World::new();
+    let file = world.put("no-tags.flac", "a.flac");
+    let after = with(&with(&own_tags(&file), "DATE", "today"), "TRACKNUMBER", "0");
+
+    let report = checked(&world, [change_to(&file, after)]).await;
+
+    let result = &report.files[0].result;
+    let Err(ApplyError::Tags(error)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        matches!(
+            *error.problems,
+            [
+                TagProblem::NotTimestamp { .. },
+                TagProblem::NotNumber { .. }
+            ]
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn another_hard_link_is_counted_and_does_not_stop_a_write() {
+    let world = World::new();
+    let file = world.put("no-tags.flac", "a.flac");
+    fs_err::hard_link(&file, world.music().join("seeding.flac")).expect("it is linked");
+
+    let report = checked(&world, [retitled(&file)]).await;
+
+    assert!(report.passed());
+    assert_eq!(report.files[0].other_links, 1);
+}
+
+#[tokio::test]
+async fn a_symlink_and_its_target_are_one_file() {
+    let world = World::new();
+    let target = world.put("no-tags.flac", "a.flac");
+    let link = world.music().join("b.flac");
+    symlink(&target, &link).expect("it is linked");
+
+    let report = checked(&world, [retitled(&target), retitled(&link)]).await;
+
+    let results: Vec<_> = report.files.iter().map(|file| &file.result).collect();
+    assert!(
+        matches!(
+            results.as_slice(),
+            [Ok(_), Err(ApplyError::SameFile { path, first })]
+                if *path == link && *first == target
+        ),
+        "{results:?}"
+    );
+}
+
+fn title(path: &Path) -> Vec<String> {
+    let tags = own_tags(path);
+    tags.get("TITLE").iter().map(ToString::to_string).collect()
+}
+
+#[tokio::test]
+async fn a_write_applies_every_file() {
+    let world = World::new();
+    let flac = world.put("flac-picard-totals.flac", "a.flac");
+    let mp3 = world.put("id3v24-variant-only.mp3", "b.mp3");
+
+    let report = world
+        .library
+        .apply(set([retitled(&flac), retitled(&mp3)]))
+        .await
+        .expect("it is written");
+
+    let applied: Vec<&PathBuf> = report.applied.iter().map(|file| &file.path).collect();
+    assert_eq!(applied, [&flac, &mp3]);
+    assert!(
+        report
+            .applied
+            .iter()
+            .all(|file| !file.normalizations.is_empty())
+    );
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert!(report.not_attempted.is_empty());
+    assert_eq!(title(&flac), ["New"]);
+    assert_eq!(title(&mp3), ["New"]);
+}
+
+#[tokio::test]
+async fn a_write_stops_at_the_first_file_that_fails() {
+    let world = World::new();
+    let first = world.put("no-tags.flac", "a.flac");
+    let second = world.put("no-tags.flac", "b.flac");
+    let third = world.put("no-tags.flac", "c.flac");
+    let changes = set([retitled(&first), retitled(&second), retitled(&third)]);
+    edit_elsewhere(&second);
+    let untouched = bytes(&third);
+
+    let report = world.library.apply(changes).await.expect("it is written");
+
+    let applied: Vec<&PathBuf> = report.applied.iter().map(|file| &file.path).collect();
+    assert_eq!(applied, [&first]);
+    assert!(
+        matches!(
+            &report.failed,
+            Some(Failed { path, error: ApplyError::Write(WriteError::Changed { .. }) })
+                if *path == second
+        ),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(*report.not_attempted, *std::slice::from_ref(&third));
+    assert_eq!(title(&first), ["New"]);
+    assert_eq!(bytes(&third), untouched);
+}
+
+#[test]
+fn a_write_nobody_awaits_writes_nothing() {
+    let world = World::new();
+    let file = world.put("no-tags.flac", "a.flac");
+    let before = bytes(&file);
+    let (reply, answer) = oneshot::channel();
+    drop(answer);
+
+    Job::Apply {
+        changes: set([retitled(&file)]),
+        reply,
+    }
+    .run();
+
+    assert_eq!(bytes(&file), before);
+}
