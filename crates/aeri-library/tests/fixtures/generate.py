@@ -175,6 +175,16 @@ def main():
     ]
     write("id3v24-multi-artist.mp3", id3v2(4, v24) + audio)
 
+    legacy = [
+        text_frame(3, "TYER", "1999", 1),
+        text_frame(3, "TDAT", "0304", 1),
+        text_frame(3, "TIME", "1230", 1),
+        text_frame(3, "TCON", "(17)(31)", 1),
+        text_frame(3, "TSOP", "Sort Artist", 1),
+    ]
+    write("id3v23-legacy.mp3", id3v2(3, legacy) + audio)
+    write("id3v24-genres.mp3", id3v2(4, [text_frame(4, "TCON", "17\0(4)Eurodisco\0Synthwave")]) + audio)
+
     both = [text_frame(4, "TIT2", "Real Title"), text_frame(4, "TPE1", "Real Artist")]
     write(
         "id3-v1-and-v2-disagree.mp3",

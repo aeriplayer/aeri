@@ -176,6 +176,141 @@ fn an_id3v24_tag_gives_several_values_and_names_what_lost_and_what_is_custom() {
 }
 
 #[test]
+fn an_id3v23_tags_date_frames_and_genre_references_read_as_id3v24_would_hold_them() {
+    let read = read("id3v23-legacy.mp3");
+
+    assert_eq!(
+        fields(&read),
+        expected([
+            ("DATE", &["1999-04-03T12:30"]),
+            ("GENRE", &["Rock", "Trance"]),
+            ("TSOP", &["Sort Artist"]),
+        ])
+    );
+    let date = read
+        .tags
+        .iter()
+        .find(|entry| entry.field.as_str() == "DATE");
+    assert_eq!(date.map(|entry| &*entry.source_key), Some("TYER"));
+}
+
+#[test]
+fn each_value_of_a_genre_frame_is_resolved_on_its_own() {
+    assert_eq!(
+        fields(&read("id3v24-genres.mp3")),
+        expected([("GENRE", &["Rock", "Eurodisco", "Synthwave"])])
+    );
+}
+
+/// What the date rules leave of a tag holding `frames`: each key, the key it was spelt as, and
+/// its value.
+fn upgraded(frames: &[(&str, &str)]) -> Vec<(String, String, String)> {
+    let mut raws: Vec<Raw> = frames
+        .iter()
+        .map(|(key, value)| Raw::spelled(key, value))
+        .collect();
+    upgrade_dates(&mut raws);
+    raws.into_iter()
+        .map(|raw| (raw.key, raw.source, raw.value))
+        .collect()
+}
+
+fn kept<const N: usize>(frames: [(&str, &str); N]) -> Vec<(String, String, String)> {
+    frames
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_year_a_date_and_a_time_join_whatever_order_they_come_in() {
+    assert_eq!(
+        upgraded(&[("TIME", "2359"), ("TDAT", "3112"), ("TYER", "1999")]),
+        kept([("TYER", "1999-12-31T23:59")])
+    );
+    assert_eq!(
+        upgraded(&[("TYER", "1999"), ("TDAT", "0101"), ("TIME", "0000")]),
+        kept([("TYER", "1999-01-01T00:00")])
+    );
+}
+
+#[test]
+fn a_year_and_a_date_join_without_a_time() {
+    assert_eq!(
+        upgraded(&[("TYER", "1999"), ("TDAT", "0304")]),
+        kept([("TYER", "1999-04-03")])
+    );
+}
+
+#[test]
+fn a_time_that_is_no_time_is_left_beside_the_joined_date() {
+    for time in ["2561", "2400", "1260", "12:30", "930", ""] {
+        assert_eq!(
+            upgraded(&[("TYER", "1999"), ("TDAT", "0304"), ("TIME", time)]),
+            kept([("TYER", "1999-04-03"), ("TIME", time)]),
+            "{time:?}"
+        );
+    }
+}
+
+#[test]
+fn frames_that_do_not_make_a_date_are_left_as_they_are() {
+    for date in [
+        "9999", "0004", "3204", "0300", "0313", "34", "+304", "00304",
+    ] {
+        assert_eq!(
+            upgraded(&[("TYER", "1999"), ("TDAT", date), ("TIME", "1230")]),
+            kept([("TYER", "1999"), ("TDAT", date), ("TIME", "1230")]),
+            "{date:?}"
+        );
+    }
+    for year in ["May 1999", "99", "+999", "19990"] {
+        assert_eq!(
+            upgraded(&[("TYER", year), ("TDAT", "0304")]),
+            kept([("TYER", year), ("TDAT", "0304")]),
+            "{year:?}"
+        );
+    }
+    assert_eq!(
+        upgraded(&[("TYER", "1999"), ("TIME", "1230")]),
+        kept([("TYER", "1999"), ("TIME", "1230")])
+    );
+    assert_eq!(upgraded(&[("TDAT", "0304")]), kept([("TDAT", "0304")]));
+}
+
+#[test]
+fn a_tag_with_a_recording_time_keeps_its_old_date_frames() {
+    let frames = [("TDRC", "2001"), ("TYER", "1999"), ("TDAT", "0304")];
+
+    assert_eq!(upgraded(&frames), kept(frames));
+}
+
+#[test]
+fn an_original_year_is_read_as_the_original_release_time_unless_the_tag_has_one() {
+    assert_eq!(
+        upgraded(&[("TORY", "1970")]),
+        [("TDOR".to_owned(), "TORY".to_owned(), "1970".to_owned())]
+    );
+    assert_eq!(
+        upgraded(&[("TORY", "1970"), ("TDOR", "1969-05")]),
+        kept([("TORY", "1970"), ("TDOR", "1969-05")])
+    );
+}
+
+#[test]
+fn a_renamed_original_year_fills_the_field_its_successor_would() {
+    let mut raws = vec![Raw::spelled("TORY", "1970")];
+    upgrade_dates(&mut raws);
+
+    let fields: Vec<String> = map::name(map::ID3, &raws)
+        .into_iter()
+        .map(|named| named.field)
+        .collect();
+
+    assert_eq!(fields, ["TDOR"]);
+}
+
+#[test]
 fn the_id3v2_tag_wins_over_a_disagreeing_id3v1_tag() {
     let read = read("id3-v1-and-v2-disagree.mp3");
 

@@ -12,7 +12,7 @@ yanked  = "deny"
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; reached through gpui-kit only" },
     { id = "RUSTSEC-2024-0384", reason = "instant is unmaintained; reached through gpui-kit only" },
-    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; reached through gpui-kit only" },
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable; reached through gpui-kit and lofty's macros" },
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained; reached through gpui-kit only" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; reached through gpui-kit only" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained, folded into zbus 6; reached through gpui-kit only" },

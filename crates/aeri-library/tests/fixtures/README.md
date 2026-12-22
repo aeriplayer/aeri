@@ -20,6 +20,8 @@ python3 -I generate.py "$BASE/base.flac" "$BASE/base.mp3" .
 | `id3v1-only.mp3` | An ID3v1 tag and no ID3v2 tag; aeri does not read ID3v1 |
 | `id3v23-utf16.mp3` | ID3v2.3 with UTF-16 text, a `TYER` year, and `TRCK`/`TPOS` pairs |
 | `id3v24-multi-artist.mp3` | ID3v2.4 with NUL-separated artists, a `TXXX` that loses to `TPE2`, a custom `TXXX`, and a described `COMM` frame |
+| `id3v23-legacy.mp3` | ID3v2.3 with the frames ID3v2.4 replaced: `TYER`, `TDAT` and `TIME` for one date, `TCON` referring to two ID3v1 genres, and `TSOP` |
+| `id3v24-genres.mp3` | A `TCON` holding three values: a genre number, a reference followed by text, and a name |
 | `id3-v1-and-v2-disagree.mp3` | An ID3v2 tag and an ID3v1 trailer with different titles and artists; only the ID3v2 tag is read |
 | `corrupt-frame.mp3` | An ID3v2.4 frame whose size overruns the tag, ahead of intact audio |
 | `truncated-tag.mp3` | An ID3v2.4 tag cut short, with no audio after it; the file is corrupt |

@@ -61,6 +61,7 @@ icu_casemap = { version = "2.4.0", default-features = false, features = ["compil
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 jwalk = { version = "0.9.0", default-features = false }
+lofty = { version = "0.26.0", default-features = false }
 loom = { version = "0.7.3", default-features = false }
 nice-assert-no-alloc = { version = "1.0.0", default-features = false, features = [
     "warn_debug",
