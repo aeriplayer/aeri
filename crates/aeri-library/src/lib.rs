@@ -33,6 +33,8 @@ pub use read::{ReadError, TagEntry, TrackRead, read_track};
 pub use scan::ScanReport;
 pub use session::{Edit, Resume, Session, State, StoredEntry, StoredPlaylist};
 pub use snapshot::Snapshot;
+#[cfg(any(fuzzing, test))]
+pub use write::check_bytes;
 pub use write::{
     Normalization, OtherTag, TagProblem, TagsError, WritableTags, WriteError, Written, check,
     other_names, write,

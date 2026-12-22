@@ -3,6 +3,15 @@ fail-fast    = false
 slow-timeout = { period = "20s", terminate-after = 3 }
 retries      = 0
 
+# Every write is flushed to disk, which macOS does one at a time for the whole machine, so these
+# properties run one after another. Side by side, each takes about the mutants profile's limit.
+[[profile.default.overrides]]
+filter     = "package(aeri-library) & test(/^write::tests::/)"
+test-group = "tag-writes"
+
+[test-groups]
+tag-writes = { max-threads = 1 }
+
 [profile.ci]
 success-output = "never"
 failure-output = "immediate-final"
