@@ -93,14 +93,7 @@ fn open_shell(ready: Ready, cx: &mut App) {
     }
     let models = Models::new(player, cx);
     keys::handle(&models, cx);
-    // Quitting lets go of the player, which stores where playback was and waits for the library
-    // to write it. The process would otherwise end without running that drop.
-    let commands = models.commands.clone();
-    cx.on_app_quit(move |_| {
-        commands.release();
-        std::future::ready(())
-    })
-    .detach();
+    models.commands.release_on_quit(cx);
     let opened = open_window(options(extent, cx), cx, |window, cx| {
         tokens::follow_the_system(window).detach();
         let root = loaded.root.build(&models, window, cx);
