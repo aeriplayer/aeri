@@ -94,7 +94,6 @@ impl TagChange {
     pub fn fields(&self) -> impl Iterator<Item = FieldChange<'_>> {
         let mut before = self.before.iter().peekable();
         let mut after = self.after.iter().peekable();
-        // Both sides are in name order, so the lesser of the two next names is the next field.
         iter::from_fn(move || {
             let name = match (before.peek(), after.peek()) {
                 (Some(&(old, _)), Some(&(new, _))) => old.min(new),
@@ -217,6 +216,8 @@ impl Error for DuplicatePathError {}
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
     use std::time::{Duration, SystemTime};
 
     use proptest::prelude::*;
@@ -437,7 +438,37 @@ mod tests {
         })
     }
 
+    /// Text of any characters, with those a terminal acts on made common.
+    fn any_text() -> impl Strategy<Value = String> {
+        let hostile = prop::sample::select(vec!['\n', '\r', '\x1b', '\u{9b}', '\u{202e}', '"']);
+        prop::collection::vec(prop_oneof![any::<char>(), hostile], 0..8).prop_map(String::from_iter)
+    }
+
     proptest! {
+        #[test]
+        fn no_text_from_outside_can_control_a_terminal(
+            path in prop::collection::vec(any::<u8>(), 0..8),
+            name in any_text(),
+            value in any_text(),
+        ) {
+            let field = (FieldName::from(name.as_str()), Arc::<str>::from(value));
+            let once: Tags = iter::once(field.clone()).collect();
+            let twice: Tags = [field.clone(), field].into_iter().collect();
+            let path = PathBuf::from(OsString::from_vec(path));
+            let file = FileChange::tags(path, STAMP, once, twice).expect("the tags differ");
+
+            let printed = ChangeSet::new([file]).expect("one path").to_string();
+
+            prop_assert_eq!(printed.matches('\n').count(), 2, "{:?}", printed);
+            prop_assert!(
+                printed
+                    .chars()
+                    .all(|c| c == '\n' || !(c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c))),
+                "{:?}",
+                printed
+            );
+        }
+
         #[test]
         fn fields_are_exactly_the_names_whose_values_differ(
             before in any_tags(),
