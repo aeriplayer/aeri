@@ -1015,11 +1015,12 @@ fn case_perhaps_refused() -> impl Strategy<Value = (&'static str, Tags)> {
     (case(), any::<bool>()).prop_map(|((name, tags), refused)| {
         let original = Original::of(name);
         let unwritable = original.unwritable.first().cloned();
+        let picture = original.flac.then(|| "COVERART".to_owned());
         let comment = original
             .comments
             .contains("COMMENT")
             .then(|| "COMMENT".to_owned());
-        match unwritable.or(comment) {
+        match unwritable.or(picture).or(comment) {
             Some(field) if refused => {
                 let mut fields = fields_of(&tags);
                 fields.insert(field, vec!["one".to_owned(), "two".to_owned()]);
@@ -1304,10 +1305,7 @@ proptest! {
 
     #[test]
     fn check_says_what_write_does((name, tags) in case_perhaps_refused()) {
-        let Ok(writable) = WritableTags::try_from(&tags) else {
-            // Two values where the rules, not the file, allow one.
-            return Ok(());
-        };
+        let writable = WritableTags::try_from(&tags).expect("the tags are writable");
         let copy = Copy::of(name);
 
         let checked = check(&copy.path, stamp(&copy.path), &writable);
