@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aeri_core::{Change, ChangeSet, FileChange};
-use aeri_player::{ApplyReport, CheckReport, Checked, PlayerError};
+use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, PlayerError};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::{Confirm, DialogFooter};
 use gpui_kit::component::label::Label;
@@ -395,18 +395,26 @@ fn change_rows(changes: &ChangeSet, checked: &[Checked]) -> Vec<Row> {
 
 /// A file's error, its warning, and what a write would change beside the tags.
 fn notes(file: &Checked) -> impl Iterator<Item = Row> {
-    let error = file
-        .result
-        .as_ref()
-        .err()
-        .map(|error| Row::Note(Tone::Error, one_line(&chain(error)).into()));
+    let errors = file.result.as_ref().err().into_iter().flat_map(reasons);
     let links =
         (file.other_links > 0).then(|| Row::Note(Tone::Warning, warning(file.other_links).into()));
     let normalizations =
         file.result.iter().flatten().map(|normalization| {
             Row::Note(Tone::Plain, one_line(&normalization.to_string()).into())
         });
-    error.into_iter().chain(links).chain(normalizations)
+    errors.chain(links).chain(normalizations)
+}
+
+/// Why a file cannot be written: a row for each problem of its tags, or else one for the error
+/// and its causes.
+fn reasons(error: &ApplyError) -> impl Iterator<Item = Row> {
+    let reasons = match error {
+        ApplyError::Tags(tags) => tags.problems.iter().map(ToString::to_string).collect(),
+        error => vec![chain(error)],
+    };
+    reasons
+        .into_iter()
+        .map(|reason| Row::Note(Tone::Error, one_line(&reason).into()))
 }
 
 /// A file's path, then each field whose values differ.
@@ -437,8 +445,8 @@ fn report_rows(report: &ApplyReport) -> Vec<Row> {
     let written = written(report.applied.len()).into();
     let mut rows = vec![Row::Note(Tone::Plain, written)];
     if let Some(failed) = &report.failed {
-        let error = one_line(&chain(&failed.error)).into();
-        rows.extend([path(&failed.path), Row::Note(Tone::Error, error)]);
+        rows.push(path(&failed.path));
+        rows.extend(reasons(&failed.error));
     }
     if !report.not_attempted.is_empty() {
         rows.push(Row::Note(Tone::Plain, "Not attempted:".into()));
