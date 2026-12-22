@@ -1,4 +1,5 @@
-//! Autoplaylists: playlists whose entries are a query's result over the library.
+//! Playlists over a scanned library: autoplaylists, whose entries are a query's result, and how
+//! ordinary ones take the tags the library reads again.
 
 #[cfg(test)]
 mod tests {
@@ -139,6 +140,19 @@ mod tests {
             .iter()
             .find(|list| list.id() == playlist)
             .map_or_default(|list| list.entries().iter().map(|entry| entry.id).collect())
+    }
+
+    fn titles(state: &PlayerState, playlist: PlaylistId) -> Vec<Option<String>> {
+        state
+            .playlists
+            .iter()
+            .find(|list| list.id() == playlist)
+            .map_or_default(|list| {
+                list.entries()
+                    .iter()
+                    .map(|entry| entry.track.tags.title().map(str::to_owned))
+                    .collect()
+            })
     }
 
     async fn scanned_world() -> World {
@@ -480,5 +494,38 @@ mod tests {
             world.state().playlists[0].query_source(),
             Some("alpha sort:path")
         );
+    }
+
+    #[tokio::test]
+    async fn an_entry_of_an_ordinary_playlist_shows_the_tags_a_scan_reads_again() {
+        let world = World::new();
+        // The path a scan stores: macOS reaches the temporary directory through a symlink.
+        let file =
+            fs_err::canonicalize(world.put("alpha", "sine.flac")).expect("the file is there");
+        world.scan().await;
+        let list = world
+            .player
+            .create_playlist("plain".to_owned())
+            .await
+            .expect("creates");
+        world
+            .player
+            .append(list, vec![file.clone()])
+            .await
+            .expect("appends");
+        let before = entry_ids(&world.state(), list);
+        assert_eq!(titles(&world.state(), list), [None]);
+
+        let tagged = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aeri-library/tests/fixtures/cover-embedded.flac");
+        fs_err::copy(tagged, &file).expect("the file is replaced");
+        world.scan().await;
+
+        world
+            .until("the entry to take the new title", |state| {
+                titles(state, list) == [Some("Covered".to_owned())]
+            })
+            .await;
+        assert_eq!(entry_ids(&world.state(), list), before);
     }
 }
