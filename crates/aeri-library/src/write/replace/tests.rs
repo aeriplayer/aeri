@@ -182,6 +182,40 @@ fn a_write_keeps_the_mode_and_the_extended_attributes() {
     assert_eq!(&value[..length], b"kept");
 }
 
+/// The kernel's form of an access ACL that also lets one other user read: a version, then
+/// `(tag, permissions, id)` for the owner, that user, the group, the mask and everyone else.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_keeps_an_access_acl() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = put(&folder, "no-tags.flac", "a.flac");
+    let entry = |tag: u16, permissions: u16, id: u32| {
+        [
+            &tag.to_le_bytes()[..],
+            &permissions.to_le_bytes(),
+            &id.to_le_bytes(),
+        ]
+        .concat()
+    };
+    let acl = [
+        2_u32.to_le_bytes().to_vec(),
+        entry(0x01, 6, u32::MAX),
+        entry(0x02, 4, 65534),
+        entry(0x04, 4, u32::MAX),
+        entry(0x10, 4, u32::MAX),
+        entry(0x20, 0, u32::MAX),
+    ]
+    .concat();
+    let name = "system.posix_acl_access";
+    setxattr(&path, name, &acl, XattrFlags::empty()).expect("it is set");
+
+    rewritten(&path).expect("it is written");
+
+    let mut value = [0; 64];
+    let length = getxattr(&path, name, &mut value[..]).expect("it is there");
+    assert_eq!(&value[..length], acl);
+}
+
 #[test]
 fn a_write_makes_a_new_file_and_a_hard_link_keeps_the_old_one() {
     let folder = tempfile::tempdir().expect("a folder");
