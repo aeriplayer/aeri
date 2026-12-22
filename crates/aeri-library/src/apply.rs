@@ -1,19 +1,26 @@
 //! A change set, checked and written, on a thread of its own.
 //!
 //! The thread, `aeri-library-apply`, takes one change set at a time, so two are never written at
-//! once, and a long write does not hold up the database's writer.
+//! once, and a long write does not hold up the database's writer. The files it wrote are read
+//! again here, by the scanner's reader, and the database's writer stores them, so that the
+//! snapshot holds the new tags without a rescan.
 
 use std::collections::HashMap;
+use std::iter;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use aeri_core::{Change, ChangeSet, FileChange};
+use aeri_core::{Change, ChangeSet, FileChange, FileStamp};
 use rustix::fs::{Access, access};
 use rustix::io::Errno;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
+use crate::intern::Interner;
+use crate::library;
+use crate::read;
+use crate::scan::{self, Rewrite};
 use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, write};
 
 #[cfg(test)]
@@ -133,18 +140,18 @@ pub(crate) enum Job {
 }
 
 impl Job {
-    fn run(self) {
+    fn run(self, writer: &mpsc::UnboundedSender<library::Job>) {
         match self {
             Self::Check { changes, reply } => check_all(&changes, reply),
-            Self::Apply { changes, reply } => apply_all(&changes, reply),
+            Self::Apply { changes, reply } => apply_all(&changes, reply, writer),
         }
     }
 }
 
 /// The apply thread: one job at a time, until the library drops its sender.
-pub(crate) fn serve(jobs: Receiver<Job>) {
+pub(crate) fn serve(jobs: Receiver<Job>, writer: &mpsc::UnboundedSender<library::Job>) {
     for job in jobs {
-        job.run();
+        job.run(writer);
     }
 }
 
@@ -172,8 +179,14 @@ fn check_all(changes: &ChangeSet, reply: oneshot::Sender<CheckReport>) {
 }
 
 /// Writes each file until one fails or nobody awaits the report any more.
-fn apply_all(changes: &ChangeSet, reply: oneshot::Sender<ApplyReport>) {
+fn apply_all(
+    changes: &ChangeSet,
+    reply: oneshot::Sender<ApplyReport>,
+    writer: &mpsc::UnboundedSender<library::Job>,
+) {
     let mut seen = Seen::new();
+    let mut interner = Interner::default();
+    let mut rewrites = Vec::new();
     let mut applied = Vec::new();
     let mut failed = None;
     let mut files = changes.files().iter();
@@ -184,16 +197,21 @@ fn apply_all(changes: &ChangeSet, reply: oneshot::Sender<ApplyReport>) {
         let path = file.path().to_owned();
         match prepare(file, &mut seen).and_then(|tags| Ok(write(file.path(), file.stamp(), &tags)?))
         {
-            Ok(written) => applied.push(Applied {
-                path,
-                normalizations: written.normalizations,
-            }),
+            Ok(written) => {
+                read_back(&path, written.stamp, &mut interner, &mut rewrites);
+                applied.push(Applied {
+                    path,
+                    normalizations: written.normalizations,
+                });
+            }
             Err(error) => {
                 failed = Some(Failed { path, error });
                 break;
             }
         }
     }
+    // Even when nobody awaits the report: the files are written all the same.
+    publish(rewrites, writer);
     let report = ApplyReport {
         applied: applied.into(),
         failed,
@@ -204,6 +222,42 @@ fn apply_all(changes: &ChangeSet, reply: oneshot::Sender<ApplyReport>) {
             written = report.applied.len(),
             "a write of a change set was abandoned"
         );
+    }
+}
+
+/// Reads a written file again, under the name its change gives it and, where that leads through a
+/// symlink, the name a scan knows it by.
+fn read_back(path: &Path, stamp: FileStamp, interner: &mut Interner, rewrites: &mut Vec<Rewrite>) {
+    let Some((size, mtime_ns)) = scan::stamp_columns(stamp) else {
+        tracing::warn!(path = %path.display(), "the written file has a time the library cannot hold");
+        return;
+    };
+    let resolved = fs_err::canonicalize(path)
+        .ok()
+        .filter(|target| target != path);
+    for name in iter::once(path).chain(resolved.as_deref()) {
+        match read::read_with(name, interner) {
+            Ok(read) => rewrites.push(Rewrite {
+                size,
+                mtime_ns,
+                read,
+            }),
+            Err(error) => {
+                tracing::warn!(%error, path = %name.display(), "cannot read the written file; a rescan reads it");
+            }
+        }
+    }
+}
+
+/// Has the writer store what was read, and waits until it is in the snapshot.
+fn publish(rewrites: Vec<Rewrite>, writer: &mpsc::UnboundedSender<library::Job>) {
+    if rewrites.is_empty() {
+        return;
+    }
+    let (done, published) = oneshot::channel();
+    let job = library::Job::Rewritten { rewrites, done };
+    if writer.send(job).is_err() || published.blocking_recv().is_err() {
+        tracing::debug!("the library writer stopped before it stored the written files");
     }
 }
 

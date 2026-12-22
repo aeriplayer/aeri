@@ -23,7 +23,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use aeri_core::{Codec, FileStamp};
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
-use rusqlite::{Connection, Statement, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Statement, Transaction, params};
 use tokio::sync::oneshot;
 
 use crate::error::LibraryError;
@@ -431,6 +431,48 @@ fn apply(store: &mut Store, batch: &Batch, report: &mut ScanReport) -> rusqlite:
     report.unchanged += batch.unchanged;
     report.unreadable += batch.unreadable;
     Ok(())
+}
+
+/// A file aeri has written, as read back from the path `read` names.
+#[derive(Debug)]
+pub(crate) struct Rewrite {
+    pub(crate) size: i64,
+    pub(crate) mtime_ns: i64,
+    pub(crate) read: TrackRead,
+}
+
+/// Stores what was read of written files as one batch of a scan would, and publishes once. A
+/// file without a row is one the library does not have, and is left out.
+pub(crate) fn store_rewrites(store: &mut Store, rewrites: Vec<Rewrite>) -> rusqlite::Result<()> {
+    let mut batch = Batch::default();
+    {
+        let mut row = store
+            .connection
+            .prepare("SELECT id FROM track WHERE path = ?1")?;
+        for Rewrite {
+            size,
+            mtime_ns,
+            read,
+        } in rewrites
+        {
+            let aeri_core::Source::File(path) = &read.track.source else {
+                continue;
+            };
+            let id = row
+                .query_row([path.as_os_str().as_bytes()], |row| row.get(0))
+                .optional()?;
+            if let Some(id) = id {
+                batch.files.push(Found::Rewritten {
+                    id,
+                    size,
+                    mtime_ns,
+                    read,
+                    was_missing: false,
+                });
+            }
+        }
+    }
+    apply(store, &batch, &mut ScanReport::default())
 }
 
 /// Shows what a committed batch wrote in the catalogue; `ids` are its rows, in order.
