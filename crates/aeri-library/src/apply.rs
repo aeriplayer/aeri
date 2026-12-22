@@ -231,7 +231,7 @@ fn prepare<'a>(file: &'a FileChange, seen: &mut Seen<'a>) -> Result<WritableTags
         path: path.to_owned(),
     })?;
     if let Some(folder) = resolved.parent() {
-        writable(folder, Access::WRITE_OK | Access::EXEC_OK, || {
+        writable(folder, Access::WRITE_OK.union(Access::EXEC_OK), || {
             ApplyError::ReadOnlyFolder {
                 path: folder.to_owned(),
             }

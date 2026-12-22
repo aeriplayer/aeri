@@ -164,6 +164,22 @@ async fn a_file_that_is_gone_cannot_be_read() {
     );
 }
 
+/// The file can go between being resolved and being asked about, which no change set can set up.
+#[test]
+fn a_file_gone_when_asked_about_is_not_called_read_only() {
+    let world = World::new();
+    let gone = world.music().join("a.flac");
+
+    let result = writable(&gone, Access::WRITE_OK, || ApplyError::ReadOnlyFile {
+        path: gone.clone(),
+    });
+
+    assert!(
+        matches!(result, Err(ApplyError::Write(WriteError::Io { .. }))),
+        "{result:?}"
+    );
+}
+
 #[tokio::test]
 async fn tags_that_cannot_be_written_are_refused_with_every_problem() {
     let world = World::new();
