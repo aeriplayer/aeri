@@ -8,6 +8,7 @@ mod keys;
 mod load;
 mod models;
 mod presentation;
+mod preview;
 mod shell;
 mod startup;
 mod tag_editor;

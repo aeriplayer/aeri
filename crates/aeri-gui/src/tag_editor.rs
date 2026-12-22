@@ -1,6 +1,6 @@
 //! The tag editor: a dialog over the chosen tracks, which edits each field's values.
 //!
-//! Nothing is saved: the edits stay in the dialog.
+//! Save hands the edits to the [`preview`], which is what writes them.
 
 mod text;
 
@@ -21,7 +21,8 @@ use gpui_kit::{
     Stateful, Styled as _, Subscription, Window, div, px,
 };
 
-use crate::commands::LastError;
+use crate::commands::{Commands, LastError};
+use crate::preview::{self, one_line};
 use crate::tokens;
 use text::{text_of, values_of};
 
@@ -29,14 +30,20 @@ const WIDTH: Pixels = px(640.0);
 const NAME_WIDTH: Pixels = px(160.0);
 const BUTTON_WIDTH: Pixels = px(80.0);
 
-/// Opens the editor on the files at `paths`, or says in `error` why it cannot.
-pub(crate) fn open(
-    paths: Vec<PathBuf>,
-    library: &Entity<Arc<Snapshot>>,
-    error: &Entity<LastError>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// What the editor takes from the widget that opens it.
+pub(crate) struct Host<'a> {
+    pub(crate) library: &'a Entity<Arc<Snapshot>>,
+    pub(crate) error: &'a Entity<LastError>,
+    pub(crate) commands: &'a Commands,
+}
+
+/// Opens the editor on the files at `paths`, or says in the host's error why it cannot.
+pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx: &mut App) {
+    let Host {
+        library,
+        error,
+        commands,
+    } = *host;
     let selection = TagSelection::new(library.read(cx), paths);
     error.update(cx, |error, cx| {
         *error = selection
@@ -49,6 +56,7 @@ pub(crate) fn open(
         return;
     };
     let editor = cx.new(|cx| TagEditor::new(selection, window, cx));
+    let commands = commands.clone();
     // The builder runs again on every rebuild, and would take the focus back each time.
     let focused = Cell::new(false);
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -66,15 +74,34 @@ pub(crate) fn open(
             .title(Label::new(title(editor.read(cx).selection.len())))
             .child(editor.clone())
             .footer(
-                DialogFooter::new().children(edited).child(
-                    Button::new("close-tag-editor")
-                        .label("Close")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
+                DialogFooter::new()
+                    .children(edited)
+                    .child(
+                        Button::new("close-tag-editor")
+                            .label("Close")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(save_button(&editor, &commands)),
             )
             .overlay_closable(false)
             .on_ok(|_, _, _| false)
     });
+}
+
+/// Opens the preview of the edits, or closes the editor when they change no file.
+fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Button {
+    let (editor, commands) = (editor.clone(), commands.clone());
+    Button::new("save-tags")
+        .label("Save")
+        .on_click(move |_, window, cx| {
+            let editor = editor.read(cx);
+            let changes = editor.selection.plan(&editor.edits);
+            if changes.is_empty() {
+                window.close_dialog(cx);
+            } else {
+                preview::open(changes, &commands, window, cx);
+            }
+        })
 }
 
 /// The fields of a selection, and what the user has done to them.
@@ -394,19 +421,6 @@ fn line(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Label {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-}
-
-/// `text` with each control character, and each line or paragraph separator, written as an escape.
-fn one_line(text: &str) -> String {
-    let mut line = String::with_capacity(text.len());
-    for character in text.chars() {
-        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
-            line.extend(character.escape_debug());
-        } else {
-            line.push(character);
-        }
-    }
-    line
 }
 
 #[cfg(test)]
