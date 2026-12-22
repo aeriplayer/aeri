@@ -348,6 +348,13 @@ mod tests {
             .collect()
     }
 
+    /// Every field but `name`, with its values.
+    fn without<'a>(tags: &'a Tags, name: &str) -> Vec<(&'a FieldName, &'a [Arc<str>])> {
+        tags.iter()
+            .filter(|(field, _)| field.as_str() != name)
+            .collect()
+    }
+
     proptest! {
         #[test]
         fn no_edit_changes_nothing(files in any_files()) {
@@ -369,9 +376,7 @@ mod tests {
 
             for ((_, before), after) in files.iter().zip(after(&files, &set)) {
                 prop_assert_eq!(after.get(field), &*new);
-                for other in NAMES.into_iter().filter(|&other| other != field) {
-                    prop_assert_eq!(after.get(other), before.get(other));
-                }
+                prop_assert_eq!(without(after, field), without(before, field));
             }
         }
 
@@ -394,9 +399,7 @@ mod tests {
                     }
                 }
                 prop_assert_eq!(after.get(field), &*expected);
-                for other in NAMES.into_iter().filter(|&other| other != field) {
-                    prop_assert_eq!(after.get(other), before.get(other));
-                }
+                prop_assert_eq!(without(after, field), without(before, field));
             }
         }
 

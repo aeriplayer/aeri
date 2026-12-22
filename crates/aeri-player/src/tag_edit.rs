@@ -155,7 +155,8 @@ impl FieldState {
 
 /// What to do to each field. A field with no edit is left as each file has it.
 ///
-/// A later edit of a field replaces the earlier one.
+/// A later edit of a field replaces the earlier one, so give all of a field's values in one
+/// call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TagEdits(BTreeMap<FieldName, FieldEdit>);
 

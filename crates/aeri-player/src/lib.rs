@@ -4,6 +4,10 @@
 //! plays after what, and the playback engine, whose slot it keeps filled
 //!. Frontends depend on this crate and on nothing beneath it.
 //!
+//! What the tag editor decides is here too, as pure code, so that both frontends decide it
+//! alike: a [`TagSelection`] says what each field of some files holds, and turns [`TagEdits`]
+//! into a [`ChangeSet`].
+//!
 //! The player also owns the library and keeps its playlists, queue and state in it
 //!.
 //!
