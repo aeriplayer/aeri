@@ -10,7 +10,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use aeri_core::{PlaybackState, ReplayGainMode, Source, Track, Volume};
+    use aeri_core::{FieldName, PlaybackState, ReplayGainMode, Source, Tags, Track, Volume};
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
         EntryId, PlaybackOrder, Player, PlayerState, PlaylistId, Position, ResumePoint, Seek,
@@ -733,6 +733,67 @@ mod tests {
             entries[1].track.source,
             Source::File(directory.path().join("gone.mp3"))
         );
+    }
+
+    /// The order `append` can meet: it has its tracks from the library, and the library reads a
+    /// file again and publishes before the player thread is sent them.
+    #[tokio::test]
+    async fn an_added_entry_shows_the_newest_tags() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let music = directory.path().join("music");
+        fs_err::create_dir(&music).expect("a directory");
+        fs_err::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aeri-library/tests/fixtures/id3v23-utf16.mp3"),
+            music.join("a.mp3"),
+        )
+        .expect("the fixture is copied");
+        let session = open(&database(&directory));
+        session.player.scan(music).await.expect("scans");
+        let newest = Arc::clone(&session.player.library().borrow().tracks()[0]);
+        let older = Arc::new(Track::new(newest.source.clone()));
+        let list = session
+            .player
+            .create_playlist("list".to_owned())
+            .await
+            .expect("runs");
+        // `scan` answers before the library announces its snapshot. An append by path is
+        // answered after it, so the player thread has seen the change before `older` arrives.
+        session.player.append(list, Vec::new()).await.expect("runs");
+
+        session
+            .player
+            .append_tracks(list, vec![older])
+            .await
+            .expect("exists");
+
+        assert_eq!(
+            state(&session.player).playlists[0].entries()[0].track,
+            newest
+        );
+    }
+
+    #[tokio::test]
+    async fn an_added_entry_the_library_does_not_have_keeps_its_own_tags() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let session = open(&database(&directory));
+        let list = session
+            .player
+            .create_playlist("list".to_owned())
+            .await
+            .expect("runs");
+        let own = Arc::new(Track {
+            tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from("Own"))]),
+            ..Track::new(Source::File(PathBuf::from("elsewhere.flac")))
+        });
+
+        session
+            .player
+            .append_tracks(list, vec![Arc::clone(&own)])
+            .await
+            .expect("exists");
+
+        assert_eq!(state(&session.player).playlists[0].entries()[0].track, own);
     }
 
     #[test]
