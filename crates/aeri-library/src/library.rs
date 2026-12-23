@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use aeri_core::{ChangeSet, JobId, Track};
+use aeri_core::{ChangeSet, JobId, Stopper, Track};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::apply::{self, ApplyReport, CheckReport};
@@ -69,6 +69,8 @@ pub(crate) enum Job {
     Scan {
         root: PathBuf,
         reply: scan::Reply,
+        /// Present when a caller started the scan.
+        stopper: Option<Stopper>,
     },
     Tracks {
         paths: Vec<PathBuf>,
@@ -193,6 +195,10 @@ impl Library {
     /// are marked missing and kept, and files already read that have not changed are not opened.
     /// Completes when the scan has been committed.
     ///
+    /// While it runs, the scan is on the list of jobs with a [`Stopper`]. A scan that is stopped
+    /// before it has looked at every file answers with what it did until then,
+    /// [`ScanReport::stopped`] set, and marks nothing missing. Dropping the future ends the scan without a report.
+    ///
     /// # Errors
     ///
     /// [`LibraryError::Root`] when `root` is not a directory that can be resolved,
@@ -202,7 +208,11 @@ impl Library {
         let (reply, answer) = oneshot::channel();
         self.inner
             .jobs
-            .send(Job::Scan { root, reply })
+            .send(Job::Scan {
+                root,
+                reply,
+                stopper: Some(Stopper::default()),
+            })
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
@@ -358,8 +368,12 @@ fn write(mut store: Store, mut writer: Writer) {
         let published = store.published();
         match job {
             Job::Shutdown => break,
-            Job::Scan { root, reply } => {
-                let flow = scan::run(&mut store, &root, reply, &mut writer);
+            Job::Scan {
+                root,
+                reply,
+                stopper,
+            } => {
+                let flow = scan::run(&mut store, &root, reply, stopper, &mut writer);
                 if store.published() != published {
                     (writer.notify)(LibraryEvent::Changed);
                 }

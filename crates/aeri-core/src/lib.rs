@@ -18,7 +18,7 @@ mod volume;
 
 pub use change::{Change, ChangeSet, DuplicatePathError, FieldChange, FileChange, TagChange};
 pub use fold::fold;
-pub use job::{Job, JobId, JobKind};
+pub use job::{Job, JobId, JobKind, Stopper};
 pub use order::PlaybackOrder;
 pub use playback::{PlaybackState, Transport};
 pub use replay_gain::{ReplayGain, ReplayGainMode};
