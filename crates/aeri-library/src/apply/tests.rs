@@ -3,9 +3,10 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Tags};
+use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, JobKind, Tags};
 
 use super::*;
+use crate::library::Notify;
 use crate::read::read_track;
 use crate::scan::ScanReport;
 use crate::testing::{World, arrived_change, next_change, panic_on_read};
@@ -308,11 +309,13 @@ fn a_write_nobody_awaits_writes_nothing() {
 
     let (writer, mut inbox) = mpsc::unbounded_channel();
 
+    let notify: Notify = Arc::new(|_| {});
+
     Job::Apply {
         changes: set([retitled(&file)]),
         reply,
     }
-    .run(&writer);
+    .run(&writer, &notify);
 
     assert_eq!(bytes(&file), before);
     assert!(inbox.try_recv().is_err());
@@ -580,4 +583,127 @@ async fn a_panic_while_reading_a_written_file_back_leaves_it_applied() {
     )
     .await;
     assert_eq!(title(&second), ["Again"]);
+}
+
+/// What the events said of one job: its kind, then the files done and the total each time it
+/// was listed, and that it ended, with nothing about it after that.
+fn told_of(events: &mut mpsc::UnboundedReceiver<LibraryEvent>) -> (JobKind, Vec<(u64, u64)>) {
+    let mut jobs = iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event {
+        LibraryEvent::JobRunning(job) => Some(Ok(job)),
+        LibraryEvent::JobEnded(id) => Some(Err(id)),
+        _ => None,
+    });
+    let first = jobs
+        .next()
+        .expect("a job")
+        .expect("it starts before it ends");
+    let mut counts = vec![(first.done, first.total.expect("known from the start"))];
+    for job in jobs.by_ref() {
+        match job {
+            Ok(job) => {
+                assert_eq!((job.id, &job.kind), (first.id, &first.kind));
+                counts.push((job.done, job.total.expect("it stays")));
+            }
+            Err(ended) => {
+                assert_eq!(ended, first.id);
+                assert!(jobs.next().is_none(), "nothing follows the end");
+                return (first.kind, counts);
+            }
+        }
+    }
+    panic!("the job never ended: {counts:?}");
+}
+
+/// A library whose events are kept, over the files of `world`.
+fn listening(world: &World) -> (Library, mpsc::UnboundedReceiver<LibraryEvent>) {
+    let (sender, events) = mpsc::unbounded_channel();
+    let library =
+        Library::open(&world.directory.path().join("other.db"), sender).expect("it opens");
+    (library, events)
+}
+
+#[tokio::test]
+async fn a_check_is_a_job_that_counts_every_file_the_refused_ones_included() {
+    let world = World::new();
+    let locked = world.put("no-tags.flac", "a.flac");
+    let good = world.put("no-tags.flac", "b.flac");
+    let changes = set([retitled(&locked), retitled(&good)]);
+    set_mode(&locked, 0o444);
+    let (library, mut events) = listening(&world);
+
+    library
+        .check(Arc::clone(&changes))
+        .await
+        .expect("it is checked");
+    // Joins the apply thread, which ends the job after it has answered.
+    drop(library);
+
+    let (kind, counts) = told_of(&mut events);
+    assert!(
+        matches!(&kind, JobKind::Check { changes: listed } if Arc::ptr_eq(listed, &changes)),
+        "{kind:?}"
+    );
+    assert_eq!(counts, [(0, 2), (1, 2), (2, 2)]);
+}
+
+#[tokio::test]
+async fn a_write_is_a_job_that_counts_the_files_written() {
+    let world = World::new();
+    let first = world.put("no-tags.flac", "a.flac");
+    let second = world.put("no-tags.flac", "b.flac");
+    let changes = set([retitled(&first), retitled(&second)]);
+    let (library, mut events) = listening(&world);
+
+    library
+        .apply(Arc::clone(&changes))
+        .await
+        .expect("it is written");
+    drop(library);
+
+    let (kind, counts) = told_of(&mut events);
+    assert!(
+        matches!(&kind, JobKind::Write { changes: listed } if Arc::ptr_eq(listed, &changes)),
+        "{kind:?}"
+    );
+    assert_eq!(counts, [(0, 2), (1, 2), (2, 2)]);
+}
+
+#[tokio::test]
+async fn a_write_that_stops_at_a_file_ends_its_job_short_of_the_total() {
+    let world = World::new();
+    let first = world.put("no-tags.flac", "a.flac");
+    let locked = world.put("no-tags.flac", "b.flac");
+    let third = world.put("no-tags.flac", "c.flac");
+    let changes = set([retitled(&first), retitled(&locked), retitled(&third)]);
+    set_mode(&locked, 0o444);
+    let (library, mut events) = listening(&world);
+
+    library.apply(changes).await.expect("it reports");
+    drop(library);
+
+    assert_eq!(told_of(&mut events).1, [(0, 3), (1, 3)]);
+}
+
+#[test]
+fn a_check_and_a_write_nobody_awaits_end_their_jobs() {
+    let world = World::new();
+    let file = world.put("no-tags.flac", "a.flac");
+    let changes = set([retitled(&file)]);
+    let (writer, _inbox) = mpsc::unbounded_channel();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let notify: Notify = Arc::new(move |event| sender.send(event).expect("listening"));
+    let (reply, answer) = oneshot::channel();
+    drop(answer);
+    let check = Job::Check {
+        changes: Arc::clone(&changes),
+        reply,
+    };
+    let (reply, answer) = oneshot::channel();
+    drop(answer);
+    let apply = Job::Apply { changes, reply };
+
+    check.run(&writer, &notify);
+    assert_eq!(told_of(&mut events).1, [(0, 1)]);
+    apply.run(&writer, &notify);
+    assert_eq!(told_of(&mut events).1, [(0, 1)]);
 }

@@ -42,8 +42,8 @@ pub enum LibraryEvent {
     JobEnded(JobId),
 }
 
-/// How the writer reports an event: the owner's channel, with the owner's message type behind it.
-pub(crate) type Notify = Box<dyn Fn(LibraryEvent) + Send>;
+/// How the library's threads report an event: the owner's channel, with the owner's message type behind it.
+pub(crate) type Notify = Arc<dyn Fn(LibraryEvent) + Send + Sync>;
 
 /// A cheap, cloneable handle to the library.
 ///
@@ -108,7 +108,8 @@ impl Library {
     /// Opens the database at `path`, creating it if it does not exist, and loads the snapshot.
     /// `events` is the caller's own channel: the writer sends a [`LibraryEvent`] on it,
     /// converted to the caller's message type, each time a job publishes a new snapshot and as
-    /// each scan starts, gets further and ends.
+    /// each scan, check and write starts, gets further and ends, the last two from
+    /// `aeri-library-apply`.
     /// A send to a receiver that has gone is ignored.
     ///
     /// Blocks while it does: on an async executor, call it where blocking is acceptable.
@@ -138,7 +139,7 @@ impl Library {
     where
         E: From<LibraryEvent> + Send + 'static,
     {
-        let notify: Notify = Box::new(move |event| {
+        let notify: Notify = Arc::new(move |event| {
             if events.send(event.into()).is_err() {
                 tracing::debug!("nobody was listening for a library event");
             }
@@ -161,7 +162,8 @@ impl Library {
             .name("aeri-library-apply".into())
             .spawn({
                 let writer = jobs.clone();
-                move || apply::serve(inbox, &writer)
+                let notify = Arc::clone(&notify);
+                move || apply::serve(inbox, &writer, &notify)
             })
             .map_err(LibraryError::Spawn)?;
         let thread = thread::Builder::new()

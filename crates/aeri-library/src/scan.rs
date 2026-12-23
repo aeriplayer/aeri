@@ -166,6 +166,7 @@ fn scan(
         JobKind::Scan {
             root: canonical.clone(),
         },
+        None,
     );
     // Listed first: on Linux, watching a folder walks its whole tree.
     writer.watcher.add(&canonical);

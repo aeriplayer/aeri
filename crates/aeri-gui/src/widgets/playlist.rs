@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
-use aeri_player::{EntryId, PlayerState, PlaylistId, Position, Seek, Snapshot};
+use aeri_player::{EntryId, Job, PlayerState, PlaylistId, Position, Seek, Snapshot};
 use aeri_script::{Direction, Fallbacks, Format, Key, SortKey};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -195,6 +195,8 @@ pub(crate) struct PlaylistView {
     library: Entity<Arc<Snapshot>>,
     error: Entity<LastError>,
     commands: Commands,
+    /// Handed to the tag editor, whose preview shows its own.
+    jobs: Entity<Arc<[Job]>>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     shown: Option<Shown>,
@@ -251,6 +253,7 @@ impl Widget for PlaylistView {
             library: models.library.clone(),
             error: models.error.clone(),
             commands: models.commands.clone(),
+            jobs: models.jobs.clone(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             shown: None,
@@ -362,6 +365,7 @@ impl PlaylistView {
                 library: &self.library,
                 error: &self.error,
                 commands: &self.commands,
+                jobs: &self.jobs,
             };
             tag_editor::open(files, &host, window, cx);
         }

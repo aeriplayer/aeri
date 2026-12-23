@@ -5,6 +5,8 @@
 //! again here, by the scanner's reader, and the database's writer stores them, so that the
 //! snapshot holds the new tags without a rescan.
 //!
+//! Each check and write is a job its owner is told of, from here.
+//!
 //! A parser that panics on one file makes that file's error, [`ApplyError::Panicked`], and the
 //! thread goes on.
 
@@ -15,15 +17,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use aeri_core::{Change, ChangeSet, FileChange, FileStamp};
+use aeri_core::{Change, ChangeSet, FileChange, FileStamp, JobKind};
 use rustix::fs::{Access, access};
 use rustix::io::Errno;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::caught::caught;
 use crate::intern::Interner;
-use crate::library;
+use crate::library::{self, Notify};
 use crate::read;
+use crate::running::Running;
 use crate::scan::{self, Rewrite};
 use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, stage};
 
@@ -157,22 +160,37 @@ pub(crate) enum Job {
 }
 
 impl Job {
-    fn run(self, writer: &mpsc::UnboundedSender<library::Job>) {
+    fn run(self, writer: &mpsc::UnboundedSender<library::Job>, notify: &Notify) {
         match self {
-            Self::Check { changes, reply } => check_all(&changes, reply),
-            Self::Apply { changes, reply } => apply_all(&changes, reply, writer),
+            Self::Check { changes, reply } => check_all(&changes, reply, notify),
+            Self::Apply { changes, reply } => apply_all(&changes, reply, writer, notify),
         }
     }
 }
 
 /// The apply thread: one job at a time, until the library drops its sender.
-pub(crate) fn serve(jobs: Receiver<Job>, writer: &mpsc::UnboundedSender<library::Job>) {
+pub(crate) fn serve(
+    jobs: Receiver<Job>,
+    writer: &mpsc::UnboundedSender<library::Job>,
+    notify: &Notify,
+) {
     for job in jobs {
-        job.run(writer);
+        job.run(writer, notify);
     }
 }
 
-fn check_all(changes: &ChangeSet, reply: oneshot::Sender<CheckReport>) {
+/// The job of doing `changes`, listed until the returned guard is dropped.
+fn running<'a>(
+    notify: &'a Notify,
+    changes: &Arc<ChangeSet>,
+    kind: fn(Arc<ChangeSet>) -> JobKind,
+) -> Running<'a> {
+    let total = changes.files().len() as u64;
+    Running::start(notify, kind(Arc::clone(changes)), Some(total))
+}
+
+fn check_all(changes: &Arc<ChangeSet>, reply: oneshot::Sender<CheckReport>, notify: &Notify) {
+    let mut running = running(notify, changes, |changes| JobKind::Check { changes });
     let mut seen = Seen::new();
     let mut files = Vec::new();
     for file in changes.files() {
@@ -188,6 +206,7 @@ fn check_all(changes: &ChangeSet, reply: oneshot::Sender<CheckReport>) {
             other_links: other_links(file.path()),
             result,
         });
+        running.advance(1);
     }
     let report = CheckReport {
         files: files.into(),
@@ -219,10 +238,12 @@ fn as_this_files_error<T>(
 
 /// Writes each file until one fails or nobody awaits the report any more.
 fn apply_all(
-    changes: &ChangeSet,
+    changes: &Arc<ChangeSet>,
     reply: oneshot::Sender<ApplyReport>,
     writer: &mpsc::UnboundedSender<library::Job>,
+    notify: &Notify,
 ) {
+    let mut running = running(notify, changes, |changes| JobKind::Write { changes });
     let mut seen = Seen::new();
     let mut interner = Interner::default();
     let mut rewrites = Vec::new();
@@ -248,6 +269,7 @@ fn apply_all(
                     path,
                     normalizations: written.normalizations,
                 });
+                running.advance(1);
             }
             Err(error) => {
                 failed = Some(Failed { path, error });

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aeri_core::FieldName;
-use aeri_player::{FieldState, Snapshot, TagEdits, TagSelection};
+use aeri_player::{FieldState, Job, Snapshot, TagEdits, TagSelection};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -35,6 +35,7 @@ pub(crate) struct Host<'a> {
     pub(crate) library: &'a Entity<Arc<Snapshot>>,
     pub(crate) error: &'a Entity<LastError>,
     pub(crate) commands: &'a Commands,
+    pub(crate) jobs: &'a Entity<Arc<[Job]>>,
 }
 
 /// Opens the editor on the files at `paths`, or says in the host's error why it cannot.
@@ -43,6 +44,7 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
         library,
         error,
         commands,
+        jobs,
     } = *host;
     let selection = TagSelection::new(library.read(cx), paths);
     error.update(cx, |error, cx| {
@@ -56,7 +58,7 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
         return;
     };
     let editor = cx.new(|cx| TagEditor::new(selection, window, cx));
-    let commands = commands.clone();
+    let (commands, jobs) = (commands.clone(), jobs.clone());
     // The builder runs again on every rebuild, and would take the focus back each time.
     let focused = Cell::new(false);
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -81,7 +83,7 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
                             .label("Close")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
-                    .child(save_button(&editor, &commands)),
+                    .child(save_button(&editor, &commands, &jobs)),
             )
             .overlay_closable(false)
             .on_ok(|_, _, _| false)
@@ -89,8 +91,12 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
 }
 
 /// Opens the preview of the edits, or closes the editor when they change no file.
-fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Button {
-    let (editor, commands) = (editor.clone(), commands.clone());
+fn save_button(
+    editor: &Entity<TagEditor>,
+    commands: &Commands,
+    jobs: &Entity<Arc<[Job]>>,
+) -> Button {
+    let (editor, commands, jobs) = (editor.clone(), commands.clone(), jobs.clone());
     Button::new("save-tags")
         .label("Save")
         .on_click(move |_, window, cx| {
@@ -99,7 +105,7 @@ fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Button {
             if changes.is_empty() {
                 window.close_dialog(cx);
             } else {
-                preview::open(changes, &commands, window, cx);
+                preview::open(changes, &commands, &jobs, window, cx);
             }
         })
 }
