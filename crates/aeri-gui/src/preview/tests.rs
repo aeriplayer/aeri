@@ -16,8 +16,8 @@ use gpui_kit::{
 
 use crate::commands::{Commands, Review};
 use crate::testing::{
-    Library, PAUSED_AT, Rooted, bind_default_keys, click, pause_part_way, redraw, stored_position,
-    tap,
+    Library, PAUSED_AT, Rooted, bind_default_keys, click, hold_enter, pause_part_way, redraw,
+    release_enter, stored_position, tap,
 };
 use crate::tokens;
 
@@ -405,6 +405,37 @@ fn enter_on_the_focused_accept_button_writes(app: &TestAppContext) {
     tap(cx, "enter");
 
     assert_eq!(applies(&calls), 1);
+}
+
+#[gpui_kit::test]
+fn a_held_enter_on_the_accept_button_writes_once_on_release_and_keeps_the_report(
+    app: &TestAppContext,
+) {
+    let (_library, changes, answers) = stopped_write();
+    let (calls, cx) = harness(app, changes, answers);
+    tab_to(cx, "accept-preview");
+
+    hold_enter(cx);
+
+    assert_eq!(applies(&calls), 0);
+
+    release_enter(cx);
+
+    assert_eq!(applies(&calls), 1);
+    assert!(dialog_is_open(cx));
+    assert!(labels(cx).contains(&"1 file written".to_owned()));
+}
+
+#[gpui_kit::test]
+fn a_held_enter_with_no_button_focused_writes_once(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+
+    hold_enter(cx);
+    release_enter(cx);
+
+    assert_eq!(applies(&calls), 1);
+    assert!(dialog_is_open(cx));
 }
 
 #[gpui_kit::test]

@@ -5,7 +5,11 @@ use std::rc::Rc;
 
 use aeri_layout::Keymap;
 use aeri_player::{VOLUME_STEP_DB, step_volume};
-use gpui_kit::{App, Entity, KeyBinding, KeyBindingContextPredicate, NoAction};
+use gpui_kit::component::button::Button;
+use gpui_kit::{
+    App, Div, Entity, InteractiveElement as _, KeyBinding, KeyBindingContextPredicate, NoAction,
+    ParentElement as _, div,
+};
 
 use crate::actions::{
     FocusSearch, NewPlaylist, Next, Previous, TogglePause, VolumeDown, VolumeUp, named,
@@ -20,7 +24,7 @@ use crate::widgets::transport::play_command;
 pub(crate) const ROOT_CONTEXT: &str = "Aeri";
 
 /// The context around a button of a dialog, where Enter is the button's own.
-pub(crate) const BUTTON_CONTEXT: &str = "DialogButton";
+const BUTTON_CONTEXT: &str = "DialogButton";
 
 /// The key contexts `keys.toml` may name.
 pub(crate) const CONTEXTS: [&str; 3] = ["global", "playlist", "text"];
@@ -92,6 +96,12 @@ pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     cx.bind_keys(bindings);
     cx.bind_keys([KeyBinding::new("enter", NoAction, Some(BUTTON_CONTEXT))]);
     Ok(())
+}
+
+/// `button`, which Enter clicks when the key is released. The dialog would otherwise take the
+/// press, and a key held down would repeat into whatever the click leads to.
+pub(crate) fn enter_clicks(button: Button) -> Div {
+    div().key_context(BUTTON_CONTEXT).child(button)
 }
 
 /// Makes the actions that belong to no widget do their work: the transport, the volume, and

@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use crate::commands::{Commands, LastError};
-use crate::keys::BUTTON_CONTEXT;
+use crate::keys::enter_clicks;
 use crate::preview::{self, one_line};
 use crate::tokens;
 use text::{text_of, values_of};
@@ -103,12 +103,6 @@ fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Button {
                 preview::open(changes, &commands, window, cx);
             }
         })
-}
-
-/// `button`, which Enter clicks when the key is released. The dialog would otherwise take the
-/// press, and a key held down would repeat into whatever the click leads to.
-fn enter_clicks(button: Button) -> Div {
-    div().key_context(BUTTON_CONTEXT).child(button)
 }
 
 /// The fields of a selection, and what the user has done to them.

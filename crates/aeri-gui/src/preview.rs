@@ -9,7 +9,7 @@ use std::sync::Arc;
 use aeri_core::{Change, ChangeSet, FileChange};
 use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, PlayerError};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::{Confirm, DialogFooter};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::commands::{Answer, Commands};
+use crate::keys::enter_clicks;
 use crate::startup::chain;
 use crate::tokens;
 
@@ -110,39 +111,29 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
     let writing = state.writing();
     let label = if ready.is_some() { "Cancel" } else { "Close" };
     let cancel = {
-        let (clicked, entered) = (preview.clone(), preview.clone());
-        let close = move |preview: &Entity<Preview>, window: &mut Window, cx: &mut App| {
-            if dismiss(preview, window, cx) {
-                window.close_dialog(cx);
-            }
-        };
-        div()
-            .on_action(move |_: &Confirm, window, cx| close(&entered, window, cx))
-            .child(
-                Button::new("cancel-preview")
-                    .label(label)
-                    .disabled(writing)
-                    .on_click(move |_, window, cx| close(&clicked, window, cx)),
-            )
+        let preview = preview.clone();
+        Button::new("cancel-preview")
+            .label(label)
+            .disabled(writing)
+            .on_click(move |_, window, cx| {
+                if dismiss(&preview, window, cx) {
+                    window.close_dialog(cx);
+                }
+            })
     };
     let accept = ready.map(|ready| {
-        let (clicked, entered) = (preview.clone(), preview.clone());
-        let accept = |preview: &Entity<Preview>, window: &mut Window, cx: &mut App| {
-            preview.update(cx, |preview, cx| preview.accept(window, cx));
-        };
-        div()
-            .on_action(move |_: &Confirm, window, cx| accept(&entered, window, cx))
-            .child(
-                Button::new("accept-preview")
-                    .label(write_label(files))
-                    .disabled(!ready)
-                    .on_click(move |_, window, cx| accept(&clicked, window, cx)),
-            )
+        let preview = preview.clone();
+        Button::new("accept-preview")
+            .label(write_label(files))
+            .disabled(!ready)
+            .on_click(move |_, window, cx| {
+                preview.update(cx, |preview, cx| preview.accept(window, cx));
+            })
     });
     DialogFooter::new()
         .children(blocked)
-        .child(cancel)
-        .children(accept)
+        .child(enter_clicks(cancel))
+        .children(accept.map(enter_clicks))
 }
 
 /// Where the change set is.
