@@ -15,6 +15,16 @@ aeri-player   = { path = "../crates/aeri-player" }
 aeri-script   = { path = "../crates/aeri-script" }
 libfuzzer-sys = { version = "0.4.13", default-features = false, features = ["link_libfuzzer"] }
 
+# The root Cargo.toml's patch, which this workspace of its own does not inherit: why, and when to
+# drop it, are there.
+[patch.crates-io]
+symphonia             = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-bundle-flac = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-bundle-mp3  = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-common      = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-core        = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-metadata    = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+
 # Not a member of the root workspace.
 [workspace]
 

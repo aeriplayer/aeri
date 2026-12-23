@@ -37,5 +37,6 @@ python3 -I generate.py "$BASE/base.flac" "$BASE/base.mp3" .
 | `id3v24-unread-frames.mp3` | `APIC`, `PRIV`, `UFID`, `POPM`, `USLT`, `WXXX` and `GEOB` frames |
 | `flac-with-id3v2.flac` | An ID3v2 tag in front of a FLAC with its own comments and picture |
 | `cover-in-comment.flac` | A picture in a `METADATA_BLOCK_PICTURE` comment |
+| `png-cover-overflow.mp3` | A damaged ID3 tag whose indexed PNG cover declares a chunk length near 4 GiB; the file is corrupt |
 
 The ReplayGain fixtures of `aeri-decode` (`sine-rg.flac`, `sine-rg.mp3`, `sine-rg-bad.flac`) and its `not-audio.flac` are read from there, so the two readers are pinned against the same files.

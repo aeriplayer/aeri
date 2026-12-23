@@ -287,3 +287,5 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git      = "deny"
+# Our symphonia fork, for the `[patch.crates-io]` in Cargo.toml, which says why.
+allow-git = ["https://github.com/aeriplayer/Symphonia"]
