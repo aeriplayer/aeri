@@ -11,6 +11,7 @@
 
 mod error;
 mod event;
+mod guard;
 mod playback;
 
 use std::sync::Arc;
@@ -120,7 +121,9 @@ impl Engine {
         });
         let thread = thread::Builder::new()
             .name("aeri-playback".into())
-            .spawn(move || Playback::new(sink, receiver, publisher, emit, open).run())
+            .spawn(move || {
+                Playback::new(sink, receiver, publisher, emit, guard::opener(open)).run();
+            })
             .map_err(EngineError::Spawn)?;
         Ok(Self {
             inner: Arc::new(Inner {

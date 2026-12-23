@@ -11,7 +11,6 @@
 use std::collections::HashMap;
 use std::iter;
 use std::os::unix::fs::MetadataExt as _;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -21,6 +20,7 @@ use rustix::fs::{Access, access};
 use rustix::io::Errno;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::caught::caught;
 use crate::intern::Interner;
 use crate::library;
 use crate::read;
@@ -198,6 +198,12 @@ fn check_all(changes: &ChangeSet, reply: oneshot::Sender<CheckReport>) {
 }
 
 /// Runs `work` on the file at `path`; a panic in it is that file's error.
+///
+/// A panic in the work this thread gives it leaves nothing half-changed that is used again.
+/// [`Seen`] takes one insert, after everything that can fail. [`Interner`] only adds to two
+/// caches that are each valid at any length. The change set is only read, and the parsers share
+/// nothing between files but tables built once. All else the work makes is its own, and
+/// unwinding drops it: the temporary copy of a file removes itself when dropped.
 fn as_this_files_error<T>(
     path: &Path,
     work: impl FnOnce() -> Result<T, ApplyError>,
@@ -208,25 +214,6 @@ fn as_this_files_error<T>(
             path: path.to_owned(),
             reason,
         })
-    })
-}
-
-/// Runs `work`, giving what it said if it panicked.
-///
-/// `AssertUnwindSafe` holds for the work this thread gives it, because a panic leaves nothing
-/// half-changed that is used again. [`Seen`] takes one insert, after everything that can fail.
-/// [`Interner`] only adds to two caches that are each valid at any length. The change set is
-/// only read, and the parsers share nothing between files but tables built once. All else the
-/// work makes is its own, and unwinding drops it: the temporary copy of a file removes itself
-/// when dropped.
-fn caught<T>(work: impl FnOnce() -> T) -> Result<T, Box<str>> {
-    panic::catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
-        payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("it gave no reason")
-            .into()
     })
 }
 
