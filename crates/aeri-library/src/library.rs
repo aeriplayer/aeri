@@ -197,6 +197,9 @@ impl Library {
     /// tags, and one that is not there a row marked missing, so that a playlist entry can always
     /// point at it.
     ///
+    /// A track's path is the one a scan stores, with symlinks resolved, so it can differ from the
+    /// path given: a file reached two ways is one track.
+    ///
     /// # Errors
     ///
     /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the

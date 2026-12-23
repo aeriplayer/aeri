@@ -10,10 +10,11 @@ mod tests {
 
     use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
     use aeri_core::{
-        Channels, FieldName, PlaybackState, ReplayGainMode, SampleRate, Source, StreamSpec, Tags,
-        Track, Transport, Volume,
+        Channels, FieldName, PlaybackState, ReplayGain, ReplayGainMode, SampleRate, Source,
+        StreamSpec, Tags, Track, Transport, Volume,
     };
-    use aeri_engine::{Engine, EngineError, EngineEvent};
+    use aeri_decode::{DecodeError, Decoder};
+    use aeri_engine::{Engine, EngineError, EngineEvent, FakeDecoder};
     use tokio::sync::{mpsc, watch};
     use tokio::time::timeout;
 
@@ -889,6 +890,176 @@ mod tests {
 
         observer.allow(2_000);
         assert_eq!(label(&next_event(&mut events).await), "now second");
+    }
+
+    /// How many blocks a [`Faulty`] decoder gives before it panics.
+    const GOOD_BLOCKS: u32 = 2;
+
+    /// A second of audio from a decoder with a fault in it, which panics when the fault is met.
+    struct Faulty {
+        inner: FakeDecoder,
+        blocks_left: Option<u32>,
+    }
+
+    impl Decoder for Faulty {
+        fn spec(&self) -> StreamSpec {
+            self.inner.spec()
+        }
+
+        fn duration(&self) -> Option<Duration> {
+            self.inner.duration()
+        }
+
+        fn replay_gain(&self) -> ReplayGain {
+            self.inner.replay_gain()
+        }
+
+        fn next_block(&mut self) -> Result<Option<&[f32]>, DecodeError> {
+            if let Some(left) = &mut self.blocks_left {
+                *left = left
+                    .checked_sub(1)
+                    .expect("the decoder fault a test asked for");
+            }
+            self.inner.next_block()
+        }
+
+        fn seek(&mut self, _: Duration) -> Result<Duration, DecodeError> {
+            panic!("the seek fault a test asked for");
+        }
+    }
+
+    /// An engine for which `panics-*.flac` files hit a fault in the decoder, and the rest open
+    /// as fixtures do.
+    fn faulty_engine(sink: FakeSink) -> (Engine, watch::Receiver<PlaybackState>, Events) {
+        let (events, received) = mpsc::unbounded_channel();
+        let open = |source: &Source| -> Result<Box<dyn Decoder>, DecodeError> {
+            let faulty = |blocks_left| -> Box<dyn Decoder> {
+                Box::new(Faulty {
+                    inner: FakeDecoder::new(spec(44_100), FRAMES as u64, ReplayGain::default()),
+                    blocks_left,
+                })
+            };
+            match source {
+                Source::File(path) if path.ends_with("panics-opening.flac") => {
+                    panic!("the opening fault a test asked for")
+                }
+                Source::File(path) if path.ends_with("panics-decoding.flac") => {
+                    Ok(faulty(Some(GOOD_BLOCKS)))
+                }
+                Source::File(path) if path.ends_with("panics-seeking.flac") => Ok(faulty(None)),
+                _ => aeri_engine::fake_open(source),
+            }
+        };
+        let engine = Engine::spawn_with(Box::new(sink), events, Box::new(open))
+            .expect("the playback thread starts");
+        let state = engine.subscribe();
+        (engine, state, received)
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_opening_a_track_refuses_it_and_the_current_one_plays_on() {
+        let (sink, observer) = held_sink();
+        let (engine, _state, mut events) = faulty_engine(sink);
+        engine
+            .play(track("sine.flac", "first"))
+            .await
+            .expect("the fixture plays");
+
+        let refused = engine.play(track("panics-opening.flac", "bad")).await;
+
+        assert!(
+            matches!(refused, Err(EngineError::Decode(_))),
+            "{refused:?}"
+        );
+        observer.release();
+        assert_eq!(events_until_ended(&mut events).await, ["ended"]);
+        assert_eq!(frames(&observer), FRAMES as u64);
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_opening_the_next_track_fails_it_and_the_current_one_plays_on() {
+        let (sink, observer) = held_sink();
+        let (engine, _state, mut events) = faulty_engine(sink);
+        engine
+            .play(track("sine.flac", "first"))
+            .await
+            .expect("the fixture plays");
+
+        engine
+            .set_next(Some(track("panics-opening.flac", "bad")))
+            .await
+            .expect("set_next is answered");
+
+        assert_eq!(label(&next_event(&mut events).await), "failed bad");
+        observer.release();
+        assert_eq!(events_until_ended(&mut events).await, ["ended"]);
+        assert_eq!(frames(&observer), FRAMES as u64);
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_decoding_skips_the_rest_of_the_track_and_plays_the_next() {
+        let (sink, observer) = held_sink();
+        let (engine, _state, mut events) = faulty_engine(sink);
+        engine
+            .play(track("panics-decoding.flac", "bad"))
+            .await
+            .expect("it opens");
+        engine
+            .set_next(Some(track("sine.flac", "second")))
+            .await
+            .expect("set_next is answered");
+
+        observer.release();
+
+        assert_eq!(
+            events_until_ended(&mut events).await,
+            ["failed bad", "took second", "now second", "ended"]
+        );
+        engine
+            .play(track("sine.flac", "third"))
+            .await
+            .expect("the engine goes on");
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_seeking_skips_the_track() {
+        let (sink, observer) = held_sink();
+        let (engine, _state, mut events) = faulty_engine(sink);
+        engine
+            .play(track("panics-seeking.flac", "bad"))
+            .await
+            .expect("it opens");
+        engine
+            .set_next(Some(track("sine.flac", "second")))
+            .await
+            .expect("set_next is answered");
+
+        let sought = engine.seek(Duration::from_millis(500)).await;
+
+        assert!(matches!(sought, Err(EngineError::Decode(_))), "{sought:?}");
+        observer.release();
+        assert_eq!(
+            events_until_ended(&mut events).await,
+            ["failed bad", "took second", "now second", "ended"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_seeking_to_the_start_offset_opens_the_track_again() {
+        let (sink, observer) = held_sink();
+        let (engine, _state, mut events) = faulty_engine(sink);
+
+        engine
+            .play_from(
+                track("panics-seeking.flac", "bad"),
+                Duration::from_millis(500),
+            )
+            .await
+            .expect("it plays from the beginning");
+
+        observer.release();
+        assert_eq!(events_until_ended(&mut events).await, ["ended"]);
+        assert_eq!(frames(&observer), FRAMES as u64);
     }
 
     /// The default engine opens real files. The decoder itself is tested in `aeri-decode` and

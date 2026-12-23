@@ -5,6 +5,7 @@
 //! between them is short, so a fast scanner waits for a slow disk instead of filling memory, and
 //! between batches the writer checks its own queue, so a shutdown or an abandoned scan ends it.
 //!
+//! - A parser that panics on one file makes that file unreadable, and the scan goes on.
 //! - A file whose tags were read, and whose size and modification time equal the stored ones, is
 //!   never opened. One that could not be read is tried again by every scan, since a change of
 //!   permissions or a newer reader alters neither.
@@ -26,6 +27,7 @@ use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
 use rusqlite::{Connection, OptionalExtension as _, Statement, Transaction, params};
 use tokio::sync::oneshot;
 
+use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::library::Queue;
@@ -348,7 +350,12 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
         }
         return;
     }
-    match read::read_with(path, interner) {
+    // A panic costs this file only. The batch is not touched until the read returns, the
+    // interner's two caches are valid at any length, and the rest is the read's own.
+    let read = caught(|| read::read_with(path, interner))
+        .map_err(|reason| format!("aeri or its tag parser panicked: {reason}"))
+        .and_then(|read| read.map_err(|error| error.to_string()));
+    match read {
         Ok(read) => batch.files.push(match row {
             Some(row) => Found::Rewritten {
                 id: row.id,

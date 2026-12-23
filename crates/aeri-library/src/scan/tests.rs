@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::testing::silent;
+use crate::testing::{panic_on_read, silent};
 use crate::{Library, LibraryError};
 
 fn fixture(name: &str) -> PathBuf {
@@ -889,4 +889,19 @@ proptest! {
         prop_assert_eq!(columns, Some((size, mtime_ns)));
         prop_assert_eq!(stamp_of(size, mtime_ns), Some(stamp));
     }
+}
+
+#[tokio::test]
+async fn a_panic_while_reading_a_file_counts_it_unreadable_and_the_scan_goes_on() {
+    let world = World::new();
+    world.put("no-tags.flac", "a.flac");
+    let second = world.put("no-tags.flac", "b.flac");
+    world.put("no-tags.flac", "c.flac");
+    panic_on_read(&fs_err::canonicalize(second).expect("the path resolves"), 0);
+
+    assert_eq!(world.scan().await, report(2, 0, 0, 0, 1));
+    assert_eq!(world.present(), 2);
+    world.agrees_with_the_database();
+
+    assert_eq!(world.scan().await, report(1, 0, 2, 0, 0));
 }
