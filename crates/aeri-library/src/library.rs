@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use aeri_core::{ChangeSet, Track};
+use aeri_core::{ChangeSet, JobId, Track};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::apply::{self, ApplyReport, CheckReport};
@@ -30,12 +30,16 @@ use crate::tracks;
 use crate::watch::{QUIET, Watcher};
 
 /// What the library tells its owner, on the channel given to [`Library::open`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LibraryEvent {
     /// A job published a new snapshot: a scan, a rescan, a read of files the library had not
     /// seen, or a write of a change set. A job that changed nothing sends nothing.
     Changed,
+    /// A job started, or got further: the entry is what it is now.
+    JobRunning(aeri_core::Job),
+    /// The job ended, however it did. Its caller may have had its answer already.
+    JobEnded(JobId),
 }
 
 /// How the writer reports an event: the owner's channel, with the owner's message type behind it.
@@ -102,8 +106,9 @@ impl Drop for Inner {
 
 impl Library {
     /// Opens the database at `path`, creating it if it does not exist, and loads the snapshot.
-    /// `events` is the caller's own channel: the writer sends [`LibraryEvent::Changed`] on it,
-    /// converted to the caller's message type, each time a job publishes a new snapshot.
+    /// `events` is the caller's own channel: the writer sends a [`LibraryEvent`] on it,
+    /// converted to the caller's message type, each time a job publishes a new snapshot and as
+    /// each scan starts, gets further and ends.
     /// A send to a receiver that has gone is ignored.
     ///
     /// Blocks while it does: on an async executor, call it where blocking is acceptable.
@@ -161,7 +166,17 @@ impl Library {
             .map_err(LibraryError::Spawn)?;
         let thread = thread::Builder::new()
             .name("aeri-library-writer".into())
-            .spawn(move || write(store, watcher, receiver, &notify))
+            .spawn(move || {
+                let queue = Queue::new(receiver);
+                write(
+                    store,
+                    Writer {
+                        queue,
+                        watcher,
+                        notify,
+                    },
+                );
+            })
             .map_err(LibraryError::Spawn)?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -331,21 +346,22 @@ impl Queue {
     }
 }
 
-fn write(
-    mut store: Store,
-    mut watcher: Watcher,
-    jobs: mpsc::UnboundedReceiver<Job>,
-    notify: &Notify,
-) {
-    let mut queue = Queue::new(jobs);
-    while let Some(job) = queue.next() {
+/// What the writer works with beside its store.
+pub(crate) struct Writer {
+    pub(crate) queue: Queue,
+    pub(crate) watcher: Watcher,
+    pub(crate) notify: Notify,
+}
+
+fn write(mut store: Store, mut writer: Writer) {
+    while let Some(job) = writer.queue.next() {
         let published = store.published();
         match job {
             Job::Shutdown => break,
             Job::Scan { root, reply } => {
-                let flow = scan::run(&mut store, &root, reply, &mut queue, &mut watcher);
+                let flow = scan::run(&mut store, &root, reply, &mut writer);
                 if store.published() != published {
-                    notify(LibraryEvent::Changed);
+                    (writer.notify)(LibraryEvent::Changed);
                 }
                 if flow == Flow::Stop {
                     break;
@@ -354,7 +370,7 @@ fn write(
             Job::Tracks { paths, reply } => {
                 tracks::run(&mut store, &paths, reply);
                 if store.published() != published {
-                    notify(LibraryEvent::Changed);
+                    (writer.notify)(LibraryEvent::Changed);
                 }
             }
             Job::Edit(edit) => {
@@ -367,7 +383,7 @@ fn write(
                     tracing::warn!(error = %store.error(source), "the written files were not stored; a rescan reads them");
                 }
                 if store.published() != published {
-                    notify(LibraryEvent::Changed);
+                    (writer.notify)(LibraryEvent::Changed);
                 }
                 if done.send(()).is_err() {
                     tracing::debug!("nobody was waiting for the written files");
@@ -383,6 +399,7 @@ fn write(
     }
     // The watcher may be waiting for an answer from a job still in the queue: dropping the queue
     // drops the job and its reply, which lets the watcher stop.
+    let Writer { queue, watcher, .. } = writer;
     drop(queue);
     drop(watcher);
 }

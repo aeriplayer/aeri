@@ -31,6 +31,7 @@ tracing.workspace      = true
 
 [dev-dependencies]
 proptest.workspace = true
+rusqlite.workspace = true
 tokio              = { workspace = true, features = ["macros", "rt", "time"] }
 
 [[test]]
@@ -51,6 +52,10 @@ required-features = ["test-util"]
 
 [[test]]
 name              = "autoplaylist"
+required-features = ["test-util"]
+
+[[test]]
+name              = "jobs"
 required-features = ["test-util"]
 
 [[test]]

@@ -34,7 +34,7 @@ mod state;
 mod tag_edit;
 mod volume;
 
-pub use aeri_core::{ChangeSet, FileStamp, PlaybackOrder};
+pub use aeri_core::{ChangeSet, FileStamp, Job, JobId, JobKind, PlaybackOrder};
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
 pub use aeri_library::{
