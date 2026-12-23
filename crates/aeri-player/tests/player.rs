@@ -12,7 +12,7 @@ mod tests {
     use aeri_core::{
         FieldName, PlaybackState, ReplayGainMode, Source, Tags, Track, Transport, Volume,
     };
-    use aeri_engine::{FakeSink, FakeSinkObserver, SinkCall};
+    use aeri_engine::{EngineError, FakeSink, FakeSinkObserver, SinkCall};
     use aeri_player::{
         EntryId, PlaybackOrder, Player, PlayerError, PlayerState, PlaylistId, Position, Seek,
         Sequence,
@@ -719,6 +719,83 @@ mod tests {
         rig.player.previous().await.expect("the fixture plays");
         rig.current_is(0).await;
         assert_eq!(rig.state.borrow().resume, None);
+    }
+
+    /// The device goes away while paused, when nothing writes to it, and none can be opened.
+    async fn paused_on_the_second_with_no_output() -> Rig {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player
+            .play_entry(rig.list, rig.ids[1])
+            .await
+            .expect("the fixture plays");
+        heard(&mut rig, FRAMES / 2).await;
+        rig.player.toggle_pause().await.expect("pause is answered");
+        rig.observer.lose();
+        rig.observer.refuse();
+        rig
+    }
+
+    fn cannot_open_the_output(result: &Result<(), PlayerError>) {
+        assert!(
+            matches!(result, Err(PlayerError::Engine(EngineError::Output(_)))),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn skipping_when_the_output_cannot_be_opened_stops_with_no_current_track() {
+        let mut rig = paused_on_the_second_with_no_output().await;
+        cannot_open_the_output(&rig.player.next().await);
+        assert_eq!(rig.state.borrow().current, None);
+        rig.stopped().await;
+
+        let mut rig = paused_on_the_second_with_no_output().await;
+        cannot_open_the_output(&rig.player.previous().await);
+        assert_eq!(rig.state.borrow().current, None);
+        rig.stopped().await;
+    }
+
+    #[tokio::test]
+    async fn playing_after_the_output_could_not_be_opened_starts_the_track_asked_for() {
+        let mut rig = rig(vec![good("a"), good("b")]).await;
+        rig.observer.refuse();
+        cannot_open_the_output(&rig.player.play().await);
+        let resume = rig.state.borrow().resume.expect("somewhere to carry on");
+        assert_eq!((resume.position, resume.at), (rig.at(0), Duration::ZERO));
+
+        rig.observer.accept();
+        rig.player.play().await.expect("the fixture plays");
+
+        rig.current_is(0).await;
+    }
+
+    #[tokio::test]
+    async fn playing_with_still_no_output_keeps_where_the_lost_device_left_off() {
+        let mut rig = interrupted_in_the_second().await;
+        let left_off = rig.state.borrow().resume;
+        rig.observer.refuse();
+
+        cannot_open_the_output(&rig.player.play().await);
+
+        assert_eq!(rig.state.borrow().resume, left_off);
+        rig.stopped().await;
+    }
+
+    #[tokio::test]
+    async fn choosing_a_track_that_cannot_be_decoded_keeps_the_current_one() {
+        let mut rig = rig(vec![good("a"), missing("b")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.current_is(0).await;
+
+        let result = rig.player.play_entry(rig.list, rig.ids[1]).await;
+
+        assert!(
+            matches!(result, Err(PlayerError::Engine(EngineError::Decode(_)))),
+            "{result:?}"
+        );
+
+        assert_eq!(rig.state.borrow().current, Some(rig.at(0)));
+        assert!(transport(&rig.playback.borrow()).is_some());
     }
 
     #[tokio::test]
