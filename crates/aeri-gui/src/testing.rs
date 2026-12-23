@@ -128,11 +128,18 @@ impl Library {
 
     /// Gives each of `names` the title "New".
     pub(crate) fn retitle(&self, names: &[&str]) -> ChangeSet {
+        self.edit(names, &[("TITLE", "New")])
+    }
+
+    /// The change set that gives each of `names` one value in each of `fields`.
+    pub(crate) fn edit(&self, names: &[&str], fields: &[(&str, &str)]) -> ChangeSet {
         let snapshot = self.player.library().borrow().clone();
         let paths = names.iter().map(|name| self.path(name));
         let selection = TagSelection::new(&snapshot, paths).expect("each was scanned");
         let mut edits = TagEdits::default();
-        edits.set("TITLE".into(), vec!["New".into()]);
+        for &(name, value) in fields {
+            edits.set(name.into(), vec![value.into()]);
+        }
         selection.plan(&edits)
     }
 

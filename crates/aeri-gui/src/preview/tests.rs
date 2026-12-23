@@ -626,3 +626,123 @@ fn closing_the_window_during_a_check_stores_the_position(app: &TestAppContext) {
 
     assert_eq!(stored_position(library.directory.path()), Some(PAUSED_AT));
 }
+
+/// The change set that gives `fields` to a file whose two names for the album artist disagree,
+/// so that no write of it is possible.
+fn refused(fields: &[(&str, &str)]) -> (Library, ChangeSet) {
+    let library = Library::new(&[("a.mp3", "id3v24-multi-artist.mp3")]);
+    let changes = library.edit(&["a.mp3"], fields);
+    (library, changes)
+}
+
+/// The rows that say why a file cannot be written: those between its fields and the footer.
+fn reasons(drawn: &[String], last_value: &str) -> Vec<String> {
+    drawn
+        .iter()
+        .skip_while(|text| *text != last_value)
+        .skip(1)
+        .take_while(|text| *text != "1 file cannot be written")
+        .cloned()
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_file_with_one_tag_problem_has_one_row_for_it(app: &TestAppContext) {
+    let (library, changes) = refused(&[("ALBUM", "X")]);
+    let answers = checked(library.check(&changes));
+    let (_calls, cx) = harness(app, changes, answers);
+
+    let drawn = labels(cx);
+
+    let [reason] = &reasons(&drawn, "X")[..] else {
+        panic!("not one row: {drawn:?}");
+    };
+    assert!(reason.starts_with("TXXX:ALBUMARTIST: "), "{reason}");
+    assert!(!reason.contains(r"\n"), "{reason}");
+}
+
+#[gpui_kit::test]
+fn a_file_with_two_tag_problems_has_a_row_for_each(app: &TestAppContext) {
+    let (library, changes) = refused(&[("DATE", "soon")]);
+    let answers = checked(library.check(&changes));
+    let (_calls, cx) = harness(app, changes, answers);
+
+    let drawn = labels(cx);
+
+    let [date, artist] = &reasons(&drawn, "soon")[..] else {
+        panic!("not two rows: {drawn:?}");
+    };
+    assert!(date.starts_with("DATE: \"soon\" "), "{date}");
+    assert!(artist.starts_with("TXXX:ALBUMARTIST: "), "{artist}");
+    assert!(
+        ![date, artist].iter().any(|row| row.contains(r"\n")),
+        "{drawn:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_hostile_name_in_a_refused_tag_is_escaped(app: &TestAppContext) {
+    let (library, changes) = refused(&[("A\u{1b}[2J\nB\u{2028}C", "x")]);
+    let answers = checked(library.check(&changes));
+    let (_calls, cx) = harness(app, changes, answers);
+
+    let drawn = labels(cx);
+
+    let rows = reasons(&drawn, "x");
+    assert_eq!(rows.len(), 2, "{drawn:?}");
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with(r#""A\u{1b}[2J\nB\u{2028}C": "#)),
+        "{drawn:?}"
+    );
+    assert!(
+        !drawn
+            .iter()
+            .any(|text| text.contains(['\u{1b}', '\n', '\u{2028}'])),
+        "{drawn:?}"
+    );
+}
+
+/// What the preview shows after a write that the tags stopped. The check is another change set's,
+/// which passed, so the write can be accepted.
+fn refused_write(app: &TestAppContext, fields: &[(&str, &str)]) -> Vec<String> {
+    let (library, changes) = refused(fields);
+    let (_other, _changes, passed) = passing();
+    let answers = Answers {
+        apply: Some(Ok(library.apply(&changes))),
+        ..passed
+    };
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    labels(cx)
+}
+
+#[gpui_kit::test]
+fn a_write_stopped_by_one_tag_problem_has_one_row_for_it(app: &TestAppContext) {
+    let drawn = refused_write(app, &[("ALBUM", "X")]);
+
+    let [_title, written, path, reason] = &drawn[..] else {
+        panic!("not one row: {drawn:?}");
+    };
+    assert_eq!(written, "0 files written");
+    assert!(path.ends_with("a.mp3"), "{path}");
+    assert!(reason.starts_with("TXXX:ALBUMARTIST: "), "{reason}");
+    assert!(!reason.contains(r"\n"), "{reason}");
+}
+
+#[gpui_kit::test]
+fn a_write_stopped_by_two_tag_problems_has_a_row_for_each(app: &TestAppContext) {
+    let drawn = refused_write(app, &[("DATE", "soon")]);
+
+    let [_title, _written, _path, date, artist] = &drawn[..] else {
+        panic!("not two rows: {drawn:?}");
+    };
+    assert!(date.starts_with("DATE: \"soon\" "), "{date}");
+    assert!(artist.starts_with("TXXX:ALBUMARTIST: "), "{artist}");
+    assert!(
+        ![date, artist].iter().any(|row| row.contains(r"\n")),
+        "{drawn:?}"
+    );
+}
