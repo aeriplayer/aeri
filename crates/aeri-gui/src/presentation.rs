@@ -51,11 +51,16 @@ pub(crate) fn status_text(format: &Format, state: &PlaybackState) -> String {
     }
 }
 
+/// The title of a window that reports `error`.
+pub(crate) fn error_title(error: &str) -> String {
+    format!("aeri: {error}")
+}
+
 /// The window title: the last command's error while there is one, else the format for the track
 /// loaded and the name of the app, else the name alone.
 pub(crate) fn window_title(format: &Format, state: &PlaybackState, error: Option<&str>) -> String {
     if let Some(error) = error {
-        return format!("aeri: {error}");
+        return error_title(error);
     }
     let track = track_text(format, state);
     if track.is_empty() {
