@@ -20,7 +20,6 @@ use gpui_kit::{
 };
 
 use crate::commands::{Answer, Commands};
-use crate::keys::enter_clicks;
 use crate::startup::chain;
 use crate::tokens;
 
@@ -132,8 +131,8 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
     });
     DialogFooter::new()
         .children(blocked)
-        .child(enter_clicks(cancel))
-        .children(accept.map(enter_clicks))
+        .child(cancel)
+        .children(accept)
 }
 
 /// Where the change set is.

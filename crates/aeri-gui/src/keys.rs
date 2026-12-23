@@ -5,11 +5,7 @@ use std::rc::Rc;
 
 use aeri_layout::Keymap;
 use aeri_player::{VOLUME_STEP_DB, step_volume};
-use gpui_kit::component::button::Button;
-use gpui_kit::{
-    App, Div, Entity, InteractiveElement as _, KeyBinding, KeyBindingContextPredicate, NoAction,
-    ParentElement as _, div,
-};
+use gpui_kit::{App, Entity, KeyBinding, KeyBindingContextPredicate};
 
 use crate::actions::{
     FocusSearch, NewPlaylist, Next, Previous, TogglePause, VolumeDown, VolumeUp, named,
@@ -19,12 +15,11 @@ use crate::models::{Models, Request, Requests};
 use crate::widgets::playlist::CONTEXT as PLAYLIST_CONTEXT;
 use crate::widgets::transport::play_command;
 
+mod dialog;
+
 /// The context of the window itself, so that `!Input` has something to be true of when nothing
 /// has focus: GPUI evaluates a predicate against no context as false.
 pub(crate) const ROOT_CONTEXT: &str = "Aeri";
-
-/// The context around a button of a dialog, where Enter is the button's own.
-const BUTTON_CONTEXT: &str = "DialogButton";
 
 /// The key contexts `keys.toml` may name.
 pub(crate) const CONTEXTS: [&str; 3] = ["global", "playlist", "text"];
@@ -90,18 +85,12 @@ pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, Bin
         .collect()
 }
 
-/// Binds `keymap`'s keys, and leaves Enter to a dialog's buttons.
+/// Binds `keymap`'s keys, and gives a dialog each press of Enter and Escape only once.
 pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     let bindings = bindings(keymap, cx)?;
     cx.bind_keys(bindings);
-    cx.bind_keys([KeyBinding::new("enter", NoAction, Some(BUTTON_CONTEXT))]);
+    dialog::install(cx);
     Ok(())
-}
-
-/// `button`, which Enter clicks when the key is released. The dialog would otherwise take the
-/// press, and a key held down would repeat into whatever the click leads to.
-pub(crate) fn enter_clicks(button: Button) -> Div {
-    div().key_context(BUTTON_CONTEXT).child(button)
 }
 
 /// Makes the actions that belong to no widget do their work: the transport, the volume, and
