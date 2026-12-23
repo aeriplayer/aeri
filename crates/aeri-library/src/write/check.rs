@@ -3,7 +3,8 @@
 //! `symphonia` is the only reader. `lofty` only writes, because it keeps one frame per id and
 //! deletes a repeat without saying so. So [`rewrite`] refuses a file in which the two read a field
 //! differently, and one holding more frames or comments than either of them accounts for, counted
-//! from the bytes. It then compares the bytes it wrote with the file's, and [`verify`] reads what
+//! from the bytes. It also refuses one whose audio does not start where its tags end, since a
+//! wrong size in a tag would have the write cut audio or keep it as a tag. It then compares the bytes it wrote with the file's, and [`verify`] reads what
 //! was written back with `symphonia`.
 
 use std::collections::BTreeMap;

@@ -9,6 +9,10 @@ use lofty::flac::FlacFile;
 use lofty::io::FileLike;
 use lofty::ogg::tag::VorbisComments;
 use lofty::tag::TagType;
+use symphonia::core::formats::{FormatOptions, FormatReader as _};
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::units::Timestamp;
+use symphonia::default::formats::FlacReader;
 
 use crate::read::{Origin, Raw, map};
 use crate::write::check::{Contents, agree, chain, failed, parse_options, write_options};
@@ -43,6 +47,23 @@ fn count_comments(bytes: &[u8], before: &Contents) -> Result<(), WriteError> {
         }
     }
     Ok(())
+}
+
+/// Whether the first frame `symphonia` finds in `flac` is the stream's first, and `audio`, what
+/// follows its metadata blocks, starts with it.
+fn starts_with_first_frame(flac: &[u8], audio: &[u8]) -> bool {
+    let source = MediaSourceStream::new(
+        Box::new(Cursor::new(flac)),
+        MediaSourceStreamOptions::default(),
+    );
+    FlacReader::try_new(source, FormatOptions::default())
+        .and_then(|mut reader| reader.next_packet())
+        .is_ok_and(|packet| {
+            packet.is_some_and(|packet| {
+                // Its sample number, which a frame further in does not have.
+                packet.pts == Timestamp::ZERO && audio.starts_with(&packet.data)
+            })
+        })
 }
 
 /// Writes `tags` into `file`, and gives the length of `bytes` whose audio the write keeps: all
@@ -122,6 +143,12 @@ where
     let audio = walk::flac_audio(bytes).ok_or_else(|| not_strict("its blocks cannot be walked"))?;
     let end = walk::end_tags(audio).map_err(not_strict)?;
     let kept = bytes.len() - audio.len() + end.before;
+
+    // A wrong length of a block would have the write take audio for metadata.
+    let stream = &bytes[walk::id3v2_len(bytes).unwrap_or(0)..kept];
+    if !starts_with_first_frame(stream, &audio[..end.before]) {
+        return Err(not_strict(walk::MISPLACED_AUDIO));
+    }
 
     let had_id3v2 = flac.remove_id3v2().is_some();
     let io = |source| WriteError::Io {

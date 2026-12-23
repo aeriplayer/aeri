@@ -515,10 +515,14 @@ fn an_mp3_that_ends_with_the_id3v1_mark_and_no_id3v1_tag_is_refused() {
 #[test]
 fn an_id3v1_mark_in_a_flac_metadata_block_is_not_cut_as_a_tag() {
     // A FLAC with so little audio that its last 128 bytes start in a comment, with `TAG`.
-    let title = [b"TITLE=TAG".as_slice(), &[b'x'; 105]].concat();
+    let title = [b"TITLE=TAG".as_slice(), &[b'x'; 111]].concat();
     let with_audio = flac(&[&title]);
-    let original =
-        with_audio[..with_audio.len() - (bytes("no-tags.flac").len() - 42) + 20].to_vec();
+    let metadata = with_audio.len() - (bytes("no-tags.flac").len() - 42);
+    // One frame of silence in both channels, 1024 samples as `STREAMINFO` has it.
+    let silence = [
+        0xff, 0xf8, 0xa9, 0x18, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x76, 0x46,
+    ];
+    let original = [&with_audio[..metadata], &silence].concat();
     assert!(original[original.len() - 128..].starts_with(b"TAG"));
 
     let (file, done) = written(&original, &own(&original));
@@ -1942,6 +1946,11 @@ fn overstated(original: &[u8], more: usize) -> Vec<u8> {
 
 /// Both a check and a write refuse `original` for what follows the frames, and leave it as it was.
 fn refused_for_what_follows_its_frames(original: &[u8], name: &str) {
+    refused_unchanged(original, name, "zero padding");
+}
+
+/// Both a check and a write refuse `original` for a reason holding `why`, and leave it as it was.
+fn refused_unchanged(original: &[u8], name: &str, why: &str) {
     let directory = tempfile::tempdir().expect("the directory is made");
     let path = directory.path().join(name);
     fs_err::write(&path, original).expect("it is written");
@@ -1955,7 +1964,7 @@ fn refused_for_what_follows_its_frames(original: &[u8], name: &str) {
         assert!(
             matches!(
                 &error,
-                Err(WriteError::NotStrict { reason, .. }) if reason.contains("zero padding")
+                Err(WriteError::NotStrict { reason, .. }) if reason.contains(why)
             ),
             "{error:?}"
         );
@@ -2024,5 +2033,159 @@ fn a_tag_with_zero_padding_is_written_with_the_audio_byte_for_byte() {
 
         let length = walk::id3v2_len(&file).expect("it starts with a tag");
         assert!(file[length..] == audio, "{version}");
+    }
+}
+
+const MISPLACED: &str = "does not start where its tags end";
+
+/// `no-tags.flac`, whose last metadata block is one of `kind` holding `body`, and says it is `more`
+/// bytes longer than it is.
+fn overstated_block(kind: u8, body: &[u8], more: usize) -> Vec<u8> {
+    let base = bytes("no-tags.flac");
+    let length = u32::try_from(body.len() + more)
+        .expect("short")
+        .to_be_bytes();
+    let header = [&[0x80 | kind], &length[1..]].concat();
+    [&base[..4], &[0], &base[5..42], &header, body, &base[42..]].concat()
+}
+
+/// A front cover of a few bytes, as a `PICTURE` block holds it.
+fn picture() -> Vec<u8> {
+    let number = u32::to_be_bytes;
+    let (mime, data) = (b"image/png".as_slice(), b"\x89PNG".as_slice());
+    [
+        &number(3),
+        &number(9),
+        mime,
+        &number(0),
+        &number(1),
+        &number(1),
+        &number(24),
+        &number(0),
+        &number(4),
+        data,
+    ]
+    .concat()
+}
+
+/// An MP3 with a title and a last frame of `id`, whose tag and last frame both say they reach 600
+/// bytes into the audio.
+fn overstated_last_frame(id: &str, payload: &[u8]) -> Vec<u8> {
+    let size = syncsafe(payload.len() + 600);
+    let last = [id.as_bytes(), &size, &[0, 0], payload].concat();
+    let body = [text("TIT2", "T"), last].concat();
+    overstated(&[tag(4, 0, &body), bytes("no-tags.mp3")].concat(), 600)
+}
+
+#[test]
+fn a_footer_flag_without_a_footer_is_refused() {
+    let original = [tag(4, 0x10, &text("TIT2", "T")), bytes("no-tags.mp3")].concat();
+    refused_unchanged(&original, "track.mp3", MISPLACED);
+}
+
+#[test]
+fn a_picture_block_that_reaches_into_the_audio_is_refused() {
+    refused_unchanged(
+        &overstated_block(6, &picture(), 200),
+        "track.flac",
+        MISPLACED,
+    );
+}
+
+#[test]
+fn a_padding_block_that_reaches_into_the_audio_is_refused() {
+    refused_unchanged(&overstated_block(1, &[0; 64], 600), "track.flac", MISPLACED);
+}
+
+#[test]
+fn an_application_block_that_reaches_into_the_audio_is_refused() {
+    refused_unchanged(&overstated_block(2, b"test", 600), "track.flac", MISPLACED);
+}
+
+/// A header is there, but not the first frame's.
+#[test]
+fn a_block_that_reaches_exactly_to_the_second_frame_is_refused() {
+    // The fixture's first frame is 359 bytes long.
+    refused_unchanged(&overstated_block(1, &[0; 64], 359), "track.flac", MISPLACED);
+}
+
+/// The reader refuses this one itself: nothing is left that it can take for audio.
+#[test]
+fn a_block_that_reaches_over_all_the_audio_is_refused() {
+    let audio = bytes("no-tags.flac").len() - 42;
+    let original = overstated_block(1, &[0; 64], audio);
+
+    let error = check_bytes(&original).expect_err("it is refused");
+
+    assert!(matches!(error, WriteError::NotStrict { .. }), "{error:?}");
+}
+
+#[test]
+fn an_rvad_frame_that_reaches_into_the_audio_is_refused() {
+    let original = overstated_last_frame("RVAD", b"\0\x10");
+    refused_unchanged(&original, "track.mp3", MISPLACED);
+}
+
+#[test]
+fn a_private_frame_that_reaches_into_the_audio_is_refused() {
+    let original = overstated_last_frame("PRIV", b"o\0x");
+    refused_unchanged(&original, "track.mp3", MISPLACED);
+}
+
+#[test]
+fn a_picture_frame_that_reaches_into_the_audio_is_refused() {
+    let original = overstated_last_frame("APIC", b"\0image/png\0\x03\0\x89PNG");
+    refused_unchanged(&original, "track.mp3", MISPLACED);
+}
+
+/// An MPEG frame of `length` bytes, silent but for its header.
+fn mpeg(header: [u8; 4], length: usize) -> Vec<u8> {
+    [header.as_slice(), &vec![0; length - 4]].concat()
+}
+
+#[test]
+fn mpeg_frames_of_every_version_are_followed_by_their_lengths() {
+    for (header, length) in [
+        // MPEG-1, 128 kbit/s at 44.1 kHz, without and with a padding byte.
+        ([0xFF, 0xFB, 0x90, 0x00], 417),
+        ([0xFF, 0xFB, 0x92, 0x00], 418),
+        // MPEG-2, 64 kbit/s at 22.05 kHz, one channel.
+        ([0xFF, 0xF3, 0x80, 0xC0], 208),
+        // MPEG-2.5, 32 kbit/s at 8 kHz, with a CRC.
+        ([0xFF, 0xE2, 0x48, 0xC0], 288),
+    ] {
+        let frame = mpeg(header, length);
+        for count in 1..=4 {
+            assert!(
+                walk::starts_with_mpeg_frames(&frame.repeat(count)),
+                "{header:x?}, {count}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bytes_that_are_not_frames_one_after_another_do_not_start_the_audio() {
+    let frame = mpeg([0xFF, 0xFB, 0x90, 0x00], 417);
+    let mono = mpeg([0xFF, 0xFB, 0x90, 0xC0], 417);
+    for (name, audio) in [
+        ("nothing", Vec::new()),
+        ("a free bit rate", mpeg([0xFF, 0xFB, 0x00, 0x00], 417)),
+        ("layer II", mpeg([0xFF, 0xFD, 0x90, 0x00], 417)),
+        ("a cut frame", frame[..416].to_vec()),
+        ("junk after one", [frame.clone(), vec![0; 8]].concat()),
+        ("junk after two", [frame.repeat(2), vec![0; 8]].concat()),
+        ("another stream", [frame.clone(), mono].concat()),
+    ] {
+        assert!(!walk::starts_with_mpeg_frames(&audio), "{name}");
+    }
+}
+
+#[test]
+fn junk_or_zeros_between_a_tag_and_its_audio_are_refused() {
+    for byte in [0, 7] {
+        let title = tag(4, 0, &text("TIT2", "T"));
+        let original = [title, vec![byte; 8], bytes("no-tags.mp3")].concat();
+        refused_unchanged(&original, "track.mp3", MISPLACED);
     }
 }
