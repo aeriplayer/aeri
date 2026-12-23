@@ -195,35 +195,41 @@ pub(crate) fn stored_position(directory: &Path) -> Option<Duration> {
 /// Presses Enter and keeps it down long enough to repeat.
 pub(crate) fn hold_enter(cx: &mut VisualTestContext) {
     for is_held in [false, true, true] {
-        cx.simulate_event(KeyDownEvent {
-            keystroke: enter(),
-            is_held,
-            prefer_character_input: false,
-        });
-        redraw(cx);
+        key_down(cx, "enter", is_held);
     }
 }
 
 /// Lets go of the key [`hold_enter`] holds.
 pub(crate) fn release_enter(cx: &mut VisualTestContext) {
-    cx.simulate_event(KeyUpEvent { keystroke: enter() });
+    key_up(cx, "enter");
+}
+
+/// A key going down; `is_held` marks a repeat of one that is already down.
+pub(crate) fn key_down(cx: &mut VisualTestContext, key: &'static str, is_held: bool) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke(key),
+        is_held,
+        prefer_character_input: false,
+    });
     redraw(cx);
 }
 
-fn enter() -> Keystroke {
-    Keystroke::parse("enter").expect("a keystroke")
+/// A key coming up.
+pub(crate) fn key_up(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_event(KeyUpEvent {
+        keystroke: keystroke(key),
+    });
+    redraw(cx);
+}
+
+fn keystroke(key: &'static str) -> Keystroke {
+    Keystroke::parse(key).expect("a keystroke")
 }
 
 /// A key pressed and let go, which is what a focused button takes for a click.
 pub(crate) fn tap(cx: &mut VisualTestContext, key: &'static str) {
-    let keystroke = Keystroke::parse(key).expect("a keystroke");
-    cx.simulate_event(KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    cx.simulate_event(KeyUpEvent { keystroke });
-    redraw(cx);
+    key_down(cx, key, false);
+    key_up(cx, key);
 }
 
 /// Draws the window, which is when the view catches up with the models.
