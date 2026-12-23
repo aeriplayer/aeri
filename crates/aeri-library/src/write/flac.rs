@@ -65,6 +65,10 @@ where
     if walk::has_id3v2_at_end(bytes) {
         return Err(not_strict("it has an ID3v2 tag at the end"));
     }
+    // The tag in front is removed by the size it declares.
+    if bytes.starts_with(b"ID3") {
+        walk::frames(bytes).map_err(not_strict)?;
+    }
     count_comments(bytes, before)?;
     let mut flac =
         FlacFile::read_from(&mut Cursor::new(bytes), parse_options(false)).map_err(|error| {

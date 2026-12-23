@@ -1041,7 +1041,7 @@ fn check_refuses_a_file_that_changed_is_missing_or_is_neither_format() {
 }
 
 fn walked(version: u8, flags: u8, body: &[u8]) -> Option<Vec<String>> {
-    let frames = walk::frames(&tag(version, flags, body))?;
+    let frames = walk::frames(&tag(version, flags, body)).ok()?;
     Some(frames.into_iter().map(|frame| frame.written).collect())
 }
 
@@ -1088,8 +1088,8 @@ fn the_frame_walk_refuses_what_it_cannot_follow() {
     assert_eq!(walked(4, 0, &whole[..whole.len() - 1]), None);
     assert_eq!(walked(4, 0, &whole[..5]), None);
     assert_eq!(walked(4, 0, b"a b \0\0\0\x01\0\0x"), None);
-    assert_eq!(walk::frames(&tag(5, 0, &whole)), None);
-    assert_eq!(walk::frames(b"ID3"), None);
+    assert!(walk::frames(&tag(5, 0, &whole)).is_err());
+    assert!(walk::frames(b"ID3").is_err());
 }
 
 #[test]
@@ -1123,8 +1123,8 @@ proptest! {
         flags: u8,
         body in prop::collection::vec(any::<u8>(), 0..200),
     ) {
-        walk::frames(&tag(version, flags, &body));
-        walk::frames(&body);
+        drop(walk::frames(&tag(version, flags, &body)));
+        drop(walk::frames(&body));
         walk::id3v2_len(&body);
         walk::comment_keys(&body);
         walk::comment_blocks(&[b"fLaC".as_slice(), &body].concat());
@@ -1931,5 +1931,98 @@ fn a_number_without_a_slash_or_a_total_the_edit_adds_reports_no_slash() {
         let (_, done) = written(&original, &tags);
 
         assert_eq!(done, [], "{id} {stored:?}");
+    }
+}
+
+/// `original`, whose `ID3v2` tag says it is `more` bytes longer than it is.
+fn overstated(original: &[u8], more: usize) -> Vec<u8> {
+    let declared = walk::id3v2_len(original).expect("it starts with a tag") - 10 + more;
+    [&original[..6], &syncsafe(declared), &original[10..]].concat()
+}
+
+/// Both a check and a write refuse `original` for what follows the frames, and leave it as it was.
+fn refused_for_what_follows_its_frames(original: &[u8], name: &str) {
+    let directory = tempfile::tempdir().expect("the directory is made");
+    let path = directory.path().join(name);
+    fs_err::write(&path, original).expect("it is written");
+    let planned = FileStamp::of(&fs_err::metadata(&path).expect("there")).expect("stamp");
+    let tags = writable(&with(&own(original), "ALBUM", &["X"]));
+
+    for error in [
+        check(&path, planned, &tags).map(drop),
+        write(&path, planned, &tags).map(drop),
+    ] {
+        assert!(
+            matches!(
+                &error,
+                Err(WriteError::NotStrict { reason, .. }) if reason.contains("zero padding")
+            ),
+            "{error:?}"
+        );
+    }
+    assert!(fs_err::read(&path).expect("it reads") == original);
+}
+
+/// An MP3 whose tag of `version` has a title, an album and 64 bytes of padding, and says it
+/// reaches 600 bytes into the audio.
+fn overstated_mp3(version: u8) -> Vec<u8> {
+    let (title, album) = if version == 2 {
+        ("TT2", "TAL")
+    } else {
+        ("TIT2", "TALB")
+    };
+    let body = [
+        frame(version, title, b"\0T"),
+        frame(version, album, b"\0A"),
+        vec![0; 64],
+    ]
+    .concat();
+    overstated(
+        &[tag(version, 0, &body), bytes("no-tags.mp3")].concat(),
+        600,
+    )
+}
+
+#[test]
+fn a_2_2_tag_whose_size_reaches_into_the_audio_is_refused() {
+    refused_for_what_follows_its_frames(&overstated_mp3(2), "track.mp3");
+}
+
+#[test]
+fn a_2_3_tag_whose_size_reaches_into_the_audio_is_refused() {
+    refused_for_what_follows_its_frames(&overstated_mp3(3), "track.mp3");
+}
+
+#[test]
+fn a_2_4_tag_whose_size_reaches_into_the_audio_is_refused() {
+    refused_for_what_follows_its_frames(&overstated_mp3(4), "track.mp3");
+}
+
+#[test]
+fn a_tag_of_padding_alone_whose_size_reaches_into_the_audio_is_refused() {
+    let original = [tag(4, 0, &[0; 64]), bytes("no-tags.mp3")].concat();
+    refused_for_what_follows_its_frames(&overstated(&original, 600), "track.mp3");
+}
+
+/// The tag covers one FLAC and ends where another begins, so only the second reads.
+#[test]
+fn a_flacs_id3v2_tag_whose_size_reaches_over_audio_is_refused() {
+    let flac = flac(&[b"TITLE=T"]);
+    let body = [text("TIT2", "T"), vec![0; 64]].concat();
+    let original = [tag(4, 0, &body), flac.clone(), flac.clone()].concat();
+    refused_for_what_follows_its_frames(&overstated(&original, flac.len()), "track.flac");
+}
+
+#[test]
+fn a_tag_with_zero_padding_is_written_with_the_audio_byte_for_byte() {
+    let audio = bytes("no-tags.mp3");
+    for (version, title) in [(2, "TT2"), (3, "TIT2"), (4, "TIT2")] {
+        let body = [frame(version, title, b"\0T"), vec![0; 64]].concat();
+        let original = [tag(version, 0, &body), audio.clone()].concat();
+
+        let (file, _) = written(&original, &with(&own(&original), "ALBUM", &["X"]));
+
+        let length = walk::id3v2_len(&file).expect("it starts with a tag");
+        assert!(file[length..] == audio, "{version}");
     }
 }

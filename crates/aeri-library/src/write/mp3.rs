@@ -505,8 +505,7 @@ where
     let parsed = mpeg.id3v2().cloned().unwrap_or_default();
     agree(before, map::ID3, &raws(&parsed), false)?;
     let frames = if mpeg.id3v2().is_some() {
-        let frames = walk::frames(bytes)
-            .ok_or_else(|| not_strict("its ID3v2 frames do not fill the tag"))?;
+        let frames = walk::frames(bytes).map_err(not_strict)?;
         all_seen(&frames, before)?;
         upgrades(&parsed, &frames, before, done);
         frames
@@ -539,9 +538,9 @@ where
 
     // A tag without frames is not written at all.
     let left = if written.starts_with(b"ID3") {
-        walk::frames(&written).ok_or_else(|| WriteError::Encode {
+        walk::frames(&written).map_err(|reason| WriteError::Encode {
             path: before.path(),
-            reason: "the frames written do not fill the tag".into(),
+            reason: format!("in the tag written, {reason}").into(),
         })?
     } else {
         Vec::new()
