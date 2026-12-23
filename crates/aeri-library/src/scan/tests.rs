@@ -466,6 +466,7 @@ async fn a_root_whose_own_name_starts_with_a_dot_is_scanned() {
 mod control {
     use super::*;
     use crate::library::{Job, Queue};
+    use crate::session::Edit;
 
     fn queue() -> (mpsc::UnboundedSender<Job>, Queue) {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -532,6 +533,42 @@ mod control {
         sender.send(Job::Shutdown).expect("queued");
 
         assert_eq!(queue.look(&reply), Control::Stop);
+    }
+
+    #[test]
+    fn a_shutdown_leaves_the_edits_before_it_and_no_work_nobody_awaits() {
+        let (sender, mut queue) = queue();
+        let (reply, _receiver) = oneshot::channel();
+        let (scan, _scan_reply) = scan_job();
+        let (tracks, _tracks_reply) = oneshot::channel();
+        for job in [
+            Job::Edit(Edit::SetQueue(vec![1])),
+            scan,
+            Job::Tracks {
+                paths: Vec::new(),
+                reply: tracks,
+            },
+            Job::Edit(Edit::SetQueue(vec![2])),
+            Job::Shutdown,
+        ] {
+            sender.send(job).expect("queued");
+        }
+
+        assert_eq!(queue.look(&reply), Control::Stop);
+
+        drop(sender);
+        let left: Vec<Job> = std::iter::from_fn(|| queue.next()).collect();
+        assert!(
+            matches!(
+                left.as_slice(),
+                [
+                    Job::Edit(Edit::SetQueue(first)),
+                    Job::Edit(Edit::SetQueue(second)),
+                    Job::Shutdown,
+                ] if *first == [1] && *second == [2]
+            ),
+            "{left:?}"
+        );
     }
 
     #[test]

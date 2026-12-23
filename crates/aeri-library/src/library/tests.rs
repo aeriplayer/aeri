@@ -10,7 +10,7 @@ use rusqlite::Connection;
 
 use super::*;
 use crate::schema;
-use crate::testing::silent;
+use crate::testing::{fixture, hold_read, silent};
 
 /// Counts the warnings logged while it is the thread's subscriber.
 struct Warnings(Arc<AtomicUsize>);
@@ -409,6 +409,62 @@ fn dropping_the_last_handle_joins_the_writer_even_while_a_sender_is_held() {
         .expect("the drop returns once the writer has exited");
 
     dropper.join().expect("the dropper finishes");
+}
+
+#[tokio::test]
+async fn edits_sent_during_a_rescan_are_stored_when_the_library_closes_before_it_ends() {
+    let tree = Tree::new();
+    let music = fs_err::canonicalize(tree.0.path())
+        .expect("the directory resolves")
+        .join("music");
+    fs_err::create_dir(&music).expect("the music directory is made");
+    let library = Library::open_quiet(&tree.database(), Duration::from_millis(100), silent())
+        .expect("a new database opens");
+    library
+        .scan(music.clone())
+        .await
+        .expect("the empty root is scanned");
+    let song = music.join("song.flac");
+    let read = hold_read(&song);
+    fs_err::copy(fixture("no-tags.flac"), &song).expect("the fixture is copied");
+    read.started
+        .recv_timeout(PATIENCE)
+        .expect("the watcher starts a rescan");
+
+    for edit in [
+        Edit::CreatePlaylist {
+            id: 1,
+            name: "draft".into(),
+        },
+        Edit::CreatePlaylist {
+            id: 2,
+            name: "other".into(),
+        },
+        Edit::RenamePlaylist {
+            playlist: 1,
+            name: "final".into(),
+        },
+    ] {
+        library.edit(edit).expect("the edit is queued");
+    }
+    // What the drop below sends, sent before the read goes on, so that the scan cannot end first.
+    library
+        .inner
+        .jobs
+        .send(Job::Shutdown)
+        .expect("the writer is running");
+    drop(read);
+    drop(library);
+
+    let session = Library::open(&tree.database(), silent())
+        .and_then(|library| library.session())
+        .expect("the database reopens");
+    let names: Vec<&str> = session
+        .playlists
+        .iter()
+        .map(|playlist| playlist.name.as_str())
+        .collect();
+    assert_eq!(names, ["final", "other"]);
 }
 
 #[test]
