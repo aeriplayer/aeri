@@ -421,7 +421,7 @@ fn an_output_failure_naming_a_taken_track_carries_on_with_it() {
 }
 
 #[test]
-fn a_queued_entry_that_was_interrupted_does_not_move_the_order() {
+fn next_after_an_interrupted_queued_entry_follows_the_order_from_before_it() {
     let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
     harness
         .actor
@@ -440,9 +440,12 @@ fn a_queued_entry_that_was_interrupted_does_not_move_the_order() {
 fn a_track_lost_once_heard_to_its_end_leaves_nothing_to_resume() {
     let mut harness = harness(&["sine.flac", "sine.flac"]);
     harness.play();
+    harness.actor.sequence.set_stop_after_current(true);
     let playing = heard(&harness);
 
     lost(&mut harness, playing, None);
+
+    assert!(!harness.actor.sequence.stop_after_current());
 
     assert!(harness.actor.playing.is_none());
     assert_eq!(harness.actor.resume, None);

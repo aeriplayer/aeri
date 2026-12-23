@@ -984,6 +984,10 @@ impl Actor {
         {
             tracing::debug!(%error, "the interrupted entry has been removed");
         }
+        // Heard to its end: stop-after-current has been honoured, as at a natural end.
+        if at.is_none() {
+            self.sequence.stopped();
+        }
         self.resume = at.map(|at| ResumePoint { position, at });
         self.prune_resume();
         self.save_position(None);

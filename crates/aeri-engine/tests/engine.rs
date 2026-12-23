@@ -845,9 +845,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_loss_while_draining_says_how_far_was_heard_even_if_the_output_forgets() {
-        let inner = FakeSink::new(NonZeroUsize::new(FRAMES * 2).expect("non-zero"));
-        let observer = inner.observer();
-        observer.hold();
+        let (inner, observer) = held_sink();
         let (engine, mut state, mut events) = engine(Forgetful { inner, lost: false });
         engine
             .play(track("sine.flac", "one"))
@@ -857,15 +855,15 @@ mod tests {
             .set_next(Some(track("sine-48k.flac", "two")))
             .await
             .expect("set_next is answered");
+        observer.allow(FRAMES as u64 - 100);
         assert_eq!(label(&next_event(&mut events).await), "took two");
-        observer.allow(FRAMES as u64 / 2);
-        position_reaches(&mut state, lasting(FRAMES / 2)).await;
+        position_reaches(&mut state, lasting(FRAMES - 100)).await;
 
         observer.lose();
 
         assert_eq!(
             resume(&next_event(&mut events).await),
-            ("one".to_owned(), Some(lasting(FRAMES / 2)))
+            ("one".to_owned(), Some(lasting(FRAMES - 100)))
         );
     }
 
@@ -958,9 +956,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_loss_once_a_track_is_heard_to_its_end_names_the_start_of_the_next() {
-        let sink = failing(Gone::OnceHeard, false);
-        let observer = sink.inner.observer();
-        observer.hold();
+        let (inner, observer) = held_sink();
+        let sink = Failing {
+            inner,
+            ..failing(Gone::OnceHeard, false)
+        };
         let (engine, _state, mut events) = engine(sink);
         engine
             .play(track("sine.flac", "one"))
@@ -970,6 +970,7 @@ mod tests {
             .set_next(Some(track("sine-48k.flac", "two")))
             .await
             .expect("set_next is answered");
+        observer.allow(FRAMES as u64 - 100);
         assert_eq!(label(&next_event(&mut events).await), "took two");
 
         observer.release();
