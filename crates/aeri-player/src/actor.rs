@@ -24,7 +24,7 @@ use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::persist::{self, Kept, Restored};
 use crate::playlist::Fill;
 use crate::searcher::{Found, Request, Searcher};
-use crate::sequence::Sequence;
+use crate::sequence::{Sequence, newest_of};
 use crate::state::{PlayerState, ResumePoint, Seek};
 
 /// The most slot offers kept while the engine has not said what became of them. One older
@@ -487,6 +487,13 @@ impl Actor {
         if let Err(error) = self.manual(to) {
             return self.answer(reply, Err(error));
         }
+        // The library may have published since these tracks were read, and `follow_library` has
+        // then already run without them.
+        let snapshot = Arc::clone(&self.library.snapshot().borrow());
+        let tracks: Vec<Arc<Track>> = tracks
+            .into_iter()
+            .map(|track| newest_of(&track, |path| snapshot.get(path).cloned()).unwrap_or(track))
+            .collect();
         let kept = tracks.clone();
         let result = self.sequence.append(to, tracks);
         if let Ok(ids) = &result {

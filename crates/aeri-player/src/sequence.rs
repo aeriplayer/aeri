@@ -639,10 +639,7 @@ impl Sequence {
     /// offered with until they are next started.
     pub(crate) fn follow(&mut self, newest: impl Fn(&Path) -> Option<Arc<Track>>) -> bool {
         let newer = |entry: &Entry| {
-            let Source::File(path) = &entry.track.source else {
-                return None;
-            };
-            newest(path)
+            newest_of(&entry.track, &newest)
                 .filter(|track| !Arc::ptr_eq(track, &entry.track) && **track != *entry.track)
         };
         let mut changed = false;
@@ -830,4 +827,16 @@ impl Sequence {
         let entries: Vec<EntryId> = list.entries().iter().map(|entry| entry.id).collect();
         self.shuffle = Some(Shuffle::new(&entries, self.cursor, &mut self.rng));
     }
+}
+
+/// The track `newest` has for the file of `track`. `None` when it has none or `track` is not a
+/// file, and then `track` is the one to keep.
+pub(crate) fn newest_of(
+    track: &Track,
+    newest: impl Fn(&Path) -> Option<Arc<Track>>,
+) -> Option<Arc<Track>> {
+    let Source::File(path) = &track.source else {
+        return None;
+    };
+    newest(path)
 }

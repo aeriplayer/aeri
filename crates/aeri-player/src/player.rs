@@ -334,8 +334,8 @@ impl Player {
     }
 
     /// As [`append`](Self::append), for tracks already built: the library is not asked to read
-    /// them, so their tags are the caller's. For tests against the fake sink, whose files are
-    /// fixture names.
+    /// them, so their tags are the caller's, except for a file the library already has, whose
+    /// entry gets the library's. For tests against the fake sink, whose files are fixture names.
     ///
     /// # Errors
     ///
