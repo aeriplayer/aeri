@@ -192,6 +192,28 @@ pub(crate) fn stored_position(directory: &Path) -> Option<Duration> {
     resume.map(|resume| resume.at)
 }
 
+/// Presses Enter and keeps it down long enough to repeat.
+pub(crate) fn hold_enter(cx: &mut VisualTestContext) {
+    for is_held in [false, true, true] {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter(),
+            is_held,
+            prefer_character_input: false,
+        });
+        redraw(cx);
+    }
+}
+
+/// Lets go of the key [`hold_enter`] holds.
+pub(crate) fn release_enter(cx: &mut VisualTestContext) {
+    cx.simulate_event(KeyUpEvent { keystroke: enter() });
+    redraw(cx);
+}
+
+fn enter() -> Keystroke {
+    Keystroke::parse("enter").expect("a keystroke")
+}
+
 /// A key pressed and let go, which is what a focused button takes for a click.
 pub(crate) fn tap(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = Keystroke::parse(key).expect("a keystroke");

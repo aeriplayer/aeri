@@ -11,9 +11,8 @@ use aeri_script::{Fallbacks, Key};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, Pixels, Point, TestAppContext, VisualTestContext, WindowOptions, open_window,
-    point, px,
+    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    VisualTestContext, WindowOptions, open_window, point, px,
 };
 
 use super::{TagEditor, one_line, title};
@@ -21,8 +20,8 @@ use crate::browse::Part;
 use crate::commands::{Commands, Review};
 use crate::models::Viewed;
 use crate::testing::{
-    Library, Rig, Rooted, bind_default_keys, click, press, redraw, rig_with_library, seed, tap,
-    track,
+    Library, Rig, Rooted, bind_default_keys, click, hold_enter, press, redraw, release_enter,
+    rig_with_library, seed, tap, track,
 };
 use crate::widget::Widget as _;
 use crate::widgets::playlist::PlaylistView;
@@ -71,12 +70,22 @@ fn reviewing(
     check: CheckReport,
     apply: Option<ApplyReport>,
 ) -> (Rc<RefCell<Vec<Review>>>, &mut VisualTestContext) {
+    let (_rig, calls, cx) = reviewing_over(app, check, apply);
+    (calls, cx)
+}
+
+/// [`reviewing`], with the rig, which records what the playlist is told to do.
+fn reviewing_over(
+    app: &TestAppContext,
+    check: CheckReport,
+    apply: Option<ApplyReport>,
+) -> (Rig, Rc<RefCell<Vec<Review>>>, &mut VisualTestContext) {
     let mut rig = rig_with_library(app, seed().state, PlaybackState::Stopped, read());
     let calls = Rc::default();
     let commands: Commands = rig.models.commands;
     rig.models.commands = commands.reviewing(Some(Ok(check)), apply.map(Ok), Rc::clone(&calls));
-    let (_rig, cx) = window_over(app, rig);
-    (calls, cx)
+    let (rig, cx) = window_over(app, rig);
+    (rig, calls, cx)
 }
 
 fn window_over(app: &TestAppContext, rig: Rig) -> (Rig, &mut VisualTestContext) {
@@ -809,27 +818,6 @@ fn enter_in_a_text_area_adds_a_line(app: &TestAppContext) {
     assert_eq!(value(cx, "TITLE"), "c\nd");
 }
 
-/// Presses Enter and keeps it down long enough to repeat.
-fn hold_enter(cx: &mut VisualTestContext) {
-    for is_held in [false, true, true] {
-        cx.simulate_event(KeyDownEvent {
-            keystroke: enter(),
-            is_held,
-            prefer_character_input: false,
-        });
-        redraw(cx);
-    }
-}
-
-fn release_enter(cx: &mut VisualTestContext) {
-    cx.simulate_event(KeyUpEvent { keystroke: enter() });
-    redraw(cx);
-}
-
-fn enter() -> Keystroke {
-    Keystroke::parse("enter").expect("a keystroke")
-}
-
 #[gpui_kit::test]
 fn a_held_enter_on_save_opens_the_preview_on_release_and_writes_nothing(app: &TestAppContext) {
     let (_library, check, apply) = reports(false);
@@ -1069,6 +1057,41 @@ fn enter_on_the_previews_cancel_button_leaves_the_editor_open(app: &TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_held_enter_on_the_previews_cancel_button_adds_no_line_behind_it(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (_calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+    tab_to(cx, "cancel-preview");
+
+    hold_enter(cx);
+    release_enter(cx);
+
+    assert!(!previewing(cx));
+    assert_eq!(value(cx, "TITLE"), "xc");
+    assert_eq!(edits(cx), set("TITLE", "xc"));
+}
+
+#[gpui_kit::test]
+fn a_held_enter_on_the_previews_cancel_button_does_not_open_it_again(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    tab_to(cx, "save-tags");
+    tap(cx, "enter");
+    tab_to(cx, "cancel-preview");
+
+    hold_enter(cx);
+    release_enter(cx);
+
+    assert!(!previewing(cx));
+    assert!(dialog_is_open(cx));
+    assert_eq!(calls.borrow().len(), 1, "the first check alone");
+}
+
+#[gpui_kit::test]
 fn close_after_a_write_closes_the_editor_too(app: &TestAppContext) {
     let (_library, check, apply) = reports(false);
     let (_calls, cx) = reviewing(app, check, Some(apply));
@@ -1080,6 +1103,23 @@ fn close_after_a_write_closes_the_editor_too(app: &TestAppContext) {
     click_id(cx, "cancel-preview");
 
     assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_held_enter_on_close_after_a_write_plays_nothing_behind_it(app: &TestAppContext) {
+    let (_library, check, apply) = reports(false);
+    let (rig, _calls, cx) = reviewing_over(app, check, Some(apply));
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+    click_id(cx, "accept-preview");
+    tab_to(cx, "cancel-preview");
+
+    hold_enter(cx);
+    release_enter(cx);
+
+    assert!(!dialog_is_open(cx));
+    assert_eq!(rig.sent().len(), 0);
 }
 
 #[gpui_kit::test]
