@@ -49,6 +49,7 @@ pub(crate) struct Status {
 
 #[derive(PartialEq)]
 struct DrawnJob {
+    id: JobId,
     text: SharedString,
     stopper: Option<Stopper>,
 }
@@ -130,6 +131,7 @@ impl Status {
             .iter()
             .filter(|job| self.seen.get(&job.id) == Some(&true))
             .map(|job| DrawnJob {
+                id: job.id,
                 text: job_text(job).into(),
                 stopper: job.stopper.clone(),
             })
@@ -156,19 +158,15 @@ impl Render for Status {
             .border_color(theme.border)
             .text_size(tokens::TEXT_SMALL)
             .child(SharedString::from(self.drawn.clone()))
-            .children(
-                self.drawn_jobs
-                    .iter()
-                    .enumerate()
-                    .map(|(index, job)| draw_job(index, job)),
-            )
+            .children(self.drawn_jobs.iter().map(draw_job))
             .when_some(self.error.read(cx).clone(), |bar, message| {
                 bar.child(div().text_color(danger).child(message))
             })
     }
 }
 
-fn draw_job(index: usize, job: &DrawnJob) -> impl IntoElement {
+fn draw_job(job: &DrawnJob) -> impl IntoElement {
+    let id = job.id.number();
     div()
         .min_w_0()
         .flex()
@@ -176,14 +174,14 @@ fn draw_job(index: usize, job: &DrawnJob) -> impl IntoElement {
         .gap(tokens::SPACE_2)
         .child(div().min_w_0().truncate().child(job.text.clone()))
         .when_some(job.stopper.clone(), |shown, stopper| {
-            let button = Button::new(("stop-job", index))
+            let button = Button::new(("stop-job", id))
                 .label("Stop")
                 .xsmall()
                 .on_click(move |_, _, _| stopper.stop());
             let slot = div().flex_none();
             #[cfg(test)]
             let slot =
-                gpui_kit::InteractiveElement::debug_selector(slot, || format!("stop-job-{index}"));
+                gpui_kit::InteractiveElement::debug_selector(slot, || format!("stop-job-{id}"));
             shown.child(slot.child(button))
         })
 }

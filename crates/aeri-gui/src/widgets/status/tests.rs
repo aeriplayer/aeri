@@ -171,17 +171,21 @@ fn a_scan_running_when_the_bar_is_made_is_shown_after_a_second(app: &mut TestApp
 fn stop_is_drawn_for_a_scan_a_caller_started_and_stops_it(app: &mut TestAppContext) {
     let (rig, _, cx) = harness(app, PlaybackState::Stopped);
     let stopper = Stopper::default();
+    let automatic = scanning(0, None);
     let mut asked_for = scanning(0, None);
     asked_for.stopper = Some(stopper.clone());
+    // The bounds of a drawn element are looked up by a `&'static str`.
+    let button = |job: &Job| -> &'static str { format!("stop-job-{}", job.id.number()).leak() };
+    let (none, one) = (button(&automatic), button(&asked_for));
 
-    list(&rig, cx, &[scanning(0, None), asked_for]);
+    list(&rig, cx, &[automatic, asked_for]);
     wait(cx, 1000);
 
     assert!(
-        cx.debug_bounds("stop-job-0").is_none(),
+        cx.debug_bounds(none).is_none(),
         "none for an automatic scan"
     );
-    let at = cx.debug_bounds("stop-job-1").expect("a button").center();
+    let at = cx.debug_bounds(one).expect("a button").center();
     assert!(!stopper.stop_requested());
     click(cx, at);
     assert!(stopper.stop_requested());

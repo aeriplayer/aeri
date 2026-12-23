@@ -8,6 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JobId(u64);
 
+impl JobId {
+    /// The id as a number, to key what is kept for one job where only numbers go.
+    #[must_use]
+    pub const fn number(self) -> u64 {
+        self.0
+    }
+}
+
 /// Asks one job to stop. A job ends between two files once asked, and still answers its caller
 /// with a report of what it did. Asking a job that has ended does nothing.
 ///

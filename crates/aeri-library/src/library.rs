@@ -195,9 +195,9 @@ impl Library {
     /// are marked missing and kept, and files already read that have not changed are not opened.
     /// Completes when the scan has been committed.
     ///
-    /// While it runs, the scan is on the list of jobs with a [`Stopper`]. A scan asked to stop
-    /// answers with what it did until then, [`ScanReport::stopped`] set, and marks nothing
-    /// missing. Dropping the future ends the scan without a report.
+    /// While it runs, the scan is on the list of jobs with a [`Stopper`]. A scan that is stopped
+    /// before it has looked at every file answers with what it did until then,
+    /// [`ScanReport::stopped`] set, and marks nothing missing. Dropping the future ends the scan without a report.
     ///
     /// # Errors
     ///

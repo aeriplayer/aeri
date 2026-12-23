@@ -242,8 +242,11 @@ fn scan(
             Err(RecvTimeoutError::Disconnected) => break Some(Err(LibraryError::Stopped)),
         }
     };
-    // The scan is over however the loop ended, and the scanner may still be listing.
-    halt.stop();
+    // A scan that did not get to its answer may leave the scanner listing. One that did is left
+    // alone, so that its stopper says only what was asked of it.
+    if !matches!(outcome, Some(Ok(_))) {
+        halt.stop();
+    }
     drop(receiver);
     if scanner.join().is_err() {
         tracing::error!("the library scan thread panicked");
