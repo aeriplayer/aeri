@@ -889,6 +889,7 @@ impl Actor {
             EngineEvent::NowPlaying(track) => self.now_playing(&track),
             EngineEvent::Failed(track) => self.failed(&track),
             EngineEvent::Ended => self.ended(),
+            EngineEvent::OutputFailed(track) => self.output_failed(&track),
             _ => tracing::debug!("ignoring an engine event this player does not know"),
         }
     }
@@ -963,6 +964,19 @@ impl Actor {
         } else {
             self.sequence.stopped();
             self.failures = 0;
+        }
+    }
+
+    /// The output failed, so playback stops as if the user had stopped it: carrying on would
+    /// open whatever output is the default now, such as the speakers once headphones are
+    /// unplugged.
+    fn output_failed(&mut self, track: &Arc<Track>) {
+        if !self.is_heard_or_taken(track) {
+            tracing::debug!("ignoring a stale output failure");
+            return;
+        }
+        if let Err(error) = self.stop() {
+            tracing::warn!(%error, "cannot stop after the output failed");
         }
     }
 

@@ -567,6 +567,47 @@ mod tests {
         rig.player.stop().await.expect("stop is answered");
     }
 
+    // ---- the output device goes away ----
+
+    #[tokio::test]
+    async fn a_device_lost_while_playing_stops_and_the_next_play_opens_the_output_again() {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.current_is(0).await;
+
+        rig.observer.lose();
+        rig.stopped().await;
+
+        assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
+
+        // As after an explicit stop, a plain play takes the entry after the cursor.
+        rig.player.play().await.expect("the fixture plays");
+        rig.current_is(1).await;
+        assert_eq!(configures(&rig.observer), 2);
+        rig.observer.release();
+        rig.current_is(2).await;
+        rig.stopped().await;
+        assert_eq!(frames(&rig.observer), 2 * FRAMES);
+    }
+
+    #[tokio::test]
+    async fn a_device_lost_while_paused_leaves_the_player_stopped_on_resume() {
+        let mut rig = rig(vec![good("a"), good("b")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.observer.allow(5_000);
+        until_playback(&mut rig.playback, "playing", |s| {
+            transport(s) == Some(Transport::Playing)
+        })
+        .await;
+        rig.player.toggle_pause().await.expect("pause is answered");
+
+        rig.observer.lose();
+        rig.player.toggle_pause().await.expect("resume is answered");
+        rig.stopped().await;
+
+        assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
+    }
+
     #[tokio::test]
     async fn playing_again_after_the_playlist_finished_starts_it_from_the_top() {
         let mut rig = rig(vec![good("a"), good("b")]).await;

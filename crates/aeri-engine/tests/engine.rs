@@ -8,7 +8,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
+    use aeri_audio::{FakeSink, FakeSinkObserver, OutputSink, SinkCall, SinkError};
     use aeri_core::{
         Channels, FieldName, PlaybackState, ReplayGain, ReplayGainMode, SampleRate, Source,
         StreamSpec, Tags, Track, Transport, Volume,
@@ -47,7 +47,7 @@ mod tests {
 
     type Events = mpsc::UnboundedReceiver<EngineEvent>;
 
-    fn engine(sink: FakeSink) -> (Engine, watch::Receiver<PlaybackState>, Events) {
+    fn engine(sink: impl OutputSink + 'static) -> (Engine, watch::Receiver<PlaybackState>, Events) {
         let (events, received) = mpsc::unbounded_channel();
         let engine = Engine::spawn_with(Box::new(sink), events, Box::new(aeri_engine::fake_open))
             .expect("the playback thread starts");
@@ -487,6 +487,7 @@ mod tests {
             EngineEvent::NowPlaying(track) => format!("now {}", name(track)),
             EngineEvent::Failed(track) => format!("failed {}", name(track)),
             EngineEvent::Ended => "ended".to_owned(),
+            EngineEvent::OutputFailed(track) => format!("output failed {}", name(track)),
             _ => "unknown".to_owned(),
         }
     }
@@ -694,8 +695,115 @@ mod tests {
 
         observer.lose();
 
-        assert!(matches!(next_event(&mut events).await, EngineEvent::Ended));
+        // The failure names the track still being played out, not the one taken after it.
+        assert_eq!(label(&next_event(&mut events).await), "output failed one");
         assert!(stopped(&state.borrow_and_update()));
+    }
+
+    #[tokio::test]
+    async fn a_device_lost_while_playing_is_an_output_failure_not_an_end() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, mut events) = engine(sink);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        engine
+            .set_next(Some(track("sine.flac", "two")))
+            .await
+            .expect("set_next is answered");
+
+        observer.lose();
+
+        assert_eq!(label(&next_event(&mut events).await), "output failed one");
+        assert!(stopped(&state.borrow_and_update()));
+        assert_eq!(configures(&observer), [spec(44_100)]);
+    }
+
+    /// A sink whose device goes at a moment `FakeSinkObserver::lose` cannot choose.
+    struct Failing {
+        inner: FakeSink,
+        /// Everything is played, but an empty write reports the loss.
+        gone_once_drained: bool,
+        /// Only the first `configure` succeeds.
+        opens_once: bool,
+        opened: bool,
+    }
+
+    fn lost() -> SinkError {
+        SinkError::DeviceLost {
+            source: "the test took the device away".into(),
+        }
+    }
+
+    impl OutputSink for Failing {
+        fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
+            if self.opens_once && std::mem::replace(&mut self.opened, true) {
+                return Err(lost());
+            }
+            self.inner.configure(requested)
+        }
+
+        fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
+            if self.gone_once_drained && interleaved.is_empty() {
+                return Err(lost());
+            }
+            self.inner.write(interleaved)
+        }
+
+        fn set_paused(&mut self, paused: bool) {
+            self.inner.set_paused(paused);
+        }
+
+        fn flush(&mut self) {
+            self.inner.flush();
+        }
+
+        fn frames_played(&self) -> u64 {
+            self.inner.frames_played()
+        }
+
+        fn is_drained(&self) -> bool {
+            self.gone_once_drained || self.inner.is_drained()
+        }
+    }
+
+    fn failing(gone_once_drained: bool, opens_once: bool) -> Failing {
+        Failing {
+            inner: FakeSink::new(NonZeroUsize::new(FRAMES * 2).expect("non-zero")),
+            gone_once_drained,
+            opens_once,
+            opened: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_device_gone_by_the_time_the_audio_has_drained_is_not_an_end() {
+        let (engine, _state, mut events) = engine(failing(true, false));
+
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+
+        assert_eq!(label(&next_event(&mut events).await), "output failed one");
+    }
+
+    #[tokio::test]
+    async fn an_output_that_cannot_be_reopened_for_the_next_track_is_an_output_failure() {
+        let (engine, _state, mut events) = engine(failing(false, true));
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+
+        engine
+            .set_next(Some(track("sine-48k.flac", "two")))
+            .await
+            .expect("set_next is answered");
+
+        assert_eq!(label(&next_event(&mut events).await), "took two");
+        assert_eq!(label(&next_event(&mut events).await), "output failed two");
     }
 
     #[tokio::test]

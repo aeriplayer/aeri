@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use aeri_audio::{OutputSink, SinkError};
+use aeri_audio::OutputSink;
 use aeri_core::{PlaybackState, ReplayGainMode, SampleRate, StreamSpec, Track, Transport, Volume};
 use aeri_decode::Decoder;
 use aeri_dsp::{Chain, Control, DEFAULT_CHAIN, Registry, TrackStart};
@@ -398,15 +398,22 @@ impl Playback {
                 active.offset += frames * channels;
                 active.written += frames as u64;
             }
-            Err(error) => self.output_failed(&error),
+            Err(error) => {
+                let track = Arc::clone(&active.track);
+                self.output_failed(track, &error);
+            }
         }
     }
 
-    fn output_failed(&mut self, error: &SinkError) {
-        tracing::error!(%error, "the audio output failed; stopping");
+    /// Stops because the output cannot be used, `track` being the one the decoder was on.
+    /// The state says so before the event does, as for [`ended`](Self::ended).
+    fn output_failed(&mut self, track: Arc<Track>, error: &(dyn std::error::Error + 'static)) {
+        tracing::error!(reason = %chain(error), "the audio output failed; stopping");
         self.active = None;
+        self.next = None;
         self.opened = None;
-        self.ended();
+        self.refresh();
+        (self.events)(EngineEvent::OutputFailed(track));
     }
 
     /// The current decoder is exhausted: take the next slot.
@@ -454,12 +461,15 @@ impl Playback {
 
     /// Waits for the output to play out what it holds, then stops or reopens it.
     fn drain(&mut self) {
-        if !self.sink.is_drained() {
-            // A lost device never drains, and only `write` says that it is lost.
-            match self.sink.write(&[]) {
-                Ok(_) => thread::sleep(BACKOFF),
-                Err(error) => self.output_failed(&error),
+        // A lost device may never drain, or look drained: only `write` says that it is lost.
+        if let Err(error) = self.sink.write(&[]) {
+            if let Some(track) = self.active.as_ref().map(|active| Arc::clone(&active.track)) {
+                self.output_failed(track, &error);
             }
+            return;
+        }
+        if !self.sink.is_drained() {
+            thread::sleep(BACKOFF);
             return;
         }
         self.announce(None);
@@ -468,11 +478,8 @@ impl Playback {
         };
         match active.end {
             End::Reopen(track, decoder) => {
-                let reopened = Arc::clone(&track);
-                if let Err(error) = self.start(track, decoder, true, Duration::ZERO) {
-                    tracing::error!(%error, "the output cannot be reopened for the next track; stopping");
-                    (self.events)(EngineEvent::Failed(reopened));
-                    self.ended();
+                if let Err(error) = self.start(Arc::clone(&track), decoder, true, Duration::ZERO) {
+                    self.output_failed(track, &error);
                 }
             }
             End::Stop | End::NotYet => self.ended(),
