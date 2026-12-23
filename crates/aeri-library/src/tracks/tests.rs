@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use aeri_core::Source;
 
-use crate::testing::{World, fixture};
+use crate::testing::{World, fixture, panic_on_read};
 
 fn missing_flag(world: &World, path: &std::path::Path) -> Option<i64> {
     world
@@ -241,6 +241,36 @@ async fn no_paths_is_no_tracks() {
             .len(),
         0
     );
+}
+
+#[tokio::test]
+async fn a_panic_while_reading_a_file_leaves_its_row_without_tags_and_the_others_are_read() {
+    let world = World::new();
+    let paths = ["a.mp3", "b.mp3", "c.mp3"].map(|name| world.put("id3v23-utf16.mp3", name));
+    panic_on_read(&paths[1], 0);
+
+    let tracks = world
+        .library
+        .tracks(paths.to_vec())
+        .await
+        .expect("resolves");
+
+    let sources: Vec<_> = tracks.iter().map(|track| track.source.clone()).collect();
+    assert_eq!(sources, paths.clone().map(Source::File));
+    let tagged: Vec<_> = tracks
+        .iter()
+        .map(|track| track.tags.title().is_some())
+        .collect();
+    assert_eq!(tagged, [true, false, true]);
+    assert_eq!(missing_flag(&world, &paths[1]), Some(0));
+
+    let again = world
+        .library
+        .tracks(vec![paths[1].clone()])
+        .await
+        .expect("the library still answers");
+
+    assert!(again[0].tags.title().is_some());
 }
 
 /// Puts the file back as it was: same bytes, same modification time.
