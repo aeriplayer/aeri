@@ -671,6 +671,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_device_lost_while_the_last_audio_drains_ends_playback() {
+        // Room for the whole track, so the engine has nothing left to do but wait for it to play.
+        let sink = FakeSink::new(NonZeroUsize::new(FRAMES * 2).expect("non-zero"));
+        let observer = sink.observer();
+        observer.hold();
+        let (engine, mut state, mut events) = engine(sink);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        // A next track of another spec is taken once the first is all written, to wait for the drain.
+        engine
+            .set_next(Some(track("sine-48k.flac", "two")))
+            .await
+            .expect("set_next is answered");
+        assert!(matches!(
+            next_event(&mut events).await,
+            EngineEvent::TookNext(_)
+        ));
+
+        observer.lose();
+
+        assert!(matches!(next_event(&mut events).await, EngineEvent::Ended));
+        assert!(stopped(&state.borrow_and_update()));
+    }
+
+    #[tokio::test]
+    async fn a_device_lost_while_stopped_is_replaced_by_the_next_play() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, mut events) = engine(sink);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        engine.stop().await.expect("stop is answered");
+        observer.lose();
+
+        engine
+            .play(track("sine.flac", "two"))
+            .await
+            .expect("the output reopens");
+        until(&mut state, "stopped", stopped).await;
+
+        assert_eq!(configures(&observer), [spec(44_100), spec(44_100)]);
+        assert!(matches!(next_event(&mut events).await, EngineEvent::Ended));
+        assert_eq!(observer.played().len() / 2, FRAMES);
+    }
+
+    #[tokio::test]
     async fn playback_carries_on_when_nobody_is_listening_for_events() {
         let (sink, observer) = held_sink();
         let (engine, mut state, events) = engine(sink);

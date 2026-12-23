@@ -5,14 +5,18 @@
 //! because it can always consume it. aeri never takes the device in hog mode, so other applications
 //! keep their audio. Why the device stayed at its rate is logged: a rate it does not offer at `info`
 //! (Bluetooth headphones offer 24 and 48 kHz only), a rate it offers but refused at `warn`.
+//!
+//! A listener watches the device. Once it has gone, every `write` returns `SinkError::DeviceLost`
+//! until the next `configure` opens the default device of that moment. Its render callback may stop,
+//! so a full ring alone would look like back-pressure for ever.
 
 use std::fmt;
 
 use aeri_core::StreamSpec;
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{
-    audio_unit_from_device_id, get_available_sample_rates, get_default_device_id, get_device_name,
-    set_device_sample_rate,
+    AliveListener, audio_unit_from_device_id, get_available_sample_rates, get_default_device_id,
+    get_device_name, set_device_sample_rate,
 };
 use coreaudio::audio_unit::render_callback::{Args, data};
 use coreaudio::audio_unit::{AudioUnit, Element, SampleFormat, Scope, StreamFormat};
@@ -44,7 +48,32 @@ impl CoreAudioSink {
 
 struct Stream {
     writer: Writer<rtrb::Producer<f32>>,
-    _unit: AudioUnit,
+    device: Box<dyn Liveness>,
+    /// Open for as long as the stream is; `None` only in tests, which have no device.
+    _unit: Option<AudioUnit>,
+}
+
+/// Whether a stream's device is still there.
+trait Liveness: Send {
+    fn is_alive(&self) -> bool;
+}
+
+impl Liveness for AliveListener {
+    fn is_alive(&self) -> bool {
+        Self::is_alive(self)
+    }
+}
+
+/// Listens for `device` going away.
+///
+/// CoreAudio calls the listener on a thread of its own, never the render thread.
+fn watch(device: u32) -> Result<Box<AliveListener>, SinkError> {
+    // Boxed before it registers: CoreAudio keeps the listener's address, so it must not move.
+    let mut listener = Box::new(AliveListener::new(device));
+    listener.register().map_err(|error| SinkError::DeviceLost {
+        source: Box::new(error),
+    })?;
+    Ok(listener)
 }
 
 impl fmt::Debug for Stream {
@@ -59,6 +88,7 @@ impl OutputSink for CoreAudioSink {
     fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
         self.stream = None;
         let device = get_default_device_id(false).ok_or(SinkError::NoDevice)?;
+        let listener = watch(device)?;
         let rate = requested.sample_rate.get();
         if let Err(error) = set_device_sample_rate(device, f64::from(rate)) {
             report_kept_rate(device, rate, error);
@@ -91,13 +121,21 @@ impl OutputSink for CoreAudioSink {
 
         self.stream = Some(Stream {
             writer,
-            _unit: unit,
+            device: listener,
+            _unit: Some(unit),
         });
         Ok(requested)
     }
 
     fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
-        let writer = &mut self.stream()?.writer;
+        let Stream { writer, device, .. } = self.stream()?;
+        if !device.is_alive() {
+            // The unit may render on, here or on another device: it gets nothing more to play.
+            writer.flush();
+            return Err(SinkError::DeviceLost {
+                source: "CoreAudio reports that the device is no longer alive".into(),
+            });
+        }
         if let Some(underruns) = writer.take_underruns() {
             tracing::warn!(underruns = underruns.get(), "audio output ran dry");
         }
@@ -163,5 +201,79 @@ fn report_kept_rate(device: u32, rate: u32, error: coreaudio::Error) {
             device = %name, offered, rate,
             "the device does not offer the stream's rate; CoreAudio converts"
         );
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(loom))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use aeri_core::{Channels, SampleRate};
+
+    use super::*;
+    use crate::bridge::Renderer;
+
+    impl Liveness for Arc<AtomicBool> {
+        fn is_alive(&self) -> bool {
+            self.load(Ordering::SeqCst)
+        }
+    }
+
+    /// A sink as `configure` leaves it, with the device's presence and the callback's
+    /// renderer handed to the test instead.
+    fn open_sink() -> (
+        CoreAudioSink,
+        Arc<AtomicBool>,
+        Renderer<rtrb::Consumer<f32>>,
+    ) {
+        let (writer, renderer) = device_bridge(StreamSpec {
+            sample_rate: SampleRate::new(48_000).expect("non-zero"),
+            channels: Channels::new(2).expect("non-zero"),
+        });
+        let alive = Arc::new(AtomicBool::new(true));
+        let stream = Stream {
+            writer,
+            device: Box::new(Arc::clone(&alive)),
+            _unit: None,
+        };
+        (
+            CoreAudioSink {
+                stream: Some(stream),
+            },
+            alive,
+            renderer,
+        )
+    }
+
+    #[test]
+    fn a_device_that_goes_away_is_lost_for_good() {
+        let (mut sink, alive, _renderer) = open_sink();
+        assert_eq!(sink.write(&[0.0; 2]).expect("the device is there"), 1);
+
+        alive.store(false, Ordering::SeqCst);
+
+        assert!(matches!(
+            sink.write(&[0.0; 2]),
+            Err(SinkError::DeviceLost { .. })
+        ));
+        assert!(
+            matches!(sink.write(&[]), Err(SinkError::DeviceLost { .. })),
+            "an empty write still says so"
+        );
+    }
+
+    #[test]
+    fn nothing_buffered_is_played_once_the_loss_is_reported() {
+        let (mut sink, alive, mut renderer) = open_sink();
+        assert_eq!(sink.write(&[1.0; 4]).expect("the device is there"), 2);
+        alive.store(false, Ordering::SeqCst);
+        assert!(sink.write(&[]).is_err());
+
+        let mut out = [9.0; 4];
+        renderer.render(&mut out);
+
+        assert_eq!(out, [0.0; 4]);
     }
 }

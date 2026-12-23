@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use aeri_audio::OutputSink;
+use aeri_audio::{OutputSink, SinkError};
 use aeri_core::{PlaybackState, ReplayGainMode, SampleRate, StreamSpec, Track, Transport, Volume};
 use aeri_decode::Decoder;
 use aeri_dsp::{Chain, Control, DEFAULT_CHAIN, Registry, TrackStart};
@@ -302,7 +302,8 @@ impl Playback {
         from: Duration,
     ) -> Result<(), EngineError> {
         let spec = decoder.spec();
-        if self.opened.is_some_and(|(open, _)| open == spec) {
+        // An output whose device went away unused is opened again: only `write` says so.
+        if self.opened.is_some_and(|(open, _)| open == spec) && self.sink.write(&[]).is_ok() {
             self.sink.flush();
         } else {
             self.opened = None;
@@ -397,13 +398,15 @@ impl Playback {
                 active.offset += frames * channels;
                 active.written += frames as u64;
             }
-            Err(error) => {
-                tracing::error!(%error, "the audio output failed; stopping");
-                self.active = None;
-                self.opened = None;
-                self.ended();
-            }
+            Err(error) => self.output_failed(&error),
         }
+    }
+
+    fn output_failed(&mut self, error: &SinkError) {
+        tracing::error!(%error, "the audio output failed; stopping");
+        self.active = None;
+        self.opened = None;
+        self.ended();
     }
 
     /// The current decoder is exhausted: take the next slot.
@@ -452,7 +455,11 @@ impl Playback {
     /// Waits for the output to play out what it holds, then stops or reopens it.
     fn drain(&mut self) {
         if !self.sink.is_drained() {
-            thread::sleep(BACKOFF);
+            // A lost device never drains, and only `write` says that it is lost.
+            match self.sink.write(&[]) {
+                Ok(_) => thread::sleep(BACKOFF),
+                Err(error) => self.output_failed(&error),
+            }
             return;
         }
         self.announce(None);

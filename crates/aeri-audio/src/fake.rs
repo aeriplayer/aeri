@@ -125,6 +125,14 @@ impl FakeSinkObserver {
         lock(&self.state).budget = Some(0);
     }
 
+    /// Takes the device away, as if it had been unplugged: it plays nothing more, and every
+    /// `write` returns [`SinkError::DeviceLost`] until the next `configure`.
+    pub fn lose(&self) {
+        let mut state = lock(&self.state);
+        state.budget = Some(0);
+        state.lost = true;
+    }
+
     /// Lets the device play up to `frames` more frames, then hold again.
     pub fn allow(&self, frames: u64) {
         lock(&self.state).budget = Some(frames);
@@ -162,6 +170,7 @@ struct State {
     calls: Vec<SinkCall>,
     /// Frames the device may still play; `None` is unlimited.
     budget: Option<u64>,
+    lost: bool,
 }
 
 impl State {
@@ -175,6 +184,9 @@ impl State {
             negotiated,
         });
         self.spec = Some(negotiated);
+        if std::mem::take(&mut self.lost) {
+            self.budget = None;
+        }
         self.buffered.clear();
         self.played_at_flush = self.played.len();
         self.frames_played = 0;
@@ -182,6 +194,11 @@ impl State {
 
     fn write(&mut self, interleaved: &[f32], capacity: usize) -> Result<usize, SinkError> {
         let channels = self.channels().ok_or(SinkError::NotConfigured)?;
+        if self.lost {
+            return Err(SinkError::DeviceLost {
+                source: "the fake device was taken away".into(),
+            });
+        }
         self.play();
         let free = capacity.saturating_sub(self.buffered.len() / channels);
         let frames = (interleaved.len() / channels).min(free);
@@ -387,6 +404,23 @@ mod tests {
         observer.release();
         assert!(sink.is_drained());
         assert_eq!(sink.frames_played(), 4);
+    }
+
+    #[test]
+    fn a_lost_device_refuses_writes_until_it_is_configured_again() {
+        let (mut sink, observer) = configured(8);
+        observer.lose();
+
+        assert!(matches!(
+            sink.write(&ramp(4)),
+            Err(SinkError::DeviceLost { .. })
+        ));
+        assert_eq!(observer.played(), []);
+
+        sink.configure(stereo(44_100))
+            .expect("the fake always configures");
+        assert_eq!(sink.write(&ramp(4)).ok(), Some(2));
+        assert_eq!(sink.frames_played(), 2);
     }
 
     #[test]
