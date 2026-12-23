@@ -12,6 +12,7 @@ use rayon::prelude::{
 use rusqlite::OptionalExtension as _;
 use tokio::sync::oneshot;
 
+use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::read::{self, TrackRead};
@@ -155,7 +156,12 @@ fn plan(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Plan {
             Plan::Keep(row.id)
         };
     }
-    let read = match read::read_with(path, interner) {
+    // A panic costs this file only: the interner's two caches are valid at any length, and the
+    // rest is the read's own.
+    let read = caught(|| read::read_with(path, interner))
+        .map_err(|reason| format!("aeri or its tag parser panicked: {reason}"))
+        .and_then(|read| read.map_err(|error| error.to_string()));
+    let read = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "cannot read the file; its entry keeps no tags");
