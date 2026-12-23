@@ -12,7 +12,7 @@ use lofty::tag::TagType;
 
 use crate::read::{Origin, Raw, map};
 use crate::write::check::{Contents, agree, chain, failed, parse_options, write_options};
-use crate::write::{Normalization, OtherTag, WritableTags, WriteError, mp3, walk};
+use crate::write::{Normalization, OtherTag, WritableTags, WriteError, walk};
 
 /// Refuses a file with more comments of a key than `symphonia` gives tags of it: one it takes for
 /// a picture or a chapter, or cannot read, would not be carried over. This comes before `lofty`,
@@ -124,7 +124,7 @@ where
         path: before.path(),
         source,
     };
-    mp3::cut(file, bytes, kept).map_err(io)?;
+    file.truncate(kept as u64).map_err(io)?;
     // `lofty` adds padding after the comments of a FLAC that has none, and moves them behind it
     // on the next save. Saving twice gives the layout a later write keeps.
     for _ in 0..2 {
