@@ -1,6 +1,6 @@
 //! Counting what a file holds from its bytes alone, so that nothing a parser passes over is lost
-//! unnoticed, and comparing what a write must leave as it was. Of a tag only ids, keys, sizes and
-//! whether a frame is grouped are read.
+//! unnoticed, and comparing what a write must leave as it was. Of a tag only ids, keys, sizes,
+//! whether a frame is grouped and whether its padding is zeros are read.
 
 use std::borrow::Cow;
 use std::io::Read as _;
@@ -187,9 +187,19 @@ fn big_endian(bytes: &[u8]) -> usize {
     bytes.iter().fold(0, |n, &byte| n * 256 + usize::from(byte))
 }
 
-/// The frames of the `ID3v2` tag `bytes` start with. `None` when they cannot be walked to the
-/// padding or the end of the tag.
-pub(super) fn frames(bytes: &[u8]) -> Option<Vec<FrameId>> {
+/// The frames of the `ID3v2` tag `bytes` start with. The error says why the tag cannot be removed
+/// by the size it declares: its frames cannot be walked, or something other than the zeros of its
+/// padding follows them, which may be audio that a size too large takes in.
+pub(super) fn frames(bytes: &[u8]) -> Result<Vec<FrameId>, &'static str> {
+    let (frames, padded) = walk_frames(bytes).ok_or("its ID3v2 frames do not fill the tag")?;
+    padded
+        .then_some(frames)
+        .ok_or("its ID3v2 tag holds more than zero padding after its frames")
+}
+
+/// The frames [`frames`] gives, and whether only zeros follow them. `None` when they cannot be
+/// walked to the padding or the end of the tag.
+fn walk_frames(bytes: &[u8]) -> Option<(Vec<FrameId>, bool)> {
     let header: &[u8; 10] = bytes.first_chunk()?;
     let (version, flags) = (header[3], header[5]);
     if !header.starts_with(b"ID3") || !(2..=4).contains(&version) {
@@ -258,7 +268,7 @@ pub(super) fn frames(bytes: &[u8]) -> Option<Vec<FrameId>> {
         });
         rest = rest.get(header_len.checked_add(size)?..)?;
     }
-    Some(frames)
+    Some((frames, rest.iter().all(|&byte| byte == 0)))
 }
 
 /// A FLAC's metadata blocks as `(type, body)`, and what follows the last.
