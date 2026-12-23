@@ -19,8 +19,8 @@ pub enum Seek {
     Back(Duration),
 }
 
-/// Where a restored session left off: the entry, and how far into its track. `play` starts it
-/// there.
+/// Where a restored session, or a failure of the output, left off: the entry, and how far into
+/// its track. `play` starts it there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResumePoint {
     /// The entry that was playing.
@@ -42,7 +42,8 @@ pub struct PlayerState {
     pub active: Option<PlaylistId>,
     /// The entry being heard. It may have been removed from its playlist since.
     pub current: Option<Position>,
-    /// Where `play` will start, when the player was restored part-way through a track.
+    /// Where `play` will start, when the player was restored part-way through a track or the
+    /// output failed during one.
     pub resume: Option<ResumePoint>,
     /// The queued entries, the first to play first.
     pub queue: Arc<[Position]>,

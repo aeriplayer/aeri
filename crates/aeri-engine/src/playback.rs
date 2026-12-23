@@ -392,6 +392,8 @@ impl Playback {
 
         let channels = usize::from(active.decoder.spec().channels.get());
         let rest = active.block.get(active.offset..).unwrap_or_default();
+        // Read first: a sink may discard its count along with its device.
+        let played = self.sink.frames_played();
         match self.sink.write(rest) {
             Ok(0) => thread::sleep(BACKOFF),
             Ok(frames) => {
@@ -399,21 +401,38 @@ impl Playback {
                 active.written += frames as u64;
             }
             Err(error) => {
-                let track = Arc::clone(&active.track);
-                self.output_failed(track, &error);
+                if let Some((track, at)) = self.heard(played) {
+                    self.output_failed(track, Some(at), &error);
+                }
             }
         }
     }
 
-    /// Stops because the output cannot be used, `track` being the one the decoder was on.
-    /// The state says so before the event does, as for [`ended`](Self::ended).
-    fn output_failed(&mut self, track: Arc<Track>, error: &(dyn std::error::Error + 'static)) {
+    /// The track being heard once the sink has played `played` frames, and how far into it.
+    fn heard(&self, played: u64) -> Option<(Arc<Track>, Duration)> {
+        match self.snapshot(played) {
+            PlaybackState::Active {
+                track, position, ..
+            } => Some((track, position)),
+            _ => None,
+        }
+    }
+
+    /// Stops because the output cannot be used; `track` and `at` are what the event says to
+    /// carry on with. The state says stopped before the event does, as for
+    /// [`ended`](Self::ended).
+    fn output_failed(
+        &mut self,
+        track: Arc<Track>,
+        at: Option<Duration>,
+        error: &(dyn std::error::Error + 'static),
+    ) {
         tracing::error!(reason = %chain(error), "the audio output failed; stopping");
         self.active = None;
         self.next = None;
         self.opened = None;
         self.refresh();
-        (self.events)(EngineEvent::OutputFailed(track));
+        (self.events)(EngineEvent::OutputFailed { track, at });
     }
 
     /// The current decoder is exhausted: take the next slot.
@@ -462,11 +481,9 @@ impl Playback {
     /// Waits for the output to play out what it holds, then stops or reopens it.
     fn drain(&mut self) {
         // A lost device may never drain, or look drained: only `write` says that it is lost.
+        let played = self.sink.frames_played();
         if let Err(error) = self.sink.write(&[]) {
-            if let Some(track) = self.active.as_ref().map(|active| Arc::clone(&active.track)) {
-                self.output_failed(track, &error);
-            }
-            return;
+            return self.lost_while_draining(played, &error);
         }
         if !self.sink.is_drained() {
             thread::sleep(BACKOFF);
@@ -479,10 +496,28 @@ impl Playback {
         match active.end {
             End::Reopen(track, decoder) => {
                 if let Err(error) = self.start(Arc::clone(&track), decoder, true, Duration::ZERO) {
-                    self.output_failed(track, &error);
+                    self.output_failed(track, Some(Duration::ZERO), &error);
                 }
             }
             End::Stop | End::NotYet => self.ended(),
+        }
+    }
+
+    /// The output was lost with all the audio written to it, `played` frames of it heard.
+    fn lost_while_draining(&mut self, played: u64, error: &(dyn std::error::Error + 'static)) {
+        let heard = self.heard(played);
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        let resume = if played < active.written {
+            heard.map(|(track, at)| (track, Some(at)))
+        } else if let End::Reopen(next, _) = active.end {
+            Some((next, Some(Duration::ZERO)))
+        } else {
+            Some((active.track, None))
+        };
+        if let Some((track, at)) = resume {
+            self.output_failed(track, at, error);
         }
     }
 
@@ -531,6 +566,7 @@ impl Playback {
         let (track, segment) = active
             .previous
             .as_ref()
+            .filter(|_| played < active.start.frame)
             .map_or((&active.track, active.start), |(track, segment)| {
                 (track, *segment)
             });
@@ -618,6 +654,35 @@ mod tests {
 
     fn track() -> Arc<Track> {
         Arc::new(Track::new(Source::File("a.flac".into())))
+    }
+
+    /// A device plays on between two reads of its count, so a count can be past the next
+    /// track's first frame before the previous one has been let go.
+    #[test]
+    fn a_count_at_the_next_tracks_first_frame_means_the_next_track_is_heard() {
+        let open: Opener = Box::new(aeri_decode::fake_open);
+        let (_commands, inbox) = mpsc::channel(1);
+        let mut playback = Playback::new(
+            Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
+            inbox,
+            watch::channel(PlaybackState::Stopped).0,
+            Box::new(|_| {}),
+            open,
+        );
+        let fixture = || Arc::new(Track::new(Source::File("sine.flac".into())));
+        let (first, second) = (fixture(), fixture());
+        let decoder = (playback.open)(&second.source).expect("the fixture opens");
+        let mut active = Active::new(Arc::clone(&second), decoder, Duration::ZERO, false);
+        active.previous = Some((Arc::clone(&first), active.start));
+        active.start.frame = 44_100;
+        playback.active = Some(active);
+        let heard = |played| {
+            let (track, at) = playback.heard(played).expect("something is heard");
+            (Arc::ptr_eq(&track, &first), at)
+        };
+
+        assert_eq!(heard(22_050), (true, Duration::from_millis(500)));
+        assert_eq!(heard(44_100), (false, Duration::ZERO));
     }
 
     fn active(track: &Arc<Track>, transport: Transport, millis: u64) -> PlaybackState {
