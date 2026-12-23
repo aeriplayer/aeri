@@ -528,6 +528,10 @@ where
         path: before.path(),
         source,
     };
+    // A wrong size in a tag would have the write take audio for tag, or keep it as one.
+    if !walk::starts_with_mpeg_frames(&audio[..end.before]) {
+        return Err(not_strict(walk::MISPLACED_AUDIO));
+    }
     file.truncate(length as u64).map_err(io)?;
     file.rewind().map_err(io)?;
     tag.save_to(file, write_options())

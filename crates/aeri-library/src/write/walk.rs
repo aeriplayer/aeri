@@ -8,6 +8,9 @@ use std::io::Read as _;
 use lofty::id3::v2::util::synchsafe::UnsynchronizedStream;
 use lofty::id3::v2::{upgrade_v2, upgrade_v3};
 
+/// Why a file whose tags are not followed by its audio is not written.
+pub(super) const MISPLACED_AUDIO: &str = "its audio does not start where its tags end";
+
 /// One `ID3v2` frame of a file.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct FrameId {
@@ -328,6 +331,83 @@ pub(super) fn flac_difference(original: &[u8], written: &[u8]) -> Option<&'stati
     } else {
         Some(BLOCK)
     }
+}
+
+/// The bit rates of MPEG-1 Layer III in kbit/s, from index 1.
+const MPEG1_BIT_RATES: [usize; 14] = [
+    32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+];
+
+/// Those of MPEG-2 and MPEG-2.5.
+const MPEG2_BIT_RATES: [usize; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+
+/// What every frame of one MPEG stream has alike.
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct MpegStream {
+    version: u8,
+    sample_rate: usize,
+    channels: u8,
+}
+
+/// The stream of the MPEG Layer III frame `bytes` start with, and the length its header gives it.
+/// `None` for anything else, a free bit rate included: its header gives no length.
+fn mpeg_frame(bytes: &[u8]) -> Option<(MpegStream, usize)> {
+    let &[0xFF, second, third, fourth] = bytes.first_chunk()? else {
+        return None;
+    };
+    // The rest of the sync word, and Layer III.
+    if second & 0xE6 != 0xE2 {
+        return None;
+    }
+    let version = (second >> 3) & 0b11;
+    let (bit_rates, bytes_per_slot, divisor) = match version {
+        0b11 => (&MPEG1_BIT_RATES, 144, 1),
+        0b10 => (&MPEG2_BIT_RATES, 72, 2),
+        0b00 => (&MPEG2_BIT_RATES, 72, 4),
+        _ => return None,
+    };
+    let bit_rate = bit_rates.get(usize::from(third >> 4).checked_sub(1)?)?;
+    let sample_rate = [44_100, 48_000, 32_000].get(usize::from((third >> 2) & 0b11))? / divisor;
+    let padding = usize::from((third >> 1) & 1);
+    let stream = MpegStream {
+        version,
+        sample_rate,
+        // The channel mode `0b11` is one channel; every other is two.
+        channels: match fourth >> 6 {
+            0b11 => 1,
+            _ => 2,
+        },
+    };
+    Some((
+        stream,
+        bytes_per_slot * bit_rate * 1000 / sample_rate + padding,
+    ))
+}
+
+/// Whether `audio` starts with MPEG Layer III frames: one at its first byte and the next two where
+/// each length says they are. Fewer do when the last of them ends where `audio` does.
+///
+/// `symphonia` does not say this: it skips what it cannot read on the way to the first frame, and
+/// keeps to itself where that is.
+pub(super) fn starts_with_mpeg_frames(audio: &[u8]) -> bool {
+    let mut rest = audio;
+    let mut first = None;
+    for _ in 0..3 {
+        let Some((stream, length)) = mpeg_frame(rest) else {
+            return false;
+        };
+        let Some(after) = rest.get(length..) else {
+            return false;
+        };
+        if *first.get_or_insert(stream) != stream {
+            return false;
+        }
+        if after.is_empty() {
+            break;
+        }
+        rest = after;
+    }
+    true
 }
 
 /// What follows the `ID3v2` tag, if any. `None` when the tag says it is longer than the file.
