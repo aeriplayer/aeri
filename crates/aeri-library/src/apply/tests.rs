@@ -425,16 +425,27 @@ async fn a_file_can_be_written_twice_with_no_scan_between() {
 #[tokio::test]
 async fn a_write_through_a_symlink_shows_under_both_of_the_files_names() {
     let (world, [flac, _]) = scanned().await;
-    let link = world.music().join("link.flac");
-    symlink(&flac, &link).expect("it is linked");
-    // A scan passes over a symlink: the library has one from a playlist.
+    let link = world.put("flac-picard-totals.flac", "link.flac");
     world
         .library
-        .tracks(vec![link.clone()])
+        .scan(world.music())
         .await
-        .expect("it is read");
+        .expect("it is scanned");
+    // The library keeps the row of a file that has since become a link.
+    fs_err::remove_file(&link).expect("it is removed");
+    symlink(&flac, &link).expect("it is linked");
+    let snapshot = world.library.snapshot().borrow().clone();
+    let before = snapshot
+        .get(&flac)
+        .expect("the library has it")
+        .tags
+        .clone();
+    let planned_at = snapshot.stamp(&flac).expect("the library has read it");
+    let after = with(&before, "TITLE", "New");
+    let change =
+        FileChange::tags(link.clone(), planned_at, before, after).expect("the tags differ");
 
-    applied(&world, [planned(&world, &link, "New")]).await;
+    applied(&world, [change]).await;
 
     let snapshot = world.library.snapshot().borrow().clone();
     for path in [&link, &flac] {

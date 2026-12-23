@@ -729,9 +729,10 @@ mod tests {
         let entries = after.playlists[0].entries();
         assert!(entries[0].track.tags.title().is_some());
         assert!(entries[1].track.tags.iter().next().is_none());
+        let resolved = fs_err::canonicalize(directory.path()).expect("it is there");
         assert_eq!(
             entries[1].track.source,
-            Source::File(directory.path().join("gone.mp3"))
+            Source::File(resolved.join("gone.mp3"))
         );
     }
 

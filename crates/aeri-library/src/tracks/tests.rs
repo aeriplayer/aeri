@@ -126,6 +126,25 @@ async fn a_file_that_is_not_there_gets_a_row_marked_missing() {
 }
 
 #[tokio::test]
+async fn a_missing_file_behind_a_symlinked_directory_is_the_one_a_scan_later_finds() {
+    let world = World::new();
+    let link = world.music().with_file_name("link");
+    std::os::unix::fs::symlink(world.music(), &link).expect("linked");
+
+    let tracks = world
+        .library
+        .tracks(vec![link.join("later").join("a.flac")])
+        .await
+        .expect("resolves");
+    fs_err::create_dir(world.music().join("later")).expect("the folder appears");
+    let path = world.put("custom-field.flac", "later/a.flac");
+    world.library.scan(world.music()).await.expect("scans");
+
+    assert_eq!(tracks[0].source, Source::File(path));
+    assert_eq!(rows(&world), 1);
+}
+
+#[tokio::test]
 async fn a_file_that_appears_where_a_missing_row_was_is_read_by_the_next_call() {
     let world = World::new();
     let path = world.music().join("later.flac");
