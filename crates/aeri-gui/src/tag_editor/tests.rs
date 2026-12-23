@@ -11,8 +11,8 @@ use aeri_script::{Fallbacks, Key};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-    VisualTestContext, WindowOptions, open_window, point, px,
+    AppContext as _, Entity, Focusable as _, KeyBinding, Modifiers, MouseButton, Pixels, Point,
+    TestAppContext, VisualTestContext, WindowOptions, open_window, point, px,
 };
 
 use super::{TagEditor, one_line, title};
@@ -20,8 +20,8 @@ use crate::browse::Part;
 use crate::commands::{Commands, Review};
 use crate::models::Viewed;
 use crate::testing::{
-    Library, Rig, Rooted, bind_default_keys, click, hold_enter, press, redraw, release_enter,
-    rig_with_library, seed, tap, track,
+    Library, Rig, Rooted, bind_default_keys, click, hold_enter, key_down, key_up, press, redraw,
+    release_enter, rig_with_library, seed, tap, track,
 };
 use crate::widget::Widget as _;
 use crate::widgets::playlist::PlaylistView;
@@ -56,6 +56,10 @@ fn tagged(file: &str, tags: &[(&str, &str)]) -> Arc<Track> {
         .collect();
     Arc::new(track)
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, gpui_kit::Action)]
+#[action(namespace = tag_editor_tests)]
+struct TakeEscape;
 
 /// The playlist view in a window with a root, which a dialog needs.
 fn harness(app: &TestAppContext, library: Vec<Arc<Track>>) -> (Rig, &mut VisualTestContext) {
@@ -985,6 +989,70 @@ fn previewing(cx: &mut VisualTestContext) -> bool {
     labels(cx)
         .iter()
         .any(|text| text.starts_with("Preview changes"))
+}
+
+/// Escape held over the preview closes it and nothing else. `marked` is whether the platform
+/// says that a repeat is one; X11 does not.
+fn escape_held_over_the_preview(app: &TestAppContext, marked: bool) {
+    let (_library, check, _) = reports(false);
+    let (_calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+
+    key_down(cx, "escape", false);
+    key_down(cx, "escape", marked);
+    key_down(cx, "escape", marked);
+
+    assert!(!previewing(cx));
+    assert!(dialog_is_open(cx), "the editor and its edits stay");
+    key_up(cx, "escape");
+    tap(cx, "escape");
+    assert!(!dialog_is_open(cx), "a new press closes the editor");
+}
+
+#[gpui_kit::test]
+fn an_escape_held_over_the_preview_leaves_the_editor_open(app: &TestAppContext) {
+    escape_held_over_the_preview(app, true);
+}
+
+#[gpui_kit::test]
+fn an_escape_held_over_the_preview_leaves_the_editor_open_when_repeats_are_not_marked(
+    app: &TestAppContext,
+) {
+    escape_held_over_the_preview(app, false);
+}
+
+#[gpui_kit::test]
+fn a_repeat_of_an_escape_the_editor_never_saw_go_down_leaves_it_open(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+
+    key_down(cx, "escape", true);
+
+    assert!(dialog_is_open(cx));
+}
+
+/// Stands for what a text box's menu does with Escape where the menu is drawn by aeri, as on
+/// Linux: it takes the press before the dialog can.
+#[gpui_kit::test]
+fn a_repeat_of_an_escape_something_else_took_leaves_the_editor_open(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    cx.update(|_, cx| {
+        cx.bind_keys([KeyBinding::new("escape", TakeEscape, Some("Input"))]);
+        cx.on_action(|_: &TakeEscape, _| {});
+    });
+    open_on(cx, 0, 0);
+    key_down(cx, "escape", false);
+    cx.update(gpui_kit::Window::focus_next);
+    redraw(cx);
+
+    key_down(cx, "escape", false);
+
+    assert!(dialog_is_open(cx), "the key has not come up since");
+    key_up(cx, "escape");
+    tap(cx, "escape");
+    assert!(!dialog_is_open(cx), "a new press closes the editor");
 }
 
 #[gpui_kit::test]

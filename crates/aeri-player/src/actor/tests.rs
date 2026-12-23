@@ -89,7 +89,10 @@ fn harness(files: &[&str]) -> Harness {
                 resume: None,
             },
             engine,
-            publisher,
+            Publishers {
+                state: publisher,
+                jobs: watch::channel(Arc::from([])).0,
+            },
             library,
             Searcher::spawn(inbox_for_search).expect("the search thread starts"),
         ),

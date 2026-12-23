@@ -22,7 +22,6 @@ use gpui_kit::{
 };
 
 use crate::commands::{Commands, LastError};
-use crate::keys::enter_clicks;
 use crate::preview::{self, one_line};
 use crate::tokens;
 use text::{text_of, values_of};
@@ -77,12 +76,12 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
             .footer(
                 DialogFooter::new()
                     .children(edited)
-                    .child(enter_clicks(
+                    .child(
                         Button::new("close-tag-editor")
                             .label("Close")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ))
-                    .child(enter_clicks(save_button(&editor, &commands))),
+                    )
+                    .child(save_button(&editor, &commands)),
             )
             .overlay_closable(false)
             .on_ok(|_, _, _| false)
@@ -351,12 +350,7 @@ impl TagEditor {
                     .child(line("name", one_line(row.name.as_str()))),
             )
             .child(values(row, muted))
-            .child(
-                div()
-                    .w(BUTTON_WIDTH)
-                    .flex_none()
-                    .children(button.map(enter_clicks)),
-            )
+            .child(div().w(BUTTON_WIDTH).flex_none().children(button))
     }
 }
 
@@ -403,13 +397,13 @@ impl Render for TagEditor {
                     .flex()
                     .gap(tokens::SPACE_2)
                     .child(div().flex_1().child(Input::new(&self.new_field)))
-                    .child(enter_clicks(
+                    .child(
                         Button::new("add-field")
                             .label("Add field")
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 editor.add_field(window, cx);
                             })),
-                    )),
+                    ),
             )
     }
 }

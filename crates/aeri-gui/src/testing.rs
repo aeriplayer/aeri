@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use aeri_core::{ChangeSet, FileStamp, PlaybackState, Source, Track};
 use aeri_player::{
-    ApplyReport, CheckReport, EntryId, FakeSink, Player, PlayerState, PlaylistId, Seek, Snapshot,
-    TagEdits, TagSelection,
+    ApplyReport, CheckReport, EntryId, FakeSink, Job, Player, PlayerState, PlaylistId, Seek,
+    Snapshot, TagEdits, TagSelection,
 };
 use aeri_script::Fallbacks;
 
@@ -195,35 +195,41 @@ pub(crate) fn stored_position(directory: &Path) -> Option<Duration> {
 /// Presses Enter and keeps it down long enough to repeat.
 pub(crate) fn hold_enter(cx: &mut VisualTestContext) {
     for is_held in [false, true, true] {
-        cx.simulate_event(KeyDownEvent {
-            keystroke: enter(),
-            is_held,
-            prefer_character_input: false,
-        });
-        redraw(cx);
+        key_down(cx, "enter", is_held);
     }
 }
 
 /// Lets go of the key [`hold_enter`] holds.
 pub(crate) fn release_enter(cx: &mut VisualTestContext) {
-    cx.simulate_event(KeyUpEvent { keystroke: enter() });
+    key_up(cx, "enter");
+}
+
+/// A key going down; `is_held` marks a repeat of one that is already down.
+pub(crate) fn key_down(cx: &mut VisualTestContext, key: &'static str, is_held: bool) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke(key),
+        is_held,
+        prefer_character_input: false,
+    });
     redraw(cx);
 }
 
-fn enter() -> Keystroke {
-    Keystroke::parse("enter").expect("a keystroke")
+/// A key coming up.
+pub(crate) fn key_up(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_event(KeyUpEvent {
+        keystroke: keystroke(key),
+    });
+    redraw(cx);
+}
+
+fn keystroke(key: &'static str) -> Keystroke {
+    Keystroke::parse(key).expect("a keystroke")
 }
 
 /// A key pressed and let go, which is what a focused button takes for a click.
 pub(crate) fn tap(cx: &mut VisualTestContext, key: &'static str) {
-    let keystroke = Keystroke::parse(key).expect("a keystroke");
-    cx.simulate_event(KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    cx.simulate_event(KeyUpEvent { keystroke });
-    redraw(cx);
+    key_down(cx, key, false);
+    key_up(cx, key);
 }
 
 /// Draws the window, which is when the view catches up with the models.
@@ -262,6 +268,7 @@ pub(crate) struct Rig {
     pub(crate) models: Models,
     pub(crate) session: Entity<PlayerState>,
     pub(crate) playback: Entity<PlaybackState>,
+    pub(crate) jobs: Entity<Arc<[Job]>>,
     pub(crate) viewed: Entity<Viewed>,
     pub(crate) library: Entity<Arc<Snapshot>>,
     pub(crate) browse: Entity<Browse>,
@@ -350,6 +357,7 @@ pub(crate) fn rig_with_library(
             cx.new(|_| None),
         )
     });
+    let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));
     let browse = app.update(|cx| {
         let (library, viewed) = (library.clone(), viewed.clone());
         cx.new(|cx| Browse::new(library, viewed, &Fallbacks::default(), cx))
@@ -361,6 +369,7 @@ pub(crate) fn rig_with_library(
         requests: requests.clone(),
         session: session.clone(),
         playback: playback.clone(),
+        jobs: jobs.clone(),
         viewed: viewed.clone(),
         fallbacks: Fallbacks::default(),
         commands: Commands::recorded_by(move |command| log.borrow_mut().push(command)),
@@ -370,6 +379,7 @@ pub(crate) fn rig_with_library(
         models,
         session,
         playback,
+        jobs,
         viewed,
         library,
         browse,

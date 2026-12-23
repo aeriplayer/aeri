@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use aeri_core::{PlaybackState, Track, Transport};
+use aeri_core::{Job, JobKind, PlaybackState, Track, Transport};
 use aeri_script::Format;
 
 /// What the window title shows for the track playing, when the layout gives no format.
@@ -54,6 +54,18 @@ pub(crate) fn status_text(format: &Format, state: &PlaybackState) -> String {
 /// The title of a window that reports `error`.
 pub(crate) fn error_title(error: &str) -> String {
     format!("aeri: {error}")
+}
+
+/// What a running job is doing, and how far it has got once it knows how far it has to go.
+pub(crate) fn job_text(job: &Job) -> String {
+    let what = match &job.kind {
+        JobKind::Scan { root } => format!("Scanning {}", root.display()),
+        _ => "Working".to_owned(),
+    };
+    match job.total {
+        Some(total) => format!("{what}: {} of {total}", job.done),
+        None => what,
+    }
 }
 
 /// The window title: the last command's error while there is one, else the format for the track

@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::testing::{panic_on_read, silent};
+use crate::testing::{arrived_change, next_change, panic_on_read, silent};
 use crate::{Library, LibraryError};
 
 fn fixture(name: &str) -> PathBuf {
@@ -560,12 +560,18 @@ async fn a_scan_that_publishes_sends_one_event() {
 
     world.scan().await;
 
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
     world
         .library
         .session()
         .expect("the writer has finished the job");
-    assert!(events.try_recv().is_err(), "one event for the whole scan");
+    assert!(
+        arrived_change(&mut events).is_none(),
+        "one event for the whole scan"
+    );
 }
 
 #[tokio::test]
@@ -573,7 +579,10 @@ async fn a_scan_that_changes_nothing_sends_nothing() {
     let (world, mut events) = world_with_events();
     world.put("no-tags.flac", "a.flac");
     world.scan().await;
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
 
     world.scan().await;
 
@@ -581,7 +590,7 @@ async fn a_scan_that_changes_nothing_sends_nothing() {
         .library
         .session()
         .expect("the writer has finished the job");
-    assert!(events.try_recv().is_err());
+    assert!(arrived_change(&mut events).is_none());
 }
 
 #[tokio::test]
@@ -595,7 +604,10 @@ async fn reading_a_file_the_library_has_not_seen_sends_an_event() {
         .await
         .expect("resolves");
 
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
     world
         .library
         .tracks(vec![path])
@@ -606,7 +618,7 @@ async fn reading_a_file_the_library_has_not_seen_sends_an_event() {
         .session()
         .expect("the writer has finished the job");
     assert!(
-        events.try_recv().is_err(),
+        arrived_change(&mut events).is_none(),
         "a file it knows changes nothing"
     );
 }
@@ -616,12 +628,18 @@ async fn a_file_that_goes_missing_sends_an_event() {
     let (world, mut events) = world_with_events();
     let path = world.put("no-tags.flac", "a.flac");
     world.scan().await;
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
     fs_err::remove_file(path).expect("removed");
 
     world.scan().await;
 
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
 }
 
 #[tokio::test]
@@ -904,4 +922,37 @@ async fn a_panic_while_reading_a_file_counts_it_unreadable_and_the_scan_goes_on(
     world.agrees_with_the_database();
 
     assert_eq!(world.scan().await, report(1, 0, 2, 0, 0));
+}
+
+/// What the jobs of a scan were, from the events up to the first that ends one.
+async fn job_until_it_ends(
+    events: &mut mpsc::UnboundedReceiver<crate::LibraryEvent>,
+) -> Vec<(u64, Option<u64>)> {
+    let mut seen = Vec::new();
+    loop {
+        match events.recv().await.expect("the library is running") {
+            crate::LibraryEvent::JobRunning(job) => seen.push((job.done, job.total)),
+            crate::LibraryEvent::JobEnded(_) => return seen,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_scan_counts_every_file_it_looks_at_once() {
+    let (world, mut events) = world_with_events();
+    for number in 0..=CHUNK {
+        fs_err::write(world.music().join(format!("{number}.flac")), b"not audio")
+            .expect("the file is written");
+    }
+
+    world.scan().await;
+    let seen = job_until_it_ends(&mut events).await;
+
+    let files = u64::try_from(CHUNK + 1).expect("it fits");
+    let done: Vec<u64> = seen.iter().map(|(done, _)| *done).collect();
+    assert_eq!(seen[..2], [(0, None), (0, Some(files))]);
+    assert_eq!(done.len(), 4, "one step for each batch: {done:?}");
+    assert_eq!(done.last(), Some(&files));
+    assert!(done.is_sorted());
 }

@@ -1,0 +1,204 @@
+//! The jobs a player publishes. A test holds the database's write lock to keep the writer at
+//! one point of a job for as long as it looks: released within SQLite's five-second wait.
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use aeri_engine::FakeSink;
+    use aeri_player::{Job, JobKind, Player, PlayerError, ScanReport};
+    use rusqlite::Connection;
+    use tempfile::TempDir;
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// A database and a music folder, both removed when it goes out of scope.
+    struct World {
+        directory: TempDir,
+    }
+
+    impl World {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().expect("a directory");
+            fs_err::create_dir(directory.path().join("music")).expect("the folder is made");
+            Self { directory }
+        }
+
+        fn music(&self) -> PathBuf {
+            self.directory.path().join("music")
+        }
+
+        fn resolved_music(&self) -> PathBuf {
+            fs_err::canonicalize(self.music()).expect("the folder resolves")
+        }
+
+        fn put(&self, name: &str) -> PathBuf {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aeri-library/tests/fixtures/no-tags.flac");
+            let path = self.music().join(name);
+            fs_err::copy(fixture, &path).expect("the fixture is copied");
+            path
+        }
+
+        fn open(&self) -> Player {
+            let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+            Player::with_fake_sink(sink, 7, &self.directory.path().join("library.db"))
+                .expect("the player opens")
+        }
+
+        fn database(&self) -> Connection {
+            Connection::open(self.directory.path().join("library.db")).expect("it opens")
+        }
+
+        /// Keeps the writer from writing until the connection is dropped.
+        fn lock(&self) -> Connection {
+            let connection = self.database();
+            connection
+                .execute_batch("BEGIN IMMEDIATE")
+                .expect("the database locks");
+            connection
+        }
+    }
+
+    fn scan(player: &Player, root: PathBuf) -> JoinHandle<Result<ScanReport, PlayerError>> {
+        let player = player.clone();
+        tokio::spawn(async move { player.scan(root).await })
+    }
+
+    /// The list of jobs once `condition` holds of it.
+    async fn jobs_when(
+        player: &Player,
+        what: &str,
+        condition: impl Fn(&[Job]) -> bool + Send + Sync,
+    ) -> Vec<Job> {
+        let mut jobs = player.jobs();
+        let found = timeout(PATIENCE, jobs.wait_for(|jobs| condition(jobs)))
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+            .expect("the player is running");
+        found.to_vec()
+    }
+
+    #[tokio::test]
+    async fn a_scan_is_listed_with_its_resolved_folder_until_it_ends() {
+        let world = World::new();
+        world.put("a.flac");
+        let player = world.open();
+        assert!(player.jobs().borrow().is_empty());
+        let lock = world.lock();
+
+        // Spelt with a detour, to see that the folder listed is the resolved one.
+        let running = scan(&player, world.music().join("../music"));
+        let jobs = jobs_when(&player, "the scan", |jobs| !jobs.is_empty()).await;
+        drop(lock);
+
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            jobs[0].kind,
+            JobKind::Scan {
+                root: world.resolved_music()
+            }
+        );
+        assert_eq!((jobs[0].done, jobs[0].total), (0, None));
+        running.await.expect("joined").expect("it scans");
+        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
+    }
+
+    #[tokio::test]
+    async fn the_files_done_reach_the_total_with_unchanged_and_unreadable_files_among_them() {
+        let world = World::new();
+        world.put("a.flac");
+        world.put("b.flac");
+        let gone = world.put("gone.flac");
+        world.open().scan(world.music()).await.expect("it scans");
+        // Changed while nothing watches. The vanished file gives the scan one write, after the
+        // last file is done, so the lock holds it there.
+        fs_err::remove_file(gone).expect("removed");
+        fs_err::write(world.music().join("noise.flac"), b"not audio").expect("written");
+        let player = world.open();
+        let lock = world.lock();
+
+        let running = scan(&player, world.music());
+        let jobs = jobs_when(&player, "the last file", |jobs| {
+            jobs.iter().any(|job| job.total == Some(job.done))
+        })
+        .await;
+        drop(lock);
+
+        assert_eq!((jobs[0].done, jobs[0].total), (3, Some(3)));
+        let report = running.await.expect("joined").expect("it scans");
+        assert_eq!(
+            (report.unchanged, report.unreadable, report.missing),
+            (2, 1, 1)
+        );
+        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_fails_leaves_the_list() {
+        let world = World::new();
+        world.put("a.flac");
+        let player = world.open();
+        world
+            .database()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON track \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .expect("the trigger is made");
+        let lock = world.lock();
+
+        let running = scan(&player, world.music());
+        jobs_when(&player, "the scan", |jobs| !jobs.is_empty()).await;
+        drop(lock);
+
+        let outcome = running.await.expect("joined");
+        assert!(
+            matches!(outcome, Err(PlayerError::Library(_))),
+            "{outcome:?}"
+        );
+        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_scan_whose_future_is_dropped_leaves_the_list() {
+        let world = World::new();
+        world.put("a.flac");
+        let player = world.open();
+        let lock = world.lock();
+
+        let running = scan(&player, world.music());
+        jobs_when(&player, "the scan", |jobs| !jobs.is_empty()).await;
+        running.abort();
+        assert!(running.await.expect_err("it was dropped").is_cancelled());
+        drop(lock);
+
+        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_change_under_a_watched_folder_lists_a_scan_nobody_asked_for() {
+        let world = World::new();
+        let player = world.open();
+        player.scan(world.music()).await.expect("it scans");
+        jobs_when(&player, "that scan to leave", <[Job]>::is_empty).await;
+
+        // Locked first, so that the rescan's write holds it in the list.
+        let lock = world.lock();
+        world.put("a.flac");
+        let jobs = jobs_when(&player, "a rescan", |jobs| !jobs.is_empty()).await;
+        drop(lock);
+
+        assert_eq!(
+            jobs[0].kind,
+            JobKind::Scan {
+                root: world.resolved_music()
+            }
+        );
+        jobs_when(&player, "the rescan to leave", <[Job]>::is_empty).await;
+    }
+}

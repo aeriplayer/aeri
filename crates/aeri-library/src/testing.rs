@@ -101,3 +101,23 @@ impl World {
 pub(crate) fn silent() -> tokio::sync::mpsc::UnboundedSender<crate::LibraryEvent> {
     tokio::sync::mpsc::unbounded_channel().0
 }
+
+/// The next event that says the snapshot changed, past those that are about jobs.
+pub(crate) async fn next_change(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::LibraryEvent>,
+) -> Option<crate::LibraryEvent> {
+    loop {
+        let event = events.recv().await;
+        if matches!(event, Some(crate::LibraryEvent::Changed) | None) {
+            return event;
+        }
+    }
+}
+
+/// As [`next_change`], of the events that have arrived already.
+pub(crate) fn arrived_change(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::LibraryEvent>,
+) -> Option<crate::LibraryEvent> {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .find(|event| *event == crate::LibraryEvent::Changed)
+}

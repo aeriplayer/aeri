@@ -11,13 +11,13 @@ use aeri_player::{ApplyReport, CheckReport, PlayerError};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Empty, TestAppContext, VisualTestContext, WindowOptions, open_window,
+    AppContext as _, Empty, Entity, TestAppContext, VisualTestContext, WindowOptions, open_window,
 };
 
 use crate::commands::{Commands, Review};
 use crate::testing::{
-    Library, PAUSED_AT, Rooted, bind_default_keys, click, hold_enter, pause_part_way, redraw,
-    release_enter, stored_position, tap,
+    Library, PAUSED_AT, Rooted, bind_default_keys, click, hold_enter, key_down, key_up,
+    pause_part_way, redraw, release_enter, stored_position, tap,
 };
 use crate::tokens;
 
@@ -436,6 +436,43 @@ fn a_held_enter_with_no_button_focused_writes_once(app: &TestAppContext) {
 
     assert_eq!(applies(&calls), 1);
     assert!(dialog_is_open(cx));
+}
+
+/// Enter pressed while the check runs, and still down when it passes. `marked` is whether the
+/// platform says that a repeat is one; X11 does not.
+fn enter_held_through_the_check(app: &TestAppContext, marked: bool) {
+    let (_library, changes, answers) = passing();
+    let report = answers.check.expect("an answer").expect("checked");
+    let preview: Rc<RefCell<Option<Entity<super::Preview>>>> = Rc::default();
+    let opened = Rc::clone(&preview);
+    app.update(|cx| {
+        cx.observe_new::<super::Preview>(move |_, _, cx| *opened.borrow_mut() = Some(cx.entity()))
+            .detach();
+    });
+    let (calls, cx) = harness(app, changes, Answers::default());
+
+    key_down(cx, "enter", false);
+    let preview = preview.borrow().clone().expect("the preview is open");
+    cx.update(|_, cx| preview.update(cx, |preview, cx| preview.checked(Some(Ok(report)), cx)));
+    redraw(cx);
+    key_down(cx, "enter", marked);
+
+    assert_eq!(applies(&calls), 0);
+    key_up(cx, "enter");
+    tap(cx, "enter");
+    assert_eq!(applies(&calls), 1, "a new press accepts");
+}
+
+#[gpui_kit::test]
+fn an_enter_held_through_the_check_writes_nothing(app: &TestAppContext) {
+    enter_held_through_the_check(app, true);
+}
+
+#[gpui_kit::test]
+fn an_enter_held_through_the_check_writes_nothing_when_repeats_are_not_marked(
+    app: &TestAppContext,
+) {
+    enter_held_through_the_check(app, false);
 }
 
 #[gpui_kit::test]

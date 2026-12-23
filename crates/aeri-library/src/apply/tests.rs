@@ -8,7 +8,7 @@ use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Tags};
 use super::*;
 use crate::read::read_track;
 use crate::scan::ScanReport;
-use crate::testing::{World, panic_on_read};
+use crate::testing::{World, arrived_change, next_change, panic_on_read};
 use crate::watch::QUIET;
 use crate::write::{TagProblem, WriteError};
 use crate::{Library, LibraryEvent};
@@ -480,7 +480,7 @@ async fn an_applied_change_set_is_published_once() {
         .scan(world.music())
         .await
         .expect("it is scanned");
-    assert_eq!(inbox.recv().await, Some(LibraryEvent::Changed));
+    assert_eq!(next_change(&mut inbox).await, Some(LibraryEvent::Changed));
 
     applied(
         &world,
@@ -488,8 +488,8 @@ async fn an_applied_change_set_is_published_once() {
     )
     .await;
 
-    assert_eq!(inbox.try_recv(), Ok(LibraryEvent::Changed));
-    assert!(inbox.try_recv().is_err());
+    assert_eq!(arrived_change(&mut inbox), Some(LibraryEvent::Changed));
+    assert!(arrived_change(&mut inbox).is_none());
 }
 
 #[tokio::test]
