@@ -186,7 +186,7 @@ fn running<'a>(
     kind: fn(Arc<ChangeSet>) -> JobKind,
 ) -> Running<'a> {
     let total = changes.files().len() as u64;
-    Running::start(notify, kind(Arc::clone(changes)), Some(total))
+    Running::start(notify, kind(Arc::clone(changes)), Some(total), None)
 }
 
 fn check_all(changes: &Arc<ChangeSet>, reply: oneshot::Sender<CheckReport>, notify: &Notify) {

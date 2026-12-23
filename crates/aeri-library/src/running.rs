@@ -1,6 +1,6 @@
 //! A job the library is running, as its owner is told of it.
 
-use aeri_core::{Job, JobKind};
+use aeri_core::{Job, JobKind, Stopper};
 
 use crate::library::{LibraryEvent, Notify};
 
@@ -12,9 +12,15 @@ pub(crate) struct Running<'a> {
 }
 
 impl<'a> Running<'a> {
-    pub(crate) fn start(notify: &'a Notify, kind: JobKind, total: Option<u64>) -> Self {
+    pub(crate) fn start(
+        notify: &'a Notify,
+        kind: JobKind,
+        total: Option<u64>,
+        stopper: Option<Stopper>,
+    ) -> Self {
         let mut job = Job::new(kind);
         job.total = total;
+        job.stopper = stopper;
         let running = Self { notify, job };
         running.tell();
         running
@@ -60,7 +66,7 @@ mod tests {
         };
 
         let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
-            let _running = Running::start(&notify, kind, None);
+            let _running = Running::start(&notify, kind, None, None);
             panic!("the job failed");
         }));
 

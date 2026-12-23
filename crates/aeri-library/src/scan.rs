@@ -4,6 +4,9 @@
 //! The writer applies each batch in one transaction and publishes a snapshot after it. The channel
 //! between them is short, so a fast scanner waits for a slow disk instead of filling memory, and
 //! between batches the writer checks its own queue, so a shutdown or an abandoned scan ends it.
+//! The scanner looks at the scan's [`Stopper`] between two entries of the listing and between two
+//! files, and the writer sets it to end the scanner too. A scan its caller stopped still writes
+//! what was read, and marks nothing missing.
 //!
 //! - A parser that panics on one file makes that file unreadable, and the scan goes on.
 //! - A file whose tags were read, and whose size and modification time equal the stored ones, is
@@ -22,7 +25,7 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use aeri_core::{Codec, FileStamp, JobKind};
+use aeri_core::{Codec, FileStamp, JobKind, Stopper};
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
 use rusqlite::{Connection, OptionalExtension as _, Statement, Transaction, params};
 use tokio::sync::oneshot;
@@ -52,6 +55,9 @@ pub struct ScanReport {
     /// Files that could not be read. One with a row keeps its tags; one that was never read and
     /// is back where it was is counted in `added` too.
     pub unreadable: u64,
+    /// Whether the scan was stopped before it had looked at every file. The counts are of what
+    /// it did until then, and it marked nothing missing.
+    pub stopped: bool,
 }
 
 /// Where a scan's answer goes.
@@ -85,6 +91,8 @@ enum Message {
     Listed(u64),
     Batch(Batch),
     Finished(Finished),
+    /// The scanner was asked to stop, and has sent all that it read.
+    Stopped,
 }
 
 #[derive(Default)]
@@ -140,9 +148,16 @@ pub(crate) enum Flow {
     Stop,
 }
 
-/// Scans `root` and answers `reply`; the writer's side of a scan.
-pub(crate) fn run(store: &mut Store, root: &Path, reply: Reply, writer: &mut Writer) -> Flow {
-    let (result, flow) = scan(store, root, &reply, writer);
+/// Scans `root` and answers `reply`; the writer's side of a scan. `stopper` is there when a
+/// caller started the scan.
+pub(crate) fn run(
+    store: &mut Store,
+    root: &Path,
+    reply: Reply,
+    stopper: Option<Stopper>,
+    writer: &mut Writer,
+) -> Flow {
+    let (result, flow) = scan(store, root, &reply, stopper, writer);
     if let Some(result) = result
         && reply.send(result).is_err()
     {
@@ -155,18 +170,22 @@ fn scan(
     store: &mut Store,
     root: &Path,
     reply: &Reply,
+    stopper: Option<Stopper>,
     writer: &mut Writer,
 ) -> (Option<Result<ScanReport, LibraryError>>, Flow) {
     let canonical = match resolve(root) {
         Ok(path) => path,
         Err(error) => return (Some(Err(error)), Flow::Continue),
     };
+    // What ends the scanner. A rescan nobody asked for has one too, which only the writer holds.
+    let halt = stopper.clone().unwrap_or_default();
     let mut running = Running::start(
         &writer.notify,
         JobKind::Scan {
             root: canonical.clone(),
         },
         None,
+        stopper,
     );
     // Listed first: on Linux, watching a folder walks its whole tree.
     writer.watcher.add(&canonical);
@@ -182,11 +201,12 @@ fn scan(
 
     let (sender, receiver) = sync_channel(IN_FLIGHT);
     let walker = canonical.clone();
+    let scanner_halt = halt.clone();
     let scanner = match thread::Builder::new()
         .name("aeri-library-scan".into())
         .spawn(move || {
-            if scan_tree(&walker, &known, &sender).is_err() {
-                tracing::debug!("the scan was stopped before it finished");
+            if scan_tree(&walker, &known, &scanner_halt, &sender).is_err() {
+                tracing::debug!("the writer left the scan before it finished");
             }
         }) {
         Ok(scanner) => scanner,
@@ -215,10 +235,19 @@ fn scan(
             Ok(Message::Finished(finished)) => {
                 break Some(finish(store, &canonical, &finished, &mut report));
             }
+            Ok(Message::Stopped) => {
+                report.stopped = true;
+                break Some(Ok(report));
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break Some(Err(LibraryError::Stopped)),
         }
     };
+    // A scan that did not get to its answer may leave the scanner listing. One that did is left
+    // alone, so that its stopper says only what was asked of it.
+    if !matches!(outcome, Some(Ok(_))) {
+        halt.stop();
+    }
     drop(receiver);
     if scanner.join().is_err() {
         tracing::error!("the library scan thread panicked");
@@ -278,11 +307,24 @@ fn prepare(connection: &Connection, root: &Path) -> rusqlite::Result<KnownFiles>
     rows.collect()
 }
 
-/// Walks `root`, compares, reads what needs it, and sends the results to the writer.
-fn scan_tree(root: &Path, known: &KnownFiles, sender: &SyncSender<Message>) -> Result<(), Stopped> {
+/// The audio files a walk found.
+struct Listing {
+    candidates: Vec<PathBuf>,
+    /// Whether the walk could read the whole tree.
+    complete: bool,
+}
+
+/// Collects the audio files among `entries`; `None` once `halt` asks, without taking the rest.
+fn list(
+    entries: impl IntoIterator<Item = jwalk::Result<jwalk::DirEntry<((), ())>>>,
+    halt: &Stopper,
+) -> Option<Listing> {
     let mut candidates = Vec::new();
     let mut complete = true;
-    for entry in jwalk::WalkDir::new(root) {
+    for entry in entries {
+        if halt.stop_requested() {
+            return None;
+        }
         match entry {
             Ok(entry) => {
                 // A directory that cannot be listed is reported on the entry that names it.
@@ -304,6 +346,28 @@ fn scan_tree(root: &Path, known: &KnownFiles, sender: &SyncSender<Message>) -> R
             }
         }
     }
+    Some(Listing {
+        candidates,
+        complete,
+    })
+}
+
+/// Walks `root`, compares, reads what needs it, and sends the results to the writer, until
+/// `halt` asks it to stop.
+fn scan_tree(
+    root: &Path,
+    known: &KnownFiles,
+    halt: &Stopper,
+    sender: &SyncSender<Message>,
+) -> Result<(), Unheard> {
+    let send = |message| sender.send(message).map_err(|_| Unheard);
+    let Some(Listing {
+        candidates,
+        complete,
+    }) = list(jwalk::WalkDir::new(root), halt)
+    else {
+        return send(Message::Stopped);
+    };
 
     let seen: HashSet<&[u8]> = candidates
         .iter()
@@ -316,28 +380,31 @@ fn scan_tree(root: &Path, known: &KnownFiles, sender: &SyncSender<Message>) -> R
         .collect();
 
     let count = |files: usize| u64::try_from(files).unwrap_or(u64::MAX);
-    sender
-        .send(Message::Listed(count(candidates.len())))
-        .map_err(|_| Stopped)?;
-    candidates.par_chunks(CHUNK).try_for_each(|chunk| {
+    send(Message::Listed(count(candidates.len())))?;
+    // `None` when a chunk was left short, or could not be sent.
+    let whole = candidates.par_chunks(CHUNK).try_for_each(|chunk| {
         let mut interner = Interner::default();
-        let mut batch = Batch {
-            examined: count(chunk.len()),
-            ..Batch::default()
-        };
+        let mut batch = Batch::default();
         for path in chunk {
+            if halt.stop_requested() {
+                break;
+            }
             examine(path, known, &mut interner, &mut batch);
+            batch.examined += 1;
         }
-        sender.send(Message::Batch(batch)).map_err(|_| Stopped)
-    })?;
-    sender
-        .send(Message::Finished(Finished { vanished, complete }))
-        .map_err(|_| Stopped)
+        let all = batch.examined == count(chunk.len());
+        send(Message::Batch(batch)).ok()?;
+        all.then_some(())
+    });
+    send(match whole {
+        Some(()) => Message::Finished(Finished { vanished, complete }),
+        None => Message::Stopped,
+    })
 }
 
 /// The writer has stopped listening.
 #[derive(Debug)]
-struct Stopped;
+struct Unheard;
 
 fn is_audio(path: &Path) -> bool {
     path.extension()

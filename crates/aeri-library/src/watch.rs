@@ -167,6 +167,7 @@ fn rescan(jobs: &jobs::UnboundedSender<Job>, roots: Vec<PathBuf>) -> bool {
         let job = Job::Scan {
             root: root.clone(),
             reply,
+            stopper: None,
         };
         if jobs.send(job).is_err() {
             return false;

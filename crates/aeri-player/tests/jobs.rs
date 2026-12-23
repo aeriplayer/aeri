@@ -185,6 +185,82 @@ mod tests {
         jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
     }
 
+    /// More files than a scan can read while the writer is held at its first batch: each pool
+    /// thread may hold one chunk of 256, the channel two and the writer one.
+    fn more_files_than_a_held_scan_reads() -> usize {
+        let threads = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        (threads + 4) * 256
+    }
+
+    #[tokio::test]
+    async fn a_stopped_scan_reports_what_it_read_marks_nothing_missing_and_a_later_one_completes() {
+        let world = World::new();
+        let gone = world.put("gone.flac");
+        world.open().scan(world.music()).await.expect("it scans");
+        // Changed while nothing watches.
+        fs_err::remove_file(gone).expect("removed");
+        let first = world.put("0.flac");
+        let total = more_files_than_a_held_scan_reads();
+        for copy in 1..total {
+            fs_err::hard_link(&first, world.music().join(format!("{copy}.flac"))).expect("linked");
+        }
+        let player = world.open();
+        let lock = world.lock();
+
+        let running = scan(&player, world.music());
+        let jobs = jobs_when(&player, "the listing", |jobs| {
+            jobs.iter().any(|job| job.total.is_some())
+        })
+        .await;
+        jobs[0]
+            .stopper
+            .as_ref()
+            .expect("a caller started it")
+            .stop();
+        drop(lock);
+
+        let stopped = running.await.expect("joined").expect("it answers");
+        let total = u64::try_from(total).expect("small");
+        assert!(stopped.stopped, "{stopped:?}");
+        assert!(stopped.added < total, "{stopped:?}");
+        assert_eq!(stopped.missing, 0);
+        let shown = player.library().borrow().tracks().len();
+        assert_eq!(
+            u64::try_from(shown).expect("small"),
+            stopped.added + 1,
+            "what was read, and the file whose absence went unnoticed"
+        );
+
+        let completed = player.scan(world.music()).await.expect("it scans");
+        assert!(!completed.stopped);
+        assert_eq!(
+            (completed.added, completed.unchanged, completed.missing),
+            (total - stopped.added, stopped.added, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_a_scan_that_has_ended_does_nothing() {
+        let world = World::new();
+        world.put("a.flac");
+        let player = world.open();
+        let lock = world.lock();
+        let running = scan(&player, world.music());
+        let jobs = jobs_when(&player, "the scan", |jobs| !jobs.is_empty()).await;
+        drop(lock);
+        running.await.expect("joined").expect("it scans");
+
+        jobs[0]
+            .stopper
+            .as_ref()
+            .expect("a caller started it")
+            .stop();
+
+        world.put("b.flac");
+        let next = player.scan(world.music()).await.expect("it scans");
+        assert!(!next.stopped);
+    }
+
     #[tokio::test]
     async fn a_change_under_a_watched_folder_lists_a_scan_nobody_asked_for() {
         let world = World::new();
@@ -204,6 +280,7 @@ mod tests {
                 root: world.resolved_music()
             }
         );
+        assert_eq!(jobs[0].stopper, None);
         jobs_when(&player, "the rescan to leave", <[Job]>::is_empty).await;
     }
 
