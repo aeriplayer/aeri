@@ -104,6 +104,7 @@ mod tests {
 
         assert_eq!((first.done, first.total), (0, None));
         assert_ne!(first.id, second.id);
+        assert_ne!(first.id.number(), second.id.number());
     }
 
     #[test]
