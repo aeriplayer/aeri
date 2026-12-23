@@ -80,9 +80,9 @@ pub enum Normalization {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OtherTag {
-    /// An `ID3v1` tag at the end of an MP3.
+    /// An `ID3v1` tag at the end of a file.
     Id3v1,
-    /// An APE tag in an MP3.
+    /// An APE tag in an MP3, or at the end of a FLAC.
     Ape,
     /// An `ID3v2` tag in front of a FLAC.
     Id3v2InFlac,

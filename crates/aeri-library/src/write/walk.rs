@@ -63,6 +63,117 @@ pub(super) fn without_ape(bytes: &[u8]) -> Option<usize> {
     bytes.len().checked_sub(length)
 }
 
+/// The length of `bytes` without the `ID3v1` tags they end with.
+///
+/// An APE footer's preamble, `APETAGEX`, holds `TAG` where such a tag would start, and an APE
+/// tag that ends the bytes may hold it anywhere.
+pub(super) fn without_id3v1(bytes: &[u8]) -> usize {
+    let start = id3v2_len(bytes).unwrap_or(0);
+    let mut end = bytes.len();
+    while let Some(at) = end.checked_sub(128).filter(|&at| at >= start)
+        && bytes[at..end].starts_with(b"TAG")
+        && !bytes[..end]
+            .last_chunk::<32>()
+            .is_some_and(|footer| footer.starts_with(b"APETAGEX"))
+        && !at
+            .checked_sub(3)
+            .is_some_and(|preamble| bytes[preamble..end].starts_with(b"APETAGEX"))
+    {
+        end = at;
+    }
+    end
+}
+
+/// Whether an `ID3v2` tag ends `bytes`, or has only `ID3v1` and APE tags after it.
+pub(super) fn has_id3v2_at_end(bytes: &[u8]) -> bool {
+    let mut end = bytes.len();
+    loop {
+        let rest = &bytes[..end];
+        let shorter = without_ape(rest).unwrap_or_else(|| without_id3v1(rest));
+        if shorter == end {
+            return ends_with_id3v2_footer(rest);
+        }
+        end = shorter;
+    }
+}
+
+/// What `bytes` end with: APE and `ID3v1` tags, in any number and order.
+#[derive(Debug)]
+pub(super) struct EndTags {
+    /// The length of the bytes without them.
+    pub(super) before: usize,
+    pub(super) id3v1: bool,
+    pub(super) ape: bool,
+}
+
+/// Whether the 128 bytes of `tag`, which start with `TAG`, are laid out as an `ID3v1` tag. FLAC
+/// audio can hold any bytes, so the mark alone is not enough to cut them.
+fn is_id3v1(tag: &[u8]) -> bool {
+    // Title, artist, album, year and comment, which `ID3v1.1` ends with a NUL and a track number
+    // of any value. The genre that follows may be any byte too.
+    tag.get(3..127).is_some_and(|text| {
+        let text = match text {
+            [text @ .., 0, _track] => text,
+            text => text,
+        };
+        text.iter()
+            .all(|&byte| byte == 0 || !byte.is_ascii_control())
+    })
+}
+
+/// The tags `bytes` end with. The error says why they cannot be told from what comes before them:
+/// an APE tag that is not whole, so that its size cannot be trusted to say where it starts, or
+/// bytes with the mark of an `ID3v1` tag that are none.
+pub(super) fn end_tags(bytes: &[u8]) -> Result<EndTags, &'static str> {
+    let mut tags = EndTags {
+        before: bytes.len(),
+        id3v1: false,
+        ape: false,
+    };
+    loop {
+        let rest = &bytes[..tags.before];
+        if rest
+            .last_chunk::<32>()
+            .is_some_and(|footer| footer.starts_with(b"APETAGEX"))
+        {
+            tags.before = whole_ape(rest).ok_or("its APE tag is damaged")?;
+            tags.ape = true;
+        } else {
+            let shorter = without_id3v1(rest);
+            if shorter == tags.before {
+                return Ok(tags);
+            }
+            if !rest[shorter..].chunks(128).all(is_id3v1) {
+                return Err("the 128 bytes at its end start with TAG but are no ID3v1 tag");
+            }
+            tags.before = shorter;
+            tags.id3v1 = true;
+        }
+    }
+}
+
+/// [`without_ape`], when the header the footer announces is there and the items it counts fill
+/// the size it gives.
+fn whole_ape(bytes: &[u8]) -> Option<usize> {
+    let start = without_ape(bytes)?;
+    let (tag, footer) = bytes.get(start..)?.split_last_chunk::<32>()?;
+    let mut items = if footer[23] & 0x80 != 0 {
+        let (header, items) = tag.split_first_chunk::<32>()?;
+        header.starts_with(b"APETAGEX").then_some(items)?
+    } else {
+        tag
+    };
+    for _ in 0..u32::from_le_bytes(*footer[16..].first_chunk()?) {
+        // The value's length and flags, the key up to its NUL, then the value.
+        let (length, after) = items.split_first_chunk::<4>()?;
+        let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
+        let key = after.get(4..)?;
+        let nul = key.iter().position(|&byte| byte == 0)?;
+        items = key.get(nul.checked_add(1)?.checked_add(length)?..)?;
+    }
+    items.is_empty().then_some(start)
+}
+
 /// Four bytes of seven bits each.
 fn syncsafe(bytes: &[u8]) -> Option<usize> {
     let bytes: &[u8; 4] = bytes.first_chunk()?;
@@ -168,6 +279,12 @@ fn blocks(bytes: &[u8]) -> Option<Blocks<'_>> {
         }
         rest = after;
     }
+}
+
+/// What follows the last metadata block of the FLAC file `bytes`. `None` when its metadata
+/// blocks cannot be walked.
+pub(super) fn flac_audio(bytes: &[u8]) -> Option<&[u8]> {
+    blocks(bytes).map(|(_, audio)| audio)
 }
 
 /// The bytes of each `VORBIS_COMMENT` block of the FLAC file `bytes`, after any `ID3v2` tag.
