@@ -528,4 +528,34 @@ mod tests {
             .await;
         assert_eq!(entry_ids(&world.state(), list), before);
     }
+
+    #[tokio::test]
+    async fn an_entry_added_through_a_symlinked_directory_is_the_scanned_track() {
+        let world = World::new();
+        let file = world.put("alpha", "sine.flac");
+        let link = world.directory.path().join("link");
+        fs_err::os::unix::fs::symlink(world.music(), &link).expect("linked");
+        world.scan().await;
+        let list = world
+            .player
+            .create_playlist("plain".to_owned())
+            .await
+            .expect("creates");
+        world
+            .player
+            .append(list, vec![link.join("alpha").join("sine.flac")])
+            .await
+            .expect("appends");
+
+        let tagged = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aeri-library/tests/fixtures/cover-embedded.flac");
+        fs_err::copy(tagged, &file).expect("the file is replaced");
+        world.scan().await;
+
+        world
+            .until("the entry to take the new title", |state| {
+                titles(state, list) == [Some("Covered".to_owned())]
+            })
+            .await;
+    }
 }

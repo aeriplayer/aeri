@@ -38,13 +38,26 @@ pub(crate) fn run(store: &mut Store, paths: &[PathBuf], reply: Reply) {
     }
 }
 
+/// `path` as a scan would store it, with its symlinks resolved. For a file that is not there,
+/// those of the folders that are; a path none of which can be resolved stays as given.
+fn resolved(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|ancestor| {
+            let mut canonical = fs_err::canonicalize(ancestor).ok()?;
+            canonical.extend(path.strip_prefix(ancestor).ok()?);
+            Some(canonical)
+        })
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// A track for each path, in order. A file the library has not read, or that changed, is read
 /// now. One that cannot be read still gets a row, without tags, and one that is not there gets a
 /// row marked missing, so that an entry can always point at it.
 fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Track>>> {
+    let named: Vec<PathBuf> = paths.par_iter().map(|path| resolved(path)).collect();
     let mut index: HashMap<&Path, usize> = HashMap::new();
     let mut unique: Vec<&Path> = Vec::new();
-    let order: Vec<usize> = paths
+    let order: Vec<usize> = named
         .iter()
         .map(|path| {
             *index.entry(path.as_path()).or_insert_with(|| {
