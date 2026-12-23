@@ -7,6 +7,7 @@
 //! every frontend.
 
 mod apply;
+mod caught;
 mod cover;
 mod error;
 mod intern;
