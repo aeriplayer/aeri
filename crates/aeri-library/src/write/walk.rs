@@ -67,7 +67,7 @@ pub(super) fn without_ape(bytes: &[u8]) -> Option<usize> {
 ///
 /// An APE footer's preamble, `APETAGEX`, holds `TAG` where such a tag would start, and an APE
 /// tag that ends the bytes may hold it anywhere.
-pub(super) fn without_id3v1(bytes: &[u8]) -> usize {
+fn without_id3v1(bytes: &[u8]) -> usize {
     let start = id3v2_len(bytes).unwrap_or(0);
     let mut end = bytes.len();
     while let Some(at) = end.checked_sub(128).filter(|&at| at >= start)
@@ -106,8 +106,8 @@ pub(super) struct EndTags {
     pub(super) ape: bool,
 }
 
-/// Whether the 128 bytes of `tag`, which start with `TAG`, are laid out as an `ID3v1` tag. FLAC
-/// audio can hold any bytes, so the mark alone is not enough to cut them.
+/// Whether the 128 bytes of `tag`, which start with `TAG`, are laid out as an `ID3v1` tag. Audio
+/// can hold any bytes, so the mark alone is not enough to cut them.
 fn is_id3v1(tag: &[u8]) -> bool {
     // Title, artist, album, year and comment, which `ID3v1.1` ends with a NUL and a track number
     // of any value. The genre that follows may be any byte too.
@@ -325,15 +325,10 @@ fn after_id3v2(bytes: &[u8]) -> Option<&[u8]> {
     bytes.get(id3v2_len(bytes).unwrap_or(0)..)
 }
 
-/// What the MP3 `written` changed of `original` after the `ID3v2` tag. With `may_shorten`, as
-/// when a tag at the end is removed, what follows may be only the start of what did.
-pub(super) fn mp3_difference(
-    original: &[u8],
-    written: &[u8],
-    may_shorten: bool,
-) -> Option<&'static str> {
+/// What the MP3 `written` changed of `original` after the `ID3v2` tag.
+pub(super) fn mp3_difference(original: &[u8], written: &[u8]) -> Option<&'static str> {
     let kept = match (after_id3v2(original), after_id3v2(written)) {
-        (Some(old), Some(new)) => old.starts_with(new) && (may_shorten || old.len() == new.len()),
+        (Some(old), Some(new)) => old == new,
         _ => false,
     };
     (!kept).then_some("the audio")

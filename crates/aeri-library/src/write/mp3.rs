@@ -13,7 +13,7 @@ use lofty::id3::v2::{
 };
 use lofty::io::FileLike;
 use lofty::mpeg::MpegFile;
-use lofty::tag::{TagExt as _, TagType};
+use lofty::tag::TagExt as _;
 
 use crate::read::{self, Id3Frame, Origin, Raw, genre, map};
 use crate::write::check::{Contents, agree, chain, failed, parse_options, write_options};
@@ -462,49 +462,51 @@ fn upgrades(
     }
 }
 
-/// Cuts `file`, which holds `bytes`, to `length`, and says whether that removed anything.
-pub(super) fn cut<F: FileLike>(file: &mut F, bytes: &[u8], length: usize) -> std::io::Result<bool> {
-    if length == bytes.len() {
-        return Ok(false);
-    }
-    file.truncate(length as u64)?;
-    Ok(true)
-}
-
+/// Writes `tags` into `file`, and gives the length of `bytes` whose audio the write keeps: all
+/// of it but the tags at its end.
 pub(super) fn rewrite<F>(
     file: &mut F,
     bytes: &[u8],
     before: &Contents,
     tags: &WritableTags,
     done: &mut Vec<Normalization>,
-) -> Result<(), WriteError>
+) -> Result<usize, WriteError>
 where
     F: FileLike,
 {
-    let not_strict = |reason| WriteError::NotStrict {
+    let not_strict = |reason: &str| WriteError::NotStrict {
         path: before.path(),
-        reason,
+        reason: reason.into(),
     };
     // Neither parser reads a tag there, so a write would leave it behind, unseen.
     if walk::has_id3v2_at_end(bytes) {
-        return Err(not_strict("it has an ID3v2 tag at the end".into()));
+        return Err(not_strict("it has an ID3v2 tag at the end"));
     }
-    // `lofty`'s strict parse refuses an `ID3v1` tag without a four-digit year, and the write
-    // removes the tag anyway, so it goes before the parse.
-    let kept_bytes = &bytes[..walk::without_id3v1(bytes)];
-    let mpeg = MpegFile::read_from(&mut Cursor::new(kept_bytes), parse_options(true))
-        .map_err(|error| not_strict(chain(&error)))?;
+    // Looked for behind the `ID3v2` tag only, so that nothing in it is taken for a tag.
+    let audio = bytes
+        .get(walk::id3v2_len(bytes).unwrap_or(0)..)
+        .ok_or_else(|| not_strict("its ID3v2 tag is longer than the file"))?;
+    let end = walk::end_tags(audio).map_err(not_strict)?;
+    let length = bytes.len() - audio.len() + end.before;
+    // They go before the parse: `lofty`'s strict parse refuses an `ID3v1` tag without a
+    // four-digit year, and `lofty` removes an APE tag by a size it does not check.
+    let mpeg = MpegFile::read_from(&mut Cursor::new(&bytes[..length]), parse_options(true))
+        .map_err(|error| not_strict(&chain(&error)))?;
+    // `lofty` also finds one behind a Lyrics3 tag, where it is not looked for above.
+    if mpeg.ape().is_some() {
+        return Err(not_strict("it has an APE tag that is not at the end"));
+    }
     let has_frames =
         !(before.raws.is_empty() && before.rest.is_empty() && before.pictures.is_empty());
     // A tag anywhere else would be left behind the one written.
     if has_frames && !bytes.starts_with(b"ID3") {
-        return Err(not_strict("its ID3v2 tag is not at the start".into()));
+        return Err(not_strict("its ID3v2 tag is not at the start"));
     }
     let parsed = mpeg.id3v2().cloned().unwrap_or_default();
     agree(before, map::ID3, &raws(&parsed), false)?;
     let frames = if mpeg.id3v2().is_some() {
         let frames = walk::frames(bytes)
-            .ok_or_else(|| not_strict("its ID3v2 frames do not fill the tag".into()))?;
+            .ok_or_else(|| not_strict("its ID3v2 frames do not fill the tag"))?;
         all_seen(&frames, before)?;
         upgrades(&parsed, &frames, before, done);
         frames
@@ -527,21 +529,13 @@ where
         path: before.path(),
         source,
     };
-    let mut id3v1 = cut(file, bytes, kept_bytes.len()).map_err(io)?;
+    file.truncate(length as u64).map_err(io)?;
     file.rewind().map_err(io)?;
     tag.save_to(file, write_options())
         .map_err(|error| failed(before.path(), &error))?;
-    if mpeg.ape().is_some() {
-        file.rewind().map_err(io)?;
-        TagType::Ape
-            .remove_from(file, write_options())
-            .map_err(|error| failed(before.path(), &error))?;
-    }
     let mut written = Vec::new();
     file.rewind().map_err(io)?;
     file.read_to_end(&mut written).map_err(io)?;
-    // One that was in front of the APE tag is at the end now.
-    id3v1 |= cut(file, &written, walk::without_id3v1(&written)).map_err(io)?;
 
     // A tag without frames is not written at all.
     let left = if written.starts_with(b"ID3") {
@@ -555,11 +549,11 @@ where
     all_written(&frames, &left, before)?;
     ungrouped(&frames, &left, done);
 
-    if id3v1 {
+    if end.id3v1 {
         done.push(Normalization::TagRemoved(OtherTag::Id3v1));
     }
-    if mpeg.ape().is_some() {
+    if end.ape {
         done.push(Normalization::TagRemoved(OtherTag::Ape));
     }
-    Ok(())
+    Ok(length)
 }

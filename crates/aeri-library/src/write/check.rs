@@ -18,7 +18,7 @@ use symphonia::core::meta::{MetadataRevision, RawValue, StandardTag, StandardVis
 
 use crate::intern::Interner;
 use crate::read::{self, Origin, Raw, ReadError, TrackRead, map};
-use crate::write::{Normalization, OtherTag, WritableTags, WriteError, flac, mp3, walk};
+use crate::write::{Normalization, WritableTags, WriteError, flac, mp3, walk};
 
 #[cfg(test)]
 mod tests;
@@ -287,8 +287,7 @@ where
     let kept = if before.is_flac() {
         flac::rewrite(file, &bytes, before, tags, &mut done)?
     } else {
-        mp3::rewrite(file, &bytes, before, tags, &mut done)?;
-        bytes.len()
+        mp3::rewrite(file, &bytes, before, tags, &mut done)?
     };
 
     // `verify` reads tags and pictures, so the rest of the file is compared here.
@@ -298,13 +297,7 @@ where
     let difference = if before.is_flac() {
         walk::flac_difference(&bytes[..kept], &written)
     } else {
-        let tag_removed = done.iter().any(|change| {
-            matches!(
-                change,
-                Normalization::TagRemoved(OtherTag::Id3v1 | OtherTag::Ape)
-            )
-        });
-        walk::mp3_difference(&bytes, &written, tag_removed)
+        walk::mp3_difference(&bytes[..kept], &written)
     };
     if let Some(what) = difference {
         return Err(WriteError::WouldLose {

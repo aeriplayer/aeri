@@ -455,6 +455,63 @@ fn a_flac_ape_tag_whose_footer_does_not_fit_its_items_is_refused() {
     }
 }
 
+/// The footer of an APE tag without a header: its `size` and the number of its items.
+fn ape_footer(size: u32, items: u32) -> Vec<u8> {
+    let fields = [2000, size, items, 0].map(u32::to_le_bytes).concat();
+    [b"APETAGEX".as_slice(), &fields, &[0; 8]].concat()
+}
+
+#[test]
+fn an_mp3_ape_tag_whose_size_reaches_into_the_audio_is_refused_and_the_file_left_as_it_was() {
+    let directory = tempfile::tempdir().expect("the directory is made");
+    let path = directory.path().join("track.mp3");
+    // A tag of no items, whose size says it has 200 bytes of them.
+    let original = [bytes("id3v23-utf16.mp3"), ape_footer(232, 0)].concat();
+    fs_err::write(&path, &original).expect("it is written");
+    let planned = FileStamp::of(&fs_err::metadata(&path).expect("there")).expect("stamp");
+    let tags = writable(&with(&own(&original), "ALBUM", &["X"]));
+
+    for error in [
+        check(&path, planned, &tags).map(drop),
+        write(&path, planned, &tags).map(drop),
+    ] {
+        assert!(
+            matches!(
+                &error,
+                Err(WriteError::NotStrict { reason, .. }) if reason.contains("APE tag")
+            ),
+            "{error:?}"
+        );
+    }
+    assert!(fs_err::read(&path).expect("it reads") == original);
+}
+
+#[test]
+fn an_mp3_ape_tag_behind_a_lyrics3_tag_is_refused() {
+    let lyrics = b"LYRICSBEGINETT00005Title000024LYRICS200".to_vec();
+    let audio = bytes("id3v23-utf16.mp3");
+    let original = [audio, ape(), lyrics, id3v1(*b"2001")].concat();
+
+    let error = refused(&original, &own(&original));
+
+    assert!(
+        matches!(&error, WriteError::NotStrict { reason, .. } if reason.contains("APE tag")),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_mp3_that_ends_with_the_id3v1_mark_and_no_id3v1_tag_is_refused() {
+    let original = [bytes("id3v23-utf16.mp3"), id3v1_with(3, &[1; 124])].concat();
+
+    let error = refused(&original, &own(&original));
+
+    assert!(
+        matches!(&error, WriteError::NotStrict { reason, .. } if reason.contains("start with TAG")),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_id3v1_mark_in_a_flac_metadata_block_is_not_cut_as_a_tag() {
     // A FLAC with so little audio that its last 128 bytes start in a comment, with `TAG`.
@@ -1208,10 +1265,11 @@ fn an_ape_tag_that_holds_an_id3v1_mark_is_not_cut_as_one() {
     let original = [tagged, item, footer].concat();
     assert!(original[original.len() - 128..].starts_with(b"TAG"));
 
-    // `lofty` takes the mark for an `ID3v1` tag too, so the file is refused, whole.
-    let error = refused(&original, &own(&original));
+    let (file, done) = written(&original, &own(&original));
 
-    assert!(matches!(error, WriteError::NotStrict { .. }), "{error}");
+    let length = walk::id3v2_len(&file).expect("it starts with a tag");
+    assert!(file[length..] == bytes("no-tags.mp3"), "the audio changed");
+    assert_eq!(said(&done), ["APE tag removed"]);
 }
 
 /// A file on a disk with no room left.
@@ -1626,33 +1684,26 @@ fn a_flac_may_differ_only_in_padding_comments_and_pictures() {
 }
 
 #[test]
-fn an_mp3_may_lose_only_its_end_and_only_when_a_tag_there_is_recorded() {
+fn an_mp3_keeps_everything_after_its_tag_byte_for_byte() {
     let tagged = |frames: &[u8], after: &[u8]| [tag(4, 0, frames), after.to_vec()].concat();
-    let original = tagged(b"old", &[b"audio".as_slice(), &id3v1([0; 4])].concat());
-    let cut = tagged(b"newer", b"audio");
+    let original = tagged(b"old", b"audio");
 
-    assert_eq!(walk::mp3_difference(&original, &cut, true), None);
     assert_eq!(
-        walk::mp3_difference(&original, &cut, false),
-        Some("the audio")
+        walk::mp3_difference(&original, &tagged(b"newer", b"audio")),
+        None
     );
     assert_eq!(
-        walk::mp3_difference(b"audio", &tagged(b"new", b"audio"), false),
+        walk::mp3_difference(b"audio", &tagged(b"new", b"audio")),
         None
     );
     for written in [
         tagged(b"new", b"audiO"),
-        tagged(
-            b"new",
-            &[b"audio".as_slice(), &id3v1([0; 4]), b"!"].concat(),
-        ),
+        tagged(b"new", b"audi"),
+        tagged(b"new", b"audio!"),
         // A tag that says it is longer than the file.
         tag(4, 0, &[0; 8])[..12].to_vec(),
     ] {
-        assert_eq!(
-            walk::mp3_difference(&original, &written, true),
-            Some("the audio")
-        );
+        assert_eq!(walk::mp3_difference(&original, &written), Some("the audio"));
     }
 }
 
@@ -1662,12 +1713,11 @@ proptest! {
         original in proptest::collection::vec(any::<u8>(), 0..200),
         written in proptest::collection::vec(any::<u8>(), 0..200),
         header in prop_oneof![Just(&b""[..]), Just(&b"fLaC"[..]), Just(&b"ID3\x04\0\0"[..])],
-        may_shorten in any::<bool>(),
     ) {
         let original = [header, &original].concat();
         let written = [header, &written].concat();
         let _ = walk::flac_difference(&original, &written);
-        let _ = walk::mp3_difference(&original, &written, may_shorten);
+        let _ = walk::mp3_difference(&original, &written);
     }
 }
 
