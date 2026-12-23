@@ -161,13 +161,14 @@ fn scan(
         Ok(path) => path,
         Err(error) => return (Some(Err(error)), Flow::Continue),
     };
-    writer.watcher.add(&canonical);
     let mut running = Running::start(
         &writer.notify,
         JobKind::Scan {
             root: canonical.clone(),
         },
     );
+    // Listed first: on Linux, watching a folder walks its whole tree.
+    writer.watcher.add(&canonical);
     let known = match prepare(&store.connection, &canonical) {
         Ok(known) => known,
         Err(source) => {
