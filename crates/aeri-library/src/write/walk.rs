@@ -346,7 +346,7 @@ const MPEG2_BIT_RATES: [usize; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112
 struct MpegStream {
     version: u8,
     sample_rate: usize,
-    mono: bool,
+    channels: u8,
 }
 
 /// The stream of the MPEG Layer III frame `bytes` start with, and the length its header gives it.
@@ -372,7 +372,11 @@ fn mpeg_frame(bytes: &[u8]) -> Option<(MpegStream, usize)> {
     let stream = MpegStream {
         version,
         sample_rate,
-        mono: fourth >> 6 == 0b11,
+        // The channel mode `0b11` is one channel; every other is two.
+        channels: match fourth >> 6 {
+            0b11 => 1,
+            _ => 2,
+        },
     };
     Some((
         stream,
