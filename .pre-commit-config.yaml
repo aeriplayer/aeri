@@ -155,6 +155,16 @@ repos:
         pass_filenames: false
         priority: dependency-policy
 
+      # `.config/cargo-tools.toml` pins cargo-about, whose version can change the output.
+      - id: notices
+        name: third-party notices are current (cargo xtask notices --check)
+        language: system
+        entry: cargo xtask notices --check
+        files:
+          glob: ["**/Cargo.toml", Cargo.lock, about.toml, about.hbs, .config/cargo-tools.toml]
+        pass_filenames: false
+        priority: dependency-policy
+
       - id: cargo-nextest
         name: cargo nextest
         language: system
