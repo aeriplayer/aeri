@@ -168,7 +168,12 @@ impl Loop {
 
     /// The scan job the thread sends once its root has been quiet, answered as a writer would.
     fn rescan(&mut self) -> PathBuf {
-        let Some(Job::Scan { root, reply }) = self.jobs.blocking_recv() else {
+        let Some(Job::Scan {
+            root,
+            reply,
+            stopper: None,
+        }) = self.jobs.blocking_recv()
+        else {
             panic!("the thread asked for a rescan");
         };
         reply

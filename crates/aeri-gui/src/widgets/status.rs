@@ -1,5 +1,6 @@
 //! `status`: what the engine is doing, a format for the track loaded, each job that has run for
-//! a second with its progress, and the last command's error until the next one succeeds.
+//! a second with its progress and, when a caller started it, a Stop button, and the last command's
+//! error until the next one succeeds.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -7,9 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::PlaybackState;
-use aeri_player::{Job, JobId};
+use aeri_player::{Job, JobId, Stopper};
 use aeri_script::{Fallbacks, Format};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
@@ -42,7 +44,13 @@ pub(crate) struct Status {
     seen: HashMap<JobId, bool>,
     /// What was last drawn, so that the position alone does not redraw the bar.
     drawn: String,
-    drawn_jobs: Vec<SharedString>,
+    drawn_jobs: Vec<DrawnJob>,
+}
+
+#[derive(PartialEq)]
+struct DrawnJob {
+    text: SharedString,
+    stopper: Option<Stopper>,
 }
 
 impl Widget for Status {
@@ -116,12 +124,15 @@ impl Status {
     }
 
     fn draw_jobs(&mut self, cx: &mut Context<Self>) {
-        let now: Vec<SharedString> = self
+        let now: Vec<DrawnJob> = self
             .jobs
             .read(cx)
             .iter()
             .filter(|job| self.seen.get(&job.id) == Some(&true))
-            .map(|job| job_text(job).into())
+            .map(|job| DrawnJob {
+                text: job_text(job).into(),
+                stopper: job.stopper.clone(),
+            })
             .collect();
         if now != self.drawn_jobs {
             self.drawn_jobs = now;
@@ -148,12 +159,33 @@ impl Render for Status {
             .children(
                 self.drawn_jobs
                     .iter()
-                    .map(|job| div().min_w_0().truncate().child(job.clone())),
+                    .enumerate()
+                    .map(|(index, job)| draw_job(index, job)),
             )
             .when_some(self.error.read(cx).clone(), |bar, message| {
                 bar.child(div().text_color(danger).child(message))
             })
     }
+}
+
+fn draw_job(index: usize, job: &DrawnJob) -> impl IntoElement {
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(tokens::SPACE_2)
+        .child(div().min_w_0().truncate().child(job.text.clone()))
+        .when_some(job.stopper.clone(), |shown, stopper| {
+            let button = Button::new(("stop-job", index))
+                .label("Stop")
+                .xsmall()
+                .on_click(move |_, _, _| stopper.stop());
+            let slot = div().flex_none();
+            #[cfg(test)]
+            let slot =
+                gpui_kit::InteractiveElement::debug_selector(slot, || format!("stop-job-{index}"));
+            shown.child(slot.child(button))
+        })
 }
 
 #[cfg(test)]

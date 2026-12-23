@@ -1,12 +1,12 @@
 use std::time::Duration;
 
 use aeri_core::PlaybackState;
-use aeri_player::{Job, JobKind};
+use aeri_player::{Job, JobKind, Stopper};
 use aeri_script::{Fallbacks, Format};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use super::Status;
-use crate::testing::{Rig, playing, redraw, rig, seed};
+use crate::testing::{Rig, click, playing, redraw, rig, seed};
 use crate::widget::Widget as _;
 
 fn harness(
@@ -104,7 +104,10 @@ fn list(rig: &Rig, cx: &mut VisualTestContext, jobs: &[Job]) {
 
 fn drawn_jobs(cx: &VisualTestContext, view: &Entity<Status>) -> Vec<String> {
     cx.read_entity(view, |view, _| {
-        view.drawn_jobs.iter().map(ToString::to_string).collect()
+        view.drawn_jobs
+            .iter()
+            .map(|job| job.text.to_string())
+            .collect()
     })
 }
 
@@ -162,4 +165,24 @@ fn a_scan_running_when_the_bar_is_made_is_shown_after_a_second(app: &mut TestApp
     wait(cx, 1000);
 
     assert_eq!(drawn_jobs(cx, &view), ["Scanning /music: 1 of 2"]);
+}
+
+#[gpui_kit::test]
+fn stop_is_drawn_for_a_scan_a_caller_started_and_stops_it(app: &mut TestAppContext) {
+    let (rig, _, cx) = harness(app, PlaybackState::Stopped);
+    let stopper = Stopper::default();
+    let mut asked_for = scanning(0, None);
+    asked_for.stopper = Some(stopper.clone());
+
+    list(&rig, cx, &[scanning(0, None), asked_for]);
+    wait(cx, 1000);
+
+    assert!(
+        cx.debug_bounds("stop-job-0").is_none(),
+        "none for an automatic scan"
+    );
+    let at = cx.debug_bounds("stop-job-1").expect("a button").center();
+    assert!(!stopper.stop_requested());
+    click(cx, at);
+    assert!(stopper.stop_requested());
 }
