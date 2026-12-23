@@ -146,11 +146,23 @@ fn the_files_checked_are_shown_out_of_the_total(app: &TestAppContext) {
 
 #[gpui_kit::test]
 fn the_job_of_another_change_set_is_not_shown(app: &TestAppContext) {
-    let (_calls, jobs, cx) = harness_with_jobs(app, two_files(), Answers::default());
-
-    // Equal to the one previewed, and not it: an earlier check of the same edits.
-    let changes = Arc::new(two_files());
+    let (_library, changes, _answers) = passing();
+    // Equal to the one previewed, and not it: an earlier preview of the same edits.
+    let others = Arc::new(changes.clone());
+    let (_calls, jobs, cx) = harness_with_jobs(app, changes, Answers::default());
+    let changes = Arc::clone(&others);
     list_job(cx, &jobs, JobKind::Check { changes }, 1);
+    assert_eq!(progress(cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn the_write_of_another_change_set_is_not_shown(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let others = Arc::new(changes.clone());
+    let (_calls, jobs, cx) = harness_with_jobs(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+    list_job(cx, &jobs, JobKind::Write { changes: others }, 1);
 
     assert_eq!(progress(cx), Vec::<String>::new());
 }
