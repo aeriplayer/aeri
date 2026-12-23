@@ -5,7 +5,8 @@
 //!   before the change is heard.
 //! - `NowPlaying`: a track reached through the slot is now the one heard.
 //! - `Failed`: a track could not be opened, or failed while decoding, and was skipped.
-//! - `Ended`: playback stopped on its own. An explicit `stop` sends nothing.
+//! - `Ended`: playback ran out of audio. An explicit `stop` sends nothing.
+//! - `OutputFailed`: the output could not be used any further, and playback stopped.
 
 use std::sync::Arc;
 
@@ -30,9 +31,17 @@ pub enum EngineEvent {
     /// A slot track that cannot be opened is reported when it is set, and the slot stays empty:
     /// the current track plays on, and the owner can offer another one.
     Failed(Arc<Track>),
-    /// Playback stopped on its own: the current track ended with the slot empty, or the
-    /// output failed. An explicit `stop` emits nothing.
+    /// The current track ended with the slot empty, and playback stopped. An explicit `stop`
+    /// emits nothing.
     ///
     /// The state already reads stopped when this arrives.
     Ended,
+    /// The output failed, for instance because its device went away, and playback stopped.
+    /// It carries the track that was being decoded, so an owner can tell a failure from
+    /// before its last `play`. The slot is empty.
+    ///
+    /// This is not [`Ended`](Self::Ended): the owner must not carry on with another track
+    /// until the user asks. The next `play` opens the default output of that moment. The
+    /// state already reads stopped when this arrives.
+    OutputFailed(Arc<Track>),
 }

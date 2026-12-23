@@ -334,6 +334,41 @@ fn when_playback_ended_with_stop_after_current_it_stays_stopped_and_the_flag_cle
     assert_eq!(harness.actor.failures, 0);
 }
 
+#[test]
+fn an_output_failure_stops_even_with_a_next_track_and_a_queue() {
+    let mut harness = harness(&["sine.flac", "sine.flac"]);
+    harness.play();
+    harness
+        .actor
+        .sequence
+        .enqueue(harness.at(1))
+        .expect("exists");
+    let playing = Arc::clone(&harness.actor.playing.as_ref().expect("plays").track);
+
+    harness.actor.on_event(EngineEvent::OutputFailed(playing));
+
+    assert!(harness.actor.playing.is_none());
+    assert!(harness.actor.offers.is_empty());
+    assert_eq!(harness.actor.in_slot, None);
+    assert_eq!(harness.actor.transport(), None);
+}
+
+#[test]
+fn an_output_failure_from_before_the_last_play_is_ignored() {
+    let mut harness = harness(&["sine.flac", "sine.flac"]);
+    harness.play();
+
+    harness
+        .actor
+        .on_event(EngineEvent::OutputFailed(stranger()));
+
+    assert_eq!(
+        harness.actor.playing.as_ref().map(|o| o.position),
+        Some(harness.at(0))
+    );
+    assert!(harness.actor.transport().is_some());
+}
+
 // ---- starting a track ----
 
 #[test]
