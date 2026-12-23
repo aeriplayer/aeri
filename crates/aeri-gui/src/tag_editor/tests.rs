@@ -11,8 +11,9 @@ use aeri_script::{Fallbacks, Key};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-    VisualTestContext, WindowOptions, open_window, point, px,
+    AppContext as _, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, Pixels, Point, TestAppContext, VisualTestContext, WindowOptions, open_window,
+    point, px,
 };
 
 use super::{TagEditor, one_line, title};
@@ -722,6 +723,146 @@ fn escape_and_space_still_work_once_the_focused_field_is_removed(app: &TestAppCo
     key(cx, "escape");
 
     assert!(!dialog_is_open(cx));
+}
+
+/// Presses Tab until the button `id` has the focus.
+fn tab_to(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    for _ in 0..60 {
+        let focused = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id.clone()).focused()
+        });
+        if focused == Some(true) {
+            return;
+        }
+        key(cx, "tab");
+    }
+    panic!("Tab never reaches {id:?}");
+}
+
+#[gpui_kit::test]
+fn enter_on_a_fields_button_removes_the_field_and_enter_again_undoes(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    let title = row_of(cx, "TITLE").expect("a row");
+    tab_to(cx, ("field-action", title));
+
+    tap(cx, "enter");
+
+    assert_eq!(edits(cx), removed("TITLE"));
+
+    tap(cx, "enter");
+
+    assert_eq!(edits(cx), TagEdits::default());
+    assert_eq!(value(cx, "TITLE"), "c");
+    assert!(has_focus(cx, "TITLE"));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_add_button_adds_the_named_field(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    name_new_field(cx, "mood");
+    tab_to(cx, "add-field");
+
+    tap(cx, "enter");
+
+    assert!(has_focus(cx, "MOOD"));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_close_button_closes_the_dialog(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    tab_to(cx, "close-tag-editor");
+
+    tap(cx, "enter");
+
+    assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_save_button_opens_the_preview(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    tab_to(cx, "save-tags");
+
+    tap(cx, "enter");
+
+    assert!(previewing(cx));
+    assert_eq!(calls.borrow().len(), 1, "the check alone");
+}
+
+#[gpui_kit::test]
+fn enter_in_a_text_area_adds_a_line(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+
+    key(cx, "end");
+    tap(cx, "enter");
+    type_text(cx, "d");
+
+    assert!(dialog_is_open(cx));
+    assert_eq!(value(cx, "TITLE"), "c\nd");
+}
+
+/// Presses Enter and keeps it down long enough to repeat.
+fn hold_enter(cx: &mut VisualTestContext) {
+    for is_held in [false, true, true] {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter(),
+            is_held,
+            prefer_character_input: false,
+        });
+        redraw(cx);
+    }
+}
+
+fn release_enter(cx: &mut VisualTestContext) {
+    cx.simulate_event(KeyUpEvent { keystroke: enter() });
+    redraw(cx);
+}
+
+fn enter() -> Keystroke {
+    Keystroke::parse("enter").expect("a keystroke")
+}
+
+#[gpui_kit::test]
+fn a_held_enter_on_save_opens_the_preview_on_release_and_writes_nothing(app: &TestAppContext) {
+    let (_library, check, apply) = reports(false);
+    let (calls, cx) = reviewing(app, check, Some(apply));
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    tab_to(cx, "save-tags");
+
+    hold_enter(cx);
+
+    assert!(!previewing(cx));
+
+    release_enter(cx);
+
+    assert!(previewing(cx));
+    assert!(
+        matches!(calls.borrow().as_slice(), [Review::Check(_)]),
+        "the check alone"
+    );
+}
+
+#[gpui_kit::test]
+fn a_held_enter_on_remove_removes_the_field_once_and_adds_no_line(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 0);
+    let title = row_of(cx, "TITLE").expect("a row");
+    tab_to(cx, ("field-action", title));
+
+    hold_enter(cx);
+    release_enter(cx);
+
+    assert_eq!(edits(cx), removed("TITLE"));
+    assert_eq!(value(cx, "TITLE"), "c");
 }
 
 #[gpui_kit::test]

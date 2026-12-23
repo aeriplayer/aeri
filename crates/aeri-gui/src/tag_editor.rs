@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 
 use crate::commands::{Commands, LastError};
+use crate::keys::BUTTON_CONTEXT;
 use crate::preview::{self, one_line};
 use crate::tokens;
 use text::{text_of, values_of};
@@ -76,12 +77,12 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
             .footer(
                 DialogFooter::new()
                     .children(edited)
-                    .child(
+                    .child(enter_clicks(
                         Button::new("close-tag-editor")
                             .label("Close")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(save_button(&editor, &commands)),
+                    ))
+                    .child(enter_clicks(save_button(&editor, &commands))),
             )
             .overlay_closable(false)
             .on_ok(|_, _, _| false)
@@ -102,6 +103,12 @@ fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Button {
                 preview::open(changes, &commands, window, cx);
             }
         })
+}
+
+/// `button`, which Enter clicks when the key is released. The dialog would otherwise take the
+/// press, and a key held down would repeat into whatever the click leads to.
+fn enter_clicks(button: Button) -> Div {
+    div().key_context(BUTTON_CONTEXT).child(button)
 }
 
 /// The fields of a selection, and what the user has done to them.
@@ -350,7 +357,12 @@ impl TagEditor {
                     .child(line("name", one_line(row.name.as_str()))),
             )
             .child(values(row, muted))
-            .child(div().w(BUTTON_WIDTH).flex_none().children(button))
+            .child(
+                div()
+                    .w(BUTTON_WIDTH)
+                    .flex_none()
+                    .children(button.map(enter_clicks)),
+            )
     }
 }
 
@@ -397,13 +409,13 @@ impl Render for TagEditor {
                     .flex()
                     .gap(tokens::SPACE_2)
                     .child(div().flex_1().child(Input::new(&self.new_field)))
-                    .child(
+                    .child(enter_clicks(
                         Button::new("add-field")
                             .label("Add field")
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 editor.add_field(window, cx);
                             })),
-                    ),
+                    )),
             )
     }
 }
