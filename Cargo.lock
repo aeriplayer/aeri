@@ -7572,8 +7572,7 @@ dependencies = [
 [[package]]
 name = "symphonia"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7edef6a96b696d4e0cab5ee9ebb7ca155ed95f30a6b45bbb8b97d2727f02424"
+source = "git+https://github.com/aeriplayer/Symphonia?rev=65bf7d2969eead0236c24bfdbd5ff252e6496140#65bf7d2969eead0236c24bfdbd5ff252e6496140"
 dependencies = [
  "lazy_static",
  "symphonia-bundle-flac",
@@ -7585,8 +7584,7 @@ dependencies = [
 [[package]]
 name = "symphonia-bundle-flac"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6405d5c34ff6f8f7ca08a4101efe66d21e180f7322ef9359900a0e55698a7892"
+source = "git+https://github.com/aeriplayer/Symphonia?rev=65bf7d2969eead0236c24bfdbd5ff252e6496140#65bf7d2969eead0236c24bfdbd5ff252e6496140"
 dependencies = [
  "log",
  "symphonia-common",
@@ -7597,8 +7595,7 @@ dependencies = [
 [[package]]
 name = "symphonia-bundle-mp3"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98ea5ffc8716bff677dfb3b01b420c7b758de901a72b8c330bf2040ab74b4add"
+source = "git+https://github.com/aeriplayer/Symphonia?rev=65bf7d2969eead0236c24bfdbd5ff252e6496140#65bf7d2969eead0236c24bfdbd5ff252e6496140"
 dependencies = [
  "lazy_static",
  "log",
@@ -7608,8 +7605,7 @@ dependencies = [
 [[package]]
 name = "symphonia-common"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acc3fcc18ec9b8cdd48614e259c4cf0d27b71d41e5d9b120b42c5adab12d7c4"
+source = "git+https://github.com/aeriplayer/Symphonia?rev=65bf7d2969eead0236c24bfdbd5ff252e6496140#65bf7d2969eead0236c24bfdbd5ff252e6496140"
 dependencies = [
  "log",
  "symphonia-core",
@@ -7619,8 +7615,7 @@ dependencies = [
 [[package]]
 name = "symphonia-core"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c412864d599d4750d0c3d684d7e093ec05e5309681ef5252cc1096a437f6e0"
+source = "git+https://github.com/aeriplayer/Symphonia?rev=65bf7d2969eead0236c24bfdbd5ff252e6496140#65bf7d2969eead0236c24bfdbd5ff252e6496140"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -7633,8 +7628,7 @@ dependencies = [
 [[package]]
 name = "symphonia-metadata"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83713a97705d77bdef7cdbc0768fd6e5a54e4cd7e48d60a806ae85639e2c87c6"
+source = "git+https://github.com/aeriplayer/Symphonia?rev=65bf7d2969eead0236c24bfdbd5ff252e6496140#65bf7d2969eead0236c24bfdbd5ff252e6496140"
 dependencies = [
  "lazy_static",
  "log",

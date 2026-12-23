@@ -154,6 +154,22 @@ def ape(items):
     return block(0xA0000000) + body + block(0x80000000)
 
 
+# A damaged tag the fuzzer found, kept byte for byte: its indexed PNG cover declares a chunk
+# length near 2**32.
+PNG_COVER_OVERFLOW = (
+    "L0QzBAAAjAMAAMkAAAIbVElUMgAAAB8AAAH//kMAYQBmAAAAAAAAAAAAAABEMwQAAAAAAV5UUEUxAAAABgBAAANBAEIAQ1RJ"
+    "VGlzdHNURFJDAAAACwAAAzIw/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AP//////////////"
+    "//////////////////////////////////////////8CMzMzMzMzNQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASUQz"
+    "AwAAAAAAclRJVDIAAAAIAAADQ292ZXJlZEFQSUMAAABWAAAAaW1hZ2UvcGVnAAMAiVBORw0KGgr+/wANSUhEUgAAAAIAAAAC"
+    "CAMAiIiIiIiIAAAAAHL///////////////8bAAAAAAAAAAAAAAAAAAAAAAAAAAACMzMzMzMzNQAAAAAAAAAAAAAAAAAzMzM1"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABJRDMDAAAAAAByVElUMgAAAAgAAANDb3ZlcmVkQVBJQwAAAFYAAABpbWVn"
+    "ZS9wZWcAAwCJUE5HDQoaCv7/AA1JSERSAAAAAgAAAAIIAwCIiIiIiIgAAAAAclRJVDIAAAD9///8Q292ZXJlZEFQSUMAAABW"
+    "AAAAaW1hZ2UvcG5nAAMAiVBORw0KGgr+/wANSUhEUgAAAAIAAAACCAACCAIAAABQ1JoAAAAAAAAAHOHO20Pa/yiRUipeIkHE"
+    "WMSdLpkXmklEMwMAAAAAAhtUSVQyAAAAHwAAAf/+QwBhAGYA6QAgANwAbgDvAGMAbwBkAGUAIABqJlRQRTEAAABBAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+)
+
+
 def main():
     base_flac, base_mp3, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
@@ -318,6 +334,8 @@ def main():
 
     picture = base64.b64encode(flac_picture(3, image)).decode("ascii")
     write("cover-in-comment.flac", flac(base_flac, ["TITLE=Comment Cover", "METADATA_BLOCK_PICTURE=" + picture]))
+
+    write("png-cover-overflow.mp3", base64.b64decode(PNG_COVER_OVERFLOW))
 
 
 main()

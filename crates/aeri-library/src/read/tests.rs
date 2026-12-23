@@ -381,6 +381,13 @@ fn a_corrupt_frame_does_not_stop_the_file_being_a_track() {
 }
 
 #[test]
+fn a_png_cover_with_an_overflowing_chunk_length_makes_the_file_corrupt() {
+    let error = read_track(&fixture("png-cover-overflow.mp3")).expect_err("the tag is damaged");
+
+    assert!(matches!(error, ReadError::Corrupt { .. }), "{error:?}");
+}
+
+#[test]
 fn a_tag_cut_short_makes_the_file_corrupt() {
     let error = read_track(&fixture("truncated-tag.mp3")).expect_err("there is no audio");
 

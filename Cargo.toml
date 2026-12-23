@@ -89,6 +89,18 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 ] }
 unicode-width = { version = "0.2.3", default-features = false }
 
+# symphonia 0.6.1 panics, in a build with overflow checks, on a damaged PNG cover. This is that
+# release with the one-line fix, in our fork. All its crates come from the fork: inside it they
+# depend on each other by path. Drop this, fuzz/Cargo.toml's copy, deny.toml's `allow-git` and
+# about.hbs's note once a release has the fix.
+[patch.crates-io]
+symphonia             = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-bundle-flac = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-bundle-mp3  = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-common      = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-core        = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+symphonia-metadata    = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
+
 [workspace.lints.cargo]
 unused_workspace_dependencies   = "deny"
 unused_workspace_package_fields = "deny"

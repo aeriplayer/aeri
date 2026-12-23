@@ -175,4 +175,25 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_png_cover_with_an_overflowing_chunk_length_is_refused() {
+        // The tag readers' fixture: symphonia reads a file's tags to open it for decoding too.
+        let source = Source::File(
+            [
+                env!("CARGO_MANIFEST_DIR"),
+                "..",
+                "aeri-library",
+                "tests",
+                "fixtures",
+                "png-cover-overflow.mp3",
+            ]
+            .iter()
+            .collect::<PathBuf>(),
+        );
+
+        let result = aeri_decode::open(&source);
+
+        assert!(result.is_err(), "the tag is damaged");
+    }
 }

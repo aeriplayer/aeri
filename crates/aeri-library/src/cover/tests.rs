@@ -208,6 +208,19 @@ fn a_track_that_is_not_there_is_an_error_naming_it() {
     assert!(error.to_string().contains("gone.flac"), "{error}");
 }
 
+#[test]
+fn a_png_cover_with_an_overflowing_chunk_length_is_an_error() {
+    let world = World::new();
+    let track = world.put("png-cover-overflow.mp3", "a.mp3");
+
+    let error = find(&track).expect_err("the tag is damaged");
+
+    assert!(
+        matches!(error, CoverError::Read(ReadError::Corrupt { .. })),
+        "{error:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_cover_is_read_off_the_calling_thread() {
     let world = World::new();
