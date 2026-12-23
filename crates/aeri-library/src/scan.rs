@@ -22,7 +22,7 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use aeri_core::{Codec, FileStamp};
+use aeri_core::{Codec, FileStamp, JobKind};
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
 use rusqlite::{Connection, OptionalExtension as _, Statement, Transaction, params};
 use tokio::sync::oneshot;
@@ -30,10 +30,10 @@ use tokio::sync::oneshot;
 use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
-use crate::library::Queue;
+use crate::library::Writer;
 use crate::read::{self, TrackRead};
+use crate::running::Running;
 use crate::store::Store;
-use crate::watch::Watcher;
 
 /// What a scan found, counted per file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -81,12 +81,16 @@ type KnownFiles = HashMap<Vec<u8>, Known>;
 
 /// What the scanner tells the writer.
 enum Message {
+    /// The folder is listed, and holds this many files to look at.
+    Listed(u64),
     Batch(Batch),
     Finished(Finished),
 }
 
 #[derive(Default)]
 struct Batch {
+    /// The files looked at: the counts beside it overlap, so they do not add up to this.
+    examined: u64,
     files: Vec<Found>,
     unchanged: u64,
     unreadable: u64,
@@ -137,14 +141,8 @@ pub(crate) enum Flow {
 }
 
 /// Scans `root` and answers `reply`; the writer's side of a scan.
-pub(crate) fn run(
-    store: &mut Store,
-    root: &Path,
-    reply: Reply,
-    queue: &mut Queue,
-    watcher: &mut Watcher,
-) -> Flow {
-    let (result, flow) = scan(store, root, &reply, queue, watcher);
+pub(crate) fn run(store: &mut Store, root: &Path, reply: Reply, writer: &mut Writer) -> Flow {
+    let (result, flow) = scan(store, root, &reply, writer);
     if let Some(result) = result
         && reply.send(result).is_err()
     {
@@ -157,14 +155,20 @@ fn scan(
     store: &mut Store,
     root: &Path,
     reply: &Reply,
-    queue: &mut Queue,
-    watcher: &mut Watcher,
+    writer: &mut Writer,
 ) -> (Option<Result<ScanReport, LibraryError>>, Flow) {
     let canonical = match resolve(root) {
         Ok(path) => path,
         Err(error) => return (Some(Err(error)), Flow::Continue),
     };
-    watcher.add(&canonical);
+    let mut running = Running::start(
+        &writer.notify,
+        JobKind::Scan {
+            root: canonical.clone(),
+        },
+    );
+    // Listed first: on Linux, watching a folder walks its whole tree.
+    writer.watcher.add(&canonical);
     let known = match prepare(&store.connection, &canonical) {
         Ok(known) => known,
         Err(source) => {
@@ -191,7 +195,7 @@ fn scan(
     let mut report = ScanReport::default();
     let mut flow = Flow::Continue;
     let outcome = loop {
-        match queue.look(reply) {
+        match writer.queue.look(reply) {
             Control::Continue => {}
             Control::Abandon => break None,
             Control::Stop => {
@@ -200,10 +204,12 @@ fn scan(
             }
         }
         match receiver.recv_timeout(LOOK_UP_EVERY) {
+            Ok(Message::Listed(total)) => running.has_total(total),
             Ok(Message::Batch(batch)) => {
                 if let Err(source) = apply(store, &batch, &mut report) {
                     break Some(Err(LibraryError::database(&canonical, source)));
                 }
+                running.advance(batch.examined);
             }
             Ok(Message::Finished(finished)) => {
                 break Some(finish(store, &canonical, &finished, &mut report));
@@ -308,9 +314,16 @@ fn scan_tree(root: &Path, known: &KnownFiles, sender: &SyncSender<Message>) -> R
         .map(|(_, row)| row.id)
         .collect();
 
+    let count = |files: usize| u64::try_from(files).unwrap_or(u64::MAX);
+    sender
+        .send(Message::Listed(count(candidates.len())))
+        .map_err(|_| Stopped)?;
     candidates.par_chunks(CHUNK).try_for_each(|chunk| {
         let mut interner = Interner::default();
-        let mut batch = Batch::default();
+        let mut batch = Batch {
+            examined: count(chunk.len()),
+            ..Batch::default()
+        };
         for path in chunk {
             examine(path, known, &mut interner, &mut batch);
         }

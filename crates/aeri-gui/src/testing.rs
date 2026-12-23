@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use aeri_core::{ChangeSet, FileStamp, PlaybackState, Source, Track};
 use aeri_player::{
-    ApplyReport, CheckReport, EntryId, FakeSink, Player, PlayerState, PlaylistId, Seek, Snapshot,
-    TagEdits, TagSelection,
+    ApplyReport, CheckReport, EntryId, FakeSink, Job, Player, PlayerState, PlaylistId, Seek,
+    Snapshot, TagEdits, TagSelection,
 };
 use aeri_script::Fallbacks;
 
@@ -268,6 +268,7 @@ pub(crate) struct Rig {
     pub(crate) models: Models,
     pub(crate) session: Entity<PlayerState>,
     pub(crate) playback: Entity<PlaybackState>,
+    pub(crate) jobs: Entity<Arc<[Job]>>,
     pub(crate) viewed: Entity<Viewed>,
     pub(crate) library: Entity<Arc<Snapshot>>,
     pub(crate) browse: Entity<Browse>,
@@ -356,6 +357,7 @@ pub(crate) fn rig_with_library(
             cx.new(|_| None),
         )
     });
+    let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));
     let browse = app.update(|cx| {
         let (library, viewed) = (library.clone(), viewed.clone());
         cx.new(|cx| Browse::new(library, viewed, &Fallbacks::default(), cx))
@@ -367,6 +369,7 @@ pub(crate) fn rig_with_library(
         requests: requests.clone(),
         session: session.clone(),
         playback: playback.clone(),
+        jobs: jobs.clone(),
         viewed: viewed.clone(),
         fallbacks: Fallbacks::default(),
         commands: Commands::recorded_by(move |command| log.borrow_mut().push(command)),
@@ -376,6 +379,7 @@ pub(crate) fn rig_with_library(
         models,
         session,
         playback,
+        jobs,
         viewed,
         library,
         browse,
