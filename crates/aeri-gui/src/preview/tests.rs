@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use aeri_core::{ChangeSet, FileChange, FileStamp, Tags};
-use aeri_player::{ApplyReport, CheckReport, PlayerError};
+use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -77,6 +77,16 @@ fn harness(
     changes: ChangeSet,
     answers: Answers,
 ) -> (Calls, &mut VisualTestContext) {
+    let (calls, _jobs, cx) = harness_with_jobs(app, changes, answers);
+    (calls, cx)
+}
+
+/// As [`harness`], with the list of jobs the preview reads.
+fn harness_with_jobs(
+    app: &TestAppContext,
+    changes: ChangeSet,
+    answers: Answers,
+) -> (Calls, Entity<Arc<[Job]>>, &mut VisualTestContext) {
     app.update(|cx| {
         gpui_kit::init(cx);
         tokens::install(cx);
@@ -89,10 +99,91 @@ fn harness(
         answers.apply,
         sent,
     );
+    let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));
     let cx = empty_window(app);
-    cx.update(|window, cx| super::open(changes, &commands, window, cx));
+    cx.update(|window, cx| super::open(changes, &commands, &jobs, window, cx));
     redraw(cx);
-    (calls, cx)
+    (calls, jobs, cx)
+}
+
+/// Lists a job of this kind and nothing else, `done` of two files into it.
+fn list_job(cx: &mut VisualTestContext, jobs: &Entity<Arc<[Job]>>, kind: JobKind, done: u64) {
+    let mut job = Job::new(kind);
+    (job.done, job.total) = (done, Some(2));
+    jobs.update(cx, |jobs, cx| {
+        *jobs = Arc::from([job]);
+        cx.notify();
+    });
+    redraw(cx);
+}
+
+/// The change set the preview handed to the player.
+fn asked_about(calls: &Calls) -> Arc<ChangeSet> {
+    match calls.borrow().first() {
+        Some(Review::Check(changes)) => Arc::clone(changes),
+        calls => panic!("{calls:?}"),
+    }
+}
+
+fn progress(cx: &mut VisualTestContext) -> Vec<String> {
+    let mut drawn = labels(cx);
+    drawn.retain(|text| text.starts_with("Checking") || text.starts_with("Writing"));
+    drawn
+}
+
+#[gpui_kit::test]
+fn the_files_checked_are_shown_out_of_the_total(app: &TestAppContext) {
+    let (calls, jobs, cx) = harness_with_jobs(app, two_files(), Answers::default());
+    let changes = asked_about(&calls);
+    assert_eq!(progress(cx), Vec::<String>::new());
+
+    for (done, wanted) in [(0, "Checking tags: 0 of 2"), (1, "Checking tags: 1 of 2")] {
+        let changes = Arc::clone(&changes);
+        list_job(cx, &jobs, JobKind::Check { changes }, done);
+        assert_eq!(progress(cx), [wanted]);
+    }
+}
+
+#[gpui_kit::test]
+fn the_job_of_another_change_set_is_not_shown(app: &TestAppContext) {
+    let (_library, changes, _answers) = passing();
+    // Equal to the one previewed, and not it: an earlier preview of the same edits.
+    let others = Arc::new(changes.clone());
+    let (_calls, jobs, cx) = harness_with_jobs(app, changes, Answers::default());
+    let changes = Arc::clone(&others);
+    list_job(cx, &jobs, JobKind::Check { changes }, 1);
+    assert_eq!(progress(cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn the_write_of_another_change_set_is_not_shown(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let others = Arc::new(changes.clone());
+    let (_calls, jobs, cx) = harness_with_jobs(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+    list_job(cx, &jobs, JobKind::Write { changes: others }, 1);
+
+    assert_eq!(progress(cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn a_write_shows_its_own_progress_and_no_longer_the_checks(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, jobs, cx) = harness_with_jobs(app, changes, answers);
+    let changes = asked_about(&calls);
+    let check = JobKind::Check {
+        changes: Arc::clone(&changes),
+    };
+    // The check has answered, and its job has not yet left the list.
+    list_job(cx, &jobs, check, 2);
+    assert_eq!(progress(cx), Vec::<String>::new());
+
+    click_id(cx, "accept-preview");
+    assert_eq!(progress(cx), Vec::<String>::new());
+    list_job(cx, &jobs, JobKind::Write { changes }, 1);
+
+    assert_eq!(progress(cx), ["Writing tags: 1 of 2"]);
 }
 
 fn empty_window(app: &TestAppContext) -> &mut VisualTestContext {
@@ -685,8 +776,9 @@ fn closing_the_window_during_a_check_stores_the_position(app: &TestAppContext) {
     let commands = Commands::to(library.player, error);
     app.update(|cx| commands.release_on_quit(cx));
     let cx = empty_window(app);
+    let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));
     // No redraw, which would run the tasks: the check stays unanswered.
-    cx.update(|window, cx| super::open(changes, &commands, window, cx));
+    cx.update(|window, cx| super::open(changes, &commands, &jobs, window, cx));
 
     assert!(cx.simulate_close());
     cx.update(|window, _| window.remove_window());

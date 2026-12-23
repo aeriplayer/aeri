@@ -55,6 +55,8 @@ pub(crate) fn status_text(format: &Format, state: &PlaybackState) -> String {
 pub(crate) fn job_text(job: &Job) -> String {
     let what = match &job.kind {
         JobKind::Scan { root } => format!("Scanning {}", root.display()),
+        JobKind::Check { .. } => "Checking tags".to_owned(),
+        JobKind::Write { .. } => "Writing tags".to_owned(),
         _ => "Working".to_owned(),
     };
     match job.total {

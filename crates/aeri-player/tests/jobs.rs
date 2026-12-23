@@ -1,14 +1,19 @@
 //! The jobs a player publishes. A test holds the database's write lock to keep the writer at
-//! one point of a job for as long as it looks: released within SQLite's five-second wait.
+//! one point of a job for as long as it looks: released within SQLite's five-second wait. To
+//! keep a check at one file, it names a pipe, which the check reads until something writes to it.
 
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use aeri_core::{FieldName, FileChange, Tags};
     use aeri_engine::FakeSink;
-    use aeri_player::{Job, JobKind, Player, PlayerError, ScanReport};
+    use aeri_library::read_track;
+    use aeri_player::{ChangeSet, FileStamp, Job, JobKind, Player, PlayerError, ScanReport};
     use rusqlite::Connection;
     use tempfile::TempDir;
     use tokio::task::JoinHandle;
@@ -277,5 +282,165 @@ mod tests {
         );
         assert_eq!(jobs[0].stopper, None);
         jobs_when(&player, "the rescan to leave", <[Job]>::is_empty).await;
+    }
+
+    fn stamp(path: &Path) -> FileStamp {
+        FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("it has a time")
+    }
+
+    /// A change of the title of the file at `path`, which holds `before`.
+    fn retitle(path: PathBuf, before: Tags) -> FileChange {
+        let after: Tags = std::iter::once((FieldName::from("TITLE"), Arc::from("New"))).collect();
+        let stamp = stamp(&path);
+        FileChange::tags(path, stamp, before, after).expect("the tags differ")
+    }
+
+    fn retitled(path: PathBuf) -> FileChange {
+        let before = read_track(&path).expect("it reads").track.tags;
+        retitle(path, before)
+    }
+
+    fn set(changes: impl IntoIterator<Item = FileChange>) -> Arc<ChangeSet> {
+        Arc::new(ChangeSet::new(changes).expect("one change per file"))
+    }
+
+    /// Two files around a pipe, which holds a check of them after the first.
+    fn around_a_pipe(world: &World) -> (Arc<ChangeSet>, PathBuf) {
+        let first = world.put("a.flac");
+        let pipe = world.music().join("b.flac");
+        let made = Command::new("mkfifo").arg(&pipe).status().expect("it runs");
+        assert!(made.success());
+        let last = world.put("c.flac");
+        let changes = set([
+            retitled(first),
+            retitle(pipe.clone(), Tags::default()),
+            retitled(last),
+        ]);
+        (changes, pipe)
+    }
+
+    /// Lets what reads the pipe find it empty.
+    fn release(pipe: &Path) {
+        drop(
+            fs_err::OpenOptions::new()
+                .write(true)
+                .open(pipe)
+                .expect("something reads it"),
+        );
+    }
+
+    fn progress(job: &Job) -> (u64, Option<u64>) {
+        (job.done, job.total)
+    }
+
+    fn is_check_of(job: &Job, changes: &Arc<ChangeSet>) -> bool {
+        matches!(&job.kind, JobKind::Check { changes: listed } if Arc::ptr_eq(listed, changes))
+    }
+
+    fn is_write_of(job: &Job, changes: &Arc<ChangeSet>) -> bool {
+        matches!(&job.kind, JobKind::Write { changes: listed } if Arc::ptr_eq(listed, changes))
+    }
+
+    #[tokio::test]
+    async fn a_check_is_listed_with_the_files_done_until_it_ends_though_a_file_fails() {
+        let world = World::new();
+        let (changes, pipe) = around_a_pipe(&world);
+        let player = world.open();
+
+        let running = tokio::spawn({
+            let (player, changes) = (player.clone(), Arc::clone(&changes));
+            async move { player.check(changes).await }
+        });
+        let jobs = jobs_when(&player, "the first file", |jobs| {
+            jobs.iter().any(|job| job.done == 1)
+        })
+        .await;
+        release(&pipe);
+
+        assert_eq!(jobs.len(), 1);
+        assert!(is_check_of(&jobs[0], &changes), "{jobs:?}");
+        assert_eq!(progress(&jobs[0]), (1, Some(3)));
+        let report = running.await.expect("joined").expect("it is checked");
+        assert!(!report.passed(), "a pipe is no music file");
+        jobs_when(&player, "the check to leave", <[Job]>::is_empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_check_whose_future_is_dropped_leaves_the_list() {
+        let world = World::new();
+        let (changes, pipe) = around_a_pipe(&world);
+        let player = world.open();
+
+        let running = tokio::spawn({
+            let player = player.clone();
+            async move { player.check(changes).await }
+        });
+        jobs_when(&player, "the first file", |jobs| {
+            jobs.iter().any(|job| job.done == 1)
+        })
+        .await;
+        running.abort();
+        assert!(running.await.expect_err("it was dropped").is_cancelled());
+        release(&pipe);
+
+        jobs_when(&player, "the check to leave", <[Job]>::is_empty).await;
+    }
+
+    /// Writes `changes` while the database is locked, which holds the write once its files are
+    /// written and before it answers, and returns the list as it stands then.
+    async fn written_behind_a_lock(
+        world: &World,
+        player: &Player,
+        changes: &Arc<ChangeSet>,
+        written: u64,
+    ) -> Vec<Job> {
+        let lock = world.lock();
+        let running = tokio::spawn({
+            let (player, changes) = (player.clone(), Arc::clone(changes));
+            async move { player.apply(changes).await }
+        });
+        let jobs = jobs_when(player, "the files to be written", |jobs| {
+            jobs.iter().any(|job| job.done == written)
+        })
+        .await;
+        drop(lock);
+        running.await.expect("joined").expect("it reports");
+        jobs
+    }
+
+    #[tokio::test]
+    async fn a_write_is_listed_with_the_files_written_until_it_ends() {
+        let world = World::new();
+        let changes = set([world.put("a.flac"), world.put("b.flac")].map(retitled));
+        let player = world.open();
+        player.scan(world.music()).await.expect("it scans");
+        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
+
+        let jobs = written_behind_a_lock(&world, &player, &changes, 2).await;
+
+        assert_eq!(jobs.len(), 1);
+        assert!(is_write_of(&jobs[0], &changes), "{jobs:?}");
+        assert_eq!(progress(&jobs[0]), (2, Some(2)));
+        jobs_when(&player, "the write to leave", <[Job]>::is_empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_write_that_stops_at_a_file_leaves_the_list() {
+        let world = World::new();
+        let files = [world.put("a.flac"), world.put("b.flac")];
+        let changes = set(files.clone().map(retitled));
+        let player = world.open();
+        player.scan(world.music()).await.expect("it scans");
+        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
+        let mut permissions = fs_err::metadata(&files[1])
+            .expect("it is there")
+            .permissions();
+        permissions.set_readonly(true);
+        fs_err::set_permissions(&files[1], permissions).expect("the mode is set");
+
+        let jobs = written_behind_a_lock(&world, &player, &changes, 1).await;
+
+        assert_eq!(progress(&jobs[0]), (1, Some(2)));
+        jobs_when(&player, "the write to leave", <[Job]>::is_empty).await;
     }
 }

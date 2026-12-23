@@ -12,8 +12,14 @@ pub(crate) struct Running<'a> {
 }
 
 impl<'a> Running<'a> {
-    pub(crate) fn start(notify: &'a Notify, kind: JobKind, stopper: Option<Stopper>) -> Self {
+    pub(crate) fn start(
+        notify: &'a Notify,
+        kind: JobKind,
+        total: Option<u64>,
+        stopper: Option<Stopper>,
+    ) -> Self {
         let mut job = Job::new(kind);
+        job.total = total;
         job.stopper = stopper;
         let running = Self { notify, job };
         running.tell();
@@ -53,13 +59,14 @@ mod tests {
     #[test]
     fn a_job_whose_thread_panics_still_ends() {
         let (sender, events) = mpsc::channel();
-        let notify: Notify = Box::new(move |event| sender.send(event).expect("listening"));
+        let notify: Notify =
+            std::sync::Arc::new(move |event| sender.send(event).expect("listening"));
         let kind = JobKind::Scan {
             root: "/music".into(),
         };
 
         let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
-            let _running = Running::start(&notify, kind, None);
+            let _running = Running::start(&notify, kind, None, None);
             panic!("the job failed");
         }));
 

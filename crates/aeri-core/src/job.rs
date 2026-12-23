@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::ChangeSet;
+
 /// Names one job: no two jobs of one run of aeri share an id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JobId(u64);
@@ -53,6 +55,16 @@ pub enum JobKind {
     Scan {
         /// The folder, with symlinks resolved.
         root: PathBuf,
+    },
+    /// A change set being checked: a write of it in all but the writing.
+    Check {
+        /// The change set as its caller gave it: [`Arc::ptr_eq`] tells a caller its own.
+        changes: Arc<ChangeSet>,
+    },
+    /// A change set being written to its files.
+    Write {
+        /// The change set as its caller gave it: [`Arc::ptr_eq`] tells a caller its own.
+        changes: Arc<ChangeSet>,
     },
 }
 

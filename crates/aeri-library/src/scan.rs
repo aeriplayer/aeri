@@ -184,6 +184,7 @@ fn scan(
         JobKind::Scan {
             root: canonical.clone(),
         },
+        None,
         stopper,
     );
     // Listed first: on Linux, watching a folder walks its whole tree.
