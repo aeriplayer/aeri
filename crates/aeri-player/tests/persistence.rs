@@ -263,6 +263,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn where_a_lost_device_left_off_survives_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .play_entry(lists[0], entries[1])
+            .await
+            .expect("plays");
+        session
+            .player
+            .seek(Seek::To(Duration::from_millis(500)))
+            .await
+            .expect("seeks");
+        session.observer.lose();
+        until(&session.player, "the failure", |state| {
+            state.current.is_none()
+        })
+        .await;
+        let interrupted = state(&session.player).resume.expect("a resume point");
+        drop(session);
+
+        let session = open(&database(&directory));
+
+        assert_eq!(state(&session.player).resume, Some(interrupted));
+        assert_eq!(interrupted.position.entry, entries[1]);
+        // At or a packet before the seek: what the fixture's decoder can land on.
+        assert!(!interrupted.at.is_zero(), "{interrupted:?}");
+    }
+
+    #[tokio::test]
     async fn the_position_is_stored_when_the_player_is_dropped() {
         let directory = tempfile::tempdir().expect("a directory");
         let (session, lists, entries) = furnished(&database(&directory)).await;

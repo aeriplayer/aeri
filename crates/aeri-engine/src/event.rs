@@ -6,9 +6,11 @@
 //! - `NowPlaying`: a track reached through the slot is now the one heard.
 //! - `Failed`: a track could not be opened, or failed while decoding, and was skipped.
 //! - `Ended`: playback ran out of audio. An explicit `stop` sends nothing.
-//! - `OutputFailed`: the output could not be used any further, and playback stopped.
+//! - `OutputFailed`: the output could not be used any further, and playback stopped. It says
+//!   what was being heard, and how far in, which the state no longer does.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aeri_core::Track;
 
@@ -36,12 +38,19 @@ pub enum EngineEvent {
     ///
     /// The state already reads stopped when this arrives.
     Ended,
-    /// The output failed, for instance because its device went away, and playback stopped.
-    /// It carries the track that was being decoded, so an owner can tell a failure from
-    /// before its last `play`. The slot is empty.
+    /// The output failed, for instance because its device went away, and playback stopped. The
+    /// slot is empty.
     ///
     /// This is not [`Ended`](Self::Ended): the owner must not carry on with another track
     /// until the user asks. The next `play` opens the default output of that moment. The
-    /// state already reads stopped when this arrives.
-    OutputFailed(Arc<Track>),
+    /// state already reads stopped when this arrives, so the event says where playback was.
+    OutputFailed {
+        /// The track to carry on with: the one being heard, which is the one before the
+        /// decoder's while a change is still on its way through the output. A track heard to
+        /// its end gives way to the one already taken to follow it.
+        track: Arc<Track>,
+        /// How far into it had been heard. `None` when it had been heard to its end with
+        /// nothing taken to follow.
+        at: Option<Duration>,
+    },
 }

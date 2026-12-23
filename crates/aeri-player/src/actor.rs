@@ -61,7 +61,7 @@ pub(crate) struct Actor {
     failures: usize,
     /// Everything the player keeps across restarts goes to the library as edits.
     library: Library,
-    /// Where `play` starts, after a restore.
+    /// Where `play` starts, after a restore or an output failure.
     resume: Option<ResumePoint>,
     /// The queue as the library has it.
     stored_queue: Vec<Position>,
@@ -889,7 +889,7 @@ impl Actor {
             EngineEvent::NowPlaying(track) => self.now_playing(&track),
             EngineEvent::Failed(track) => self.failed(&track),
             EngineEvent::Ended => self.ended(),
-            EngineEvent::OutputFailed(track) => self.output_failed(&track),
+            EngineEvent::OutputFailed { track, at } => self.output_failed(&track, at),
             _ => tracing::debug!("ignoring an engine event this player does not know"),
         }
     }
@@ -935,18 +935,18 @@ impl Actor {
             if self.failures < self.failure_limit() {
                 self.refill();
             }
-        } else if self.is_heard_or_taken(track) {
+        } else if self.heard_or_taken(track).is_some() {
             self.failures += 1;
         } else {
             tracing::debug!("ignoring a stale failure event");
         }
     }
 
-    fn is_heard_or_taken(&self, track: &Arc<Track>) -> bool {
+    fn heard_or_taken(&self, track: &Arc<Track>) -> Option<&Offer> {
         self.playing
             .iter()
             .chain(&self.taken)
-            .any(|offer| Arc::ptr_eq(&offer.track, track))
+            .find(|offer| Arc::ptr_eq(&offer.track, track))
     }
 
     /// Playback stopped on its own. If the sequence has something after all (the slot could
@@ -969,15 +969,28 @@ impl Actor {
 
     /// The output failed, so playback stops as if the user had stopped it: carrying on would
     /// open whatever output is the default now, such as the speakers once headphones are
-    /// unplugged.
-    fn output_failed(&mut self, track: &Arc<Track>) {
-        if !self.is_heard_or_taken(track) {
+    /// unplugged. Unlike after a stop, `play` then carries on with `track` from `at`.
+    fn output_failed(&mut self, track: &Arc<Track>, at: Option<Duration>) {
+        let Some(position) = self.heard_or_taken(track).map(|offer| offer.position) else {
             tracing::debug!("ignoring a stale output failure");
             return;
-        }
+        };
         if let Err(error) = self.stop() {
             tracing::warn!(%error, "cannot stop after the output failed");
         }
+        // The order moves on from the track heard, not from one only decoded.
+        if self.sequence.current() != Some(position)
+            && let Err(error) = self.sequence.jump_to(position)
+        {
+            tracing::debug!(%error, "the interrupted entry has been removed");
+        }
+        // Heard to its end: stop-after-current has been honoured, as at a natural end.
+        if at.is_none() {
+            self.sequence.stopped();
+        }
+        self.resume = at.map(|at| ResumePoint { position, at });
+        self.prune_resume();
+        self.save_position(None);
     }
 
     fn forget_playback_keeping_failures(&mut self) {

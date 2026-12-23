@@ -36,7 +36,7 @@ aeri play song.flac
 aeri play --order shuffle ~/Music/album-a ~/Music/mix.m3u song.flac
 ```
 
-plays every FLAC and MP3 file it is given, one after another and gaplessly where the files share a sample rate, through the default output, and shows the artist and title (the file name when there are no tags), position, order and volume until the last one ends, you quit, or the output fails (unplugging the headphones, say), which stops playback rather than moving to another device. A path can be a file, a directory (searched, subdirectories included, in path order), or an `.m3u` or `.m3u8` playlist. A file that cannot be played is reported on standard error and skipped.
+plays every FLAC and MP3 file it is given, one after another and gaplessly where the files share a sample rate, through the default output, and shows the artist and title (the file name when there are no tags), position, order and volume until the last one ends, you quit, or the output fails (unplugging the headphones, say), which stops playback rather than moving to another device; `aeri play` with no paths then carries on from where that was. A path can be a file, a directory (searched, subdirectories included, in path order), or an `.m3u` or `.m3u8` playlist. A file that cannot be played is reported on standard error and skipped.
 
 aeri keeps what it has read, your playlists, the queue and where you were in a database, so these work between runs:
 

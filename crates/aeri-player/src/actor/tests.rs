@@ -345,7 +345,10 @@ fn an_output_failure_stops_even_with_a_next_track_and_a_queue() {
         .expect("exists");
     let playing = Arc::clone(&harness.actor.playing.as_ref().expect("plays").track);
 
-    harness.actor.on_event(EngineEvent::OutputFailed(playing));
+    harness.actor.on_event(EngineEvent::OutputFailed {
+        track: playing,
+        at: Some(Duration::from_millis(500)),
+    });
 
     assert!(harness.actor.playing.is_none());
     assert!(harness.actor.offers.is_empty());
@@ -358,15 +361,140 @@ fn an_output_failure_from_before_the_last_play_is_ignored() {
     let mut harness = harness(&["sine.flac", "sine.flac"]);
     harness.play();
 
-    harness
-        .actor
-        .on_event(EngineEvent::OutputFailed(stranger()));
+    harness.actor.on_event(EngineEvent::OutputFailed {
+        track: stranger(),
+        at: Some(Duration::from_millis(500)),
+    });
 
     assert_eq!(
         harness.actor.playing.as_ref().map(|o| o.position),
         Some(harness.at(0))
     );
     assert!(harness.actor.transport().is_some());
+}
+
+fn lost(harness: &mut Harness, track: Arc<Track>, at: Option<Duration>) {
+    harness
+        .actor
+        .on_event(EngineEvent::OutputFailed { track, at });
+}
+
+fn heard(harness: &Harness) -> Arc<Track> {
+    Arc::clone(&harness.actor.playing.as_ref().expect("plays").track)
+}
+
+const HALF: Duration = Duration::from_millis(500);
+
+#[test]
+fn an_output_failure_after_a_take_leaves_the_order_at_the_entry_heard() {
+    let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
+    harness.play();
+    let (playing, slot) = (heard(&harness), offered(&harness, 0));
+    harness.actor.on_event(EngineEvent::TookNext(slot));
+
+    lost(&mut harness, playing, Some(HALF));
+
+    let position = harness.at(0);
+    assert_eq!(
+        harness.actor.resume,
+        Some(ResumePoint { position, at: HALF })
+    );
+    assert_eq!(harness.actor.sequence.current(), Some(position));
+    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+}
+
+#[test]
+fn an_output_failure_naming_a_taken_track_carries_on_with_it() {
+    let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
+    harness.play();
+    let slot = offered(&harness, 0);
+    harness
+        .actor
+        .on_event(EngineEvent::TookNext(Arc::clone(&slot)));
+
+    lost(&mut harness, slot, Some(Duration::ZERO));
+
+    assert_eq!(
+        harness.actor.resume.map(|resume| resume.position),
+        Some(harness.at(1))
+    );
+}
+
+#[test]
+fn next_after_an_interrupted_queued_entry_follows_the_order_from_before_it() {
+    let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
+    harness
+        .actor
+        .sequence
+        .enqueue(harness.at(2))
+        .expect("exists");
+    harness.play();
+    let playing = heard(&harness);
+
+    lost(&mut harness, playing, Some(HALF));
+
+    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(0)));
+}
+
+#[test]
+fn a_track_lost_once_heard_to_its_end_leaves_nothing_to_resume() {
+    let mut harness = harness(&["sine.flac", "sine.flac"]);
+    harness.play();
+    harness.actor.sequence.set_stop_after_current(true);
+    let playing = heard(&harness);
+
+    lost(&mut harness, playing, None);
+
+    assert!(!harness.actor.sequence.stop_after_current());
+
+    assert!(harness.actor.playing.is_none());
+    assert_eq!(harness.actor.resume, None);
+    harness.play();
+    assert_eq!(
+        harness.actor.playing.as_ref().map(|o| o.position),
+        Some(harness.at(1))
+    );
+}
+
+#[test]
+fn an_output_failure_about_a_removed_entry_leaves_nothing_to_resume() {
+    let mut harness = harness(&["sine.flac", "sine.flac"]);
+    harness.play();
+    let playing = heard(&harness);
+    harness
+        .actor
+        .sequence
+        .remove(harness.list, &[harness.ids[0]])
+        .expect("exists");
+
+    lost(&mut harness, playing, Some(HALF));
+
+    assert_eq!(harness.actor.resume, None);
+}
+
+#[test]
+fn where_an_output_failure_left_off_is_stored_at_once() {
+    let mut harness = harness(&["sine.flac"]);
+    // The harness builds its sequence in memory; the library keeps only entries it has.
+    let (list, ids) = (harness.list, harness.ids.clone());
+    harness.actor.send(persist::create_playlist(list, "list"));
+    let entry = harness.actor.track_at(harness.at(0)).expect("exists");
+    harness.actor.send(persist::append(list, &ids, &[entry]));
+    harness.play();
+    // The entry is already stored as playing, so only how far in has changed.
+    harness.actor.persist();
+    let playing = heard(&harness);
+
+    lost(&mut harness, playing, Some(HALF));
+
+    let stored = harness.actor.library.session().expect("the library loads");
+    assert_eq!(
+        stored
+            .state
+            .and_then(|state| state.resume)
+            .map(|resume| resume.position),
+        Some(HALF)
+    );
 }
 
 // ---- starting a track ----

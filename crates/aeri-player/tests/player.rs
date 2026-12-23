@@ -569,36 +569,60 @@ mod tests {
 
     // ---- the output device goes away ----
 
+    /// Lets `frames` of the current track play, and waits until the player shows that much.
+    async fn heard(rig: &mut Rig, frames: u64) -> Duration {
+        let at = Duration::from_nanos(frames * 1_000_000_000 / FRAMES);
+        rig.observer.allow(frames);
+        until_playback(&mut rig.playback, "that much to be heard", |s| {
+            position(s).is_some_and(|position| position >= at)
+        })
+        .await;
+        at
+    }
+
     #[tokio::test]
-    async fn a_device_lost_while_playing_stops_and_the_next_play_opens_the_output_again() {
+    async fn a_device_lost_while_playing_stops_and_the_next_play_carries_on_where_it_stopped() {
         let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
         rig.player.play().await.expect("the fixture plays");
         rig.current_is(0).await;
+        let at = heard(&mut rig, FRAMES / 2).await;
 
         rig.observer.lose();
         rig.stopped().await;
 
         assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
+        let resume = rig.state.borrow().resume.expect("somewhere to carry on");
+        assert_eq!((resume.position, resume.at), (rig.at(0), at));
 
-        // As after an explicit stop, a plain play takes the entry after the cursor.
         rig.player.play().await.expect("the fixture plays");
-        rig.current_is(1).await;
+        rig.current_is(0).await;
         assert_eq!(configures(&rig.observer), 2);
         rig.observer.release();
+        rig.current_is(1).await;
         rig.current_is(2).await;
         rig.stopped().await;
-        assert_eq!(frames(&rig.observer), 2 * FRAMES);
+        assert_eq!(frames(&rig.observer), 3 * FRAMES);
+    }
+
+    /// Takes the device away once half of the second of `[a, b, c]` has been heard.
+    async fn interrupted_in_the_second() -> Rig {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player
+            .play_entry(rig.list, rig.ids[1])
+            .await
+            .expect("the fixture plays");
+        heard(&mut rig, FRAMES / 2).await;
+        rig.observer.lose();
+        rig.stopped().await;
+        assert!(rig.state.borrow().resume.is_some());
+        rig
     }
 
     #[tokio::test]
-    async fn a_device_lost_while_paused_leaves_the_player_stopped_on_resume() {
-        let mut rig = rig(vec![good("a"), good("b")]).await;
+    async fn a_device_lost_while_paused_carries_on_where_it_was_paused() {
+        let mut rig = rig(vec![good("a")]).await;
         rig.player.play().await.expect("the fixture plays");
-        rig.observer.allow(5_000);
-        until_playback(&mut rig.playback, "playing", |s| {
-            transport(s) == Some(Transport::Playing)
-        })
-        .await;
+        let at = heard(&mut rig, FRAMES / 4).await;
         rig.player.toggle_pause().await.expect("pause is answered");
 
         rig.observer.lose();
@@ -606,6 +630,95 @@ mod tests {
         rig.stopped().await;
 
         assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
+        let resume = rig.state.borrow().resume.expect("somewhere to carry on");
+        assert_eq!((resume.position, resume.at), (rig.at(0), at));
+        // Configuring the fake again gives the device back, playing without limit.
+        rig.player.play().await.expect("the fixture plays");
+        rig.stopped().await;
+        assert_eq!(frames(&rig.observer), FRAMES);
+    }
+
+    #[tokio::test]
+    async fn a_device_lost_after_the_next_track_was_taken_carries_on_with_the_one_heard() {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        // Queued, so that the state shows when the engine takes it.
+        rig.player
+            .enqueue(rig.list, rig.ids[1])
+            .await
+            .expect("it exists");
+        heard(&mut rig, FRAMES - 100).await;
+        until_state(&mut rig.state, "the next to be taken", |s| {
+            s.queue.is_empty()
+        })
+        .await;
+
+        rig.observer.lose();
+        rig.stopped().await;
+
+        let resume = rig.state.borrow().resume.expect("somewhere to carry on");
+        assert_eq!(resume.position, rig.at(0));
+        rig.player.play().await.expect("the fixture plays");
+        rig.current_is(0).await;
+        rig.observer.release();
+        rig.current_is(1).await;
+        rig.current_is(2).await;
+        rig.stopped().await;
+    }
+
+    /// The last block is in the output and the decoder has nothing left.
+    #[tokio::test]
+    async fn a_device_lost_in_the_last_moments_of_a_track_plays_what_was_left_of_it() {
+        let mut rig = rig(vec![good("a")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        heard(&mut rig, FRAMES - 100).await;
+
+        rig.observer.lose();
+        rig.stopped().await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.observer.release();
+        rig.stopped().await;
+
+        // One frame twice at most: a time in nanoseconds does not name a frame exactly.
+        assert!((FRAMES..=FRAMES + 1).contains(&frames(&rig.observer)));
+        assert_eq!(rig.state.borrow().resume, None);
+    }
+
+    #[tokio::test]
+    async fn stopping_after_a_lost_device_forgets_where_it_was() {
+        let mut rig = interrupted_in_the_second().await;
+
+        rig.player.stop().await.expect("stop is answered");
+
+        assert_eq!(rig.state.borrow().resume, None);
+        rig.player.play().await.expect("the fixture plays");
+        rig.current_is(2).await;
+    }
+
+    #[tokio::test]
+    async fn choosing_another_entry_after_a_lost_device_forgets_where_it_was() {
+        let mut rig = interrupted_in_the_second().await;
+
+        rig.player
+            .play_entry(rig.list, rig.ids[0])
+            .await
+            .expect("the fixture plays");
+
+        rig.current_is(0).await;
+        assert_eq!(rig.state.borrow().resume, None);
+    }
+
+    #[tokio::test]
+    async fn next_and_previous_after_a_lost_device_move_from_the_interrupted_entry() {
+        let mut rig = interrupted_in_the_second().await;
+        rig.player.next().await.expect("the fixture plays");
+        rig.current_is(2).await;
+        assert_eq!(rig.state.borrow().resume, None);
+
+        let mut rig = interrupted_in_the_second().await;
+        rig.player.previous().await.expect("the fixture plays");
+        rig.current_is(0).await;
+        assert_eq!(rig.state.borrow().resume, None);
     }
 
     #[tokio::test]
