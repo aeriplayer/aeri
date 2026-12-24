@@ -443,4 +443,83 @@ mod tests {
         assert_eq!(progress(&jobs[0]), (1, Some(2)));
         jobs_when(&player, "the write to leave", <[Job]>::is_empty).await;
     }
+
+    fn ask_to_stop(job: &Job) {
+        job.stopper.as_ref().expect("a caller started it").stop();
+    }
+
+    #[tokio::test]
+    async fn a_stopped_check_answers_for_the_files_it_looked_at_and_has_not_passed() {
+        let world = World::new();
+        let (changes, pipe) = around_a_pipe(&world);
+        let player = world.open();
+
+        let running = tokio::spawn({
+            let (player, changes) = (player.clone(), Arc::clone(&changes));
+            async move { player.check(changes).await }
+        });
+        let jobs = jobs_when(&player, "the first file", |jobs| {
+            jobs.iter().any(|job| job.done == 1)
+        })
+        .await;
+        ask_to_stop(&jobs[0]);
+        release(&pipe);
+
+        let report = running.await.expect("joined").expect("it answers");
+        assert_eq!(report.files.len(), 2, "{report:?}");
+        assert_eq!(
+            *report.not_attempted,
+            [changes.files()[2].path().to_owned()]
+        );
+        assert!(!report.passed());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_write_names_the_files_written_and_those_not_attempted_in_order() {
+        // Far more than can be written between the first one and the request to stop.
+        const FILES: usize = 300;
+        let world = World::new();
+        let paths: Vec<PathBuf> = (0..FILES)
+            .map(|file| world.put(&format!("{file:03}.flac")))
+            .collect();
+        let untouched = fs_err::read(&paths[0]).expect("it reads");
+        let player = world.open();
+        player.scan(world.music()).await.expect("it scans");
+        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
+        let changes = set(paths.iter().cloned().map(retitled));
+
+        let running = tokio::spawn({
+            let (player, changes) = (player.clone(), Arc::clone(&changes));
+            async move { player.apply(changes).await }
+        });
+        let jobs = jobs_when(&player, "the first file", |jobs| {
+            jobs.iter().any(|job| job.done >= 1)
+        })
+        .await;
+        ask_to_stop(&jobs[0]);
+
+        let report = running.await.expect("joined").expect("it answers");
+        assert!(report.failed.is_none(), "{report:?}");
+        assert!(!report.applied.is_empty() && !report.not_attempted.is_empty());
+        let named: Vec<&Path> = report
+            .applied
+            .iter()
+            .map(|file| file.path.as_path())
+            .chain(report.not_attempted.iter().map(PathBuf::as_path))
+            .collect();
+        let asked: Vec<&Path> = changes.files().iter().map(FileChange::path).collect();
+        assert_eq!(named, asked);
+        for file in &report.not_attempted {
+            assert_eq!(fs_err::read(file).expect("it reads"), untouched);
+        }
+        let written = report.applied.len();
+        let snapshot = player.library().borrow().clone();
+        let titles: Vec<&str> = snapshot
+            .tracks()
+            .iter()
+            .flat_map(|track| track.tags.get("TITLE"))
+            .map(AsRef::as_ref)
+            .collect();
+        assert_eq!(titles, vec!["New"; written]);
+    }
 }

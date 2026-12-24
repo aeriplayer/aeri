@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use aeri_core::{ChangeSet, FileChange, FileStamp, Tags};
-use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError};
+use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError, Stopper};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -612,6 +612,57 @@ fn a_write_that_stops_says_what_was_written_and_what_was_not(app: &TestAppContex
     click_id(cx, "cancel-preview");
 
     assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn while_writing_stop_takes_the_place_of_cancel_and_asks_the_write_to_stop(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, jobs, cx) = harness_with_jobs(app, changes, answers);
+    let changes = asked_about(&calls);
+    click_id(cx, "accept-preview");
+    let stopper = Stopper::default();
+    let mut job = Job::new(JobKind::Write { changes });
+    job.stopper = Some(stopper.clone());
+    jobs.update(cx, |jobs, cx| {
+        *jobs = Arc::from([job]);
+        cx.notify();
+    });
+    redraw(cx);
+
+    assert_eq!(button(cx, "cancel-preview").as_deref(), Some("Stop"));
+    click_id(cx, "cancel-preview");
+
+    assert!(stopper.stop_requested());
+    assert!(dialog_is_open(cx));
+    assert!(!cx.simulate_close());
+}
+
+#[gpui_kit::test]
+fn a_stopped_write_lists_the_files_written_and_those_not_attempted(app: &TestAppContext) {
+    let (library, changes, answers) = passing();
+    let mut report = library.apply(&changes);
+    let mut applied = std::mem::take(&mut report.applied).into_vec();
+    report.not_attempted = applied.drain(1..).map(|file| file.path).collect();
+    report.applied = applied.into();
+    let answers = Answers {
+        apply: Some(Ok(report)),
+        ..answers
+    };
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    let [a, b] = ["a.flac", "b.mp3"].map(|name| library.path(name).display().to_string());
+    assert_eq!(
+        labels(cx)[1..],
+        [
+            "1 file written".to_owned(),
+            a,
+            "Not attempted:".to_owned(),
+            b
+        ]
+    );
+    assert_eq!(button(cx, "cancel-preview").as_deref(), Some("Close"));
 }
 
 #[gpui_kit::test]

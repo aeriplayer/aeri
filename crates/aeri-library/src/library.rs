@@ -242,8 +242,12 @@ impl Library {
 
     /// Says what [`apply`](Self::apply) would do to each file of `changes`, and writes nothing.
     ///
-    /// Each file is checked in turn, a failure of one not stopping the next. Dropping the
-    /// future ends the check between files.
+    /// Each file is checked in turn, a failure of one not stopping the next.
+    ///
+    /// While it runs, the check is on the list of jobs with a [`Stopper`]. A check that is
+    /// stopped answers for the files it looked at, names the others in
+    /// [`CheckReport::not_attempted`] and has not passed. Dropping the future ends the check
+    /// between files, without a report.
     ///
     /// # Errors
     ///
@@ -251,7 +255,11 @@ impl Library {
     /// in the report, not an error.
     pub async fn check(&self, changes: Arc<ChangeSet>) -> Result<CheckReport, LibraryError> {
         let (reply, answer) = oneshot::channel();
-        self.hand_over(apply::Job::Check { changes, reply })?;
+        self.hand_over(apply::Job::Check {
+            changes,
+            reply,
+            stopper: Stopper::default(),
+        })?;
         answer.await.map_err(|_| LibraryError::Stopped)
     }
 
@@ -262,8 +270,11 @@ impl Library {
     /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
     /// The files written that the library has are read again, and their new tags are in the
     /// snapshot when this returns, with no scan.
-    /// Dropping the future ends the write between files, never within one, and logs how many
-    /// were written.
+    ///
+    /// While it runs, the write is on the list of jobs with a [`Stopper`]. A write that is
+    /// stopped ends between files, never within one, and answers as above, with the files it
+    /// never reached in [`ApplyReport::not_attempted`]. Dropping the future ends the write the
+    /// same way, without a report, and logs how many were written.
     ///
     /// # Errors
     ///
@@ -271,7 +282,11 @@ impl Library {
     /// is in the report, not an error.
     pub async fn apply(&self, changes: Arc<ChangeSet>) -> Result<ApplyReport, LibraryError> {
         let (reply, answer) = oneshot::channel();
-        self.hand_over(apply::Job::Apply { changes, reply })?;
+        self.hand_over(apply::Job::Apply {
+            changes,
+            reply,
+            stopper: Stopper::default(),
+        })?;
         answer.await.map_err(|_| LibraryError::Stopped)
     }
 

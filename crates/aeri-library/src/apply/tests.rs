@@ -1,15 +1,16 @@
+use std::collections::BTreeMap;
 use std::fs::Permissions;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, JobKind, Tags};
+use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, JobKind, Stopper, Tags};
 
 use super::*;
 use crate::library::Notify;
 use crate::read::read_track;
 use crate::scan::ScanReport;
-use crate::testing::{World, arrived_change, next_change, panic_on_read};
+use crate::testing::{World, arrived_change, next_change, on_read_under, panic_on_read};
 use crate::watch::QUIET;
 use crate::write::{TagProblem, WriteError};
 use crate::{Library, LibraryEvent};
@@ -314,6 +315,7 @@ fn a_write_nobody_awaits_writes_nothing() {
     Job::Apply {
         changes: set([retitled(&file)]),
         reply,
+        stopper: Stopper::default(),
     }
     .run(&writer, &notify);
 
@@ -697,13 +699,89 @@ fn a_check_and_a_write_nobody_awaits_end_their_jobs() {
     let check = Job::Check {
         changes: Arc::clone(&changes),
         reply,
+        stopper: Stopper::default(),
     };
     let (reply, answer) = oneshot::channel();
     drop(answer);
-    let apply = Job::Apply { changes, reply };
+    let apply = Job::Apply {
+        changes,
+        reply,
+        stopper: Stopper::default(),
+    };
 
     check.run(&writer, &notify);
     assert_eq!(told_of(&mut events).1, [(0, 1)]);
     apply.run(&writer, &notify);
     assert_eq!(told_of(&mut events).1, [(0, 1)]);
+}
+
+/// Asks the job `library` starts next to stop as it comes to read `file`.
+fn stop_at(file: &Path, events: mpsc::UnboundedReceiver<LibraryEvent>) -> Arc<OnceLock<Stopper>> {
+    let given: Arc<OnceLock<Stopper>> = Arc::default();
+    let events = Mutex::new(events);
+    on_read_under(file, {
+        let given = Arc::clone(&given);
+        move || {
+            let mut events = events.lock().expect("one reader at a time");
+            let stopper = given.get_or_init(|| {
+                iter::from_fn(|| events.try_recv().ok())
+                    .find_map(|event| match event {
+                        LibraryEvent::JobRunning(job) => job.stopper,
+                        _ => None,
+                    })
+                    .expect("a caller started it")
+            });
+            stopper.stop();
+        }
+    });
+    given
+}
+
+#[tokio::test]
+async fn a_check_asked_to_stop_answers_for_the_files_it_looked_at_and_has_not_passed() {
+    let world = World::new();
+    let [first, second, third] =
+        ["a.flac", "b.flac", "c.flac"].map(|name| world.put("no-tags.flac", name));
+    let changes = set([retitled(&first), retitled(&second), retitled(&third)]);
+    let (library, events) = listening(&world);
+    let _stopper = stop_at(&second, events);
+
+    let report = library.check(changes).await.expect("it is answered");
+
+    let checked: Vec<&PathBuf> = report.files.iter().map(|file| &file.path).collect();
+    assert_eq!(checked, [&first, &second]);
+    assert!(report.files.iter().all(|file| file.result.is_ok()));
+    assert_eq!(*report.not_attempted, *std::slice::from_ref(&third));
+    assert!(!report.passed());
+}
+
+#[tokio::test]
+async fn a_write_asked_to_stop_finishes_its_file_and_stores_the_tags_of_those_written() {
+    let world = World::new();
+    let [first, second, third] =
+        ["a.flac", "b.flac", "c.flac"].map(|name| world.put("no-tags.flac", name));
+    let (library, mut events) = listening(&world);
+    library.scan(world.music()).await.expect("it is scanned");
+    let changes = set([retitled(&first), retitled(&second), retitled(&third)]);
+    let untouched = bytes(&third);
+    // What the scan told of.
+    while events.try_recv().is_ok() {}
+    let _stopper = stop_at(&second, events);
+
+    let report = library.apply(changes).await.expect("it is answered");
+
+    let written: Vec<&PathBuf> = report.applied.iter().map(|file| &file.path).collect();
+    assert_eq!(written, [&first, &second]);
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(*report.not_attempted, *std::slice::from_ref(&third));
+    assert_eq!(bytes(&third), untouched);
+    let snapshot = library.snapshot().borrow().clone();
+    let titles: BTreeMap<String, usize> = snapshot
+        .tracks()
+        .iter()
+        .map(|track| (format!("{:?}", track.source), track.tags.get("TITLE").len()))
+        .collect();
+    let titles: Vec<usize> = titles.into_values().collect();
+    assert_eq!(titles, [1, 1, 0]);
+    assert_eq!(leftover_copies(&world), Vec::<PathBuf>::new());
 }
