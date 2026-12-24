@@ -1,5 +1,6 @@
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread;
@@ -10,7 +11,7 @@ use rusqlite::Connection;
 
 use super::*;
 use crate::schema;
-use crate::testing::{fixture, hold_read, silent};
+use crate::testing::{fixture, on_read_under, silent};
 
 /// Counts the warnings logged while it is the thread's subscriber.
 struct Warnings(Arc<AtomicUsize>);
@@ -425,9 +426,22 @@ async fn edits_sent_during_a_rescan_are_stored_when_the_library_closes_before_it
         .await
         .expect("the empty root is scanned");
     let song = music.join("song.flac");
-    let read = hold_read(&song);
+    let (reading, started) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    on_read_under(&music, move || {
+        reading.send(()).expect("the test listens");
+        // Held until the test drops its end.
+        assert!(
+            released
+                .lock()
+                .expect("nothing panics with it")
+                .recv()
+                .is_err()
+        );
+    });
     fs_err::copy(fixture("no-tags.flac"), &song).expect("the fixture is copied");
-    read.started
+    started
         .recv_timeout(PATIENCE)
         .expect("the watcher starts a rescan");
 
@@ -453,7 +467,7 @@ async fn edits_sent_during_a_rescan_are_stored_when_the_library_closes_before_it
         .jobs
         .send(Job::Shutdown)
         .expect("the writer is running");
-    drop(read);
+    drop(release);
     drop(library);
 
     let session = Library::open(&tree.database(), silent())

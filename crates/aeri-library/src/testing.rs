@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aeri_core::Track;
@@ -31,44 +30,32 @@ pub(crate) fn panic_on_read(path: &Path, reads: usize) {
     faults().insert(path.to_owned(), reads);
 }
 
-/// The reader's ends of a [`HeldRead`]: it says it has started, then waits.
-type Hold = (Sender<()>, Receiver<()>);
+type Watch = Arc<dyn Fn() + Send + Sync>;
 
-static HOLDS: Mutex<BTreeMap<PathBuf, Hold>> = Mutex::new(BTreeMap::new());
+/// What to run before each read of a file under a folder.
+static WATCHES: Mutex<Vec<(PathBuf, Watch)>> = Mutex::new(Vec::new());
 
-/// A read that waits part-way until this is dropped, which keeps the scan it belongs to running.
-pub(crate) struct HeldRead {
-    pub(crate) started: Receiver<()>,
-    _release: Sender<()>,
+fn watches() -> MutexGuard<'static, Vec<(PathBuf, Watch)>> {
+    WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Makes the next parse of the file at `path` wait.
-pub(crate) fn hold_read(path: &Path) -> HeldRead {
-    let (start, started) = channel();
-    let (release, released) = channel();
-    HOLDS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(path.to_owned(), (start, released));
-    HeldRead {
-        started,
-        _release: release,
-    }
+/// Runs `watch` as each file under `folder` is about to be read, on the thread reading it: how a
+/// test acts at a known point of a scan.
+pub(crate) fn on_read_under(folder: &Path, watch: impl Fn() + Send + Sync + 'static) {
+    watches().push((folder.to_owned(), Arc::new(watch)));
 }
 
 /// Called by the reader as it starts on `path`.
 pub(crate) fn trip(path: &Path) {
-    let held = HOLDS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(path);
-    if let Some((start, released)) = held
-        && start.send(()).is_ok()
-    {
-        // Nothing is ever sent: this returns when the test drops its end.
-        released.recv().unwrap_or_default();
+    // The locks are released before a watch runs and before the panic.
+    let watching: Vec<Watch> = watches()
+        .iter()
+        .filter(|(folder, _)| path.starts_with(folder))
+        .map(|(_, watch)| Arc::clone(watch))
+        .collect();
+    for watch in watching {
+        watch();
     }
-    // The lock is released before the panic.
     let due = match faults().entry(path.to_owned()) {
         Entry::Occupied(mut fault) if *fault.get() > 0 => {
             *fault.get_mut() -= 1;
@@ -136,4 +123,24 @@ impl World {
 /// A channel for the events nobody in the test reads.
 pub(crate) fn silent() -> tokio::sync::mpsc::UnboundedSender<crate::LibraryEvent> {
     tokio::sync::mpsc::unbounded_channel().0
+}
+
+/// The next event that says the snapshot changed, past those that are about jobs.
+pub(crate) async fn next_change(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::LibraryEvent>,
+) -> Option<crate::LibraryEvent> {
+    loop {
+        let event = events.recv().await;
+        if matches!(event, Some(crate::LibraryEvent::Changed) | None) {
+            return event;
+        }
+    }
+}
+
+/// As [`next_change`], of the events that have arrived already.
+pub(crate) fn arrived_change(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::LibraryEvent>,
+) -> Option<crate::LibraryEvent> {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .find(|event| *event == crate::LibraryEvent::Changed)
 }

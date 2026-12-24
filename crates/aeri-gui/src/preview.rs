@@ -1,5 +1,6 @@
 //! The preview of a change set: each file and each changed field, before and after, which the
-//! user accepts or cancels. Nothing in the GUI writes to a file by another way.
+//! user accepts or cancels. Nothing in the GUI writes to a file by another way. While the change
+//! set is checked and written, the preview says how far that has got.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -7,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aeri_core::{Change, ChangeSet, FileChange};
-use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, PlayerError};
+use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, Job, JobKind, PlayerError};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
@@ -20,6 +21,7 @@ use gpui_kit::{
 };
 
 use crate::commands::{Answer, Commands};
+use crate::presentation::job_text;
 use crate::startup::chain;
 use crate::tokens;
 
@@ -32,8 +34,14 @@ const NONE: &str = "none";
 const LIST_HEIGHT: f32 = 0.5;
 
 /// Opens the preview of `changes`. Nothing is written until the user accepts.
-pub(crate) fn open(changes: ChangeSet, commands: &Commands, window: &mut Window, cx: &mut App) {
-    let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, cx));
+pub(crate) fn open(
+    changes: ChangeSet,
+    commands: &Commands,
+    jobs: &Entity<Arc<[Job]>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, jobs.clone(), cx));
     let shown = preview.clone();
     // The window stays while a write runs, as the dialog does, or the report would be lost.
     let writing = preview.downgrade();
@@ -107,6 +115,12 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             .min_w_0()
             .text_color(cx.theme().danger)
     });
+    let progress = state.progress(cx).map(|progress| {
+        Label::new(progress)
+            .flex_1()
+            .min_w_0()
+            .text_color(cx.theme().muted_foreground)
+    });
     let writing = state.writing();
     let label = if ready.is_some() { "Cancel" } else { "Close" };
     let cancel = {
@@ -130,6 +144,7 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             })
     });
     DialogFooter::new()
+        .children(progress)
         .children(blocked)
         .child(cancel)
         .children(accept)
@@ -148,6 +163,7 @@ enum Stage {
 struct Preview {
     changes: Arc<ChangeSet>,
     commands: Commands,
+    jobs: Entity<Arc<[Job]>>,
     stage: Stage,
     rows: Vec<Row>,
     /// Where the dialog's focus was when it opened.
@@ -179,7 +195,13 @@ enum Tone {
 }
 
 impl Preview {
-    fn new(changes: Arc<ChangeSet>, commands: &Commands, cx: &mut Context<Self>) -> Self {
+    fn new(
+        changes: Arc<ChangeSet>,
+        commands: &Commands,
+        jobs: Entity<Arc<[Job]>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
         let check = commands.check(Arc::clone(&changes), cx);
         let check = cx.spawn(async move |preview, cx| {
             let answer = check.await;
@@ -190,6 +212,7 @@ impl Preview {
             rows: change_rows(&changes, &[]),
             changes,
             commands: commands.clone(),
+            jobs,
             stage: Stage::Checking,
             resting: None,
             focus: cx.focus_handle(),
@@ -199,6 +222,18 @@ impl Preview {
 
     fn writing(&self) -> bool {
         matches!(self.stage, Stage::Writing)
+    }
+
+    /// How far the check or write now awaited has got, once the player lists it. Found by the
+    /// change set itself: an earlier check of the same edits may still be on its last file.
+    fn progress(&self, cx: &App) -> Option<SharedString> {
+        let ours = |changes| Arc::ptr_eq(changes, &self.changes);
+        let job = self.jobs.read(cx).iter().find(|job| match &job.kind {
+            JobKind::Check { changes } => matches!(self.stage, Stage::Checking) && ours(changes),
+            JobKind::Write { changes } => self.writing() && ours(changes),
+            _ => false,
+        })?;
+        Some(job_text(job).into())
     }
 
     fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {

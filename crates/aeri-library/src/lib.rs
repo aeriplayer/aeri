@@ -13,6 +13,7 @@ mod error;
 mod intern;
 mod library;
 mod read;
+mod running;
 mod scan;
 mod schema;
 mod session;

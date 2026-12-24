@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::testing::{panic_on_read, silent};
+use crate::testing::{arrived_change, next_change, panic_on_read, silent};
 use crate::{Library, LibraryError};
 
 fn fixture(name: &str) -> PathBuf {
@@ -123,6 +123,7 @@ fn report(added: u64, changed: u64, unchanged: u64, missing: u64, unreadable: u6
         unchanged,
         missing,
         unreadable,
+        stopped: false,
     }
 }
 
@@ -478,6 +479,7 @@ mod control {
         let job = Job::Scan {
             root: PathBuf::from("/nowhere"),
             reply,
+            stopper: None,
         };
         (job, receiver)
     }
@@ -597,12 +599,18 @@ async fn a_scan_that_publishes_sends_one_event() {
 
     world.scan().await;
 
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
     world
         .library
         .session()
         .expect("the writer has finished the job");
-    assert!(events.try_recv().is_err(), "one event for the whole scan");
+    assert!(
+        arrived_change(&mut events).is_none(),
+        "one event for the whole scan"
+    );
 }
 
 #[tokio::test]
@@ -610,7 +618,10 @@ async fn a_scan_that_changes_nothing_sends_nothing() {
     let (world, mut events) = world_with_events();
     world.put("no-tags.flac", "a.flac");
     world.scan().await;
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
 
     world.scan().await;
 
@@ -618,7 +629,7 @@ async fn a_scan_that_changes_nothing_sends_nothing() {
         .library
         .session()
         .expect("the writer has finished the job");
-    assert!(events.try_recv().is_err());
+    assert!(arrived_change(&mut events).is_none());
 }
 
 #[tokio::test]
@@ -632,7 +643,10 @@ async fn reading_a_file_the_library_has_not_seen_sends_an_event() {
         .await
         .expect("resolves");
 
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
     world
         .library
         .tracks(vec![path])
@@ -643,7 +657,7 @@ async fn reading_a_file_the_library_has_not_seen_sends_an_event() {
         .session()
         .expect("the writer has finished the job");
     assert!(
-        events.try_recv().is_err(),
+        arrived_change(&mut events).is_none(),
         "a file it knows changes nothing"
     );
 }
@@ -653,12 +667,18 @@ async fn a_file_that_goes_missing_sends_an_event() {
     let (world, mut events) = world_with_events();
     let path = world.put("no-tags.flac", "a.flac");
     world.scan().await;
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
     fs_err::remove_file(path).expect("removed");
 
     world.scan().await;
 
-    assert_eq!(events.recv().await, Some(crate::LibraryEvent::Changed));
+    assert_eq!(
+        next_change(&mut events).await,
+        Some(crate::LibraryEvent::Changed)
+    );
 }
 
 #[tokio::test]
@@ -670,6 +690,130 @@ async fn a_dropped_receiver_does_not_stop_the_library() {
     let report = world.scan().await;
 
     assert_eq!(report.added, 1);
+}
+
+mod stopping {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use aeri_core::Stopper;
+
+    use super::*;
+    use crate::LibraryEvent;
+    use crate::testing::on_read_under;
+
+    /// Fewer than one batch, so one thread reads them in turn.
+    const FILES: usize = 5;
+
+    fn world_of_files() -> (World, mpsc::UnboundedReceiver<LibraryEvent>) {
+        let (world, events) = world_with_events();
+        for name in 0..FILES {
+            world.put("no-tags.flac", &format!("{name}.flac"));
+        }
+        (world, events)
+    }
+
+    fn resolved(world: &World) -> PathBuf {
+        fs_err::canonicalize(world.music()).expect("the folder resolves")
+    }
+
+    async fn stopper_of_the_scan(events: &mut mpsc::UnboundedReceiver<LibraryEvent>) -> Stopper {
+        match events.recv().await {
+            Some(LibraryEvent::JobRunning(job)) => job.stopper.expect("a caller started it"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scan_asked_to_stop_reads_no_further_file_and_keeps_those_it_read() {
+        let (world, mut events) = world_of_files();
+        let given: Arc<OnceLock<Stopper>> = Arc::default();
+        let reads = Arc::new(AtomicUsize::new(0));
+        on_read_under(&resolved(&world), {
+            let (given, reads) = (Arc::clone(&given), Arc::clone(&reads));
+            move || {
+                if reads.fetch_add(1, Ordering::SeqCst) == 1 {
+                    given.wait().stop();
+                }
+            }
+        });
+        let library = world.library.clone();
+        let music = world.music();
+        let running = tokio::spawn(async move { library.scan(music).await });
+        given
+            .set(stopper_of_the_scan(&mut events).await)
+            .expect("set once");
+
+        let stopped = running.await.expect("joined").expect("it answers");
+
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            stopped,
+            ScanReport {
+                stopped: true,
+                ..report(2, 0, 0, 0, 0)
+            }
+        );
+        assert_eq!(world.present(), 2);
+        world.agrees_with_the_database();
+    }
+
+    #[tokio::test]
+    async fn a_scan_whose_future_is_dropped_reads_no_further_file() {
+        let (world, mut events) = world_of_files();
+        let given: Arc<OnceLock<Stopper>> = Arc::default();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (reading, at_first_read) = sync_channel(FILES);
+        on_read_under(&resolved(&world), {
+            let (given, reads) = (Arc::clone(&given), Arc::clone(&reads));
+            move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                reading.send(()).expect("the test listens");
+                // Held until the writer has noticed that nobody waits for the answer.
+                while !given.wait().stop_requested() {
+                    thread::yield_now();
+                }
+            }
+        });
+        let library = world.library.clone();
+        let music = world.music();
+        let running = tokio::spawn(async move { library.scan(music).await });
+        given
+            .set(stopper_of_the_scan(&mut events).await)
+            .expect("set once");
+        tokio::task::spawn_blocking(move || at_first_read.recv())
+            .await
+            .expect("joined")
+            .expect("a file is read");
+
+        running.abort();
+        assert!(running.await.expect_err("it was dropped").is_cancelled());
+
+        // Answered once the writer is done with the scan, and its scanner thread joined.
+        world.library.session().expect("the writer goes on");
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_listing_asked_to_stop_takes_no_further_entry() {
+        let directory = tempfile::tempdir().expect("the temporary directory is created");
+        for name in ["a", "b", "c"] {
+            let folder = directory.path().join(name);
+            fs_err::create_dir(&folder).expect("made");
+            fs_err::copy(fixture("no-tags.flac"), folder.join("one.flac")).expect("copied");
+        }
+        let stopper = Stopper::default();
+        let mut taken = 0;
+        let entries = jwalk::WalkDir::new(directory.path())
+            .into_iter()
+            .inspect(|_| {
+                taken += 1;
+                stopper.stop();
+            });
+
+        assert!(list(entries, &stopper).is_none());
+        assert_eq!(taken, 1);
+    }
 }
 
 /// What `stat` of the file says now, to compare with what the snapshot says.
@@ -941,4 +1085,37 @@ async fn a_panic_while_reading_a_file_counts_it_unreadable_and_the_scan_goes_on(
     world.agrees_with_the_database();
 
     assert_eq!(world.scan().await, report(1, 0, 2, 0, 0));
+}
+
+/// What the jobs of a scan were, from the events up to the first that ends one.
+async fn job_until_it_ends(
+    events: &mut mpsc::UnboundedReceiver<crate::LibraryEvent>,
+) -> Vec<(u64, Option<u64>)> {
+    let mut seen = Vec::new();
+    loop {
+        match events.recv().await.expect("the library is running") {
+            crate::LibraryEvent::JobRunning(job) => seen.push((job.done, job.total)),
+            crate::LibraryEvent::JobEnded(_) => return seen,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_scan_counts_every_file_it_looks_at_once() {
+    let (world, mut events) = world_with_events();
+    for number in 0..=CHUNK {
+        fs_err::write(world.music().join(format!("{number}.flac")), b"not audio")
+            .expect("the file is written");
+    }
+
+    world.scan().await;
+    let seen = job_until_it_ends(&mut events).await;
+
+    let files = u64::try_from(CHUNK + 1).expect("it fits");
+    let done: Vec<u64> = seen.iter().map(|(done, _)| *done).collect();
+    assert_eq!(seen[..2], [(0, None), (0, Some(files))]);
+    assert_eq!(done.len(), 4, "one step for each batch: {done:?}");
+    assert_eq!(done.last(), Some(&files));
+    assert!(done.is_sorted());
 }
