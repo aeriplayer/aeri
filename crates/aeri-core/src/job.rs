@@ -22,6 +22,9 @@ impl JobId {
 /// with a report of what it did. Asking a job that has ended does nothing.
 ///
 /// Clones ask the same job, and are equal to each other and to nothing else.
+///
+/// Its flag is the one state threads share and change, which invariant 4 of `ARCHITECTURE.md`
+/// allows because it only goes from unset to set, guards no other data and no thread waits on it.
 #[derive(Debug, Clone, Default)]
 pub struct Stopper(Arc<AtomicBool>);
 

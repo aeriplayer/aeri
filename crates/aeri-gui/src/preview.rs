@@ -1,6 +1,6 @@
 //! The preview of a change set: each file and each changed field, before and after, which the
 //! user accepts or cancels. Nothing in the GUI writes to a file by another way. While the change
-//! set is checked and written, the preview says how far that has got.
+//! set is checked and written, the preview says how far that has got, and a write can be stopped.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -17,7 +17,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    px, uniform_list,
 };
 
 use crate::commands::{Answer, Commands};
@@ -121,13 +122,21 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             .min_w_0()
             .text_color(cx.theme().muted_foreground)
     });
-    let writing = state.writing();
-    let label = if ready.is_some() { "Cancel" } else { "Close" };
-    let cancel = {
+    // One button throughout, so that the focus stays on it from Stop to Close.
+    let cancel = Button::new("cancel-preview");
+    let cancel = if state.writing() {
+        // The player lists the write, with the way to stop it, shortly after it is asked for.
+        let stopper = state.job(cx).and_then(|job| job.stopper.clone());
+        cancel
+            .label("Stop")
+            .disabled(stopper.is_none())
+            .when_some(stopper, |cancel, stopper| {
+                cancel.on_click(move |_, _, _| stopper.stop())
+            })
+    } else {
         let preview = preview.clone();
-        Button::new("cancel-preview")
-            .label(label)
-            .disabled(writing)
+        cancel
+            .label(if ready.is_some() { "Cancel" } else { "Close" })
             .on_click(move |_, window, cx| {
                 if dismiss(&preview, window, cx) {
                     window.close_dialog(cx);
@@ -224,16 +233,20 @@ impl Preview {
         matches!(self.stage, Stage::Writing)
     }
 
-    /// How far the check or write now awaited has got, once the player lists it. Found by the
-    /// change set itself: an earlier check of the same edits may still be on its last file.
-    fn progress(&self, cx: &App) -> Option<SharedString> {
+    /// The check or write now awaited, once the player lists it. Found by the change set itself:
+    /// an earlier check of the same edits may still be on its last file.
+    fn job<'a>(&self, cx: &'a App) -> Option<&'a Job> {
         let ours = |changes| Arc::ptr_eq(changes, &self.changes);
-        let job = self.jobs.read(cx).iter().find(|job| match &job.kind {
+        self.jobs.read(cx).iter().find(|job| match &job.kind {
             JobKind::Check { changes } => matches!(self.stage, Stage::Checking) && ours(changes),
             JobKind::Write { changes } => self.writing() && ours(changes),
             _ => false,
-        })?;
-        Some(job_text(job).into())
+        })
+    }
+
+    /// How far the check or write now awaited has got.
+    fn progress(&self, cx: &App) -> Option<SharedString> {
+        Some(job_text(self.job(cx)?).into())
     }
 
     fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {
@@ -464,11 +477,15 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
     std::iter::once(path).chain(fields)
 }
 
-/// How far the write got: the count, the file it stopped at, and the files it never reached.
+/// How far the write got: the count, the file it stopped at, and the files it never reached. A
+/// write that was stopped names the files written too: no failed file marks where it got to.
 fn report_rows(report: &ApplyReport) -> Vec<Row> {
     let path = |path: &Path| Row::File(one_line(&path.display().to_string()).into());
     let written = written(report.applied.len()).into();
     let mut rows = vec![Row::Note(Tone::Plain, written)];
+    if report.failed.is_none() && !report.not_attempted.is_empty() {
+        rows.extend(report.applied.iter().map(|file| path(&file.path)));
+    }
     if let Some(failed) = &report.failed {
         rows.push(path(&failed.path));
         rows.extend(reasons(&failed.error));
