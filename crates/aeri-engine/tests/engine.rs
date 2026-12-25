@@ -343,11 +343,13 @@ mod tests {
             .await
             .expect("set_next is answered");
 
-        observer.release();
+        // Held part-way into the second track: a state that only passes by can be missed.
+        observer.allow(FRAMES as u64 + 1_000);
         until(&mut state, "the second track", |s| {
             title(s) == Some("second")
         })
         .await;
+        observer.release();
         until(&mut state, "stopped", stopped).await;
 
         assert_eq!(configures(&observer), [spec(44_100), spec(48_000)]);
@@ -674,10 +676,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_device_lost_while_the_last_audio_drains_ends_playback() {
-        // Room for the whole track, so the engine has nothing left to do but wait for it to play.
-        let sink = FakeSink::new(NonZeroUsize::new(FRAMES * 2).expect("non-zero"));
-        let observer = sink.observer();
-        observer.hold();
+        let (sink, observer) = held_sink();
         let (engine, mut state, mut events) = engine(sink);
         engine
             .play(track("sine.flac", "one"))
@@ -688,6 +687,8 @@ mod tests {
             .set_next(Some(track("sine-48k.flac", "two")))
             .await
             .expect("set_next is answered");
+        // Room for the whole track now, so the engine has only to wait for it to play.
+        observer.allow(FRAMES as u64 - 100);
         assert!(matches!(
             next_event(&mut events).await,
             EngineEvent::TookNext(_)
@@ -983,7 +984,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_output_that_cannot_be_reopened_for_the_next_track_is_an_output_failure() {
-        let (engine, _state, mut events) = engine(failing(Gone::Never, true));
+        let (inner, observer) = held_sink();
+        let sink = Failing {
+            inner,
+            ..failing(Gone::Never, true)
+        };
+        let (engine, _state, mut events) = engine(sink);
         engine
             .play(track("sine.flac", "one"))
             .await
@@ -993,6 +999,7 @@ mod tests {
             .set_next(Some(track("sine-48k.flac", "two")))
             .await
             .expect("set_next is answered");
+        observer.release();
 
         assert_eq!(label(&next_event(&mut events).await), "took two");
         assert_eq!(
@@ -1016,6 +1023,7 @@ mod tests {
             .play(track("sine.flac", "two"))
             .await
             .expect("the output reopens");
+        observer.release();
         until(&mut state, "stopped", stopped).await;
 
         assert_eq!(configures(&observer), [spec(44_100), spec(44_100)]);
@@ -1387,6 +1395,8 @@ mod tests {
     async fn plays_to_the_end(file: &str) {
         let sink = FakeSink::new(NonZeroUsize::new(CAPACITY).expect("non-zero"));
         let observer = sink.observer();
+        // Held until the track is seen: played freely, it can end before the test looks.
+        observer.hold();
         let (events, _received) = mpsc::unbounded_channel::<EngineEvent>();
         let engine = Engine::spawn(Box::new(sink), events).expect("the playback thread starts");
         let mut state = engine.subscribe();
@@ -1395,6 +1405,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         until(&mut state, "playing", |s| transport(s).is_some()).await;
+        observer.release();
         until(&mut state, "stopped", stopped).await;
         assert_eq!(observer.played().len() as u64 / 2, FRAMES as u64);
     }

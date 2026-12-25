@@ -126,11 +126,11 @@ impl FakeSinkObserver {
     }
 
     /// Takes the device away, as if it had been unplugged: it plays nothing more, and every
-    /// `write` returns [`SinkError::DeviceLost`] until the next `configure`.
+    /// `write` returns [`SinkError::DeviceLost`] until the next `configure`. The device that
+    /// comes back plays as [`hold`](Self::hold), [`allow`](Self::allow) or
+    /// [`release`](Self::release) last said.
     pub fn lose(&self) {
-        let mut state = lock(&self.state);
-        state.budget = Some(0);
-        state.lost = true;
+        lock(&self.state).lost = true;
     }
 
     /// Lets the device play up to `frames` more frames, then hold again.
@@ -184,9 +184,7 @@ impl State {
             negotiated,
         });
         self.spec = Some(negotiated);
-        if std::mem::take(&mut self.lost) {
-            self.budget = None;
-        }
+        self.lost = false;
         self.buffered.clear();
         self.played_at_flush = self.played.len();
         self.frames_played = 0;
@@ -219,9 +217,10 @@ impl State {
         self.frames_played = 0;
     }
 
-    /// Plays everything buffered that the budget allows, unless paused.
+    /// Plays everything buffered that the budget allows, unless paused or lost.
     fn play(&mut self) -> &mut Self {
         if !self.paused
+            && !self.lost
             && let Some(channels) = self.channels()
         {
             let buffered = (self.buffered.len() / channels) as u64;
@@ -420,6 +419,21 @@ mod tests {
         sink.configure(stereo(44_100))
             .expect("the fake always configures");
         assert_eq!(sink.write(&ramp(4)).ok(), Some(2));
+        assert_eq!(sink.frames_played(), 2);
+    }
+
+    #[test]
+    fn a_held_device_lost_and_configured_again_is_still_held() {
+        let (mut sink, observer) = configured(8);
+        observer.hold();
+        observer.lose();
+
+        sink.configure(stereo(44_100))
+            .expect("the fake always configures");
+        sink.write(&ramp(4)).expect("the device is back");
+
+        assert_eq!(sink.frames_played(), 0);
+        observer.release();
         assert_eq!(sink.frames_played(), 2);
     }
 
