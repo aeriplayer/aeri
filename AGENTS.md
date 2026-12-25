@@ -61,6 +61,5 @@ A feature lands as a series of tasks, each merged green, so `main` may hold a fe
 ## Where things are tracked
 
 - **README › Status:** what works now.
-- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work. Features are `Feature` issues, tasks are `Task` sub-issues and bugs are `Bug` issues.
-- **[Milestones](https://github.com/aeriplayer/aeri/milestones):** named for what each delivers, in the order the README's Status gives. The next piece of work is an open, unblocked task in the current milestone. An open issue with no milestone is in the backlog; one ruled out is closed as not planned.
+- **[GitHub issues](https://github.com/aeriplayer/aeri/issues):** the work, grouped by [milestone](https://github.com/aeriplayer/aeri/milestones). Give a milestone only to an issue without a parent: a sub-issue follows its parent.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md):** the invariants. A crate's own design is its rustdoc.

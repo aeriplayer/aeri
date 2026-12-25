@@ -25,9 +25,9 @@ Good defaults, and every one of them overridable: it works the moment you instal
 - **Nothing is hard-coded that could be yours.** Columns, groupings, filters and searches are small scripts. The interface is a layout you can rearrange. A default is only a starting script or layout that you can edit or replace.
 - **Nothing changes unless you say so.** aeri never rewrites your tags, renames your files or reorganises your folders on its own. Any change to your files is a request you make, previewed first.
 
-None of this exists yet beyond the player. The [milestones](https://github.com/aeriplayer/aeri/milestones) say when each part arrives.
+Not all of this exists yet. [Status](#status) says what works now, and the [milestones](https://github.com/aeriplayer/aeri/milestones) what comes next.
 
-aeri supports Apple Silicon Macs. Linux with PipeWire builds and passes CI, but is experimental: it has not been checked by listening, and a dedicated spike will test it. No support for Windows is planned.
+aeri supports Apple Silicon Macs. Linux with PipeWire builds and passes CI, but is experimental: it has not been checked by listening. No support for Windows is planned.
 
 ## What works today
 
@@ -82,7 +82,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Playback, the library, scripting and a first GUI are built. The library can write FLAC and MP3 tags, replacing each file atomically. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel. The GUI's status bar shows each scan, check and write that has run for a second with its progress, the rescans that follow a change under a scanned folder included. A scan, check or write that a caller started has a Stop button there; a stopped scan keeps what it read and reports that it was stopped, while an automatic rescan has none. Nothing in the GUI starts a scan yet. The tag preview shows how many files its own check or write has done, and a write can be stopped from it: the files already written stay written, and the report lists them and those not attempted. Next, the [Features](https://github.com/aeriplayer/aeri/milestone/1) milestone: settings, layout editing, a ReplayGain scanner, a library health report, rename by script, a DSP chain editor, fades and crossfade, a queue viewer, and device selection. The [Verification spike](https://github.com/aeriplayer/aeri/milestone/2) on Linux, with the owner's own library, follows it, then [v1.0 — Platform integration](https://github.com/aeriplayer/aeri/milestone/3). Work is tracked in [GitHub issues](https://github.com/aeriplayer/aeri/issues); an open issue with no milestone is in the [backlog](https://github.com/aeriplayer/aeri/issues?q=is%3Aissue%20is%3Aopen%20no%3Amilestone).
+Playback, the library, scripting and a first GUI are built. The library can write FLAC and MP3 tags, replacing each file atomically. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel. The GUI's status bar shows each scan, check and write that has run for a second with its progress, the rescans that follow a change under a scanned folder included. A scan, check or write that a caller started has a Stop button there; a stopped scan keeps what it read and reports that it was stopped, while an automatic rescan has none. Nothing in the GUI starts a scan yet. The tag preview shows how many files its own check or write has done, and a write can be stopped from it: the files already written stay written, and the report lists them and those not attempted.
 
 ## Building from source
 
