@@ -51,6 +51,11 @@ pub(crate) fn status_text(format: &Format, state: &PlaybackState) -> String {
     }
 }
 
+/// The title of a window that reports `error`.
+pub(crate) fn error_title(error: &str) -> String {
+    format!("aeri: {error}")
+}
+
 /// What a running job is doing, and how far it has got once it knows how far it has to go.
 pub(crate) fn job_text(job: &Job) -> String {
     let what = match &job.kind {
@@ -69,7 +74,7 @@ pub(crate) fn job_text(job: &Job) -> String {
 /// loaded and the name of the app, else the name alone.
 pub(crate) fn window_title(format: &Format, state: &PlaybackState, error: Option<&str>) -> String {
     if let Some(error) = error {
-        return format!("aeri: {error}");
+        return error_title(error);
     }
     let track = track_text(format, state);
     if track.is_empty() {

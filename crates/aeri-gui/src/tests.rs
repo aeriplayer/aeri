@@ -7,13 +7,13 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aeri_core::{Source, Track};
+use aeri_core::{PlaybackState, Source, Track};
 use aeri_layout::{DEFAULT_LAYOUT, Keymap};
 use aeri_player::{FakeSink, Player};
 use aeri_script::Format;
 use gpui_kit::{
-    AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, open_window, px,
-    size,
+    AppContext as _, Bounds, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions,
+    open_window, px, size,
 };
 use tokio::sync::watch;
 
@@ -22,9 +22,10 @@ use crate::load::load;
 use crate::models::{Models, fed};
 use crate::shell::{Extent, Shell};
 use crate::startup::Ready;
+use crate::testing::{rig, seed};
 use crate::widgets::REGISTRY;
 use crate::widgets::text::current_track_text;
-use crate::{open_failure, open_shell, options, pixels};
+use crate::{open_failure, open_shell, options, pixels, show_layout};
 
 fn player(directory: &tempfile::TempDir) -> Player {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
@@ -161,12 +162,12 @@ fn a_window_opens_centred_at_the_size_asked(cx: &TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_failure_is_shown_in_a_window(cx: &TestAppContext) {
+fn a_failure_is_shown_in_a_window_titled_after_it(cx: &TestAppContext) {
     cx.update(gpui_kit::init);
 
     cx.update(|cx| open_failure(Failure::new("headline", "detail"), cx));
 
-    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    assert_eq!(title_of_the_window(cx).as_deref(), Some("aeri: headline"));
 }
 
 #[gpui_kit::test]
@@ -191,4 +192,23 @@ fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: 
     cx.update(|cx| open_shell(ready, cx));
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
+
+/// The title of the one window open.
+fn title_of_the_window(cx: &TestAppContext) -> Option<String> {
+    let windows = cx.update(|cx| cx.windows());
+    let &[window] = windows.as_slice() else {
+        panic!("one window is open, not {}", windows.len());
+    };
+    VisualTestContext::from_window(window, cx).window_title()
+}
+
+#[gpui_kit::test]
+fn the_window_has_its_title_as_soon_as_it_opens(cx: &TestAppContext) {
+    let models = rig(cx, seed().state, PlaybackState::Stopped).models;
+    let loaded = load(DEFAULT_LAYOUT, REGISTRY, &models.fallbacks).expect("the layout loads");
+
+    cx.update(|cx| show_layout(loaded, &models, cx));
+
+    assert_eq!(title_of_the_window(cx).as_deref(), Some("aeri"));
 }
