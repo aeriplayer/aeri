@@ -24,8 +24,9 @@ use gpui_kit::{
 };
 
 use crate::failure::{Failure, FailureView};
+use crate::load::Loaded;
 use crate::models::Models;
-use crate::presentation::window_title;
+use crate::presentation::{error_title, window_title};
 use crate::shell::{Extent, Shell};
 use crate::startup::{Locations, Ready, prepare};
 use crate::widgets::REGISTRY;
@@ -78,10 +79,6 @@ fn open_shell(ready: Ready, cx: &mut App) {
         keymap,
         keys_path,
     } = ready;
-    let extent = Extent {
-        width: pixels(loaded.window.width),
-        height: pixels(loaded.window.height),
-    };
     if let Err(error) = keys::bind(&keymap, cx) {
         // The player stores where playback was before another aeri may open.
         drop(player);
@@ -94,9 +91,18 @@ fn open_shell(ready: Ready, cx: &mut App) {
     let models = Models::new(player, cx);
     keys::handle(&models, cx);
     models.commands.release_on_quit(cx);
+    show_layout(loaded, &models, cx);
+}
+
+/// Opens the window that draws `loaded` over `models`.
+fn show_layout(loaded: Loaded, models: &Models, cx: &mut App) {
+    let extent = Extent {
+        width: pixels(loaded.window.width),
+        height: pixels(loaded.window.height),
+    };
     let opened = open_window(options(extent, cx), cx, |window, cx| {
         tokens::follow_the_system(window).detach();
-        let root = loaded.root.build(&models, window, cx);
+        let root = loaded.root.build(models, window, cx);
         cx.new(|cx| {
             let title = loaded.title;
             let (playback, error) = (models.playback.clone(), models.error.clone());
@@ -107,6 +113,8 @@ fn open_shell(ready: Ready, cx: &mut App) {
                     error.read(cx).as_deref(),
                 ));
             };
+            // The models notify only when they change, and nothing has yet.
+            retitle(window, cx);
             let again = retitle.clone();
             cx.observe_in(&models.playback, window, move |_, _, window, cx| {
                 again(window, cx);
@@ -130,6 +138,7 @@ fn open_shell(ready: Ready, cx: &mut App) {
 fn open_failure(failure: Failure, cx: &mut App) {
     let _ = open_window(options(FAILURE_EXTENT, cx), cx, |window, cx| {
         tokens::follow_the_system(window).detach();
+        window.set_window_title(&error_title(&failure.headline));
         cx.new(|_| FailureView(failure))
     });
 }
