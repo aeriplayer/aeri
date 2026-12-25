@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::apply::{self, ApplyReport, CheckReport};
 use crate::error::LibraryError;
-use crate::scan::{self, Flow, Rewrite, ScanReport};
+use crate::scan::{self, Rewrite, ScanReport};
 use crate::schema;
 use crate::session::{self, Edit, Session};
 use crate::snapshot::Snapshot;
@@ -47,8 +47,9 @@ pub(crate) type Notify = Arc<dyn Fn(LibraryEvent) + Send + Sync>;
 
 /// A cheap, cloneable handle to the library.
 ///
-/// When the last handle is dropped, the library's threads finish the jobs already queued and
-/// exit, and the drop waits for them. There is no shutdown method to forget.
+/// When the last handle is dropped, the library stores every edit already sent, stops a scan that
+/// is running without finishing it, and ends its threads. The drop waits for them. There is no
+/// shutdown method to forget.
 #[derive(Debug, Clone)]
 pub struct Library {
     inner: Arc<Inner>,
@@ -358,10 +359,18 @@ impl Queue {
 
     /// Looks at what is queued for a running scan: a shutdown ends it, other jobs wait their
     /// turn, and a scan nobody awaits any more is dropped.
+    ///
+    /// A shutdown waits its turn too, so that the edits sent before it are stored. The scans and
+    /// track lookups before it are dropped: they can take long, and nobody is left to want them.
     pub(crate) fn look(&mut self, reply: &scan::Reply) -> scan::Control {
         while let Ok(job) = self.jobs.try_recv() {
             match job {
-                Job::Shutdown => return scan::Control::Stop,
+                Job::Shutdown => {
+                    self.pending
+                        .retain(|job| !matches!(job, Job::Scan { .. } | Job::Tracks { .. }));
+                    self.pending.push_back(Job::Shutdown);
+                    return scan::Control::Stop;
+                }
                 other => self.pending.push_back(other),
             }
         }
@@ -390,12 +399,9 @@ fn write(mut store: Store, mut writer: Writer) {
                 reply,
                 stopper,
             } => {
-                let flow = scan::run(&mut store, &root, reply, stopper, &mut writer);
+                scan::run(&mut store, &root, reply, stopper, &mut writer);
                 if store.published() != published {
                     (writer.notify)(LibraryEvent::Changed);
-                }
-                if flow == Flow::Stop {
-                    break;
                 }
             }
             Job::Tracks { paths, reply } => {

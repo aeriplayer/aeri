@@ -141,13 +141,6 @@ pub(crate) enum Control {
     Stop,
 }
 
-/// Whether the writer goes on after a scan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Flow {
-    Continue,
-    Stop,
-}
-
 /// Scans `root` and answers `reply`; the writer's side of a scan. `stopper` is there when a
 /// caller started the scan.
 pub(crate) fn run(
@@ -156,14 +149,13 @@ pub(crate) fn run(
     reply: Reply,
     stopper: Option<Stopper>,
     writer: &mut Writer,
-) -> Flow {
-    let (result, flow) = scan(store, root, &reply, stopper, writer);
+) {
+    let result = scan(store, root, &reply, stopper, writer);
     if let Some(result) = result
         && reply.send(result).is_err()
     {
         tracing::debug!("nobody was waiting for the scan's report");
     }
-    flow
 }
 
 fn scan(
@@ -172,10 +164,10 @@ fn scan(
     reply: &Reply,
     stopper: Option<Stopper>,
     writer: &mut Writer,
-) -> (Option<Result<ScanReport, LibraryError>>, Flow) {
+) -> Option<Result<ScanReport, LibraryError>> {
     let canonical = match resolve(root) {
         Ok(path) => path,
-        Err(error) => return (Some(Err(error)), Flow::Continue),
+        Err(error) => return Some(Err(error)),
     };
     // What ends the scanner. A rescan nobody asked for has one too, which only the writer holds.
     let halt = stopper.clone().unwrap_or_default();
@@ -192,10 +184,7 @@ fn scan(
     let known = match prepare(&store.connection, &canonical) {
         Ok(known) => known,
         Err(source) => {
-            return (
-                Some(Err(LibraryError::database(&canonical, source))),
-                Flow::Continue,
-            );
+            return Some(Err(LibraryError::database(&canonical, source)));
         }
     };
 
@@ -210,19 +199,15 @@ fn scan(
             }
         }) {
         Ok(scanner) => scanner,
-        Err(source) => return (Some(Err(LibraryError::Spawn(source))), Flow::Continue),
+        Err(source) => return Some(Err(LibraryError::Spawn(source))),
     };
 
     let mut report = ScanReport::default();
-    let mut flow = Flow::Continue;
     let outcome = loop {
         match writer.queue.look(reply) {
             Control::Continue => {}
             Control::Abandon => break None,
-            Control::Stop => {
-                flow = Flow::Stop;
-                break Some(Err(LibraryError::Stopped));
-            }
+            Control::Stop => break Some(Err(LibraryError::Stopped)),
         }
         match receiver.recv_timeout(LOOK_UP_EVERY) {
             Ok(Message::Listed(total)) => running.has_total(total),
@@ -255,7 +240,7 @@ fn scan(
     if let Some(Ok(done)) = &outcome {
         tracing::info!(report = ?done, root = %canonical.display(), "scan finished");
     }
-    (outcome, flow)
+    outcome
 }
 
 /// The directory as the library knows it: resolved, so two spellings are one root.
