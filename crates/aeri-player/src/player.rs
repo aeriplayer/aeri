@@ -487,12 +487,16 @@ impl Player {
     }
 
     /// Starts playing, or resumes when paused. Does nothing while playing. When stopped it
-    /// starts the entry the order names next, or the first of the active playlist.
+    /// starts at [`PlayerState::resume`] if that is set, else the entry the order names
+    /// next, or the first of the active playlist.
     ///
     /// # Errors
     ///
     /// [`PlayerError::NothingToPlay`] when there is no entry to start;
-    /// [`PlayerError::Engine`] when the track cannot be played, after skipping as many failed tracks as the playlist holds.
+    /// [`PlayerError::Engine`] when the track cannot be played, after skipping as many failed
+    /// tracks as the playlist holds. When it is the output that cannot be opened, nothing is
+    /// skipped: the player stops with nothing current, and the track becomes
+    /// [`PlayerState::resume`].
     pub async fn play(&self) -> Result<(), PlayerError> {
         self.request(Command::Play).await
     }

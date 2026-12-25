@@ -62,7 +62,7 @@ impl FakeSink {
 impl OutputSink for FakeSink {
     fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
         let negotiated = self.negotiate.unwrap_or(requested);
-        self.state().configure(requested, negotiated);
+        self.state().configure(requested, negotiated)?;
         Ok(negotiated)
     }
 
@@ -133,6 +133,18 @@ impl FakeSinkObserver {
         lock(&self.state).lost = true;
     }
 
+    /// Makes every `configure` fail with [`SinkError::DeviceLost`], as when there is no
+    /// device to open, until [`accept`](Self::accept). The device that is open carries on;
+    /// take it away with [`lose`](Self::lose).
+    pub fn refuse(&self) {
+        lock(&self.state).refusing = true;
+    }
+
+    /// Lets `configure` succeed again, the default.
+    pub fn accept(&self) {
+        lock(&self.state).refusing = false;
+    }
+
     /// Lets the device play up to `frames` more frames, then hold again.
     pub fn allow(&self, frames: u64) {
         lock(&self.state).budget = Some(frames);
@@ -171,6 +183,7 @@ struct State {
     /// Frames the device may still play; `None` is unlimited.
     budget: Option<u64>,
     lost: bool,
+    refusing: bool,
 }
 
 impl State {
@@ -178,7 +191,16 @@ impl State {
         self.spec.map(|spec| usize::from(spec.channels.get()))
     }
 
-    fn configure(&mut self, requested: StreamSpec, negotiated: StreamSpec) {
+    fn configure(
+        &mut self,
+        requested: StreamSpec,
+        negotiated: StreamSpec,
+    ) -> Result<(), SinkError> {
+        if self.refusing {
+            return Err(SinkError::DeviceLost {
+                source: "there is no fake device to open".into(),
+            });
+        }
         self.calls.push(SinkCall::Configure {
             requested,
             negotiated,
@@ -188,6 +210,7 @@ impl State {
         self.buffered.clear();
         self.played_at_flush = self.played.len();
         self.frames_played = 0;
+        Ok(())
     }
 
     fn write(&mut self, interleaved: &[f32], capacity: usize) -> Result<usize, SinkError> {
@@ -420,6 +443,22 @@ mod tests {
             .expect("the fake always configures");
         assert_eq!(sink.write(&ramp(4)).ok(), Some(2));
         assert_eq!(sink.frames_played(), 2);
+    }
+
+    #[test]
+    fn a_refusing_device_cannot_be_configured_until_it_accepts_again() {
+        let (mut sink, observer) = configured(8);
+        observer.refuse();
+
+        assert!(matches!(
+            sink.configure(stereo(48_000)),
+            Err(SinkError::DeviceLost { .. })
+        ));
+        assert_eq!(observer.calls().len(), 1);
+        assert_eq!(sink.write(&ramp(4)).ok(), Some(2));
+
+        observer.accept();
+        assert_eq!(sink.configure(stereo(48_000)).ok(), Some(stereo(48_000)));
     }
 
     #[test]

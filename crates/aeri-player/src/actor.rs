@@ -858,6 +858,13 @@ impl Actor {
                         }
                     }
                 }
+                // The engine dropped what it was playing to try the output, or is gone.
+                Err(error @ (EngineError::Output(_) | EngineError::Stopped)) => {
+                    self.forget_playback();
+                    self.resume = Some(ResumePoint { position, at: from });
+                    self.save_position(None);
+                    return Err(error.into());
+                }
                 Err(error) => return Err(error.into()),
             }
         }
