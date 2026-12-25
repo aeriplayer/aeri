@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use aeri_core::{ChangeSet, PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
+use aeri_core::{ChangeSet, Job, PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
 use aeri_engine::{Engine, EngineError};
 use aeri_library::{ApplyReport, CheckReport, Cover, Library, ScanReport, Snapshot};
 use aeri_script::{Fallbacks, Query, SortKey};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::actor::Actor;
+use crate::actor::{Actor, Publishers};
 use crate::block_on::block_on;
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId};
@@ -32,6 +32,7 @@ pub struct Player {
     inner: Arc<Inner>,
     state: watch::Receiver<PlayerState>,
     playback: watch::Receiver<PlaybackState>,
+    jobs: watch::Receiver<Arc<[Job]>>,
     fallbacks: Arc<Fallbacks>,
     /// Last, so that the library's writer is joined after the player thread has queued its final
     /// writes.
@@ -160,8 +161,13 @@ impl Player {
             volume,
             replay_gain,
         ));
+        let (job_list, jobs) = watch::channel(Arc::from([]));
         let searcher = Searcher::spawn(inbox.clone()).map_err(PlayerError::Spawn)?;
-        let actor = Actor::new(restored, engine, publisher, library.clone(), searcher);
+        let publishers = Publishers {
+            state: publisher,
+            jobs: job_list,
+        };
+        let actor = Actor::new(restored, engine, publishers, library.clone(), searcher);
         let thread = thread::Builder::new()
             .name("aeri-player".into())
             .spawn(move || actor.run(receiver))
@@ -173,6 +179,7 @@ impl Player {
             }),
             state,
             playback,
+            jobs,
             fallbacks: Arc::new(fallbacks),
             library,
             _lock: Arc::new(lock),
@@ -358,6 +365,14 @@ impl Player {
     /// [`PlayerError::Library`] if the directory cannot be scanned.
     pub async fn scan(&self, root: PathBuf) -> Result<ScanReport, PlayerError> {
         Ok(self.library.scan(root).await?)
+    }
+
+    /// The jobs that are running, in the order they started, those nothing here asked for
+    /// included: a scan the library starts when a folder changes. A job leaves the list however
+    /// it ends, which may be shortly after its own call has answered.
+    #[must_use]
+    pub fn jobs(&self) -> watch::Receiver<Arc<[Job]>> {
+        self.jobs.clone()
     }
 
     /// Says what [`apply`](Self::apply) would do to each file of `changes`, and writes nothing,

@@ -7,17 +7,17 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use aeri_core::{ChangeSet, FileChange, FileStamp, Tags};
-use aeri_player::{ApplyReport, CheckReport, PlayerError};
+use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError, Stopper};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Empty, TestAppContext, VisualTestContext, WindowOptions, open_window,
+    AppContext as _, Empty, Entity, TestAppContext, VisualTestContext, WindowOptions, open_window,
 };
 
 use crate::commands::{Commands, Review};
 use crate::testing::{
-    Library, PAUSED_AT, Rooted, bind_default_keys, click, hold_enter, pause_part_way, redraw,
-    release_enter, stored_position, tap,
+    Library, PAUSED_AT, Rooted, bind_default_keys, click, hold_enter, key_down, key_up,
+    pause_part_way, redraw, release_enter, stored_position, tap,
 };
 use crate::tokens;
 
@@ -77,6 +77,16 @@ fn harness(
     changes: ChangeSet,
     answers: Answers,
 ) -> (Calls, &mut VisualTestContext) {
+    let (calls, _jobs, cx) = harness_with_jobs(app, changes, answers);
+    (calls, cx)
+}
+
+/// As [`harness`], with the list of jobs the preview reads.
+fn harness_with_jobs(
+    app: &TestAppContext,
+    changes: ChangeSet,
+    answers: Answers,
+) -> (Calls, Entity<Arc<[Job]>>, &mut VisualTestContext) {
     app.update(|cx| {
         gpui_kit::init(cx);
         tokens::install(cx);
@@ -89,10 +99,91 @@ fn harness(
         answers.apply,
         sent,
     );
+    let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));
     let cx = empty_window(app);
-    cx.update(|window, cx| super::open(changes, &commands, window, cx));
+    cx.update(|window, cx| super::open(changes, &commands, &jobs, window, cx));
     redraw(cx);
-    (calls, cx)
+    (calls, jobs, cx)
+}
+
+/// Lists a job of this kind and nothing else, `done` of two files into it.
+fn list_job(cx: &mut VisualTestContext, jobs: &Entity<Arc<[Job]>>, kind: JobKind, done: u64) {
+    let mut job = Job::new(kind);
+    (job.done, job.total) = (done, Some(2));
+    jobs.update(cx, |jobs, cx| {
+        *jobs = Arc::from([job]);
+        cx.notify();
+    });
+    redraw(cx);
+}
+
+/// The change set the preview handed to the player.
+fn asked_about(calls: &Calls) -> Arc<ChangeSet> {
+    match calls.borrow().first() {
+        Some(Review::Check(changes)) => Arc::clone(changes),
+        calls => panic!("{calls:?}"),
+    }
+}
+
+fn progress(cx: &mut VisualTestContext) -> Vec<String> {
+    let mut drawn = labels(cx);
+    drawn.retain(|text| text.starts_with("Checking") || text.starts_with("Writing"));
+    drawn
+}
+
+#[gpui_kit::test]
+fn the_files_checked_are_shown_out_of_the_total(app: &TestAppContext) {
+    let (calls, jobs, cx) = harness_with_jobs(app, two_files(), Answers::default());
+    let changes = asked_about(&calls);
+    assert_eq!(progress(cx), Vec::<String>::new());
+
+    for (done, wanted) in [(0, "Checking tags: 0 of 2"), (1, "Checking tags: 1 of 2")] {
+        let changes = Arc::clone(&changes);
+        list_job(cx, &jobs, JobKind::Check { changes }, done);
+        assert_eq!(progress(cx), [wanted]);
+    }
+}
+
+#[gpui_kit::test]
+fn the_job_of_another_change_set_is_not_shown(app: &TestAppContext) {
+    let (_library, changes, _answers) = passing();
+    // Equal to the one previewed, and not it: an earlier preview of the same edits.
+    let others = Arc::new(changes.clone());
+    let (_calls, jobs, cx) = harness_with_jobs(app, changes, Answers::default());
+    let changes = Arc::clone(&others);
+    list_job(cx, &jobs, JobKind::Check { changes }, 1);
+    assert_eq!(progress(cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn the_write_of_another_change_set_is_not_shown(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let others = Arc::new(changes.clone());
+    let (_calls, jobs, cx) = harness_with_jobs(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+    list_job(cx, &jobs, JobKind::Write { changes: others }, 1);
+
+    assert_eq!(progress(cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn a_write_shows_its_own_progress_and_no_longer_the_checks(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, jobs, cx) = harness_with_jobs(app, changes, answers);
+    let changes = asked_about(&calls);
+    let check = JobKind::Check {
+        changes: Arc::clone(&changes),
+    };
+    // The check has answered, and its job has not yet left the list.
+    list_job(cx, &jobs, check, 2);
+    assert_eq!(progress(cx), Vec::<String>::new());
+
+    click_id(cx, "accept-preview");
+    assert_eq!(progress(cx), Vec::<String>::new());
+    list_job(cx, &jobs, JobKind::Write { changes }, 1);
+
+    assert_eq!(progress(cx), ["Writing tags: 1 of 2"]);
 }
 
 fn empty_window(app: &TestAppContext) -> &mut VisualTestContext {
@@ -438,6 +529,43 @@ fn a_held_enter_with_no_button_focused_writes_once(app: &TestAppContext) {
     assert!(dialog_is_open(cx));
 }
 
+/// Enter pressed while the check runs, and still down when it passes. `marked` is whether the
+/// platform says that a repeat is one; X11 does not.
+fn enter_held_through_the_check(app: &TestAppContext, marked: bool) {
+    let (_library, changes, answers) = passing();
+    let report = answers.check.expect("an answer").expect("checked");
+    let preview: Rc<RefCell<Option<Entity<super::Preview>>>> = Rc::default();
+    let opened = Rc::clone(&preview);
+    app.update(|cx| {
+        cx.observe_new::<super::Preview>(move |_, _, cx| *opened.borrow_mut() = Some(cx.entity()))
+            .detach();
+    });
+    let (calls, cx) = harness(app, changes, Answers::default());
+
+    key_down(cx, "enter", false);
+    let preview = preview.borrow().clone().expect("the preview is open");
+    cx.update(|_, cx| preview.update(cx, |preview, cx| preview.checked(Some(Ok(report)), cx)));
+    redraw(cx);
+    key_down(cx, "enter", marked);
+
+    assert_eq!(applies(&calls), 0);
+    key_up(cx, "enter");
+    tap(cx, "enter");
+    assert_eq!(applies(&calls), 1, "a new press accepts");
+}
+
+#[gpui_kit::test]
+fn an_enter_held_through_the_check_writes_nothing(app: &TestAppContext) {
+    enter_held_through_the_check(app, true);
+}
+
+#[gpui_kit::test]
+fn an_enter_held_through_the_check_writes_nothing_when_repeats_are_not_marked(
+    app: &TestAppContext,
+) {
+    enter_held_through_the_check(app, false);
+}
+
 #[gpui_kit::test]
 fn enter_on_the_focused_close_icon_writes_nothing(app: &TestAppContext) {
     let (_library, changes, answers) = passing();
@@ -484,6 +612,57 @@ fn a_write_that_stops_says_what_was_written_and_what_was_not(app: &TestAppContex
     click_id(cx, "cancel-preview");
 
     assert!(!dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn while_writing_stop_takes_the_place_of_cancel_and_asks_the_write_to_stop(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, jobs, cx) = harness_with_jobs(app, changes, answers);
+    let changes = asked_about(&calls);
+    click_id(cx, "accept-preview");
+    let stopper = Stopper::default();
+    let mut job = Job::new(JobKind::Write { changes });
+    job.stopper = Some(stopper.clone());
+    jobs.update(cx, |jobs, cx| {
+        *jobs = Arc::from([job]);
+        cx.notify();
+    });
+    redraw(cx);
+
+    assert_eq!(button(cx, "cancel-preview").as_deref(), Some("Stop"));
+    click_id(cx, "cancel-preview");
+
+    assert!(stopper.stop_requested());
+    assert!(dialog_is_open(cx));
+    assert!(!cx.simulate_close());
+}
+
+#[gpui_kit::test]
+fn a_stopped_write_lists_the_files_written_and_those_not_attempted(app: &TestAppContext) {
+    let (library, changes, answers) = passing();
+    let mut report = library.apply(&changes);
+    let mut applied = std::mem::take(&mut report.applied).into_vec();
+    report.not_attempted = applied.drain(1..).map(|file| file.path).collect();
+    report.applied = applied.into();
+    let answers = Answers {
+        apply: Some(Ok(report)),
+        ..answers
+    };
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    let [a, b] = ["a.flac", "b.mp3"].map(|name| library.path(name).display().to_string());
+    assert_eq!(
+        labels(cx)[1..],
+        [
+            "1 file written".to_owned(),
+            a,
+            "Not attempted:".to_owned(),
+            b
+        ]
+    );
+    assert_eq!(button(cx, "cancel-preview").as_deref(), Some("Close"));
 }
 
 #[gpui_kit::test]
@@ -648,8 +827,9 @@ fn closing_the_window_during_a_check_stores_the_position(app: &TestAppContext) {
     let commands = Commands::to(library.player, error);
     app.update(|cx| commands.release_on_quit(cx));
     let cx = empty_window(app);
+    let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));
     // No redraw, which would run the tasks: the check stays unanswered.
-    cx.update(|window, cx| super::open(changes, &commands, window, cx));
+    cx.update(|window, cx| super::open(changes, &commands, &jobs, window, cx));
 
     assert!(cx.simulate_close());
     cx.update(|window, _| window.remove_window());

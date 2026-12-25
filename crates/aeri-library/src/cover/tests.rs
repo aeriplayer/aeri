@@ -23,6 +23,64 @@ fn fixture_png() -> Vec<u8> {
         .expect("the PNG ends")
 }
 
+/// A JPEG's signature, filled with zeroes to `length` bytes.
+fn jpeg_of(length: usize) -> Vec<u8> {
+    let mut bytes = JPEG.to_vec();
+    bytes.resize(length, 0);
+    bytes
+}
+
+/// An MP3 whose only tag is an `ID3v2.3` one with `image` as its front cover.
+fn mp3_with_cover(world: &World, image: &[u8]) -> PathBuf {
+    // ISO 8859-1, the media type, "front cover", an empty description.
+    let head = b"\0image/jpeg\0\x03\0";
+    let size = u32::try_from(head.len() + image.len()).expect("a frame's size fits");
+    let frame = [b"APIC", &size.to_be_bytes()[..], &[0, 0], head, image].concat();
+    let size = u32::try_from(frame.len()).expect("a tag's size fits");
+    assert!(size < 1 << 28, "an ID3v2 tag cannot hold {size} bytes");
+    let syncsafe =
+        [21, 14, 7, 0].map(|shift| u8::try_from((size >> shift) & 0x7F).expect("seven bits"));
+    let audio = fs_err::read(crate::testing::fixture("no-tags.mp3")).expect("the fixture is there");
+    assert!(
+        !audio.starts_with(b"ID3"),
+        "the fixture has no tag of its own"
+    );
+    let track = world.music().join("a.mp3");
+    let bytes = [b"ID3\x03\0\0", &syncsafe[..], &frame, &audio].concat();
+    fs_err::write(&track, bytes).expect("the track is written");
+    track
+}
+
+/// A FLAC whose only metadata is its stream info and `image` as its front cover.
+fn flac_with_cover(world: &World, image: &[u8]) -> PathBuf {
+    let base = fs_err::read(crate::testing::fixture("no-tags.flac")).expect("the fixture is there");
+    let mut audio = 4;
+    loop {
+        let header = u32::from_be_bytes(*base[audio..].first_chunk().expect("a block header"));
+        audio += 4 + (header & 0x00FF_FFFF) as usize;
+        if header & 0x8000_0000 != 0 {
+            break;
+        }
+    }
+    // "Front cover", with no media type, description, size or colours stated.
+    let mut picture = [3_u32, 0, 0, 0, 0, 0, 0].map(u32::to_be_bytes).concat();
+    let length = u32::try_from(image.len()).expect("an image's size fits");
+    picture.extend(length.to_be_bytes());
+    picture.extend(image);
+    let length = u32::try_from(picture.len()).expect("a block's size fits");
+    assert!(length < 1 << 24, "a FLAC block cannot hold {length} bytes");
+    let track = world.music().join("a.flac");
+    // The stream info block comes first and is 4 + 34 bytes; type 6 is a picture, here the last.
+    let header = (0x8600_0000 | length).to_be_bytes();
+    let mut bytes = base[..4 + 4 + 34].to_vec();
+    bytes[4] &= 0x7F;
+    bytes.extend(header);
+    bytes.extend(picture);
+    bytes.extend(&base[audio..]);
+    fs_err::write(&track, bytes).expect("the track is written");
+    track
+}
+
 fn found(world: &World, track: &Path) -> Option<Cover> {
     find(track).unwrap_or_else(|error| panic!("{} fails: {error}", world.music().display()))
 }
@@ -178,8 +236,7 @@ fn the_size_limit_is_sixteen_mebibytes() {
 fn a_file_exactly_at_the_size_limit_is_read() {
     let world = World::new();
     let track = world.put("no-tags.flac", "a.flac");
-    let mut exact = JPEG.to_vec();
-    exact.resize(MAX_COVER_BYTES, 0);
+    let exact = jpeg_of(MAX_COVER_BYTES);
     fs_err::write(world.music().join("cover.jpg"), &exact).expect("the image is written");
 
     let cover = found(&world, &track).expect("the file is the cover");
@@ -191,11 +248,54 @@ fn a_file_exactly_at_the_size_limit_is_read() {
 fn a_file_over_the_size_limit_is_skipped() {
     let world = World::new();
     let track = world.put("no-tags.flac", "a.flac");
-    let mut big = JPEG.to_vec();
-    big.resize(MAX_COVER_BYTES + 1, 0);
+    let big = jpeg_of(MAX_COVER_BYTES + 1);
     fs_err::write(world.music().join("cover.jpg"), &big).expect("the image is written");
 
     assert_eq!(found(&world, &track), None);
+}
+
+#[test]
+fn an_embedded_cover_over_the_size_limit_is_skipped() {
+    let world = World::new();
+    let track = mp3_with_cover(&world, &jpeg_of(MAX_COVER_BYTES + 1));
+
+    let length = found(&world, &track).map(|cover| cover.bytes.len());
+
+    assert_eq!(length, None);
+}
+
+#[test]
+fn an_embedded_cover_exactly_at_the_size_limit_is_read() {
+    let world = World::new();
+    let track = mp3_with_cover(&world, &jpeg_of(MAX_COVER_BYTES));
+
+    let length = found(&world, &track).map(|cover| cover.bytes.len());
+
+    assert_eq!(length, Some(MAX_COVER_BYTES));
+}
+
+#[test]
+fn an_image_file_stands_in_for_an_embedded_cover_over_the_size_limit() {
+    let world = World::new();
+    let track = mp3_with_cover(&world, &jpeg_of(MAX_COVER_BYTES + 1));
+    fs_err::write(world.music().join("cover.png"), b"\x89PNG\r\n\x1a\n..")
+        .expect("the image is written");
+
+    let format = found(&world, &track).map(|cover| cover.format);
+
+    assert_eq!(format, Some(CoverFormat::Png));
+}
+
+#[test]
+fn the_largest_picture_a_flac_block_holds_is_read() {
+    // A block's length is 24 bits, and a picture's other fields take at least 32 bytes of it.
+    const LARGEST: usize = (1 << 24) - 1 - 32;
+    let world = World::new();
+    let track = flac_with_cover(&world, &jpeg_of(LARGEST));
+
+    let length = found(&world, &track).map(|cover| cover.bytes.len());
+
+    assert_eq!(length, Some(LARGEST));
 }
 
 #[test]
@@ -229,6 +329,17 @@ async fn the_cover_is_read_off_the_calling_thread() {
     let cover = cover(track).await.expect("it is read").expect("a cover");
 
     assert_eq!(cover.format, CoverFormat::Png);
+}
+
+#[tokio::test]
+async fn a_parser_that_panics_on_a_cover_is_an_error() {
+    let world = World::new();
+    let track = world.put("cover-embedded.mp3", "a.mp3");
+    crate::testing::panic_on_read(&track, 0);
+
+    let answer = cover(track).await;
+
+    assert!(matches!(answer, Err(CoverError::Stopped)), "{answer:?}");
 }
 
 #[test]

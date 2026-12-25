@@ -11,9 +11,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{PlaybackState, ReplayGainMode, Track, Transport, Volume};
+use aeri_core::{Job, JobId, PlaybackState, ReplayGainMode, Track, Transport, Volume};
 use aeri_engine::{Engine, EngineError, EngineEvent};
-use aeri_library::{Edit, Library};
+use aeri_library::{Edit, Library, LibraryEvent};
 use aeri_script::{Query, SortKey};
 use tokio::sync::{mpsc, watch};
 
@@ -42,11 +42,18 @@ struct Offer {
 /// What to do once an autoplaylist has been filled: answer the caller that asked for it.
 type Filled = Box<dyn FnOnce() + Send>;
 
+/// The `watch` channels the player thread publishes on.
+pub(crate) struct Publishers {
+    pub(crate) state: watch::Sender<PlayerState>,
+    /// The running jobs, in the order they started. This is the list itself, not a copy.
+    pub(crate) jobs: watch::Sender<Arc<[Job]>>,
+}
+
 pub(crate) struct Actor {
     sequence: Sequence,
     engine: Engine,
     engine_state: watch::Receiver<PlaybackState>,
-    state: watch::Sender<PlayerState>,
+    publishers: Publishers,
     volume: Volume,
     replay_gain: ReplayGainMode,
     /// Offered to the engine's slot, with no report yet of what became of them.
@@ -98,7 +105,7 @@ impl Actor {
     pub(crate) fn new(
         restored: Restored,
         engine: Engine,
-        state: watch::Sender<PlayerState>,
+        publishers: Publishers,
         library: Library,
         searcher: Searcher,
     ) -> Self {
@@ -129,7 +136,7 @@ impl Actor {
             sequence,
             engine,
             engine_state,
-            state,
+            publishers,
             volume,
             replay_gain,
             offers: VecDeque::new(),
@@ -151,10 +158,7 @@ impl Actor {
                     self.on_event(event);
                     self.publish();
                 }
-                Message::Library(_) => {
-                    self.follow_library();
-                    self.refresh_all();
-                }
+                Message::Library(event) => self.on_library(event),
                 Message::Searched(found) => self.searched(found),
                 Message::Shutdown => {
                     self.save_position(None);
@@ -185,7 +189,7 @@ impl Actor {
     }
 
     fn publish(&mut self) {
-        self.state.send_replace(Self::snapshot(
+        self.publishers.state.send_replace(Self::snapshot(
             &self.sequence,
             self.playing.as_ref().map(|offer| offer.position),
             self.resume,
@@ -399,6 +403,36 @@ impl Actor {
         } else {
             send();
         }
+    }
+
+    fn on_library(&mut self, event: LibraryEvent) {
+        match event {
+            LibraryEvent::Changed => {
+                self.follow_library();
+                self.refresh_all();
+            }
+            LibraryEvent::JobRunning(job) => self.job_running(job),
+            LibraryEvent::JobEnded(id) => self.job_ended(id),
+            _ => tracing::debug!("ignoring a library event this player does not know"),
+        }
+    }
+
+    /// Lists `job`, in place of what was listed of it before.
+    fn job_running(&self, job: Job) {
+        self.publishers.jobs.send_modify(|jobs| {
+            let mut list = jobs.to_vec();
+            match list.iter_mut().find(|listed| listed.id == job.id) {
+                Some(listed) => *listed = job,
+                None => list.push(job),
+            }
+            *jobs = list.into();
+        });
+    }
+
+    fn job_ended(&self, id: JobId) {
+        self.publishers.jobs.send_modify(|jobs| {
+            *jobs = jobs.iter().filter(|job| job.id != id).cloned().collect();
+        });
     }
 
     /// Gives ordinary playlists the tracks as the library has them now.

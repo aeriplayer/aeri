@@ -92,7 +92,7 @@ jobs:
 
       - uses: $/.github/actions/setup
         with:
-          tools: "cargo-shear"
+          tools: "cargo-about cargo-shear"
           cache-key: checks
 
       - name: Commit-stage hooks

@@ -1,5 +1,6 @@
 //! The preview of a change set: each file and each changed field, before and after, which the
-//! user accepts or cancels. Nothing in the GUI writes to a file by another way.
+//! user accepts or cancels. Nothing in the GUI writes to a file by another way. While the change
+//! set is checked and written, the preview says how far that has got, and a write can be stopped.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -7,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aeri_core::{Change, ChangeSet, FileChange};
-use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, PlayerError};
+use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, Job, JobKind, PlayerError};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
@@ -16,11 +17,12 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    px, uniform_list,
 };
 
 use crate::commands::{Answer, Commands};
-use crate::keys::enter_clicks;
+use crate::presentation::job_text;
 use crate::startup::chain;
 use crate::tokens;
 
@@ -33,8 +35,14 @@ const NONE: &str = "none";
 const LIST_HEIGHT: f32 = 0.5;
 
 /// Opens the preview of `changes`. Nothing is written until the user accepts.
-pub(crate) fn open(changes: ChangeSet, commands: &Commands, window: &mut Window, cx: &mut App) {
-    let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, cx));
+pub(crate) fn open(
+    changes: ChangeSet,
+    commands: &Commands,
+    jobs: &Entity<Arc<[Job]>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, jobs.clone(), cx));
     let shown = preview.clone();
     // The window stays while a write runs, as the dialog does, or the report would be lost.
     let writing = preview.downgrade();
@@ -108,13 +116,27 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             .min_w_0()
             .text_color(cx.theme().danger)
     });
-    let writing = state.writing();
-    let label = if ready.is_some() { "Cancel" } else { "Close" };
-    let cancel = {
+    let progress = state.progress(cx).map(|progress| {
+        Label::new(progress)
+            .flex_1()
+            .min_w_0()
+            .text_color(cx.theme().muted_foreground)
+    });
+    // One button throughout, so that the focus stays on it from Stop to Close.
+    let cancel = Button::new("cancel-preview");
+    let cancel = if state.writing() {
+        // The player lists the write, with the way to stop it, shortly after it is asked for.
+        let stopper = state.job(cx).and_then(|job| job.stopper.clone());
+        cancel
+            .label("Stop")
+            .disabled(stopper.is_none())
+            .when_some(stopper, |cancel, stopper| {
+                cancel.on_click(move |_, _, _| stopper.stop())
+            })
+    } else {
         let preview = preview.clone();
-        Button::new("cancel-preview")
-            .label(label)
-            .disabled(writing)
+        cancel
+            .label(if ready.is_some() { "Cancel" } else { "Close" })
             .on_click(move |_, window, cx| {
                 if dismiss(&preview, window, cx) {
                     window.close_dialog(cx);
@@ -131,9 +153,10 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             })
     });
     DialogFooter::new()
+        .children(progress)
         .children(blocked)
-        .child(enter_clicks(cancel))
-        .children(accept.map(enter_clicks))
+        .child(cancel)
+        .children(accept)
 }
 
 /// Where the change set is.
@@ -149,6 +172,7 @@ enum Stage {
 struct Preview {
     changes: Arc<ChangeSet>,
     commands: Commands,
+    jobs: Entity<Arc<[Job]>>,
     stage: Stage,
     rows: Vec<Row>,
     /// Where the dialog's focus was when it opened.
@@ -180,7 +204,13 @@ enum Tone {
 }
 
 impl Preview {
-    fn new(changes: Arc<ChangeSet>, commands: &Commands, cx: &mut Context<Self>) -> Self {
+    fn new(
+        changes: Arc<ChangeSet>,
+        commands: &Commands,
+        jobs: Entity<Arc<[Job]>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
         let check = commands.check(Arc::clone(&changes), cx);
         let check = cx.spawn(async move |preview, cx| {
             let answer = check.await;
@@ -191,6 +221,7 @@ impl Preview {
             rows: change_rows(&changes, &[]),
             changes,
             commands: commands.clone(),
+            jobs,
             stage: Stage::Checking,
             resting: None,
             focus: cx.focus_handle(),
@@ -200,6 +231,22 @@ impl Preview {
 
     fn writing(&self) -> bool {
         matches!(self.stage, Stage::Writing)
+    }
+
+    /// The check or write now awaited, once the player lists it. Found by the change set itself:
+    /// an earlier check of the same edits may still be on its last file.
+    fn job<'a>(&self, cx: &'a App) -> Option<&'a Job> {
+        let ours = |changes| Arc::ptr_eq(changes, &self.changes);
+        self.jobs.read(cx).iter().find(|job| match &job.kind {
+            JobKind::Check { changes } => matches!(self.stage, Stage::Checking) && ours(changes),
+            JobKind::Write { changes } => self.writing() && ours(changes),
+            _ => false,
+        })
+    }
+
+    /// How far the check or write now awaited has got.
+    fn progress(&self, cx: &App) -> Option<SharedString> {
+        Some(job_text(self.job(cx)?).into())
     }
 
     fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {
@@ -430,11 +477,15 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
     std::iter::once(path).chain(fields)
 }
 
-/// How far the write got: the count, the file it stopped at, and the files it never reached.
+/// How far the write got: the count, the file it stopped at, and the files it never reached. A
+/// write that was stopped names the files written too: no failed file marks where it got to.
 fn report_rows(report: &ApplyReport) -> Vec<Row> {
     let path = |path: &Path| Row::File(one_line(&path.display().to_string()).into());
     let written = written(report.applied.len()).into();
     let mut rows = vec![Row::Note(Tone::Plain, written)];
+    if report.failed.is_none() && !report.not_attempted.is_empty() {
+        rows.extend(report.applied.iter().map(|file| path(&file.path)));
+    }
     if let Some(failed) = &report.failed {
         rows.push(path(&failed.path));
         rows.extend(reasons(&failed.error));

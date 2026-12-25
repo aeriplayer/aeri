@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-use symphonia::core::common::Limit;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
@@ -18,7 +17,12 @@ use crate::read::ReadError;
 #[cfg(test)]
 mod tests;
 
-/// The largest picture read: a larger one, embedded or a file, is skipped.
+/// The largest [`Cover`]: a larger picture, embedded or a file, is skipped.
+///
+/// A file over it is never read. An embedded picture over it is: symphonia 0.6.1 reads every
+/// picture of a tag whole before its size can be asked, and applies no limit to it, so this bounds
+/// what is passed on and not what reading a track takes. An `ID3v2` tag can declare just under
+/// 256 MiB; a FLAC picture block holds less than this limit.
 pub const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
 
 /// The names of the files that hold a cover beside a track, best first.
@@ -71,9 +75,21 @@ pub struct Cover {
 }
 
 impl Cover {
-    fn of(bytes: impl Into<Arc<[u8]>>) -> Option<Self> {
-        let bytes = bytes.into();
-        CoverFormat::sniff(&bytes).map(|format| Self { format, bytes })
+    /// The one way a `Cover` is made: `None` if `bytes` are too large or no image aeri knows.
+    fn of(bytes: impl AsRef<[u8]> + Into<Arc<[u8]>>) -> Option<Self> {
+        let data = bytes.as_ref();
+        if data.len() > MAX_COVER_BYTES {
+            tracing::debug!(
+                length = data.len(),
+                "a picture is too large and was skipped"
+            );
+            return None;
+        }
+        let format = CoverFormat::sniff(data)?;
+        Some(Self {
+            format,
+            bytes: bytes.into(),
+        })
     }
 }
 
@@ -95,14 +111,16 @@ pub enum CoverError {
 }
 
 /// The cover of the track at `path`: its embedded front cover, or else a `cover`, `folder` or
-/// `front` image in its directory. `None` when there is neither.
+/// `front` image in its directory. `None` when there is neither. A picture over
+/// [`MAX_COVER_BYTES`] counts as absent.
 ///
 /// The files are read on a thread of their own, so the caller is never blocked on the disk.
 ///
 /// # Errors
 ///
 /// [`CoverError::Read`] when the track's file or its directory cannot be read, or the file is not
-/// a well-formed FLAC or MP3 file; [`CoverError::Spawn`] when the thread cannot start.
+/// a well-formed FLAC or MP3 file; [`CoverError::Spawn`] when the thread cannot start;
+/// [`CoverError::Stopped`] when it ends without an answer, as when a parser panics on the file.
 pub async fn cover(path: PathBuf) -> Result<Option<Cover>, CoverError> {
     let (reply, answer) = oneshot::channel();
     thread::Builder::new()
@@ -130,8 +148,10 @@ fn io_error(path: &Path, source: io::Error) -> ReadError {
     }
 }
 
-/// The first picture of the file marked as its front cover that is an image aeri knows.
+/// The first picture of the file marked as its front cover that makes a [`Cover`].
 fn embedded(path: &Path) -> Result<Option<Cover>, ReadError> {
+    #[cfg(test)]
+    crate::testing::trip(path);
     let file = fs_err::File::open(path).map_err(|source| io_error(path, source))?;
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(OsStr::to_str) {
@@ -141,9 +161,13 @@ fn embedded(path: &Path) -> Result<Option<Cover>, ReadError> {
         Box::new(file.into_file()),
         MediaSourceStreamOptions::default(),
     );
-    let options = MetadataOptions::default().limit_visual_bytes(Limit::Maximum(MAX_COVER_BYTES));
     let mut reader = symphonia::default::get_probe()
-        .probe(&hint, stream, FormatOptions::default(), options)
+        .probe(
+            &hint,
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
         .map_err(|error| crate::read::convert(error, path))?;
     let container = reader.format_info().format;
     let mut metadata = reader.metadata();

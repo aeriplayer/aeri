@@ -4,7 +4,7 @@
 //! The playback and library models arrive with the first widget that reads them.
 
 use aeri_core::PlaybackState;
-use aeri_player::{Player, PlayerState, PlaylistId, Snapshot};
+use aeri_player::{Job, Player, PlayerState, PlaylistId, Snapshot};
 use aeri_script::Fallbacks;
 use std::sync::Arc;
 
@@ -24,6 +24,8 @@ pub(crate) struct Models {
     pub(crate) playback: Entity<PlaybackState>,
     /// The library's tracks, as the library last published them.
     pub(crate) library: Entity<Arc<Snapshot>>,
+    /// The jobs that are running.
+    pub(crate) jobs: Entity<Arc<[Job]>>,
     /// What the playlist view shows.
     pub(crate) viewed: Entity<Viewed>,
     /// What the tree, the filters and the search box choose.
@@ -97,6 +99,7 @@ impl Models {
             fallbacks: player.fallbacks(),
             session: fed(player.subscribe(), cx),
             playback: fed(player.playback(), cx),
+            jobs: fed(player.jobs(), cx),
             viewed,
             commands: Commands::to(player, error.clone()),
             error,

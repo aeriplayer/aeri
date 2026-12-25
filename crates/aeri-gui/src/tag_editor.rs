@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aeri_core::FieldName;
-use aeri_player::{FieldState, Snapshot, TagEdits, TagSelection};
+use aeri_player::{FieldState, Job, Snapshot, TagEdits, TagSelection};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -22,7 +22,6 @@ use gpui_kit::{
 };
 
 use crate::commands::{Commands, LastError};
-use crate::keys::enter_clicks;
 use crate::preview::{self, one_line};
 use crate::tokens;
 use text::{text_of, values_of};
@@ -36,6 +35,7 @@ pub(crate) struct Host<'a> {
     pub(crate) library: &'a Entity<Arc<Snapshot>>,
     pub(crate) error: &'a Entity<LastError>,
     pub(crate) commands: &'a Commands,
+    pub(crate) jobs: &'a Entity<Arc<[Job]>>,
 }
 
 /// Opens the editor on the files at `paths`, or says in the host's error why it cannot.
@@ -44,6 +44,7 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
         library,
         error,
         commands,
+        jobs,
     } = *host;
     let selection = TagSelection::new(library.read(cx), paths);
     error.update(cx, |error, cx| {
@@ -57,7 +58,7 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
         return;
     };
     let editor = cx.new(|cx| TagEditor::new(selection, window, cx));
-    let commands = commands.clone();
+    let (commands, jobs) = (commands.clone(), jobs.clone());
     // The builder runs again on every rebuild, and would take the focus back each time.
     let focused = Cell::new(false);
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -77,12 +78,12 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
             .footer(
                 DialogFooter::new()
                     .children(edited)
-                    .child(enter_clicks(
+                    .child(
                         Button::new("close-tag-editor")
                             .label("Close")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ))
-                    .child(enter_clicks(save_button(&editor, &commands))),
+                    )
+                    .child(save_button(&editor, &commands, &jobs)),
             )
             .overlay_closable(false)
             .on_ok(|_, _, _| false)
@@ -90,8 +91,12 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
 }
 
 /// Opens the preview of the edits, or closes the editor when they change no file.
-fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Button {
-    let (editor, commands) = (editor.clone(), commands.clone());
+fn save_button(
+    editor: &Entity<TagEditor>,
+    commands: &Commands,
+    jobs: &Entity<Arc<[Job]>>,
+) -> Button {
+    let (editor, commands, jobs) = (editor.clone(), commands.clone(), jobs.clone());
     Button::new("save-tags")
         .label("Save")
         .on_click(move |_, window, cx| {
@@ -100,7 +105,7 @@ fn save_button(editor: &Entity<TagEditor>, commands: &Commands) -> Button {
             if changes.is_empty() {
                 window.close_dialog(cx);
             } else {
-                preview::open(changes, &commands, window, cx);
+                preview::open(changes, &commands, &jobs, window, cx);
             }
         })
 }
@@ -351,12 +356,7 @@ impl TagEditor {
                     .child(line("name", one_line(row.name.as_str()))),
             )
             .child(values(row, muted))
-            .child(
-                div()
-                    .w(BUTTON_WIDTH)
-                    .flex_none()
-                    .children(button.map(enter_clicks)),
-            )
+            .child(div().w(BUTTON_WIDTH).flex_none().children(button))
     }
 }
 
@@ -403,13 +403,13 @@ impl Render for TagEditor {
                     .flex()
                     .gap(tokens::SPACE_2)
                     .child(div().flex_1().child(Input::new(&self.new_field)))
-                    .child(enter_clicks(
+                    .child(
                         Button::new("add-field")
                             .label("Add field")
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 editor.add_field(window, cx);
                             })),
-                    )),
+                    ),
             )
     }
 }
