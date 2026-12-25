@@ -597,9 +597,11 @@ mod tests {
         rig.player.play().await.expect("the fixture plays");
         rig.current_is(0).await;
         assert_eq!(configures(&rig.observer), 2);
-        rig.observer.release();
+        rig.observer.allow(FRAMES / 2 + 500);
         rig.current_is(1).await;
+        rig.observer.allow(FRAMES);
         rig.current_is(2).await;
+        rig.observer.release();
         rig.stopped().await;
         assert_eq!(frames(&rig.observer), 3 * FRAMES);
     }
@@ -632,8 +634,8 @@ mod tests {
         assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
         let resume = rig.state.borrow().resume.expect("somewhere to carry on");
         assert_eq!((resume.position, resume.at), (rig.at(0), at));
-        // Configuring the fake again gives the device back, playing without limit.
         rig.player.play().await.expect("the fixture plays");
+        rig.observer.release();
         rig.stopped().await;
         assert_eq!(frames(&rig.observer), FRAMES);
     }
@@ -660,9 +662,11 @@ mod tests {
         assert_eq!(resume.position, rig.at(0));
         rig.player.play().await.expect("the fixture plays");
         rig.current_is(0).await;
-        rig.observer.release();
+        rig.observer.allow(600);
         rig.current_is(1).await;
+        rig.observer.allow(FRAMES);
         rig.current_is(2).await;
+        rig.observer.release();
         rig.stopped().await;
     }
 
@@ -1016,8 +1020,9 @@ mod tests {
             .expect("the fixture plays");
 
         rig.current_is(1).await;
-        rig.observer.release();
+        rig.observer.allow(FRAMES + 500);
         rig.current_is(2).await;
+        rig.observer.release();
         rig.stopped().await;
         assert_eq!(frames(&rig.observer), 2 * FRAMES);
     }
