@@ -149,7 +149,7 @@ fn a_changed_library_counts_what_was_open_again(app: &mut TestAppContext) {
     view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
     cx.run_until_parked();
 
-    let mut fewer = crate::testing::catalogue();
+    let mut fewer = crate::testing::catalog();
     fewer.truncate(2);
     rig.library.update(cx, |library, cx| {
         *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(fewer));

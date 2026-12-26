@@ -3,7 +3,7 @@
 //! [`fake_open`] mirrors the committed fixtures in `tests/fixtures`: the same file names, and for
 //! each the spec, duration and `ReplayGain` the real decoder reports. A conformance test keeps
 //! it that way. The audio is a sawtooth computed from the frame number with plain arithmetic,
-//! so it is identical on every run and under Miri, which perturbs maths functions.
+//! so it is identical on every run and under Miri, which perturbs math functions.
 
 use std::ffi::OsStr;
 use std::io;

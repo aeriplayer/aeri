@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+use aeri_analysis::Analyzer;
 use aeri_core::{ChangeSet, Job, PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
 use aeri_engine::{Engine, EngineError};
 use aeri_library::{ApplyReport, CheckReport, Cover, Library, ScanReport, Snapshot};
@@ -19,6 +20,7 @@ use crate::ids::{EntryId, PlaylistId};
 use crate::lock::DatabaseLock;
 use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::persist;
+use crate::replay_gain::{ReplayGainPlan, ReplayGainReport};
 use crate::searcher::Searcher;
 use crate::settings;
 use crate::state::{PlayerState, Seek};
@@ -34,6 +36,7 @@ pub struct Player {
     playback: watch::Receiver<PlaybackState>,
     jobs: watch::Receiver<Arc<[Job]>>,
     fallbacks: Arc<Fallbacks>,
+    analyzer: Analyzer,
     /// Last, so that the library's writer is joined after the player thread has queued its final
     /// writes.
     library: Library,
@@ -109,6 +112,7 @@ impl Player {
             &database,
             fallbacks,
             Engine::with_default_output,
+            Analyzer::new(),
             RandomState::new().hash_one(()),
         )
     }
@@ -130,6 +134,34 @@ impl Player {
             database,
             Fallbacks::defaults(),
             |events| Engine::spawn_with(Box::new(sink), events, Box::new(aeri_engine::fake_open)),
+            Analyzer::with_opener(Arc::new(aeri_engine::fake_open)),
+            seed,
+        )
+    }
+
+    /// As [`with_fake_sink`](Self::with_fake_sink), but playing and measuring the tracks `open`
+    /// opens, for tests of real files.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open).
+    #[cfg(feature = "test-util")]
+    pub fn with_fake_sink_opening(
+        sink: aeri_engine::FakeSink,
+        seed: u64,
+        database: &Path,
+        open: impl Fn(&aeri_core::Source) -> aeri_engine::Opened + Send + Sync + 'static,
+    ) -> Result<Self, PlayerError> {
+        let open = Arc::new(open);
+        let for_engine = Arc::clone(&open);
+        Self::start(
+            database,
+            Fallbacks::defaults(),
+            |events| {
+                let open = Box::new(move |source: &aeri_core::Source| for_engine(source));
+                Engine::spawn_with(Box::new(sink), events, open)
+            },
+            Analyzer::with_opener(open),
             seed,
         )
     }
@@ -138,6 +170,7 @@ impl Player {
         database: &Path,
         fallbacks: Fallbacks,
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
+        analyzer: Analyzer,
         seed: u64,
     ) -> Result<Self, PlayerError> {
         let lock = DatabaseLock::acquire(database)?;
@@ -181,6 +214,7 @@ impl Player {
             playback,
             jobs,
             fallbacks: Arc::new(fallbacks),
+            analyzer,
             library,
             _lock: Arc::new(lock),
         })
@@ -411,6 +445,25 @@ impl Player {
         Ok(self.library.apply(changes).await?)
     }
 
+    /// Measures the track gain and peak of each track of `plan`, and writes nothing: the
+    /// report's [`changes`](ReplayGainReport::changes) are for [`check`](Self::check) and
+    /// [`apply`](Self::apply).
+    ///
+    /// It runs on at most half the processor's cores, and after a scan that is already running.
+    /// Dropping the future ends the work.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Scan`] when nothing could be measured at all. What is wrong with one file
+    /// is in the report.
+    pub async fn measure_replay_gain(
+        &self,
+        plan: ReplayGainPlan,
+    ) -> Result<ReplayGainReport, PlayerError> {
+        let results = self.analyzer.measure(plan.paths()).await?;
+        Ok(plan.report(results))
+    }
+
     /// The library's snapshot, passed through: the newest, and a way to wait for the next.
     #[must_use]
     pub fn library(&self) -> watch::Receiver<Arc<Snapshot>> {
@@ -577,7 +630,7 @@ impl Player {
     /// # Errors
     ///
     /// [`PlayerError::Engine`] when nothing is playing or the track cannot seek there, such
-    /// as past its end; playback carries on as it was.
+    /// as past its end; playback continues as it was.
     pub async fn seek(&self, seek: Seek) -> Result<(), PlayerError> {
         self.request(|reply| Command::Seek { seek, reply }).await
     }

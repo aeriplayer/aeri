@@ -254,7 +254,7 @@ fn each_value_of_a_genre_frame_is_resolved_on_its_own() {
     );
 }
 
-/// What the date rules leave of a tag holding `frames`: each key, the key it was spelt as, and
+/// What the date rules leave of a tag holding `frames`: each key, the key it was spelled as, and
 /// its value.
 fn upgraded(frames: &[(&str, &str)]) -> Vec<(String, String, String)> {
     let mut raws: Vec<Raw> = frames

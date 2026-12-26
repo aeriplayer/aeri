@@ -1,6 +1,6 @@
-//! The visual language: every size and colour the interface uses, in one place.
+//! The visual language: every size and color the interface uses, in one place.
 //!
-//! Widgets read these constants and the theme's colours and write no literal of their own. The
+//! Widgets read these constants and the theme's colors and write no literal of their own. The
 //! theme is `gpui-component`'s, installed here with two configs, one per appearance, so a later
 //! theme file overrides in one place. A step is defined when something uses it.
 
@@ -25,7 +25,7 @@ pub(crate) const SPACE_2: Pixels = px(8.0);
 pub(crate) const SPACE_3: Pixels = px(12.0);
 pub(crate) const SPACE_4: Pixels = px(16.0);
 
-/// The one accent colour in one appearance, as `#rrggbb[aa]`, the format of a theme file.
+/// The one accent color in one appearance, as `#rrggbb[aa]`, the format of a theme file.
 struct Accent {
     solid: &'static str,
     hover: &'static str,

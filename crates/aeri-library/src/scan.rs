@@ -29,12 +29,11 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use aeri_core::{Codec, FileStamp, JobKind, Stopper};
+use aeri_core::{Codec, FileStamp, JobKind, Stopper, caught};
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
 use rusqlite::{Connection, OptionalExtension as _, Statement, Transaction, params};
 use tokio::sync::oneshot;
 
-use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::library::{Notify, Writer};
@@ -523,7 +522,7 @@ pub(crate) fn stamp_of(size: i64, mtime_ns: i64) -> Option<FileStamp> {
     })
 }
 
-/// Writes one batch in one transaction, shows it in the catalogue, publishes, and counts it.
+/// Writes one batch in one transaction, shows it in the catalog, publishes, and counts it.
 fn apply(store: &mut Store, batch: &Batch, tally: &mut Tally) -> rusqlite::Result<()> {
     let Tally { report, arrived } = tally;
     if !batch.files.is_empty() {
@@ -609,7 +608,7 @@ pub(crate) fn store_rewrites(store: &mut Store, rewrites: Vec<Rewrite>) -> rusql
     apply(store, &batch, &mut Tally::default())
 }
 
-/// Shows what a committed batch wrote in the catalogue; `ids` are its rows, in order.
+/// Shows what a committed batch wrote in the catalog; `ids` are its rows, in order.
 fn remember(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result<()> {
     for (found, id) in files.iter().zip(ids) {
         remember_one(store, found, *id)?;
@@ -617,7 +616,7 @@ fn remember(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result
     Ok(())
 }
 
-/// Shows what one committed write did in the catalogue.
+/// Shows what one committed write did in the catalog.
 pub(crate) fn remember_one(store: &mut Store, found: &Found, id: i64) -> rusqlite::Result<()> {
     match found {
         Found::New {

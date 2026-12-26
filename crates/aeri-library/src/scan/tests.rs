@@ -72,7 +72,7 @@ impl World {
         titles
     }
 
-    /// What a library opened afresh on the same database shows: the answer the catalogue the
+    /// What a library opened anew on the same database shows: the answer the catalog the
     /// writer updates batch by batch must always agree with.
     fn reloaded(&self) -> Vec<Arc<aeri_core::Track>> {
         let again =
@@ -834,7 +834,7 @@ fn modify_at(path: &Path, modified: SystemTime) {
 }
 
 impl World {
-    /// The snapshot's stamp for `path`, spelt as the library knows it.
+    /// The snapshot's stamp for `path`, spelled as the library knows it.
     fn stamp(&self, path: &Path) -> Option<FileStamp> {
         let canonical = fs_err::canonicalize(path).expect("the path resolves");
         self.library.snapshot().borrow().stamp(&canonical)

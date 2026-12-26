@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use aeri_core::{Channels, ReplayGain, SampleRate, StreamSpec};
+use aeri_core::{Channels, ReplayGain, SampleRate, StreamSpec, parse_gain, parse_peak};
 use symphonia::core::audio::AudioSpec;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::{Error as SymphoniaError, SeekErrorKind};
@@ -14,7 +14,6 @@ use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptio
 use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTag, Tag};
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
-use crate::replay_gain::{parse_gain, parse_peak};
 use crate::{DecodeError, Decoder};
 
 /// A FLAC or MP3 track, demuxed and decoded by symphonia.
@@ -241,7 +240,7 @@ fn convert(error: SymphoniaError) -> DecodeError {
         SymphoniaError::ResetRequired => {
             DecodeError::Unsupported("stream changes format mid-track")
         }
-        _ => DecodeError::Unsupported("unrecognised decoder failure"),
+        _ => DecodeError::Unsupported("unrecognized decoder failure"),
     }
 }
 
@@ -251,7 +250,7 @@ fn seek_reason(kind: &SeekErrorKind) -> &'static str {
         SeekErrorKind::ForwardOnly => "stream can only seek forward",
         SeekErrorKind::OutOfRange => "position is out of range",
         SeekErrorKind::InvalidTrack => "track is not in the stream",
-        _ => "unrecognised seek failure",
+        _ => "unrecognized seek failure",
     }
 }
 

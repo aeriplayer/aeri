@@ -71,7 +71,7 @@ pub enum JobKind {
     },
 }
 
-/// One running job and how far it has got.
+/// One running job and how far along it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Job {

@@ -327,8 +327,8 @@ fn prefixes_are_stripped_or_swapped_to_the_end() {
     assert_eq!(out("{strip_prefix(title)}", &[("TITLE", "a Day")]), "Day");
     assert_eq!(out("{swap_prefix(title)}", &[("TITLE", "a Day")]), "Day, a");
     assert_eq!(
-        out("{strip_prefix(title)}", &[("TITLE", "Theatre")]),
-        "Theatre"
+        out("{strip_prefix(title)}", &[("TITLE", "Theater")]),
+        "Theater"
     );
     assert_eq!(out("{swap_prefix(title)}", &[("TITLE", "Wall")]), "Wall");
     assert_eq!(

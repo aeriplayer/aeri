@@ -135,7 +135,7 @@ fn select(cx: &mut VisualTestContext, first: u8, last: u8) {
 }
 
 fn key(cx: &mut VisualTestContext, key: &str) {
-    cx.simulate_keystrokes(&crate::keys::spelt(key));
+    cx.simulate_keystrokes(&crate::keys::spelled(key));
     redraw(cx);
 }
 

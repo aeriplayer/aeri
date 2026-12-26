@@ -1,0 +1,69 @@
+//! Measuring committed fixtures against ffmpeg's values for them.
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use aeri_analysis::{Analyzer, Loudness};
+
+    /// How far from ffmpeg a gain, in dB, and a peak, in dB, may be.
+    const TOLERANCE_DB: f64 = 0.1;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    async fn measure(name: &str) -> Loudness {
+        let mut results = Analyzer::new()
+            .measure(vec![fixture(name)])
+            .await
+            .expect("the scan runs");
+        results.remove(0).expect("the fixture is measured")
+    }
+
+    fn decibels(amplitude: f64) -> f64 {
+        20.0 * amplitude.log10()
+    }
+
+    #[tokio::test]
+    async fn fixtures_have_the_gain_and_peak_ffmpeg_gives_them() {
+        for (name, lufs, peak_db) in [
+            ("stereo.flac", -14.5, -12.040_935),
+            ("stereo.mp3", -14.94, -12.426_239),
+            ("mono.flac", -12.041, -12.040_935),
+            ("surround.flac", -13.25, -6.020_335),
+        ] {
+            let measured = measure(name).await;
+
+            let gain = -18.0 - lufs;
+            assert!(
+                (measured.gain_db - gain).abs() <= TOLERANCE_DB,
+                "{name}: gain {} against {gain}",
+                measured.gain_db
+            );
+            assert!(
+                (decibels(measured.peak) - peak_db).abs() <= TOLERANCE_DB,
+                "{name}: peak {} dB against {peak_db}",
+                decibels(measured.peak)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_track_too_short_to_measure_gets_no_gain_and_its_peak() {
+        let measured = measure("short.flac").await;
+
+        assert_eq!(measured.gain_db.to_bits(), 0.0_f64.to_bits());
+        assert!((measured.peak - 0.25).abs() < 0.001, "{}", measured.peak);
+    }
+
+    #[tokio::test]
+    async fn silence_gets_no_gain_and_a_peak_of_zero() {
+        let measured = measure("silence.flac").await;
+
+        assert_eq!(measured.gain_db.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(measured.peak.to_bits(), 0.0_f64.to_bits());
+    }
+}

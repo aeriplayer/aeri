@@ -23,7 +23,7 @@ pub(crate) const QUIET: Duration = Duration::from_secs(2);
 /// The writer's side of watching: it starts watching each root the library learns of, and a
 /// thread of its own decides when a root has been quiet long enough to rescan.
 ///
-/// A library that cannot watch carries on without it, so a `Watcher` may do nothing.
+/// A library that cannot watch continues without it, so a `Watcher` may do nothing.
 #[derive(Default)]
 pub(crate) struct Watcher {
     active: Option<Active>,

@@ -408,7 +408,7 @@ fn an_entry_can_be_queued_twice() {
 }
 
 #[test]
-fn queueing_works_across_playlists_and_the_order_stays_in_the_active_one() {
+fn queuing_works_across_playlists_and_the_order_stays_in_the_active_one() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
     let other = sequence.create_playlist("other".to_owned());
     let foreign = sequence.append(other, tracks(&["x"])).expect("exists")[0];
@@ -432,7 +432,7 @@ fn removing_a_queued_entry_from_its_playlist_removes_it_from_the_queue() {
 }
 
 #[test]
-fn queueing_an_unknown_entry_is_an_error() {
+fn queuing_an_unknown_entry_is_an_error() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a"]);
     sequence.remove(list, &ids).expect("exists");
 

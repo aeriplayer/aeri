@@ -9,7 +9,6 @@
 mod error;
 #[cfg(feature = "test-util")]
 mod fake;
-mod replay_gain;
 mod symphonia_decoder;
 
 use std::time::Duration;

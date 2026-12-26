@@ -124,10 +124,10 @@ impl Entry {
 /// Every present track by its row id, in id order: what snapshots are built from, and what the
 /// writer updates as batches commit, so that publishing copies and queries nothing.
 #[derive(Debug, Default)]
-pub(crate) struct Catalogue(BTreeMap<i64, Entry>);
+pub(crate) struct Catalog(BTreeMap<i64, Entry>);
 
-impl Catalogue {
-    /// A snapshot of the catalogue: one pointer and one stamp per track.
+impl Catalog {
+    /// A snapshot of the catalog: one pointer and one stamp per track.
     pub(crate) fn snapshot(&self) -> Snapshot {
         let (tracks, stamps): (Vec<_>, Vec<_>) = self
             .0
@@ -185,10 +185,7 @@ const ONE_TRACKS_TAGS: &str = "SELECT track_id, field, value FROM tag WHERE trac
                                ORDER BY field, ordinal";
 
 /// Every present track, from two ordered queries.
-pub(crate) fn load(
-    connection: &Connection,
-    interner: &mut Interner,
-) -> rusqlite::Result<Catalogue> {
+pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite::Result<Catalog> {
     let mut track_statement = connection.prepare(TRACKS)?;
     let mut tag_statement = connection.prepare(TAGS)?;
     let track_rows =
@@ -200,7 +197,7 @@ pub(crate) fn load(
         })?
         .peekable();
 
-    let mut catalogue = Catalogue::default();
+    let mut catalog = Catalog::default();
     for row in track_rows {
         let (id, (mut track, stamp)) = row?;
         let mut pairs = Vec::new();
@@ -211,9 +208,9 @@ pub(crate) fn load(
             pairs.push((field, value));
         }
         track.tags = pairs.into_iter().collect::<Tags>();
-        catalogue.insert(id, Entry::new(Arc::new(track), stamp));
+        catalog.insert(id, Entry::new(Arc::new(track), stamp));
     }
-    Ok(catalogue)
+    Ok(catalog)
 }
 
 /// One track by its row id, whether or not its file is there: for a file that has come back,
@@ -289,12 +286,12 @@ mod tests {
     }
 
     fn snapshot_of(paths: &[&str]) -> Snapshot {
-        let mut catalogue = Catalogue::default();
+        let mut catalog = Catalog::default();
         for (id, path) in paths.iter().enumerate() {
             let entry = Entry::new(track(path), None);
-            catalogue.insert(i64::try_from(id).expect("small"), entry);
+            catalog.insert(i64::try_from(id).expect("small"), entry);
         }
-        catalogue.snapshot()
+        catalog.snapshot()
     }
 
     #[cfg(feature = "test-util")]
@@ -348,14 +345,14 @@ mod tests {
 
     #[test]
     fn each_path_has_its_own_stamp_whatever_order_it_was_added_in() {
-        let mut catalogue = Catalogue::default();
+        let mut catalog = Catalog::default();
         for (id, path, size) in [(1, "/m/c.flac", 3), (2, "/m/a.flac", 1), (3, "/m/b.mp3", 2)] {
             let mut read = Track::new(Source::File(PathBuf::from(path)));
             read.properties.codec = Some(Codec::Flac);
             let entry = Entry::new(Arc::new(read), Some(stamp_of_size(size)));
-            catalogue.insert(id, entry);
+            catalog.insert(id, entry);
         }
-        let snapshot = catalogue.snapshot();
+        let snapshot = catalog.snapshot();
 
         for (path, size) in [("/m/a.flac", 1), ("/m/b.mp3", 2), ("/m/c.flac", 3)] {
             assert_eq!(snapshot.stamp(Path::new(path)), Some(stamp_of_size(size)));

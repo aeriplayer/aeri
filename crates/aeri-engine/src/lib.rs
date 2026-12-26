@@ -26,7 +26,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 #[cfg(feature = "test-util")]
 pub use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
 #[cfg(feature = "test-util")]
-pub use aeri_decode::{FakeDecoder, fake_open};
+pub use aeri_decode::{FakeDecoder, fake_open, open as open_file};
 
 pub use crate::error::EngineError;
 pub use crate::event::EngineEvent;
@@ -34,7 +34,10 @@ use crate::playback::{Command, Playback};
 
 /// How a track is opened: [`aeri_decode::open`] in the engine you get from
 /// [`spawn`](Engine::spawn), anything else through `spawn_with`.
-pub type Opener = Box<dyn Fn(&Source) -> Result<Box<dyn Decoder>, DecodeError> + Send>;
+pub type Opener = Box<dyn Fn(&Source) -> Opened + Send>;
+
+/// What an [`Opener`] answers.
+pub type Opened = Result<Box<dyn Decoder>, DecodeError>;
 
 /// Commands may queue this deep before senders wait.
 const COMMAND_QUEUE: usize = 32;
@@ -223,7 +226,7 @@ impl Engine {
     /// # Errors
     ///
     /// [`EngineError::NotPlaying`] when stopped; [`EngineError::Decode`] when the track
-    /// cannot seek there, in which case it carries on from wherever the decoder is.
+    /// cannot seek there, in which case it continues from wherever the decoder is.
     pub async fn seek(&self, to: Duration) -> Result<(), EngineError> {
         self.request(|reply| Command::Seek { to, reply }).await
     }

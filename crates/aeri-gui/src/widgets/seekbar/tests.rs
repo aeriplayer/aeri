@@ -152,7 +152,7 @@ fn holding_the_slider_previews_the_share_it_is_at(app: &mut TestAppContext) {
 #[test]
 fn the_seekbar_has_no_settings() {
     let fallbacks = aeri_script::Fallbacks::default();
-    let with_key: toml::Table = "colour = 1".parse().expect("a table");
+    let with_key: toml::Table = "color = 1".parse().expect("a table");
 
     assert!(Seekbar::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(Seekbar::settings(&with_key, &fallbacks).is_err());
