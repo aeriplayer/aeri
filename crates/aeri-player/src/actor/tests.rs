@@ -615,3 +615,78 @@ fn only_the_newest_search_answer_for_a_playlist_is_applied() {
     });
     assert_eq!(entries(&harness), Some(1), "an answer is applied once");
 }
+
+/// The library tells of a move before it publishes the snapshot that has it, so a query set in
+/// between is run over the old paths.
+#[test]
+fn a_search_over_the_library_from_before_a_move_leaves_the_entry_its_id_and_queue_place() {
+    let mut harness = harness(&[]);
+    let list = harness.list;
+    let query = Query::parse("", &aeri_script::Fallbacks::default()).expect("parses");
+    harness.actor.fill(list, query.clone());
+    harness.actor.searched(Found {
+        playlist: list,
+        version: 0,
+        tracks: vec![track("old.flac", "t")],
+    });
+    let entries = |harness: &Harness| -> Vec<(EntryId, Source)> {
+        let list = harness.actor.sequence.playlist(list).expect("exists");
+        list.entries()
+            .iter()
+            .map(|entry| (entry.id, entry.track.source.clone()))
+            .collect()
+    };
+    let id = entries(&harness)[0].0;
+    let position = Position {
+        playlist: list,
+        entry: id,
+    };
+    harness
+        .actor
+        .sequence
+        .enqueue(position)
+        .expect("the entry exists");
+    let moved = vec![(id, Source::File("new.flac".into()))];
+
+    harness.actor.on_library(LibraryEvent::Moved(vec![(
+        "old.flac".into(),
+        "new.flac".into(),
+    )]));
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    harness
+        .actor
+        .handle(Command::Playlist(PlaylistCommand::SetQuery {
+            playlist: list,
+            query,
+            reply,
+        }));
+    harness.actor.searched(Found {
+        playlist: list,
+        version: 1,
+        tracks: vec![track("old.flac", "t")],
+    });
+
+    assert_eq!(entries(&harness), moved);
+    assert_eq!(
+        harness.actor.sequence.queue().collect::<Vec<_>>(),
+        [position]
+    );
+
+    // The snapshot with the move is published, and the query is run over it.
+    harness.actor.on_library(LibraryEvent::Changed);
+    harness.actor.searched(Found {
+        playlist: list,
+        version: 2,
+        tracks: vec![track("new.flac", "t")],
+    });
+
+    assert_eq!(entries(&harness), moved);
+    assert_eq!(
+        harness.actor.sequence.queue().collect::<Vec<_>>(),
+        [position]
+    );
+    answer
+        .try_recv()
+        .expect("the query is answered")
+        .expect("the query was set");
+}
