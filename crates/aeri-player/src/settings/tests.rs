@@ -1,6 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
+use crate::player::{Player, PlayerConfig};
 use aeri_script::Format;
 
 fn directory() -> tempfile::TempDir {
@@ -189,44 +190,6 @@ fn an_empty_name_is_refused() {
 }
 
 #[test]
-fn a_file_created_between_the_check_and_the_write_is_left_as_it_is() {
-    let directory = directory();
-    let path = directory.path().join("config.toml");
-    let theirs = "[fallbacks]\ngenre = [\"style\"]\n";
-
-    let table = load_after(&path, || {
-        fs_err::write(&path, theirs).expect("the file is written");
-    })
-    .expect("the settings load");
-
-    let mut expected = Fallbacks::default();
-    expected.insert("genre", &["style"]);
-    assert_eq!(table, expected);
-    assert_eq!(read(&path), theirs);
-}
-
-#[test]
-fn creating_the_defaults_never_replaces_a_file() {
-    let directory = directory();
-    let path = directory.path().join("config.toml");
-    fs_err::write(&path, "mine").expect("the file is written");
-
-    create_defaults(&path).expect("an existing file is not an error");
-
-    assert_eq!(read(&path), "mine");
-}
-
-#[test]
-fn a_path_with_no_directory_part_is_created_where_it_is() {
-    let directory = directory();
-    let path = directory.path().join("config.toml");
-
-    create_defaults(&path).expect("it is created");
-    assert_eq!(read(&path), default_text());
-    assert!(create_defaults(Path::new("")).is_err());
-}
-
-#[test]
 fn keys_are_bare_when_they_can_be_and_quoted_otherwise() {
     assert_eq!(key("artist"), "artist");
     assert_eq!(key("album_artist-2"), "album_artist-2");
@@ -276,4 +239,20 @@ proptest! {
     fn no_text_makes_parsing_panic(text in "\\PC{0,60}") {
         let _ = parse(Path::new("config.toml"), &text);
     }
+}
+
+#[test]
+fn opening_a_player_creates_the_settings_file_before_anything_else() {
+    let directory = directory();
+    let blocker = directory.path().join("blocker");
+    fs_err::write(&blocker, "").expect("the file is written");
+    let settings = directory.path().join("aeri/config.toml");
+
+    let opened = Player::open(PlayerConfig::new(
+        blocker.join("library.db"),
+        settings.clone(),
+    ));
+
+    assert!(opened.is_err(), "no database can be in a file");
+    assert_eq!(read(&settings), default_text());
 }

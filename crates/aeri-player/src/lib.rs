@@ -20,6 +20,7 @@
 
 mod actor;
 mod block_on;
+mod config_file;
 mod error;
 mod ids;
 mod locations;
@@ -50,6 +51,7 @@ pub use aeri_library::{
     RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError, WriteError, copies,
 };
 pub use aeri_script::{Fallbacks, Query};
+pub use config_file::{ConfigFile, ConfigFileError};
 pub use error::{PlayerError, SequenceError};
 pub use ids::{EntryId, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
