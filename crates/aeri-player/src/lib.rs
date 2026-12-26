@@ -55,7 +55,10 @@ pub use locations::{LocationError, default_database, default_settings, prepare_d
 pub use m3u::{M3uExport, parse_m3u, write_m3u};
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
-pub use replay_gain::{ReplayGainPlan, ReplayGainReport, Unmeasured, UnmeasuredError};
+pub use replay_gain::{
+    Album, AlbumBy, ReplayGainOptions, ReplayGainPlan, ReplayGainReport, Unmeasured,
+    UnmeasuredError,
+};
 pub use restore::restore;
 pub use sequence::Sequence;
 pub use settings::SettingsError;

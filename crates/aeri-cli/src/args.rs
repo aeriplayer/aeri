@@ -83,18 +83,23 @@ pub(crate) enum Command {
         skip_unwritable: bool,
     },
 
-    /// Measure how loud the tracks of the library that a query matches are, those without a
-    /// `ReplayGain` track gain, and show the gain and peak each would get. Nothing is written
-    /// without `--write`, and a later run measures again.
+    /// Measure how loud the tracks and albums of the library that a query matches are, and show
+    /// the `ReplayGain` values each track would get. A matched track brings in its whole album.
+    /// What already has values is skipped. Nothing is written without `--write`, and a later
+    /// run measures again.
     Replaygain {
         /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
         /// One that starts with `-` must follow `--`.
         #[arg(value_name = "QUERY")]
         query: String,
 
-        /// Measure the tracks that already have a gain too.
+        /// Measure what already has values too.
         #[arg(long)]
         again: bool,
+
+        /// Measure only the matched tracks, and leave album values as they are.
+        #[arg(long)]
+        track_only: bool,
 
         /// Write the values to the files.
         #[arg(long)]

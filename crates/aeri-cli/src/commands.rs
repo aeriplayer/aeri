@@ -5,7 +5,9 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aeri_player::{ChangeSet, PlayerError, PlaylistId, ReplayGainPlan, TagEdits, TagSelection};
+use aeri_player::{
+    ChangeSet, PlayerError, PlaylistId, ReplayGainOptions, ReplayGainPlan, TagEdits, TagSelection,
+};
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::output;
@@ -85,12 +87,13 @@ pub(crate) async fn tag(
     review(player, changes, write, skip_unwritable).await
 }
 
-/// Measures the tracks `query` matches that have no track gain, or with `again` all of them,
-/// names those that could not be measured, and goes on with the values as [`review`] does.
+/// Measures what [`ReplayGainPlan`] takes from the tracks `query` matches, names the files that
+/// could not be measured and the albums left without values, and goes on with the values as
+/// [`review`] does.
 pub(crate) async fn replaygain(
     player: &aeri_player::Player,
     query: &str,
-    again: bool,
+    options: ReplayGainOptions,
     write: bool,
     skip_unwritable: bool,
 ) -> Result<()> {
@@ -101,7 +104,7 @@ pub(crate) async fn replaygain(
     let paths = matched
         .iter()
         .filter_map(|track| track.source.file().map(Path::to_owned));
-    let plan = ReplayGainPlan::new(&snapshot, paths, again)?;
+    let plan = ReplayGainPlan::new(&snapshot, paths, options)?;
     let report = player.measure_replay_gain(plan).await?;
     for unmeasured in report.failed() {
         writeln!(
@@ -109,6 +112,9 @@ pub(crate) async fn replaygain(
             "{}",
             output::unmeasured(&unmeasured.path, &unmeasured.error)
         )?;
+    }
+    for album in report.albums_without_values() {
+        writeln!(io::stderr(), "{}", output::without_album_values(album))?;
     }
     review(player, report.changes(), write, skip_unwritable).await
 }

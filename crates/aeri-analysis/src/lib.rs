@@ -1,4 +1,4 @@
-//! Measuring how loud tracks are, for their `ReplayGain` values. It reads files and writes
+//! Measuring how loud tracks and albums are, for their `ReplayGain` values. It reads files and writes
 //! nothing.
 //!
 //! Loudness is EBU R128, by `ebur128`, and the gain brings a track to -18 LUFS, the
@@ -28,7 +28,27 @@ const REFERENCE_LUFS: f64 = -18.0;
 /// How a track is opened: [`aeri_decode::open`], except in tests.
 pub type Opener = Arc<dyn Fn(&Source) -> Result<Box<dyn Decoder>, DecodeError> + Send + Sync>;
 
-/// What one track measured.
+/// Files to measure in one [`Analyzer::measure`], such as the tracks of an album.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// The files.
+    pub files: Vec<PathBuf>,
+    /// Whether to measure them together too, as one programme.
+    pub together: bool,
+}
+
+/// What a [`Group`] measured.
+#[derive(Debug)]
+pub struct Measured {
+    /// Each file's own values or error, in the group's order.
+    pub tracks: Vec<Result<Loudness, MeasureError>>,
+    /// The values of all the files as one programme: the loudness over all their audio, and the
+    /// largest of their peaks. `None` when the group did not ask for them, or a file could not
+    /// be measured.
+    pub together: Option<Loudness>,
+}
+
+/// What one track, or several together, measured.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Loudness {
     /// The gain that brings the track to the reference level, in decibels. `0.0` for a track
@@ -107,8 +127,8 @@ impl Analyzer {
         }
     }
 
-    /// Measures each of `files` and answers in their order. A file that cannot be read, or that
-    /// panics its decoder, is that file's error, and the scan goes on.
+    /// Measures each file of each of `groups` and answers in their order. A file that cannot be
+    /// read, or that panics its decoder, is that file's error, and the scan goes on.
     ///
     /// Waits first for a scan that is running.
     ///
@@ -119,10 +139,7 @@ impl Analyzer {
     /// # Panics
     ///
     /// Never: the semaphore is not closed.
-    pub async fn measure(
-        &self,
-        files: Vec<PathBuf>,
-    ) -> Result<Vec<Result<Loudness, MeasureError>>, ScanError> {
+    pub async fn measure(&self, groups: Vec<Group>) -> Result<Vec<Measured>, ScanError> {
         let turn = Arc::clone(&self.turn)
             .acquire_owned()
             .await
@@ -140,9 +157,9 @@ impl Analyzer {
         // The pool's threads end once this has run.
         pool.spawn(move || {
             let _turn = turn;
-            let measured: Option<Vec<_>> = files
+            let measured: Option<Vec<_>> = groups
                 .par_iter()
-                .map(|path| measure_file(&open, path, &|| answer.is_closed()))
+                .map(|group| measure_group(&open, group, &|| answer.is_closed()))
                 .collect();
             if let Some(measured) = measured {
                 // Nobody to tell when the future was dropped just now.
@@ -158,12 +175,64 @@ fn threads_for(cores: usize) -> usize {
     (cores / 2).max(1)
 }
 
-/// What the file at `path` measures, or `None` when `abandoned` said nobody wants to know.
+/// What `group` measures, or `None` when `abandoned` said nobody wants to know.
+fn measure_group(
+    open: &Opener,
+    group: &Group,
+    abandoned: &(dyn Fn() -> bool + Sync),
+) -> Option<Measured> {
+    let files: Vec<_> = group
+        .files
+        .par_iter()
+        .map(|path| {
+            let measured = measure_file(open, path, abandoned)?;
+            // A meter holds some hundreds of kilobytes, so it is kept only to be combined.
+            Some(measured.map(|(own, meter)| (own, group.together.then_some(meter))))
+        })
+        .collect::<Option<_>>()?;
+    let together = together(&files);
+    Some(Measured {
+        tracks: files
+            .into_iter()
+            .map(|file| file.map(|(own, _)| own))
+            .collect(),
+        together,
+    })
+}
+
+/// The values of `files` as one programme, when each was measured and kept its meter.
+fn together(files: &[Result<(Loudness, Option<EbuR128>), MeasureError>]) -> Option<Loudness> {
+    let mut meters = Vec::with_capacity(files.len());
+    let mut peak = 0.0_f64;
+    for file in files {
+        let (own, meter) = file.as_ref().ok()?;
+        meters.push(meter.as_ref()?);
+        peak = peak.max(own.peak);
+    }
+    let lufs = EbuR128::loudness_global_multiple(meters.into_iter()).ok()?;
+    Some(Loudness {
+        gain_db: gain_db(lufs),
+        peak,
+    })
+}
+
+/// The gain that brings `lufs` to the reference level. Silence, and less than one 400 ms block,
+/// measure as minus infinity and get none.
+fn gain_db(lufs: f64) -> f64 {
+    if lufs.is_finite() {
+        REFERENCE_LUFS - lufs
+    } else {
+        0.0
+    }
+}
+
+/// What the file at `path` measures and the meter that measured it, or `None` when `abandoned`
+/// said nobody wants to know.
 fn measure_file(
     open: &Opener,
     path: &Path,
     abandoned: &dyn Fn() -> bool,
-) -> Option<Result<Loudness, MeasureError>> {
+) -> Option<Result<(Loudness, EbuR128), MeasureError>> {
     // A panic leaves only this file's own decoder and meter half-changed, and both are dropped.
     caught(|| loudness(open, path, abandoned).transpose())
         .unwrap_or_else(|reason| Some(Err(DecodeError::Panicked { reason }.into())))
@@ -173,7 +242,7 @@ fn loudness(
     open: &Opener,
     path: &Path,
     abandoned: &dyn Fn() -> bool,
-) -> Result<Option<Loudness>, MeasureError> {
+) -> Result<Option<(Loudness, EbuR128)>, MeasureError> {
     if abandoned() {
         return Ok(None);
     }
@@ -197,15 +266,11 @@ fn loudness(
     for index in 0..u32::from(channels) {
         peak = peak.max(meter.sample_peak(index).map_err(shape)?);
     }
-    Ok(Some(Loudness {
-        // Silence, and less than one 400 ms block, measure as minus infinity.
-        gain_db: if lufs.is_finite() {
-            REFERENCE_LUFS - lufs
-        } else {
-            0.0
-        },
+    let own = Loudness {
+        gain_db: gain_db(lufs),
         peak,
-    }))
+    };
+    Ok(Some((own, meter)))
 }
 
 /// Where the channels are that `ebur128` would otherwise place wrongly: a lone channel is heard
@@ -279,6 +344,7 @@ mod tests {
         measure_file(&open, Path::new("tone"), &|| false)
             .expect("nobody abandoned it")
             .expect("it is measured")
+            .0
             .gain_db
     }
 

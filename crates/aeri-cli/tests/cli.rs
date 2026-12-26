@@ -760,6 +760,45 @@ mod tests {
         );
     }
 
+    /// Two tracks of one album, scanned.
+    fn album() -> (World, [std::path::PathBuf; 2]) {
+        let world = World::new();
+        let paths = [
+            world.put("no-tags.flac", "a.flac"),
+            world.put("no-tags.flac", "b.flac"),
+        ];
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        world.stdout(&["tag", "", "--set", "ALBUM=Live", "--write"]);
+        (world, paths)
+    }
+
+    #[test]
+    fn replaygain_gives_an_album_its_values_unless_only_track_gain_is_asked_for() {
+        let (world, _) = album();
+
+        let only = world.stdout(&["replaygain", "filename:a", "--track-only"]);
+        let whole = world.stdout(&["replaygain", "filename:a"]);
+
+        assert!(only.contains("1 file would change"), "{only}");
+        assert!(!only.contains("REPLAYGAIN_ALBUM"), "{only}");
+        assert!(whole.contains("2 files would change"), "{whole}");
+        assert!(whole.contains("REPLAYGAIN_ALBUM_GAIN: (none) →"), "{whole}");
+    }
+
+    #[test]
+    fn replaygain_says_which_album_gets_no_album_values() {
+        let (world, [_, broken]) = album();
+        fs_err::write(&broken, "not audio").expect("it is overwritten");
+
+        let output = world.aeri(&["replaygain", ""]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(output.status.success(), "{stderr}");
+        let folder = fs_err::canonicalize(world.music()).expect("it exists");
+        let said = format!("no album values: \"Live\" in \"{}\"", folder.display());
+        assert!(stderr.contains(&said), "{stderr}");
+    }
+
     /// Imports the fixtures as the playlist `name`.
     fn import(world: &World, name: &str) {
         world.put("no-tags.flac", "a.flac");

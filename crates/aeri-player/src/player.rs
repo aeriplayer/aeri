@@ -445,7 +445,7 @@ impl Player {
         Ok(self.library.apply(changes).await?)
     }
 
-    /// Measures the track gain and peak of each track of `plan`, and writes nothing: the
+    /// Measures the gain and peak of each track and album of `plan`, and writes nothing: the
     /// report's [`changes`](ReplayGainReport::changes) are for [`check`](Self::check) and
     /// [`apply`](Self::apply).
     ///
@@ -460,7 +460,7 @@ impl Player {
         &self,
         plan: ReplayGainPlan,
     ) -> Result<ReplayGainReport, PlayerError> {
-        let results = self.analyzer.measure(plan.paths()).await?;
+        let results = self.analyzer.measure(plan.groups()).await?;
         Ok(plan.report(results))
     }
 
