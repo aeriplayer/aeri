@@ -4,7 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::identity::syncsafe;
+use super::identity::{after_leading_tags, before_trailing_tags, syncsafe};
 
 const ID3V1_LEN: u64 = 128;
 
@@ -14,9 +14,11 @@ const ID3V1_LEN: u64 = 128;
 pub(super) struct Layout {
     id3v2_end: u64,
     audio_end: u64,
+    decoder_len: u64,
 }
 
-/// The file less an `ID3v1` tag at the end, and the end of an `ID3v2` tag at the start.
+/// The file less its tags at the end, and the end of an `ID3v2` tag at the start. A FLAC is
+/// only cut at an `ID3v1` tag: what looks like another may be its own metadata.
 pub(super) fn layout<R: Read + Seek>(reader: &mut R) -> io::Result<Layout> {
     let len = reader.seek(SeekFrom::End(0))?;
     reader.rewind()?;
@@ -31,22 +33,40 @@ pub(super) fn layout<R: Read + Seek>(reader: &mut R) -> io::Result<Layout> {
         0
     };
 
-    let mut audio_end = len;
-    if len >= ID3V1_LEN {
-        reader.seek(SeekFrom::Start(len - ID3V1_LEN))?;
-        let mut tag = [0_u8; 3];
-        reader.read_exact(&mut tag)?;
-        if &tag == b"TAG" {
-            audio_end = len - ID3V1_LEN;
+    let audio = after_leading_tags(reader)?;
+    reader.seek(SeekFrom::Start(audio))?;
+    let mut marker = [0_u8; 4];
+    let flac = read_up_to(reader, &mut marker)? == marker.len() && &marker == b"fLaC";
+
+    let (audio_end, decoder_len) = if flac {
+        let mut audio_end = len;
+        if len >= ID3V1_LEN {
+            reader.seek(SeekFrom::Start(len - ID3V1_LEN))?;
+            let mut tag = [0_u8; 3];
+            reader.read_exact(&mut tag)?;
+            if &tag == b"TAG" {
+                audio_end = len - ID3V1_LEN;
+            }
         }
-    }
+        (audio_end, len)
+    } else {
+        let end = before_trailing_tags(reader, len)?;
+        (end, end)
+    };
     Ok(Layout {
         id3v2_end,
         audio_end,
+        decoder_len,
     })
 }
 
 impl Layout {
+    /// How far a decoder is to see the file: up to the tags at the end of an MP3, which it would
+    /// count into an estimated length, and all of a FLAC.
+    pub(super) fn decoder_len(self) -> u64 {
+        self.decoder_len
+    }
+
     /// The bytes of audio: from `start`, where the format's own reader says the audio begins, or
     /// from the end of the `ID3v2` tag when it says nothing. `None` when there are none.
     pub(super) fn audio_bytes(self, start: Option<u64>) -> Option<u64> {

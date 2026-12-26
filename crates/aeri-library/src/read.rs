@@ -40,9 +40,11 @@ use symphonia::core::meta::{
 };
 
 use crate::intern::Interner;
+use clipped::Clipped;
 use identity::AudioId;
 
 mod bitrate;
+mod clipped;
 pub(crate) mod genre;
 pub(crate) mod identity;
 pub(crate) mod map;
@@ -276,7 +278,8 @@ pub(crate) fn inspect<R: MediaSource + 'static, T>(
         source,
     };
     let layout = bitrate::layout(&mut source).map_err(io)?;
-    source.rewind().map_err(io)?;
+    // Without a header that states it, `symphonia` estimates an MP3's length from the size.
+    let source = Clipped::new(source, layout.decoder_len()).map_err(io)?;
 
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(OsStr::to_str) {
