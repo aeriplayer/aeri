@@ -12,7 +12,7 @@ use gpui_kit::{AppContext as _, Context, Entity, EntityId, Task};
 use crate::models::Viewed;
 
 /// How the chosen tracks are ordered: by artist, album, disc and track, as an album is heard.
-const ORDER: &str = "sort:albumartist sort:album sort:disc sort:tracknumber";
+const ORDER: &str = "sort:albumartist sort:album sort:discnumber sort:tracknumber";
 
 /// Who chose a part: the tree, a filter panel (by its view) or the search box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
