@@ -39,6 +39,8 @@ const UNREPORTED_OFFERS: usize = 16;
 #[derive(Debug)]
 struct Offer {
     item: Item,
+    /// Where the order was once the item had been taken. It is not yet known in the slot.
+    place: Option<EntryId>,
     track: Arc<Track>,
 }
 
@@ -249,11 +251,24 @@ impl Actor {
             .filter(|resume| self.track_at(&resume.item).is_some());
         Kept {
             active: self.sequence.active(),
-            cursor: self.sequence.cursor(),
+            cursor: self.heard_place(),
             resume,
             order: self.sequence.order(),
             volume: self.volume,
             replay_gain: self.replay_gain,
+        }
+    }
+
+    /// Where the order is for what is being heard. A track on its own leaves the order alone,
+    /// so while one plays, what the engine has taken after it is not yet counted.
+    fn heard_place(&self) -> Option<EntryId> {
+        match &self.playing {
+            Some(Offer {
+                item: Item::Track(_),
+                place,
+                ..
+            }) if !self.taken.is_empty() => *place,
+            _ => self.sequence.cursor(),
         }
     }
 
@@ -979,6 +994,7 @@ impl Actor {
             };
             let offer = Offer {
                 item: item.clone(),
+                place: self.sequence.cursor(),
                 track: fresh(&track),
             };
             let started = if from.is_zero() {
@@ -1052,6 +1068,7 @@ impl Actor {
                 Some(track) => {
                     let offer = Offer {
                         item: item.clone(),
+                        place: None,
                         track: fresh(&track),
                     };
                     let handed = Arc::clone(&offer.track);
@@ -1097,7 +1114,7 @@ impl Actor {
     }
 
     fn took_next(&mut self, track: &Arc<Track>) {
-        let Some(offer) = Self::claim(&mut self.offers, track) else {
+        let Some(mut offer) = Self::claim(&mut self.offers, track) else {
             tracing::debug!("ignoring a stale slot event");
             return;
         };
@@ -1105,6 +1122,7 @@ impl Actor {
             self.in_slot = None;
         }
         self.sequence.take(offer.item.clone());
+        offer.place = self.sequence.cursor();
         self.taken.push_back(offer);
         self.refill();
     }
@@ -1164,14 +1182,23 @@ impl Actor {
     /// open whatever output is the default now, such as the speakers once headphones are
     /// unplugged. Unlike after a stop, `play` then continues with `track` from `at`.
     fn output_failed(&mut self, track: &Arc<Track>, at: Option<Duration>) {
-        let Some(item) = self.heard_or_taken(track).map(|offer| offer.item.clone()) else {
+        let Some((item, place)) = self
+            .heard_or_taken(track)
+            .map(|offer| (offer.item.clone(), offer.place))
+        else {
             tracing::debug!("ignoring a stale output failure");
             return;
         };
+        // Asked before stopping forgets what the engine had taken.
+        let ran_ahead = matches!(item, Item::Track(_)) && !self.taken.is_empty();
         if let Err(error) = self.stop() {
             tracing::warn!(%error, "cannot stop after the output failed");
         }
-        // The order moves on from the track heard, not from one only decoded.
+        // The order moves on from the track heard, not from one only decoded. A track on its own
+        // has no place in the order to jump to, so the order goes back to where it was.
+        if ran_ahead {
+            self.sequence.return_to(place);
+        }
         if self.sequence.current().as_ref() != Some(&item)
             && let Err(error) = self.sequence.jump_to(item.clone())
         {

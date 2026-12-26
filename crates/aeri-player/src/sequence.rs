@@ -364,6 +364,27 @@ impl Sequence {
         Ok(())
     }
 
+    /// Puts the order back where it was, after it ran ahead to an entry that was never heard:
+    /// at `cursor` in the active playlist, or at its start. An entry that is no longer there is
+    /// ignored.
+    pub(crate) fn return_to(&mut self, cursor: Option<EntryId>) {
+        let Some(active) = self.active else {
+            return;
+        };
+        if let Some(entry) = cursor {
+            let position = Position {
+                playlist: active,
+                entry,
+            };
+            if self.require_entry(position).is_ok() {
+                self.enter(position);
+            }
+        } else {
+            self.cursor = None;
+            self.rebuild_shuffle();
+        }
+    }
+
     fn enter(&mut self, position: Position) {
         if self.active != Some(position.playlist) {
             self.active = Some(position.playlist);
