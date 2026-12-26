@@ -1,6 +1,7 @@
 //! Opening the database: its settings, and bringing its schema up to date.
 
 use std::path::Path;
+use std::time::SystemTime;
 
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations, SchemaVersion};
@@ -53,12 +54,12 @@ fn migrate(connection: &mut Connection, path: &Path) -> Result<(), LibraryError>
     if let SchemaVersion::Inside(found) = version
         && found.get() < STEPS.len()
     {
-        backup::copy(connection, path, CopyReason::Migration).map_err(|failed| {
-            LibraryError::Backup {
+        backup::copy(connection, path, CopyReason::Migration, SystemTime::now()).map_err(
+            |failed| LibraryError::Backup {
                 path: failed.path,
                 source: failed.source,
-            }
-        })?;
+            },
+        )?;
     }
     MIGRATIONS
         .to_latest(connection)

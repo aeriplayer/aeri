@@ -1,6 +1,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rusqlite::Connection;
 
@@ -35,7 +35,13 @@ impl Tree {
     /// Copies the database, and gives the copy's path.
     fn copy(&self) -> PathBuf {
         let connection = schema::connect(&self.database()).expect("the database opens");
-        backup::copy(&connection, &self.database(), CopyReason::Daily).expect("it is copied")
+        backup::copy(
+            &connection,
+            &self.database(),
+            CopyReason::Daily,
+            SystemTime::now(),
+        )
+        .expect("it is copied")
     }
 }
 
@@ -354,7 +360,13 @@ fn restoring_the_oldest_of_three_copies_leaves_it_listed() {
         .map(|_| {
             let connection = schema::connect(&tree.database()).expect("opens");
             std::thread::sleep(Duration::from_millis(2));
-            backup::copy(&connection, &tree.database(), CopyReason::Migration).expect("copied")
+            backup::copy(
+                &connection,
+                &tree.database(),
+                CopyReason::Migration,
+                SystemTime::now(),
+            )
+            .expect("copied")
         })
         .collect();
 

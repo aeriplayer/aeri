@@ -70,6 +70,43 @@ pub(crate) fn trip(path: &Path) {
     assert!(!due, "the parser fault a test asked for");
 }
 
+/// What to run in the middle of each copy of a database.
+static COPIES: Mutex<Vec<(PathBuf, Watch)>> = Mutex::new(Vec::new());
+
+fn copies() -> MutexGuard<'static, Vec<(PathBuf, Watch)>> {
+    COPIES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `watch` while SQLite is part-way through each daily copy of `database`, on the thread
+/// copying it, which is then reading the database.
+pub(crate) fn on_copy_of(database: &Path, watch: impl Fn() + Send + Sync + 'static) {
+    copies().push((database.to_owned(), Arc::new(watch)));
+}
+
+/// Called with the connection that is about to copy `database`.
+pub(crate) fn watch_copy(connection: &mut Connection, database: &Path) {
+    let Some(watch) = copies()
+        .iter()
+        .find(|(watched, _)| watched == database)
+        .map(|(_, watch)| Arc::clone(watch))
+    else {
+        return;
+    };
+    // Once: SQLite calls the handler again and again as the copy goes on.
+    let mut due = true;
+    connection
+        .progress_handler(
+            1000,
+            Some(move || {
+                if std::mem::take(&mut due) {
+                    watch();
+                }
+                false
+            }),
+        )
+        .expect("the progress handler is set");
+}
+
 /// A database and a music directory, both removed when it goes out of scope.
 pub(crate) struct World {
     pub(crate) directory: TempDir,

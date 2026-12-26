@@ -32,8 +32,10 @@ impl Tree {
         Library::open(&self.database(), silent()).expect("it opens")
     }
 
-    /// The names in the backup directory, sorted; none when there is no directory.
+    /// The names in the backup directory, sorted; none when there is no directory. The daily
+    /// copy an open library makes of the current schema is left out: `daily` tests it.
     fn files(&self) -> Vec<String> {
+        let daily = format!("-v{}-daily.db", current());
         let Ok(entries) = fs_err::read_dir(self.backups()) else {
             return Vec::new();
         };
@@ -42,6 +44,7 @@ impl Tree {
                 let name = entry.expect("the entry reads").file_name();
                 name.into_string().expect("the name is UTF-8")
             })
+            .filter(|name| !name.ends_with(&daily))
             .collect();
         names.sort();
         names

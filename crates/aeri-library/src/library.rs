@@ -7,8 +7,12 @@
 //!
 //! Change sets are checked and written on a second thread, `aeri-library-apply`. It reads each
 //! file it wrote again, sends the writer what it read, and waits until that is published before it
-//! answers. The writer never waits on it, and dropping the last handle joins it first, so that the
-//! writer outlives it.
+//! answers. The writer never waits on it, and dropping the last handle joins it before stopping
+//! the writer, so that the writer outlives it.
+//!
+//! A third, `aeri-library-backup`, makes the daily copy of the database through a read-only
+//! connection of its own. Nothing waits on it but the drop of the last handle, which lets a copy
+//! under way finish.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -20,6 +24,7 @@ use aeri_core::{ChangeSet, JobId, Stopper, Track};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::apply::{self, ApplyReport, CheckReport};
+use crate::backup::{Daily, Schedule};
 use crate::error::LibraryError;
 use crate::reconnect;
 use crate::scan::{self, Rewrite, ScanReport};
@@ -51,8 +56,8 @@ pub(crate) type Notify = Arc<dyn Fn(LibraryEvent) + Send + Sync>;
 
 /// A cheap, cloneable handle to the library.
 ///
-/// When the last handle is dropped, the library stores every edit already sent, stops a scan that
-/// is running without finishing it, and ends its threads. The drop waits for them. There is no
+/// When the last handle is dropped, the library lets a daily copy under way finish, stores every
+/// edit already sent, stops a scan that is running without finishing it, and ends its threads. The drop waits for them. There is no
 /// shutdown method to forget.
 #[derive(Debug, Clone)]
 pub struct Library {
@@ -64,6 +69,8 @@ struct Inner {
     jobs: mpsc::UnboundedSender<Job>,
     snapshot: watch::Receiver<Arc<Snapshot>>,
     thread: Option<JoinHandle<()>>,
+    /// Taken when the handle is dropped, which waits for a copy under way.
+    backup: Option<Daily>,
     /// Taken when the handle is dropped: the apply thread ends when its sender is gone.
     apply: Option<(std::sync::mpsc::Sender<apply::Job>, JoinHandle<()>)>,
 }
@@ -97,6 +104,9 @@ pub(crate) enum Job {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // Before the writer is told to stop, so that its connection is the last to close and
+        // folds the log into the database.
+        drop(self.backup.take());
         // Before the writer is told to stop: the apply thread may be waiting on it.
         if let Some((jobs, thread)) = self.apply.take() {
             drop(jobs);
@@ -119,7 +129,9 @@ impl Drop for Inner {
 impl Library {
     /// Opens the database at `path`, creating it if it does not exist, and loads the snapshot.
     /// A database an older aeri wrote is copied into `<path>.backups/` before it is migrated; the
-    /// last three such copies are kept.
+    /// last three such copies are kept. While the library is open it is also copied there once a
+    /// day, unless it has no tracks and no playlists; the last seven daily copies are kept, and
+    /// one that fails is logged and tried again.
     ///
     /// Only one library may have a database open: `aeri-player` holds a lock to see to it.
     /// `events` is the caller's own channel: the writer sends a [`LibraryEvent`] on it,
@@ -151,6 +163,19 @@ impl Library {
     pub(crate) fn open_quiet<E>(
         path: &Path,
         quiet: Duration,
+        events: mpsc::UnboundedSender<E>,
+    ) -> Result<Self, LibraryError>
+    where
+        E: From<LibraryEvent> + Send + 'static,
+    {
+        Self::open_with(path, quiet, Schedule::default(), events)
+    }
+
+    /// Opens the library, and makes its daily copies by `daily`.
+    pub(crate) fn open_with<E>(
+        path: &Path,
+        quiet: Duration,
+        daily: Schedule,
         events: mpsc::UnboundedSender<E>,
     ) -> Result<Self, LibraryError>
     where
@@ -197,13 +222,17 @@ impl Library {
                 );
             })
             .map_err(LibraryError::Spawn)?;
+        let mut inner = Inner {
+            jobs,
+            snapshot,
+            thread: Some(thread),
+            backup: None,
+            apply: Some((change_sets, applier)),
+        };
+        // Last, so that the load is not slowed by it, and `inner` ends the others if it fails.
+        inner.backup = Some(Daily::start(path, daily).map_err(LibraryError::Spawn)?);
         Ok(Self {
-            inner: Arc::new(Inner {
-                jobs,
-                snapshot,
-                thread: Some(thread),
-                apply: Some((change_sets, applier)),
-            }),
+            inner: Arc::new(inner),
         })
     }
 
