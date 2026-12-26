@@ -378,6 +378,17 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_set_holds_the_accepted_changes_in_path_order() {
+        let set =
+            ChangeSet::new([retitle("c"), retitle("a"), retitle("b")]).expect("distinct paths");
+
+        let kept = set.filtered(|file| file.path() != Path::new("b"));
+
+        let paths: Vec<_> = kept.files().iter().map(FileChange::path).collect();
+        assert_eq!(paths, [Path::new("a"), Path::new("c")]);
+    }
+
+    #[test]
     fn an_empty_set_has_no_files_and_prints_nothing() {
         let set = ChangeSet::new([]).expect("no paths to repeat");
 
