@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use aeri_analysis::Analyzer;
-use aeri_core::{ChangeSet, Job, PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
+use aeri_core::{
+    ChangeSet, Job, JobKind, PlaybackOrder, PlaybackState, ReplayGainMode, Stopper, Track, Volume,
+};
 use aeri_engine::{Engine, EngineError};
 use aeri_library::{ApplyReport, CheckReport, Cover, DoubtfulMatch, Library, ScanReport, Snapshot};
 use aeri_script::{Fallbacks, Query, SortKey};
@@ -45,8 +47,10 @@ pub struct Player {
 }
 
 mod files;
+mod listed;
 
 pub use files::{Exported, Imported};
+use listed::Listed;
 
 /// What a [`Player`] needs to start.
 #[derive(Debug, Clone)]
@@ -476,7 +480,9 @@ impl Player {
     /// [`apply`](Self::apply).
     ///
     /// It runs on at most half the processor's cores, and after a scan that is already running.
-    /// Dropping the future ends the work.
+    /// Once its turn has come it is on the list of [`jobs`](Self::jobs), with a
+    /// [`Stopper`]: a stopped scan drops the files it is in the middle of and
+    /// still answers, with a report that says so. Dropping the future ends the work too.
     ///
     /// # Errors
     ///
@@ -486,7 +492,16 @@ impl Player {
         &self,
         plan: ReplayGainPlan,
     ) -> Result<ReplayGainReport, PlayerError> {
-        let results = self.analyzer.measure(plan.groups()).await?;
+        let mut job = Job::new(JobKind::ReplayGain);
+        job.total = u64::try_from(plan.len()).ok();
+        let stopper = Stopper::default();
+        job.stopper = Some(stopper.clone());
+        let inbox = self.inner.inbox.clone();
+        let begin = move || {
+            let listed = Listed::new(inbox, job);
+            move || listed.advance()
+        };
+        let results = self.analyzer.measure(plan.groups(), stopper, begin).await?;
         Ok(plan.report(results))
     }
 

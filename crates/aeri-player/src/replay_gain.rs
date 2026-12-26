@@ -228,10 +228,15 @@ impl ReplayGainPlan {
         let mut measured = Vec::new();
         let mut failed = Vec::new();
         let mut albums_without_values = Vec::new();
+        let mut stopped = false;
         for (unit, results) in self.units.into_iter().zip(results) {
             let failed_before = failed.len();
             let mut tracks = Vec::new();
             for (file, result) in unit.tracks.into_iter().zip(results.tracks) {
+                let Some(result) = result else {
+                    stopped = true;
+                    continue;
+                };
                 let error = match (result, file.stamp) {
                     (Ok(loudness), Some(stamp)) => {
                         tracks.push((file, stamp, loudness));
@@ -261,6 +266,7 @@ impl ReplayGainPlan {
             measured: measured.into(),
             failed: failed.into(),
             albums_without_values: albums_without_values.into(),
+            stopped,
         }
     }
 }
@@ -296,6 +302,7 @@ pub struct ReplayGainReport {
     measured: Box<[Leveled]>,
     failed: Box<[Unmeasured]>,
     albums_without_values: Box<[Album]>,
+    stopped: bool,
 }
 
 /// A track with its values, and its album's when it has them.
@@ -343,8 +350,15 @@ impl ReplayGainReport {
         &self.failed
     }
 
-    /// The albums that get track values only, because not every track of theirs could be
-    /// measured, in the order they were planned.
+    /// Whether the scan was stopped before it had measured every file. The files it did not get
+    /// to are neither measured nor [`failed`](Self::failed).
+    #[must_use]
+    pub const fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// The albums that get track values only, because not every track of theirs was measured,
+    /// in the order they were planned.
     #[must_use]
     pub fn albums_without_values(&self) -> &[Album] {
         &self.albums_without_values

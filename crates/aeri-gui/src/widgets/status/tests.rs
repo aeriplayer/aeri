@@ -190,3 +190,22 @@ fn stop_is_drawn_for_a_scan_a_caller_started_and_stops_it(app: &mut TestAppConte
     click(cx, at);
     assert!(stopper.stop_requested());
 }
+
+#[gpui_kit::test]
+fn a_replaygain_scan_is_shown_with_a_stop_button_that_stops_it(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app, PlaybackState::Stopped);
+    let stopper = Stopper::default();
+    let mut job = Job::new(JobKind::ReplayGain);
+    (job.done, job.total) = (3, Some(12));
+    job.stopper = Some(stopper.clone());
+    // The bounds of a drawn element are looked up by a `&'static str`.
+    let button: &'static str = format!("stop-job-{}", job.id.number()).leak();
+
+    list(&rig, cx, &[job]);
+    wait(cx, 1000);
+
+    assert_eq!(drawn_jobs(cx, &view), ["Measuring loudness: 3 of 12"]);
+    let at = cx.debug_bounds(button).expect("a button").center();
+    click(cx, at);
+    assert!(stopper.stop_requested());
+}

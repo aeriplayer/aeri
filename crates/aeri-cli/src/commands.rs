@@ -2,15 +2,19 @@
 //! `reconnect`, `import`, `export`.
 
 use std::collections::HashMap;
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
 
 use aeri_player::{
-    ChangeSet, PlayerError, PlaylistId, ReplayGainOptions, ReplayGainPlan, TagEdits, TagSelection,
+    ChangeSet, Job, JobKind, PlayerError, PlaylistId, ReplayGainOptions, ReplayGainPlan, TagEdits,
+    TagSelection,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
+use tokio::sync::watch;
 
+use crate::log;
 use crate::output;
 use crate::script;
 
@@ -174,7 +178,16 @@ pub(crate) async fn replaygain(
         .iter()
         .filter_map(|track| track.source.file().map(Path::to_owned));
     let plan = ReplayGainPlan::new(&snapshot, paths, options)?;
-    let report = player.measure_replay_gain(plan).await?;
+    let measuring = player.measure_replay_gain(plan);
+    let report = if io::stderr().is_terminal() {
+        // So that a log line takes the progress line's place.
+        log::set_screen(log::Screen::ProgressLine);
+        let report = showing_progress(player.jobs(), measuring, &mut io::stderr()).await;
+        log::set_screen(log::Screen::Quiet);
+        report?
+    } else {
+        measuring.await
+    }?;
     for unmeasured in report.failed() {
         writeln!(
             io::stderr(),
@@ -186,6 +199,38 @@ pub(crate) async fn replaygain(
         writeln!(io::stderr(), "{}", output::without_album_values(album))?;
     }
     review(player, report.changes(), write, skip_unwritable).await
+}
+
+/// Waits for `scan`, showing on one line of `out` how far the loudness scan in `jobs` is, and
+/// erases the line when it has its answer.
+async fn showing_progress<T>(
+    mut jobs: watch::Receiver<Arc<[Job]>>,
+    scan: impl Future<Output = T>,
+    out: &mut impl Write,
+) -> io::Result<T> {
+    let mut scan = pin!(scan);
+    let mut shown = false;
+    let answer = loop {
+        tokio::select! {
+            biased;
+            Ok(()) = jobs.changed() => {
+                let progress = jobs
+                    .borrow_and_update()
+                    .iter()
+                    .find(|job| job.kind == JobKind::ReplayGain)
+                    .and_then(|job| Some((job.done, job.total?)));
+                if let Some((done, total)) = progress {
+                    output::measuring(out, done, total)?;
+                    shown = true;
+                }
+            }
+            answer = &mut scan => break answer,
+        }
+    };
+    if shown {
+        output::erase_line(out)?;
+    }
+    Ok(answer)
 }
 
 /// Shows `changes`, checks each file, and with `write` writes them. One file that fails its check
@@ -340,4 +385,51 @@ fn find(player: &aeri_player::Player, name: &str) -> Result<PlaylistId> {
         bail!("more than one playlist is named {name:?}");
     }
     Ok(first.id())
+}
+
+#[cfg(test)]
+mod tests {
+    use aeri_player::{Job, JobKind};
+    use tokio::sync::watch;
+    use tokio::task::yield_now;
+
+    use super::*;
+
+    fn listed(done: u64) -> Arc<[Job]> {
+        let mut job = Job::new(JobKind::ReplayGain);
+        (job.done, job.total) = (done, Some(2));
+        Arc::from([job])
+    }
+
+    #[tokio::test]
+    async fn progress_is_rewritten_on_one_line_and_erased_at_the_end() {
+        let (publish, jobs) = watch::channel(Arc::from([]));
+        let scan = async {
+            for done in 0..=1 {
+                publish.send_replace(listed(done));
+                yield_now().await;
+            }
+            "report"
+        };
+        let mut out = Vec::new();
+
+        let answer = showing_progress(jobs, scan, &mut out).await;
+
+        assert_eq!(answer.expect("a Vec takes it"), "report");
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            "\rmeasuring 0 of 2\x1b[K\rmeasuring 1 of 2\x1b[K\r\x1b[K"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_is_never_listed_writes_nothing() {
+        let (_publish, jobs) = watch::channel(Arc::from([]));
+        let mut out = Vec::new();
+
+        let answer = showing_progress(jobs, async { 7 }, &mut out).await;
+
+        assert_eq!(answer.expect("nothing to fail"), 7);
+        assert_eq!(out, b"");
+    }
 }

@@ -128,6 +128,18 @@ pub(crate) fn progress(
     Ok(())
 }
 
+/// How far a loudness scan is, over the line it last wrote.
+pub(crate) fn measuring(out: &mut impl Write, done: u64, total: u64) -> io::Result<()> {
+    write!(out, "\rmeasuring {done} of {total}\x1b[K")?;
+    out.flush()
+}
+
+/// Erases a line that was rewritten in place.
+pub(crate) fn erase_line(out: &mut impl Write) -> io::Result<()> {
+    write!(out, "\r\x1b[K")?;
+    out.flush()
+}
+
 /// Names the track that has started playing, on a line of its own.
 pub(crate) fn now_playing(out: &mut impl Write, style: Style, name: &str) -> io::Result<()> {
     write!(out, "{name}{}", style.newline)

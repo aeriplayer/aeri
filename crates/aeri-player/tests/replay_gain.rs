@@ -9,14 +9,16 @@ mod tests {
     use std::time::Duration;
 
     use aeri_core::{
-        Channels, FileChange, PlaybackState, ReplayGain, ReplayGainMode, SampleRate, StreamSpec,
+        Change, Channels, FileChange, PlaybackState, ReplayGain, ReplayGainMode, SampleRate,
+        StreamSpec,
     };
     use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver};
     use aeri_library::read_track;
     use aeri_player::{
-        AlbumBy, Player, ReplayGainOptions, ReplayGainPlan, ReplayGainReport, TagEdits,
-        TagSelection,
+        AlbumBy, Job, JobKind, Player, ReplayGainOptions, ReplayGainPlan, ReplayGainReport,
+        TagEdits, TagSelection,
     };
+    use tokio::task::JoinHandle;
     use tokio::time::timeout;
 
     const PATIENCE: Duration = Duration::from_secs(20);
@@ -99,10 +101,10 @@ mod tests {
             .expect("the library has the files")
     }
 
-    /// Puts `paths` on the album `Live` by `Band`.
-    async fn on_one_album(player: &Player, paths: &[&PathBuf]) {
+    /// Puts `paths` on the album `title` by `Band`.
+    async fn on_one_album(player: &Player, title: &str, paths: &[&PathBuf]) {
         let mut edits = TagEdits::default();
-        edits.set("ALBUM".into(), vec![Arc::from("Live")]);
+        edits.set("ALBUM".into(), vec![Arc::from(title)]);
         edits.set("ALBUMARTIST".into(), vec![Arc::from("Band")]);
         let snapshot = player.library().borrow().clone();
         let selection = TagSelection::new(&snapshot, paths.iter().map(|&path| path.clone()))
@@ -242,7 +244,7 @@ mod tests {
         let first = world.put("a.flac");
         let second = world.put("b.mp3");
         let (player, ..) = world.open().await;
-        on_one_album(&player, &[&first, &second]).await;
+        on_one_album(&player, "Live", &[&first, &second]).await;
 
         let report = measure(&player, plan(&player, &[&first], false)).await;
         write(&player, &report).await;
@@ -263,7 +265,7 @@ mod tests {
         let first = world.put("a.flac");
         let second = world.put("b.flac");
         let (player, ..) = world.open().await;
-        on_one_album(&player, &[&first, &second]).await;
+        on_one_album(&player, "Live", &[&first, &second]).await;
         write(
             &player,
             &measure(&player, plan(&player, &[&first], false)).await,
@@ -290,7 +292,7 @@ mod tests {
         let good = world.put("good.flac");
         let broken = world.put("broken.flac");
         let (player, ..) = world.open().await;
-        on_one_album(&player, &[&good, &broken]).await;
+        on_one_album(&player, "Live", &[&good, &broken]).await;
         let plan = plan(&player, &[&good], false);
         fs_err::write(&broken, "not audio").expect("it is overwritten");
 
@@ -382,5 +384,112 @@ mod tests {
             (factor - expected).abs() < 0.001,
             "{factor} against {expected}"
         );
+    }
+
+    /// The list of jobs once `condition` holds of it.
+    async fn jobs_when(
+        player: &Player,
+        condition: impl Fn(&[Job]) -> bool + Send + Sync,
+    ) -> Vec<Job> {
+        let mut jobs = player.jobs();
+        let found = timeout(PATIENCE, jobs.wait_for(|jobs| condition(jobs)))
+            .await
+            .expect("the list of jobs gets there")
+            .expect("the player is running");
+        found.to_vec()
+    }
+
+    fn scan_of(player: &Player, plan: ReplayGainPlan) -> JoinHandle<ReplayGainReport> {
+        let player = player.clone();
+        tokio::spawn(async move { measure(&player, plan).await })
+    }
+
+    #[tokio::test]
+    async fn a_scan_is_listed_with_its_total_and_counts_each_file_until_it_is_stopped() {
+        let world = World::new();
+        let a = world.put("a.flac");
+        let broken = world.put("broken.flac");
+        let panics = world.put("panics.flac");
+        let endless = world.put("endless.flac");
+        let (player, _, _) = world.open().await;
+        fs_err::write(&broken, b"not audio").expect("written");
+
+        let files = plan(&player, &[&a, &broken, &panics, &endless], false);
+        let scan = scan_of(&player, files);
+        let jobs = jobs_when(&player, |jobs| jobs.iter().any(|job| job.done == 3)).await;
+
+        let [job] = jobs.as_slice() else {
+            panic!("{jobs:?}");
+        };
+        assert_eq!((&job.kind, job.total), (&JobKind::ReplayGain, Some(4)));
+        job.stopper.as_ref().expect("a caller started it").stop();
+        let report = scan.await.expect("joined");
+        assert!(report.stopped());
+        assert_eq!((report.measured(), report.failed().len()), (1, 2));
+        jobs_when(&player, <[Job]>::is_empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_stopped_scan_gives_a_finished_album_all_its_values_and_others_track_values_only() {
+        let world = World::new();
+        let files = ["a1.flac", "a2.flac", "b1.flac", "endless.flac"].map(|name| world.put(name));
+        let [a1, a2, b1, endless] = &files;
+        let (player, _, _) = world.open().await;
+        on_one_album(&player, "First", &[a1, a2]).await;
+        on_one_album(&player, "Second", &[b1, endless]).await;
+
+        let scan = scan_of(&player, plan(&player, &[a1, b1], false));
+        let jobs = jobs_when(&player, |jobs| jobs.iter().any(|job| job.done == 3)).await;
+        jobs[0]
+            .stopper
+            .as_ref()
+            .expect("a caller started it")
+            .stop();
+        let report = scan.await.expect("joined");
+
+        assert!(report.stopped());
+        let [unfinished] = report.albums_without_values() else {
+            panic!("{:?}", report.albums_without_values());
+        };
+        assert_eq!(&*unfinished.title, "Second");
+        let given: Vec<(PathBuf, usize)> = report
+            .changes()
+            .files()
+            .iter()
+            .map(|file| match file.change() {
+                Change::Tags(change) => {
+                    let values = change.after().iter();
+                    let values =
+                        values.filter(|(name, _)| name.as_str().starts_with("REPLAYGAIN_"));
+                    (file.path().to_owned(), values.count())
+                }
+            })
+            .collect();
+        assert_eq!(given, [(a1.clone(), 4), (a2.clone(), 4), (b1.clone(), 2)]);
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_ran_to_its_end_says_it_was_not_stopped_and_leaves_the_list() {
+        let world = World::new();
+        let a = world.put("a.flac");
+        let (player, _, _) = world.open().await;
+
+        let report = measure(&player, plan(&player, &[&a], false)).await;
+
+        assert!(!report.stopped());
+        jobs_when(&player, <[Job]>::is_empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_scan_whose_future_is_dropped_leaves_the_list() {
+        let world = World::new();
+        let endless = world.put("endless.flac");
+        let (player, _, _) = world.open().await;
+
+        let scan = scan_of(&player, plan(&player, &[&endless], false));
+        jobs_when(&player, |jobs| !jobs.is_empty()).await;
+        scan.abort();
+
+        jobs_when(&player, <[Job]>::is_empty).await;
     }
 }
