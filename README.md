@@ -18,11 +18,10 @@ aeri is in early development and has no releases yet. See the [milestones](https
 
 ## Build
 
-Install [rustup](https://rustup.rs/). On Linux, also install PipeWire's headers and libclang:
+Install [rustup](https://rustup.rs/). On Arch, also install PipeWire's headers and libclang:
 
 ```sh
-sudo apt install libpipewire-0.3-dev libclang-dev   # Debian, Ubuntu
-sudo pacman -S libpipewire clang                    # Arch
+sudo pacman -S libpipewire clang
 ```
 
 Then:
@@ -43,7 +42,3 @@ aeri play song.flac     # or play from the terminal
 ```
 
 `aeri --help` lists every command.
-
-## License
-
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

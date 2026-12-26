@@ -13,6 +13,6 @@ description: aeri's own review checks, for the real-time audio rules, the thread
 - a thread that waits on one above it in the threads graph (invariant 4), such as an event that carries a reply channel;
 - a `// SAFETY:` invariant that fails on an early return or a panic;
 - anything AGENTS.md house rule 2 puts to the owner, without their agreement recorded in the pull request;
-- the issue, the `--help` text, or the rustdoc of a changed design left stale, or a feature described in the README.
+- the issue, the `--help` text, or the rustdoc of a changed design left stale, or the README growing a feature list.
 
 Report each finding with file and line, what is wrong, why it matters, and the fix, most severe first. Do not fix anything unless asked, and never propose weakening a check.
