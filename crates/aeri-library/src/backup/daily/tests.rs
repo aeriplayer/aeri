@@ -12,7 +12,7 @@ use rusqlite::Connection;
 
 use super::Schedule;
 use crate::schema::STEPS;
-use crate::testing::{on_copy_of, silent};
+use crate::testing::{on_copy_of, silent, without_write_ahead_log};
 use crate::watch::QUIET;
 use crate::{Edit, Library, State};
 
@@ -32,13 +32,22 @@ struct Tree {
 impl Tree {
     /// A database that holds nothing.
     fn empty() -> Self {
-        let tree = Self {
+        let tree = Self::unmade();
+        tree.make();
+        tree
+    }
+
+    /// A directory with no database in it yet.
+    fn unmade() -> Self {
+        Self {
             directory: tempfile::tempdir().expect("the temporary directory is created"),
             now: Arc::new(Mutex::new(UNIX_EPOCH + Duration::from_secs(NOW))),
             looks: Arc::default(),
-        };
-        drop(crate::schema::connect(&tree.database()).expect("the database is made"));
-        tree
+        }
+    }
+
+    fn make(&self) {
+        drop(crate::schema::connect(&self.database()).expect("the database is made"));
     }
 
     /// A database that holds one playlist.
@@ -63,6 +72,17 @@ impl Tree {
 
     fn raw(&self) -> Connection {
         Connection::open(self.database()).expect("the database opens")
+    }
+
+    /// Adds enough tracks that SQLite is still reading a copy when its progress handler first
+    /// runs.
+    fn add_tracks(&self) {
+        self.raw()
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+                 INSERT INTO track (path, size, mtime_ns) SELECT CAST('/' || i AS BLOB), 1, 1 FROM n",
+            )
+            .expect("the tracks are inserted");
     }
 
     fn pass(&self, time: Duration) {
@@ -217,13 +237,7 @@ fn a_session_that_stays_open_makes_the_next_copy_when_it_is_due() {
 #[test]
 fn an_edit_sent_during_a_copy_is_stored_without_waiting_for_it() {
     let tree = Tree::new();
-    // Enough rows that SQLite is still reading when its progress handler first runs.
-    tree.raw()
-        .execute_batch(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
-             INSERT INTO track (path, size, mtime_ns) SELECT CAST('/' || i AS BLOB), 1, 1 FROM n",
-        )
-        .expect("the tracks are inserted");
+    tree.add_tracks();
     let (started, copying) = mpsc::channel();
     let (finish, finished) = mpsc::channel::<()>();
     let finished = Mutex::new(finished);
@@ -265,6 +279,35 @@ fn an_edit_sent_during_a_copy_is_stored_without_waiting_for_it() {
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
         .expect("it is checked");
     assert_eq!(whole, "ok");
+}
+
+#[test]
+fn without_a_write_ahead_log_an_edit_sent_during_a_long_copy_is_stored() {
+    let tree = Tree::unmade();
+    without_write_ahead_log(&tree.database());
+    tree.make();
+    tree.add_tracks();
+    let (started, copying) = mpsc::channel();
+    on_copy_of(&tree.database(), move || {
+        started.send(()).expect("the test is listening");
+        // Longer than the five seconds SQLite waits for a lock unless told otherwise.
+        thread::sleep(Duration::from_secs(6));
+    });
+    let library = tree.open_every(HOUR);
+    copying
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the copy starts");
+
+    library
+        .edit(Edit::CreatePlaylist {
+            id: 1,
+            name: "new".into(),
+        })
+        .expect("the edit is sent");
+    drop(library);
+
+    let session = tree.open_every(HOUR).session().expect("it answers");
+    assert_eq!(session.playlists.len(), 1);
 }
 
 #[test]
@@ -352,12 +395,7 @@ fn an_eighth_daily_copy_removes_the_oldest_and_leaves_the_others() {
 #[test]
 fn closing_the_library_during_a_copy_waits_for_it_and_leaves_no_partial_file() {
     let tree = Tree::new();
-    tree.raw()
-        .execute_batch(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
-             INSERT INTO track (path, size, mtime_ns) SELECT CAST('/' || i AS BLOB), 1, 1 FROM n",
-        )
-        .expect("the tracks are inserted");
+    tree.add_tracks();
     let (started, copying) = mpsc::channel();
     on_copy_of(&tree.database(), move || {
         started.send(()).expect("the test is listening");

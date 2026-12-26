@@ -70,6 +70,27 @@ pub(crate) fn trip(path: &Path) {
     assert!(!due, "the parser fault a test asked for");
 }
 
+/// The databases opened as if their disk could not keep a write-ahead log.
+static WITHOUT_LOG: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn without_log() -> MutexGuard<'static, Vec<PathBuf>> {
+    WITHOUT_LOG.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Makes the library open `database` as it would on a network disk, with a rollback journal:
+/// SQLite's `unix-dotfile`, which has no shared memory. To be called before the database is made.
+pub(crate) fn without_write_ahead_log(database: &Path) {
+    without_log().push(database.to_owned());
+}
+
+/// The SQLite VFS to open `database` through, when not the default one.
+pub(crate) fn vfs_of(database: &Path) -> Option<&'static std::ffi::CStr> {
+    without_log()
+        .iter()
+        .any(|named| named == database)
+        .then_some(c"unix-dotfile")
+}
+
 /// What to run in the middle of each copy of a database.
 static COPIES: Mutex<Vec<(PathBuf, Watch)>> = Mutex::new(Vec::new());
 

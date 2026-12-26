@@ -1,12 +1,14 @@
 //! The daily copy, made on a thread of its own, `aeri-library-backup`.
 //!
-//! The thread looks as it starts and then every [`Schedule::every`], so that neither opening the
-//! library nor the writer waits for a copy, and a session left open makes the next one too. It
-//! reads through a read-only connection: under write-ahead logging the writer carries on while a
-//! copy is made. A copy is due unless a daily one is dated within the last day, so one dated in
-//! the future, by a clock that was wrong, stands in for none. A library with no tracks and no
-//! playlists is never copied: were the database lost and made anew, empty copies would push the
-//! good ones out.
+//! The thread looks as it starts and then every [`Schedule::every`], so that opening the library
+//! does not wait for a copy, and a session left open makes the next one too. It reads through a
+//! read-only connection: under write-ahead logging the writer carries on while a copy is made.
+//! Without the log, as on a network disk, the writer's next commit waits until the copy is done,
+//! and where the disk locks out other readers too, so does whatever next reads the database.
+//!
+//! A copy is due unless a daily one is dated within the last day, so one dated in the future, by
+//! a clock that was wrong, stands in for none. A library with no tracks and no playlists is never
+//! copied: were the database lost and made anew, empty copies would push the good ones out.
 //!
 //! Closing the library lets a copy under way finish.
 
@@ -21,6 +23,7 @@ use std::time::{Duration, SystemTime};
 use rusqlite::{Connection, OpenFlags};
 
 use super::{CopyFailed, CopyReason, copy, directory_for, files, reason_of, stamp};
+use crate::schema;
 
 /// What tells the time.
 pub(crate) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -99,8 +102,7 @@ fn copy_if_due(database: &Path, now: SystemTime) -> Result<(), CopyFailed> {
         path: directory_for(database),
         source: super::CopyFault::from(source).into(),
     };
-    let connection =
-        Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
+    let connection = schema::open(database, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
     if made_since(database, &connection, now).map_err(failed)? {
         return Ok(());
     }

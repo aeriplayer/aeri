@@ -1,9 +1,9 @@
 //! Opening the database: its settings, and bringing its schema up to date.
 
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use rusqlite_migration::{M, Migrations, SchemaVersion};
 
 use crate::backup::{self, CopyReason};
@@ -22,24 +22,48 @@ pub(crate) const STEPS: &[M<'static>] = &[
 
 pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
 
+/// The longest SQLite can be told to wait for a lock, about 24 days.
+const UNTIL_RELEASED: Duration = Duration::from_millis(i32::MAX.unsigned_abs() as u64);
+
 /// Opens `path` with the library's settings and a schema at the current version.
+///
+/// Without a write-ahead log, as on a network disk, a commit cannot land while the daily copy
+/// reads the database. The connection returned therefore waits for a lock until it is released,
+/// however long the copy takes; with the log, readers never hold it up.
 pub(crate) fn connect(path: &Path) -> Result<Connection, LibraryError> {
     let database = |source| LibraryError::database(path, source);
-    let mut connection = Connection::open(path).map_err(database)?;
-    configure(&connection).map_err(database)?;
+    let mut connection = open(path, OpenFlags::default()).map_err(database)?;
+    let logged = configure(&connection).map_err(database)?;
     migrate(&mut connection, path)?;
+    // Only now, so that a database something else holds still fails to open in five seconds.
+    if !logged {
+        connection.busy_timeout(UNTIL_RELEASED).map_err(database)?;
+    }
     Ok(connection)
 }
 
-pub(crate) fn configure(connection: &Connection) -> rusqlite::Result<()> {
+/// Opens the database at `path`, for the writer and for the daily copy: one place, so that a test
+/// can have both lock the file as a network disk would.
+pub(crate) fn open(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    #[cfg(test)]
+    if let Some(vfs) = crate::testing::vfs_of(path) {
+        return Connection::open_with_flags_and_vfs(path, flags, vfs);
+    }
+    Connection::open_with_flags(path, flags)
+}
+
+/// Applies the library's settings, and says whether the database keeps a write-ahead log.
+pub(crate) fn configure(connection: &Connection) -> rusqlite::Result<bool> {
     let journal: String =
         connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-    if !journal.eq_ignore_ascii_case("wal") {
+    let logged = journal.eq_ignore_ascii_case("wal");
+    if !logged {
         tracing::warn!(journal, "the database cannot use write-ahead logging here");
     }
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     connection.pragma_update(None, "temp_store", "MEMORY")?;
-    connection.pragma_update(None, "foreign_keys", true)
+    connection.pragma_update(None, "foreign_keys", true)?;
+    Ok(logged)
 }
 
 fn migrate(connection: &mut Connection, path: &Path) -> Result<(), LibraryError> {
