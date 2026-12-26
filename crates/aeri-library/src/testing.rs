@@ -84,13 +84,13 @@ pub(crate) fn on_copy_of(database: &Path, watch: impl Fn() + Send + Sync + 'stat
 }
 
 /// Called with the connection that is about to copy `database`.
-pub(crate) fn watch_copy(connection: &mut Connection, database: &Path) {
+pub(crate) fn watch_copy(mut connection: Connection, database: &Path) -> Connection {
     let Some(watch) = copies()
         .iter()
         .find(|(watched, _)| watched == database)
         .map(|(_, watch)| Arc::clone(watch))
     else {
-        return;
+        return connection;
     };
     // Once: SQLite calls the handler again and again as the copy goes on.
     let mut due = true;
@@ -105,6 +105,7 @@ pub(crate) fn watch_copy(connection: &mut Connection, database: &Path) {
             }),
         )
         .expect("the progress handler is set");
+    connection
 }
 
 /// A database and a music directory, both removed when it goes out of scope.

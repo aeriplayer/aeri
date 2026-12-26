@@ -99,8 +99,7 @@ fn copy_if_due(database: &Path, now: SystemTime) -> Result<(), CopyFailed> {
         path: directory_for(database),
         source: super::CopyFault::from(source).into(),
     };
-    #[cfg_attr(not(test), expect(unused_mut, reason = "a test watches the copy"))]
-    let mut connection =
+    let connection =
         Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
     if made_since(database, &connection, now).map_err(failed)? {
         return Ok(());
@@ -116,7 +115,7 @@ fn copy_if_due(database: &Path, now: SystemTime) -> Result<(), CopyFailed> {
         return Ok(());
     }
     #[cfg(test)]
-    crate::testing::watch_copy(&mut connection, database);
+    let connection = crate::testing::watch_copy(connection, database);
     copy(&connection, database, CopyReason::Daily, now).map(|_: PathBuf| ())
 }
 
