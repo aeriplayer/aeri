@@ -25,12 +25,11 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use aeri_core::{Codec, FileStamp, JobKind, Stopper};
+use aeri_core::{Codec, FileStamp, JobKind, Stopper, caught};
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
 use rusqlite::{Connection, OptionalExtension as _, Statement, Transaction, params};
 use tokio::sync::oneshot;
 
-use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::library::Writer;

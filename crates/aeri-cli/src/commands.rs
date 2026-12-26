@@ -1,11 +1,11 @@
-//! The commands that read or change the library and play nothing: `scan`, `tag`, `reconnect`,
-//! `import`, `export`.
+//! The commands that read or change the library and play nothing: `scan`, `tag`, `replaygain`,
+//! `reconnect`, `import`, `export`.
 
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::sync::Arc;
 
-use aeri_player::{PlayerError, PlaylistId, TagEdits, TagSelection};
+use aeri_player::{ChangeSet, PlayerError, PlaylistId, ReplayGainPlan, TagEdits, TagSelection};
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::output;
@@ -47,8 +47,7 @@ pub(crate) fn search(
 }
 
 /// Shows what `edits` would change in the tracks `query` matches, checks each file that would
-/// change, and with `write` writes them. One file that fails its check stops all of them, unless
-/// `skip_unwritable` leaves it out.
+/// change, and with `write` writes them, as [`review`] does.
 pub(crate) async fn tag(
     player: &aeri_player::Player,
     query: &str,
@@ -64,6 +63,45 @@ pub(crate) async fn tag(
         .iter()
         .filter_map(|track| track.source.file().map(Path::to_owned));
     let changes = TagSelection::new(&snapshot, paths)?.plan(edits);
+    review(player, changes, write, skip_unwritable).await
+}
+
+/// Measures the tracks `query` matches that have no track gain, or with `again` all of them,
+/// names those that could not be measured, and goes on with the values as [`review`] does.
+pub(crate) async fn replaygain(
+    player: &aeri_player::Player,
+    query: &str,
+    again: bool,
+    write: bool,
+    skip_unwritable: bool,
+) -> Result<()> {
+    let query = script::query(query, &player.fallbacks())?;
+    // The paths, their tags and their stamps must all come from this one snapshot.
+    let snapshot = player.library().borrow().clone();
+    let matched = aeri_script::search(&query, snapshot.tracks());
+    let paths = matched
+        .iter()
+        .filter_map(|track| track.source.file().map(Path::to_owned));
+    let plan = ReplayGainPlan::new(&snapshot, paths, again)?;
+    let report = player.measure_replay_gain(plan).await?;
+    for unmeasured in report.failed() {
+        writeln!(
+            io::stderr(),
+            "{}",
+            output::unmeasured(&unmeasured.path, &unmeasured.error)
+        )?;
+    }
+    review(player, report.changes(), write, skip_unwritable).await
+}
+
+/// Shows `changes`, checks each file, and with `write` writes them. One file that fails its check
+/// stops all of them, unless `skip_unwritable` leaves it out.
+async fn review(
+    player: &aeri_player::Player,
+    changes: ChangeSet,
+    write: bool,
+    skip_unwritable: bool,
+) -> Result<()> {
     write!(io::stdout(), "{changes}")?;
     if changes.is_empty() {
         writeln!(io::stdout(), "{}", output::would_change(0))?;

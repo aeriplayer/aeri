@@ -100,6 +100,21 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await
         }
+        Command::Replaygain {
+            query,
+            again,
+            write,
+            skip_unwritable,
+        } => {
+            commands::replaygain(
+                &open(cli.database, cli.config.clone())?,
+                &query,
+                again,
+                write,
+                skip_unwritable,
+            )
+            .await
+        }
         Command::Autoplaylist { name, query } => {
             commands::autoplaylist(&open(cli.database, cli.config.clone())?, &name, &query).await
         }

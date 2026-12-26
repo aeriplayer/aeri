@@ -6,7 +6,9 @@
 //!
 //! What the tag editor decides is here too, as pure code, so that both frontends decide it
 //! alike: a [`TagSelection`] says what each field of some files holds, and turns [`TagEdits`]
-//! into a [`ChangeSet`].
+//! into a [`ChangeSet`]. So is what a `ReplayGain` scan measures and changes: a
+//! [`ReplayGainPlan`], and the [`ReplayGainReport`] that
+//! [`Player::measure_replay_gain`] answers it with.
 //!
 //! The player also owns the library and keeps its playlists, queue and state in it
 //!.
@@ -26,6 +28,7 @@ mod message;
 mod persist;
 mod player;
 mod playlist;
+mod replay_gain;
 mod searcher;
 mod sequence;
 mod settings;
@@ -34,6 +37,7 @@ mod state;
 mod tag_edit;
 mod volume;
 
+pub use aeri_analysis::{MeasureError, ScanError};
 pub use aeri_core::{ChangeSet, FileStamp, Job, JobId, JobKind, PlaybackOrder, Stopper};
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
@@ -48,6 +52,7 @@ pub use locations::{LocationError, default_database, default_settings, prepare_d
 pub use m3u::{M3uExport, parse_m3u, write_m3u};
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
+pub use replay_gain::{ReplayGainPlan, ReplayGainReport, Unmeasured, UnmeasuredError};
 pub use sequence::Sequence;
 pub use settings::SettingsError;
 pub use state::{PlayerState, ResumePoint, Seek};
