@@ -1,6 +1,8 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use aeri_core::Volume;
+use aeri_core::{ReplayGainMode, Volume};
+use aeri_player::{FakeSink, Player};
 use gpui_kit::{AppContext as _, TestAppContext};
 
 use super::{Command, Commands, carry_out};
@@ -68,4 +70,24 @@ fn releasing_during_a_write_lets_go_of_the_player_at_once(app: &TestAppContext) 
 
     assert_eq!(stored_position(library.directory.path()), Some(PAUSED_AT));
     drop((write, check));
+}
+
+#[test]
+fn the_chosen_replay_gain_mode_is_there_after_a_restart() {
+    let seeded = seed();
+    block_on(carry_out(
+        &seeded.player,
+        Command::SetReplayGain(ReplayGainMode::Track),
+    ))
+    .expect("it is carried out");
+
+    drop(seeded.player);
+    let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+    let database = seeded.directory.path().join("library.db");
+    let player = Player::with_fake_sink(sink, 7, &database).expect("the player opens again");
+
+    assert_eq!(
+        player.subscribe().borrow().replay_gain,
+        ReplayGainMode::Track
+    );
 }
