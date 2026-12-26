@@ -11,8 +11,9 @@
 //! the writer, so that the writer outlives it.
 //!
 //! A third, `aeri-library-backup`, makes the daily copy of the database through a read-only
-//! connection of its own. Nothing waits on it but the drop of the last handle, which lets a copy
-//! under way finish.
+//! connection of its own. The drop of the last handle waits for it, which lets a copy under way
+//! finish. The writer does too, but only on a database without a write-ahead log, where no commit
+//! can land until the copy has read it.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
