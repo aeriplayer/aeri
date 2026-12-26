@@ -19,7 +19,7 @@ use aeri_player::{
 use aeri_script::Fallbacks;
 
 use crate::browse::Browse;
-use crate::commands::{Command, Commands};
+use crate::commands::{Command, Commands, Made};
 use crate::models::{Models, Requests, Viewed};
 use crate::moved::{Moved, Sources};
 use crate::tokens;
@@ -311,6 +311,7 @@ pub(crate) struct Rig {
     pub(crate) playback: Entity<PlaybackState>,
     pub(crate) jobs: Entity<Arc<[Job]>>,
     pub(crate) viewed: Entity<Viewed>,
+    pub(crate) made: Entity<Made>,
     pub(crate) library: Entity<Arc<Snapshot>>,
     pub(crate) browse: Entity<Browse>,
     pub(crate) requests: Entity<Requests>,
@@ -404,6 +405,8 @@ pub(crate) fn rig_with_library(
         cx.new(|cx| Browse::new(library, viewed, &Fallbacks::default(), cx))
     });
     let requests = app.update(|cx| cx.new(|_| Requests::default()));
+    let made = app.update(|cx| cx.new(|_| None));
+    app.update(|cx| crate::models::show_made(&made, &viewed, cx));
     let commands = Commands::recorded_by(move |command| log.borrow_mut().push(command));
     let sources = Sources {
         library: library.clone(),
@@ -417,6 +420,7 @@ pub(crate) fn rig_with_library(
         cx.new(|_| crate::replay_gain::Scan::new(commands.clone(), jobs.clone(), error.clone()))
     });
     let models = Models {
+        made: made.clone(),
         replay_gain,
         library: library.clone(),
         browse: browse.clone(),
@@ -436,6 +440,7 @@ pub(crate) fn rig_with_library(
         playback,
         jobs,
         viewed,
+        made,
         library,
         browse,
         requests,

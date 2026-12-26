@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use aeri_core::{ReplayGainMode, Volume};
 use aeri_player::{FakeSink, Player};
+use aeri_script::Query;
 use gpui_kit::{AppContext as _, TestAppContext};
 
 use super::{Command, Commands, carry_out};
@@ -27,7 +28,8 @@ fn a_change_set_is_checked_and_applied_by_the_player_until_it_is_released(app: &
     let library = Library::new(&[("a.flac", "cover-embedded.flac")]);
     let changes = Arc::new(library.retitle(&["a.flac"]));
     let error = app.update(|cx| cx.new(|_| None));
-    let commands = Commands::to(library.player, error);
+    let made = app.update(|cx| cx.new(|_| None));
+    let commands = Commands::to(library.player, error, made);
 
     let check = app.update(|cx| commands.check(Arc::clone(&changes), cx));
     let check = executor
@@ -59,7 +61,8 @@ fn releasing_during_a_write_lets_go_of_the_player_at_once(app: &TestAppContext) 
     let changes = Arc::new(library.retitle(&["a.flac", "b.flac"]));
     pause_part_way(&library.player);
     let error = app.update(|cx| cx.new(|_| None));
-    let commands = Commands::to(library.player, error);
+    let made = app.update(|cx| cx.new(|_| None));
+    let commands = Commands::to(library.player, error, made);
     let write = app.update(|cx| commands.apply(Arc::clone(&changes), cx));
     // One step hands the write to the player, and nothing runs it again, as when quitting.
     app.executor().tick();
@@ -70,6 +73,39 @@ fn releasing_during_a_write_lets_go_of_the_player_at_once(app: &TestAppContext) 
 
     assert_eq!(stored_position(library.directory.path()), Some(PAUSED_AT));
     drop((write, check));
+}
+
+#[gpui_kit::test]
+fn each_playlist_made_empty_or_from_a_query_is_reported(app: &mut TestAppContext) {
+    // The answer comes from the player's threads, which the test scheduler does not run.
+    app.executor().allow_parking();
+    let executor = app.foreground_executor().clone();
+    let seeded = seed();
+    let query = Query::parse("title:a", &seeded.player.fallbacks()).expect("parses");
+    let playlists = seeded.player.subscribe();
+    let (error, made) = app.update(|cx| (cx.new(|_| None), cx.new(|_| None)));
+    let commands = Commands::to(seeded.player, error, made.clone());
+    let name = |id| {
+        let state = playlists.borrow().clone();
+        let made = state.playlists.iter().find(|list| Some(list.id()) == id);
+        made.map(|list| list.name().to_owned())
+    };
+
+    app.update(|cx| {
+        let name = "empty".to_owned();
+        commands.send(Command::CreatePlaylist { name }, cx);
+    });
+    executor.block_test(app.condition(&made, |made, _| made.is_some()));
+    let empty = app.read_entity(&made, |made, _| *made);
+    app.update(|cx| {
+        let name = "filled".to_owned();
+        commands.send(Command::CreateAutoplaylist { name, query }, cx);
+    });
+    executor.block_test(app.condition(&made, move |made, _| *made != empty));
+    let filled = app.read_entity(&made, |made, _| *made);
+
+    assert_eq!(name(empty).as_deref(), Some("empty"));
+    assert_eq!(name(filled).as_deref(), Some("filled"));
 }
 
 #[test]
