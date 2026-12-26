@@ -444,6 +444,16 @@ pub(crate) fn finding(finding: &Finding) -> String {
             "one album, several titles as track {track} of disc {disc}: {}",
             quoted(titles)
         ),
+        FindingKind::Duplicates {
+            artists,
+            titles,
+            albums,
+        } => format!(
+            "one track more than once: {} by {} on {}",
+            values(titles),
+            values(artists),
+            values(albums)
+        ),
     };
     text.push('\n');
     for path in &finding.paths {
@@ -455,12 +465,14 @@ pub(crate) fn finding(finding: &Finding) -> String {
 
 /// Each version quoted and escaped, with `+` between the values of one that has several.
 fn quoted(versions: &[Box<[Arc<str>]>]) -> String {
-    let version = |values: &[Arc<str>]| {
-        let values: Vec<String> = values.iter().map(|value| format!("{value:?}")).collect();
-        values.join(" + ")
-    };
-    let versions: Vec<String> = versions.iter().map(|values| version(values)).collect();
+    let versions: Vec<String> = versions.iter().map(|version| values(version)).collect();
     versions.join(", ")
+}
+
+/// One version's values, each quoted and escaped, with `+` between them.
+fn values(values: &[Arc<str>]) -> String {
+    let values: Vec<String> = values.iter().map(|value| format!("{value:?}")).collect();
+    values.join(" + ")
 }
 
 pub(crate) fn findings_in_all(count: usize) -> String {
@@ -1013,6 +1025,14 @@ mod tests {
                     titles: versions(),
                 },
                 format!("one album, several titles as track 2 of disc 1: {found}"),
+            ),
+            (
+                FindingKind::Duplicates {
+                    artists: Box::from([Arc::from("B"), Arc::from("C")]),
+                    titles: Box::from([Arc::from("A\n")]),
+                    albums: Box::from([Arc::from("D")]),
+                },
+                r#"one track more than once: "A\n" by "B" + "C" on "D""#.to_owned(),
             ),
         ];
 
