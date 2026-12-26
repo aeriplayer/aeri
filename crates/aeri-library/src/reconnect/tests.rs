@@ -372,6 +372,8 @@ fn playlist(world: &World, paths: &[&Path]) {
             entries: entries.collect(),
         })
         .expect("sent");
+    // Stored before a test writes through its own connection, which the writer would refuse.
+    world.library.session().expect("loads");
 }
 
 #[tokio::test]
