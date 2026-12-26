@@ -85,7 +85,11 @@ deny = [
     { crate = "aeri-audio", wrappers = [
         "aeri-engine",
     ] },
+    { crate = "aeri-analysis", wrappers = [
+        "aeri-player",
+    ] },
     { crate = "aeri-decode", wrappers = [
+        "aeri-analysis",
         "aeri-engine",
     ] },
     { crate = "aeri-dsp", wrappers = [

@@ -8,7 +8,6 @@
 
 mod apply;
 mod backup;
-mod caught;
 mod cover;
 mod error;
 mod intern;

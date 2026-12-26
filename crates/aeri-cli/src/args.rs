@@ -91,6 +91,29 @@ pub(crate) enum Command {
         skip_unwritable: bool,
     },
 
+    /// Measure how loud the tracks of the library that a query matches are, those without a
+    /// `ReplayGain` track gain, and show the gain and peak each would get. Nothing is written
+    /// without `--write`, and a later run measures again.
+    Replaygain {
+        /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
+        /// One that starts with `-` must follow `--`.
+        #[arg(value_name = "QUERY")]
+        query: String,
+
+        /// Measure the tracks that already have a gain too.
+        #[arg(long)]
+        again: bool,
+
+        /// Write the values to the files.
+        #[arg(long)]
+        write: bool,
+
+        /// Leave out the files that cannot be written, naming them, and go on with the rest.
+        /// Without this, one such file stops them all.
+        #[arg(long)]
+        skip_unwritable: bool,
+    },
+
     /// Make a playlist that a query fills and keeps current, and make it the one `play` plays.
     Autoplaylist {
         /// The playlist's name.

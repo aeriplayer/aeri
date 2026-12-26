@@ -5,14 +5,13 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aeri_core::{Source, Track};
+use aeri_core::{Source, Track, caught};
 use rayon::prelude::{
     IndexedParallelIterator as _, IntoParallelRefIterator as _, ParallelIterator as _,
 };
 use rusqlite::OptionalExtension as _;
 use tokio::sync::oneshot;
 
-use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::read::{self, TrackRead};
