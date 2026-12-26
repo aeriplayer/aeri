@@ -490,6 +490,27 @@ fn leaving_out_the_bad_file_checks_the_others_again_and_writes_only_them(app: &T
 }
 
 #[gpui_kit::test]
+fn a_held_enter_on_leave_out_writes_nothing(app: &TestAppContext) {
+    let (library, changes) = three_files(&["b.mp3"]);
+    let others = library.retitle(&["a.flac", "c.flac"]);
+    let answers = [&changes, &others].map(|changes| Ok(library.check(changes)));
+    let calls = Calls::default();
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}")).reviewing(
+        answers,
+        None,
+        Rc::clone(&calls),
+    );
+    let cx = open_preview(app, changes, &commands);
+    tab_to(cx, "leave-out");
+
+    hold_enter(cx);
+    release_enter(cx);
+
+    assert_eq!(calls.borrow().len(), 2, "both checks");
+    assert_eq!(applies(&calls), 0);
+}
+
+#[gpui_kit::test]
 fn when_every_file_is_bad_there_is_nothing_to_accept(app: &TestAppContext) {
     let (library, changes) = three_files(&["a.flac", "b.mp3", "c.flac"]);
     let answers = checked(library.check(&changes));
