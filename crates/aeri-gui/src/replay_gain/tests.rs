@@ -410,3 +410,30 @@ fn quitting_during_a_scan_ends_it_and_releases_the_player(app: &TestAppContext) 
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[gpui_kit::test]
+fn the_buttons_stay_in_the_window_however_much_failed(app: &TestAppContext) {
+    let names: Vec<String> = (0..40)
+        .map(|at| format!("a-long-file-name-{at}.flac"))
+        .collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), SONG)).collect();
+    let library = measurable(&files);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut bench = bench(app, library, &names);
+    for path in &bench.paths[1..] {
+        fs_err::write(path, b"not audio").expect("written");
+    }
+
+    bench.scan();
+    bench.wait_for("the scan ends", |bench| bench.has("review-replay-gain"));
+
+    bench.cx.update(|window, cx| {
+        window.render_frame(cx);
+        let width = window.viewport_size().width;
+        for id in ["review-replay-gain", "dismiss-replay-gain"] {
+            let bounds = window.find(id).bounds();
+            assert!(bounds.right() <= width, "{id}: {bounds:?} in {width:?}");
+            assert!(bounds.size.width > px(30.0), "{id}: {bounds:?}");
+        }
+    });
+}
