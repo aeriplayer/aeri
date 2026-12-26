@@ -759,4 +759,135 @@ mod tests {
             "{stderr}"
         );
     }
+
+    /// Imports the fixtures as the playlist `name`.
+    fn import(world: &World, name: &str) {
+        world.put("no-tags.flac", "a.flac");
+        let source = world.music().join(format!("{name}.m3u8"));
+        fs_err::write(&source, "a.flac\n").expect("the playlist is written");
+        world.stdout(&["import", &source.display().to_string()]);
+    }
+
+    /// Whether the library has a playlist called `name`: exporting it works.
+    fn has_playlist(world: &World, name: &str) -> bool {
+        let out = world.music().join("has.m3u8").display().to_string();
+        world
+            .aeri(&["export", name, &out, "--force"])
+            .status
+            .success()
+    }
+
+    /// Makes the database one an aeri from the future wrote.
+    fn make_newer(world: &World) {
+        let database = world.directory.path().join("library.db");
+        let mut bytes = fs_err::read(&database).expect("reads");
+        // The header's user version, four big-endian bytes at offset 60.
+        bytes[60..64].copy_from_slice(&999_u32.to_be_bytes());
+        fs_err::write(database, bytes).expect("written");
+    }
+
+    #[test]
+    fn restore_says_when_there_are_no_copies() {
+        let world = World::new();
+
+        let listed = world.stdout(&["restore"]);
+
+        assert!(listed.contains("no copies"), "{listed}");
+        assert!(!world.directory.path().join("library.db").exists());
+    }
+
+    #[test]
+    fn a_restore_is_listed_and_undone_by_restoring_what_it_replaced() {
+        let world = World::new();
+        import(&world, "first");
+        // Replacing the database keeps it, which makes the first copy.
+        let spare = world
+            .directory
+            .path()
+            .join("spare.db")
+            .display()
+            .to_string();
+        fs_err::copy(world.directory.path().join("library.db"), &spare).expect("copied");
+        world.stdout(&["restore", &spare]);
+        let listed = world.stdout(&["restore"]);
+        let name = listed
+            .split_whitespace()
+            .next()
+            .expect("a copy is listed")
+            .to_owned();
+        assert!(
+            listed.contains("before a restore")
+                && listed.contains("1 track,")
+                && listed.contains("1 playlist")
+                && listed.contains("just now"),
+            "{listed}"
+        );
+        import(&world, "second");
+
+        let said = world.stdout(&["restore", &name]);
+
+        assert!(has_playlist(&world, "first"));
+        assert!(!has_playlist(&world, "second"));
+        let kept = said
+            .split_whitespace()
+            .last()
+            .expect("the kept copy is named")
+            .to_owned();
+        world.stdout(&["restore", &kept]);
+        assert!(has_playlist(&world, "second"), "{said}");
+    }
+
+    #[test]
+    fn a_refused_restore_says_why() {
+        let world = World::new();
+        import(&world, "first");
+
+        let stderr = world.stderr_of_failure(&["restore", "no-such-copy.db"]);
+
+        assert!(
+            stderr.starts_with("Error:") && stderr.contains("no-such-copy.db"),
+            "{stderr}"
+        );
+        assert!(has_playlist(&world, "first"));
+    }
+
+    #[test]
+    fn a_restore_is_refused_while_another_aeri_has_the_database() {
+        let world = World::new();
+        import(&world, "first");
+        let lock = fs_err::OpenOptions::new()
+            .write(true)
+            .open(world.directory.path().join("library.db.lock"))
+            .expect("the lock file is there");
+        lock.try_lock().expect("nobody else holds the lock");
+
+        let stderr = world.stderr_of_failure(&["restore", "whatever.db"]);
+
+        assert!(stderr.contains("another aeri has"), "{stderr}");
+    }
+
+    #[test]
+    fn a_database_from_a_newer_aeri_names_restore() {
+        let world = World::new();
+        import(&world, "first");
+        make_newer(&world);
+
+        let stderr = world.stderr_of_failure(&["play"]);
+
+        assert!(
+            stderr.contains("aeri --database") && stderr.contains(" restore`"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_opened_names_restore() {
+        let world = World::new();
+        fs_err::write(world.directory.path().join("library.db"), "not a database")
+            .expect("written");
+
+        let stderr = world.stderr_of_failure(&["play"]);
+
+        assert!(stderr.contains(" restore`"), "{stderr}");
+    }
 }

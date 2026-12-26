@@ -150,10 +150,17 @@ fn player_failure(error: &PlayerError, locations: &Locations) -> Failure {
                 database.display()
             ),
         ),
-        other => Failure::new(
-            "aeri cannot start",
-            format!("{}\n\n{}", chain(other), locations.settings.display()),
-        ),
+        other => {
+            let hint = if other.restore_may_help() {
+                "To put back a copy of the database, run `aeri restore` in a terminal.\n\n"
+            } else {
+                ""
+            };
+            Failure::new(
+                "aeri cannot start",
+                format!("{}\n\n{hint}{}", chain(other), locations.settings.display()),
+            )
+        }
     }
 }
 

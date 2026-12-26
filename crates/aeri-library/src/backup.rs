@@ -5,7 +5,7 @@
 //! made under a temporary name, and gets its own only once it is flushed and has passed SQLite's
 //! check: what a failure or a crash leaves is never taken for a copy, and the next copy removes
 //! it. Once a copy is made, the oldest of its [`Kind`] beyond the limit are removed; files with
-//! other names are left alone.
+//! other names are left alone. [`restore()`] puts one back.
 //!
 //! The caller holds the database for itself, so no two copies are made at once.
 
@@ -17,6 +17,10 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::error::{BackupError, CopyFault};
 
+mod restore;
+
+pub use restore::{BackupCopy, Contents, Restored, copies, restore};
+
 /// What the name of a copy still being made starts with.
 const PARTIAL: &str = ".aeri-partial-";
 
@@ -25,13 +29,16 @@ const TIME_SHAPE: &str = "00000000T000000.000Z";
 
 /// Why a copy is made: the last part of its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reason {
+pub enum CopyReason {
+    /// The daily copy.
     Daily,
+    /// Made before a migration.
     Migration,
+    /// The database a restore replaced.
     Restore,
 }
 
-impl Reason {
+impl CopyReason {
     const ALL: [Self; 3] = [Self::Daily, Self::Migration, Self::Restore];
 
     const fn name(self) -> &'static str {
@@ -79,8 +86,19 @@ pub(crate) struct CopyFailed {
 pub(crate) fn copy(
     connection: &Connection,
     database: &Path,
-    reason: Reason,
-) -> Result<(), CopyFailed> {
+    reason: CopyReason,
+) -> Result<PathBuf, CopyFailed> {
+    let path = make(connection, database, reason)?;
+    prune(&directory_for(database), &[&path], reason.kind());
+    Ok(path)
+}
+
+/// Makes a checked copy, and removes none.
+fn make(
+    connection: &Connection,
+    database: &Path,
+    reason: CopyReason,
+) -> Result<PathBuf, CopyFailed> {
     let directory = directory_for(database);
     let failed = |path: &Path, fault: CopyFault| CopyFailed {
         path: path.to_owned(),
@@ -96,8 +114,7 @@ pub(crate) fn copy(
     let path = directory.join(format!("{time}-v{version}-{}.db", reason.name()));
     remove_partial(&directory);
     write(connection, &directory, &path).map_err(|fault| failed(&path, fault))?;
-    prune(&directory, &path, reason.kind());
-    Ok(())
+    Ok(path)
 }
 
 fn write(connection: &Connection, directory: &Path, path: &Path) -> Result<(), CopyFault> {
@@ -106,11 +123,7 @@ fn write(connection: &Connection, directory: &Path, path: &Path) -> Result<(), C
     let partial = tempfile::Builder::new()
         .prefix(PARTIAL)
         .tempfile_in(directory)?;
-    // The cast keeps the bytes of a path that is not UTF-8.
-    connection.execute(
-        "VACUUM INTO CAST(?1 AS TEXT)",
-        [partial.path().as_os_str().as_bytes()],
-    )?;
+    vacuum_into(connection, partial.path())?;
     check(partial.path())?;
     partial.as_file().sync_all()?;
     // Not `persist_noclobber`: some filesystems, exFAT among them, have no rename that refuses to
@@ -123,11 +136,24 @@ fn write(connection: &Connection, directory: &Path, path: &Path) -> Result<(), C
     Ok(())
 }
 
+/// Writes what `connection` reads to `to`, which is empty or not there.
+fn vacuum_into(connection: &Connection, to: &Path) -> Result<(), CopyFault> {
+    // The cast keeps the bytes of a path that is not UTF-8.
+    connection.execute("VACUUM INTO CAST(?1 AS TEXT)", [to.as_os_str().as_bytes()])?;
+    Ok(())
+}
+
 fn check(copy: &Path) -> Result<(), CopyFault> {
     // Not read-only: on a read-only connection SQLite's check passes over a violated CHECK
     // constraint.
-    let found: String = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?
-        .query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    quick_check(&Connection::open_with_flags(
+        copy,
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?)
+}
+
+fn quick_check(database: &Connection) -> Result<(), CopyFault> {
+    let found: String = database.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     if found == "ok" {
         Ok(())
     } else {
@@ -155,18 +181,30 @@ fn remove_partial(directory: &Path) {
     }
 }
 
-/// Removes the oldest copies of `kind` beyond its limit. `made` counts as the newest whatever its
-/// name says, so that a clock that was once ahead cannot push it out.
-fn prune(directory: &Path, made: &Path, kind: Kind) {
-    let mut others: Vec<(String, PathBuf)> = files(directory)
-        .filter(|(name, path)| {
-            path != made && reason_of(name).is_some_and(|reason| reason.kind() == kind)
-        })
+/// Removes the oldest copies of `kind` beyond its limit, sparing those in `keep`: the one just
+/// made counts as the newest whatever its name says, so that a clock that was once ahead cannot
+/// push it out, and the one just restored stays.
+fn prune(directory: &Path, keep: &[&Path], kind: Kind) {
+    let identity = |path: &Path| fs_err::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let keep: Vec<PathBuf> = keep.iter().map(|path| identity(path)).collect();
+    let mut copies: Vec<(String, PathBuf)> = files(directory)
+        .filter(|(name, _)| reason_of(name).is_some_and(|reason| reason.kind() == kind))
         .collect();
-    others.sort();
-    let excess = others.len().saturating_sub(kind.limit() - 1);
-    for (_, path) in others.iter().take(excess) {
+    copies.sort();
+    let excess = copies.len().saturating_sub(kind.limit());
+    for (_, path) in copies
+        .iter()
+        .filter(|(_, path)| !keep.contains(&identity(path)))
+        .take(excess)
+    {
         remove(path);
+        // What a database kept as it was brought with it.
+        for suffix in ["-wal", "-journal", "-shm"] {
+            let beside = suffixed(path, suffix);
+            if beside.exists() {
+                remove(&beside);
+            }
+        }
     }
 }
 
@@ -188,7 +226,7 @@ fn remove(path: &Path) {
 }
 
 /// Why the copy called `name` was made, or nothing when aeri does not give that name.
-fn reason_of(name: &str) -> Option<Reason> {
+fn reason_of(name: &str) -> Option<CopyReason> {
     let (time, rest) = name.split_once("-v")?;
     let (version, reason) = rest.strip_suffix(".db")?.split_once('-')?;
     let timed = time.len() == TIME_SHAPE.len()
@@ -200,14 +238,19 @@ fn reason_of(name: &str) -> Option<Reason> {
             }
         });
     let versioned = !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit());
-    Reason::ALL
+    CopyReason::ALL
         .into_iter()
         .find(|known| timed && versioned && known.name() == reason)
 }
 
 fn directory_for(database: &Path) -> PathBuf {
-    let mut name = database.as_os_str().to_owned();
-    name.push(".backups");
+    suffixed(database, ".backups")
+}
+
+/// `path` with `suffix` added to its file name.
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
     PathBuf::from(name)
 }
 
