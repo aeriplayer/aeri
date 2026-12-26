@@ -240,7 +240,7 @@ fn convert(error: SymphoniaError) -> DecodeError {
         SymphoniaError::ResetRequired => {
             DecodeError::Unsupported("stream changes format mid-track")
         }
-        _ => DecodeError::Unsupported("unrecognised decoder failure"),
+        _ => DecodeError::Unsupported("unrecognized decoder failure"),
     }
 }
 
@@ -250,7 +250,7 @@ fn seek_reason(kind: &SeekErrorKind) -> &'static str {
         SeekErrorKind::ForwardOnly => "stream can only seek forward",
         SeekErrorKind::OutOfRange => "position is out of range",
         SeekErrorKind::InvalidTrack => "track is not in the stream",
-        _ => "unrecognised seek failure",
+        _ => "unrecognized seek failure",
     }
 }
 

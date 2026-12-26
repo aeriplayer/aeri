@@ -4,7 +4,7 @@ use aeri_core::{Job, JobKind, Stopper};
 
 use crate::library::{LibraryEvent, Notify};
 
-/// Tells the owner that a job started, how far it has got, and, when it is dropped, that it
+/// Tells the owner that a job started, how far along it is, and, when it is dropped, that it
 /// ended: by returning, by an error or by a panic.
 pub(crate) struct Running<'a> {
     notify: &'a Notify,

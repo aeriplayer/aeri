@@ -206,10 +206,10 @@ fn text_that_is_not_toml_is_an_error_at_the_place_it_breaks() {
 
 #[test]
 fn an_unknown_key_is_named_at_its_line() {
-    let found = error(&root("kind = \"widget\"\nwidget = \"alpha\"\ncolour = 3"));
+    let found = error(&root("kind = \"widget\"\nwidget = \"alpha\"\ncolor = 3"));
 
     assert_eq!(found.line, 4);
-    assert!(found.message.contains("colour"), "{found}");
+    assert!(found.message.contains("color"), "{found}");
 }
 
 #[test]
@@ -568,7 +568,7 @@ proptest! {
         let source = text_of(&model);
         let (broken, expected) = match rule {
             0 => (source.replacen("kind = \"widget\"", "kind = \"gadget\"", 1), "unknown node kind"),
-            1 => (source.replacen(", widget = \"", ", colour = 1, widget = \"", 1), "colour"),
+            1 => (source.replacen(", widget = \"", ", color = 1, widget = \"", 1), "color"),
             2 => (source.replacen("widget = \"alpha\"", "widget = \"zeta\"", 1)
                       .replacen("widget = \"beta\"", "widget = \"zeta\"", 1)
                       .replacen("widget = \"gamma\"", "widget = \"zeta\"", 1), "unknown widget"),

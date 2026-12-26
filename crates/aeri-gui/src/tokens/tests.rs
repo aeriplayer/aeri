@@ -3,9 +3,9 @@ use gpui_kit::{Hsla, TestAppContext, px};
 
 use super::*;
 
-/// The relative luminance of a colour, as WCAG defines it.
-fn luminance(colour: Hsla) -> f32 {
-    let rgb = colour.to_rgb();
+/// The relative luminance of a color, as WCAG defines it.
+fn luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
     let channel = |value: f32| {
         if value <= 0.039_28 {
             value / 12.92
@@ -17,7 +17,7 @@ fn luminance(colour: Hsla) -> f32 {
     0.0722_f32.mul_add(blue, 0.7152_f32.mul_add(green, 0.2126 * red))
 }
 
-/// The contrast ratio of two colours, from 1 to 21.
+/// The contrast ratio of two colors, from 1 to 21.
 fn contrast(a: Hsla, b: Hsla) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
@@ -49,7 +49,7 @@ fn both_appearances_carry_the_type_shape_and_accent_of_the_visual_language(cx: &
             assert_eq!(theme.radius_lg, px(6.0), "{mode:?}");
             assert!(!theme.shadow, "{mode:?}");
             let solid = Hsla::from(gpui_kit::rgb(
-                u32::from_str_radix(&accent.solid[1..], 16).expect("a hex colour"),
+                u32::from_str_radix(&accent.solid[1..], 16).expect("a hex color"),
             ));
             assert_eq!(theme.primary, solid, "{mode:?}");
             assert_eq!(theme.ring, solid, "{mode:?}");
@@ -81,7 +81,7 @@ fn the_accent_is_readable_in_both_appearances(cx: &TestAppContext) {
 }
 
 #[test]
-fn contrast_is_one_for_equal_colours_and_twenty_one_for_black_on_white() {
+fn contrast_is_one_for_equal_colors_and_twenty_one_for_black_on_white() {
     let white = Hsla::white();
     let black = Hsla::black();
 

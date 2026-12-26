@@ -131,7 +131,7 @@ fn the_stop_after_current_line_is_ticked_when_on_and_choosing_it_flips_it() {
 #[test]
 fn the_transport_has_no_settings() {
     let fallbacks = aeri_script::Fallbacks::default();
-    let with_key: toml::Table = "colour = 1".parse().expect("a table");
+    let with_key: toml::Table = "color = 1".parse().expect("a table");
 
     assert!(Transport::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(Transport::settings(&with_key, &fallbacks).is_err());

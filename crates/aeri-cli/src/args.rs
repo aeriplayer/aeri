@@ -12,7 +12,11 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(version, about)]
 pub(crate) struct Cli {
-    /// The library database. By default it is in the per-user data directory.
+    /// The library database.
+    ///
+    /// By default it is `~/Library/Application Support/aeri/library.db` on macOS and
+    /// `$XDG_DATA_HOME/aeri/library.db` (`~/.local/share` when that is unset) on Linux. Copies made
+    /// before a new version changes its format are in `library.db.backups` beside it.
     #[arg(long, global = true, value_name = "PATH")]
     pub(crate) database: Option<PathBuf>,
 
@@ -27,8 +31,12 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Play FLAC and MP3 files through the default output device, or with no paths carry on
+    /// Play FLAC and MP3 files through the default output device, or with no paths continue
     /// where the last session left off.
+    ///
+    /// Keys, in a terminal: space pauses or resumes; n and p skip to the next and previous track;
+    /// left and right seek 5 seconds; down and up change the volume by 2 dB; o cycles the order;
+    /// s stops after the current track, or cancels that; q quits.
     Play {
         /// Files to play, directories to search for them, and `.m3u` or `.m3u8` playlists.
         #[arg(value_name = "PATH")]
@@ -42,7 +50,7 @@ pub(crate) enum Command {
         #[arg(long, allow_negative_numbers = true, value_parser = decibels, value_name = "DB")]
         volume: Option<f32>,
 
-        /// Which `ReplayGain` value to apply. Albums by default.
+        /// Which `ReplayGain` value to apply. The last one chosen is kept; `album` until then.
         #[arg(long, value_enum)]
         replaygain: Option<Gain>,
 
@@ -84,9 +92,20 @@ pub(crate) enum Command {
     },
 
     /// Measure how loud the tracks and albums of the library that a query matches are, and show
-    /// the `ReplayGain` values each track would get. A matched track brings in its whole album.
-    /// What already has values is skipped. Nothing is written without `--write`, and a later
-    /// run measures again.
+    /// the `ReplayGain` values each track would get. Nothing is written without `--write`, and a
+    /// later run measures again.
+    ///
+    /// Loudness is EBU R128, brought to -18 LUFS as `ReplayGain` 2.0 does, and the peak is the
+    /// largest sample. A mono track is measured as heard from both speakers, and one too short or
+    /// quiet to measure gets `0.00 dB`.
+    ///
+    /// An album is the tracks with the same `ALBUM` and `ALBUMARTIST`, ignoring case and accents;
+    /// without an `ALBUMARTIST` they must also be in one folder, and a track without an `ALBUM`
+    /// gets track values only. A matched track brings in its whole album. If one of its tracks
+    /// cannot be measured, the album gets track values only and keeps what album values it had.
+    ///
+    /// A track outside an album is skipped when it has a track gain, and an album when all its
+    /// tracks have all four values.
     Replaygain {
         /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
         /// One that starts with `-` must follow `--`.
@@ -131,6 +150,10 @@ pub(crate) enum Command {
 
     /// Put a copy of the database back, or with no copy list those there are. The database it
     /// replaces is kept among them.
+    ///
+    /// aeri must not have the database open. A copy that is damaged, made by a newer aeri, or not
+    /// aeri's is refused. After restoring a copy from an older aeri, scan again to bring the
+    /// tracks up to date.
     Restore {
         /// A name from the list, or the path of a copy.
         #[arg(value_name = "COPY")]

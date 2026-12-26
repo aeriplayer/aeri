@@ -1,6 +1,6 @@
-//! The third-party licence notices shipped with every release (`cargo xtask notices`).
+//! The third-party license notices shipped with every release (`cargo xtask notices`).
 //!
-//! `cargo about` reads the dependency graph of the shipped binary and writes the licence texts
+//! `cargo about` reads the dependency graph of the shipped binary and writes the license texts
 //! and the crates under each. The result is committed as `THIRD-PARTY-NOTICES.md` and listed in
 //! `dist-workspace.toml`, so it travels in every archive; `--check` fails when it is stale.
 
@@ -16,7 +16,7 @@ const NOTICES: &str = "THIRD-PARTY-NOTICES.md";
 pub(crate) fn run_task(check: bool) -> Result<()> {
     let root = workspace_root()?;
     // Crates are fetched first so the generation itself can run offline, and so give the same
-    // answer wherever it runs: a crate packaged without its licence file would otherwise be
+    // answer wherever it runs: a crate packaged without its license file would otherwise be
     // looked up on the network.
     run(cargo().current_dir(root).args(["fetch", "--locked"]))?;
 

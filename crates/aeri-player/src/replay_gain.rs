@@ -250,7 +250,7 @@ impl ReplayGainPlan {
             if album.is_none() {
                 albums_without_values.extend(unit.album);
             }
-            measured.extend(tracks.into_iter().map(|(file, stamp, loudness)| Levelled {
+            measured.extend(tracks.into_iter().map(|(file, stamp, loudness)| Leveled {
                 file,
                 stamp,
                 track: loudness,
@@ -293,14 +293,14 @@ fn has_all_values(tags: &Tags) -> bool {
 /// What a scan measured, and what it could not.
 #[derive(Debug)]
 pub struct ReplayGainReport {
-    measured: Box<[Levelled]>,
+    measured: Box<[Leveled]>,
     failed: Box<[Unmeasured]>,
     albums_without_values: Box<[Album]>,
 }
 
 /// A track with its values, and its album's when it has them.
 #[derive(Debug)]
-struct Levelled {
+struct Leveled {
     file: Planned,
     stamp: FileStamp,
     track: Loudness,
@@ -358,13 +358,13 @@ impl ReplayGainReport {
     /// Never: a plan holds each path once.
     #[must_use]
     pub fn changes(&self) -> ChangeSet {
-        let changes = self.measured.iter().filter_map(|levelled| {
-            let tags = &levelled.file.track.tags;
+        let changes = self.measured.iter().filter_map(|leveled| {
+            let tags = &leveled.file.track.tags;
             FileChange::tags(
-                levelled.file.path.clone(),
-                levelled.stamp,
+                leveled.file.path.clone(),
+                leveled.stamp,
                 tags.clone(),
-                values_of(levelled.track, levelled.album).applied(tags),
+                values_of(leveled.track, leveled.album).applied(tags),
             )
         });
         ChangeSet::new(changes).expect("a plan holds each path once")
@@ -533,8 +533,8 @@ mod tests {
     #[test]
     fn track_gain_only_takes_no_other_track_and_skips_by_the_track_gain_alone() {
         let album: &[_] = &[("ALBUM", "l")];
-        let levelled: &[_] = &[("ALBUM", "l"), (TRACK_GAIN, "-1 dB")];
-        let snapshot = snapshot(&[("/m/a", album), ("/m/b", album), ("/m/c", levelled)]);
+        let leveled: &[_] = &[("ALBUM", "l"), (TRACK_GAIN, "-1 dB")];
+        let snapshot = snapshot(&[("/m/a", album), ("/m/b", album), ("/m/c", leveled)]);
         let options = ReplayGainOptions {
             track_only: true,
             ..ReplayGainOptions::default()
@@ -652,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn values_are_spelt_with_two_and_six_decimals() {
+    fn values_are_spelled_with_two_and_six_decimals() {
         assert_eq!(
             written(-6.479, 0.988_553_1),
             ("-6.48 dB".into(), "0.988553".into())

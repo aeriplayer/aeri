@@ -291,7 +291,7 @@ pub(crate) fn rig(app: &TestAppContext, state: PlayerState, playback: PlaybackSt
 
 /// Six tracks in three albums: what the browsing tests choose among. Each is
 /// (artist, album, genre, title, number).
-pub(crate) fn catalogue() -> Vec<Arc<Track>> {
+pub(crate) fn catalog() -> Vec<Arc<Track>> {
     [
         ("Cher", "Believe", "Pop", "Believe", "1"),
         ("Cher", "Believe", "Pop", "Love", "2"),
@@ -400,9 +400,9 @@ pub(crate) fn playing(position: u64, length: u64) -> PlaybackState {
     }
 }
 
-/// As [`rig`], with the library of [`catalogue`].
+/// As [`rig`], with the library of [`catalog`].
 pub(crate) fn browse_rig(app: &TestAppContext) -> Rig {
-    rig_with_library(app, seed().state, PlaybackState::Stopped, catalogue())
+    rig_with_library(app, seed().state, PlaybackState::Stopped, catalog())
 }
 
 /// Binds the keys of the default keymap, as aeri starts.
@@ -413,7 +413,7 @@ pub(crate) fn bind_default_keys(app: &TestAppContext) {
         &crate::keys::CONTEXTS,
     )
     .expect("the default keys parse");
-    app.update(|cx| crate::keys::bind(&keymap, cx).expect("the default keys are spelt right"));
+    app.update(|cx| crate::keys::bind(&keymap, cx).expect("the default keys are spelled right"));
 }
 
 /// A window root with the context and the resting focus the whole window has, holding `view`.

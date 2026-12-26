@@ -144,7 +144,7 @@ fn a_window_size_is_in_whole_pixels_and_stops_at_what_a_u16_can_say() {
 }
 
 #[gpui_kit::test]
-fn a_window_opens_centred_at_the_size_asked(cx: &TestAppContext) {
+fn a_window_opens_centered_at_the_size_asked(cx: &TestAppContext) {
     let options = cx.update(|cx| {
         options(
             Extent {

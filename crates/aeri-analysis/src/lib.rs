@@ -327,7 +327,7 @@ mod tests {
         let open: Opener = Arc::new(move |_| {
             let block = (0..48_000_u16)
                 .flat_map(|frame| {
-                    // A square wave: exact without a maths function.
+                    // A square wave: exact without a math function.
                     let sample = if frame / 24 % 2 == 0 { 0.25 } else { -0.25 };
                     (0..channels).map(move |at| if at == sounding { sample } else { 0.0 })
                 })

@@ -614,7 +614,7 @@ fn a_plain_click_narrows_the_selection_only_when_the_row_is_one_of_several() {
 }
 
 #[test]
-fn a_dragged_selection_is_labelled_by_how_many_tracks_it_holds() {
+fn a_dragged_selection_is_labeled_by_how_many_tracks_it_holds() {
     assert_eq!(drag_label(1), "1 track");
     assert_eq!(drag_label(3), "3 tracks");
 }

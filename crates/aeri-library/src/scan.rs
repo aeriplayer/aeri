@@ -472,7 +472,7 @@ pub(crate) fn stamp_of(size: i64, mtime_ns: i64) -> Option<FileStamp> {
     })
 }
 
-/// Writes one batch in one transaction, shows it in the catalogue, publishes, and counts it.
+/// Writes one batch in one transaction, shows it in the catalog, publishes, and counts it.
 fn apply(store: &mut Store, batch: &Batch, report: &mut ScanReport) -> rusqlite::Result<()> {
     if !batch.files.is_empty() {
         let transaction = store.connection.transaction()?;
@@ -547,7 +547,7 @@ pub(crate) fn store_rewrites(store: &mut Store, rewrites: Vec<Rewrite>) -> rusql
     apply(store, &batch, &mut ScanReport::default())
 }
 
-/// Shows what a committed batch wrote in the catalogue; `ids` are its rows, in order.
+/// Shows what a committed batch wrote in the catalog; `ids` are its rows, in order.
 fn remember(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result<()> {
     for (found, id) in files.iter().zip(ids) {
         remember_one(store, found, *id)?;
@@ -555,7 +555,7 @@ fn remember(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result
     Ok(())
 }
 
-/// Shows what one committed write did in the catalogue.
+/// Shows what one committed write did in the catalog.
 pub(crate) fn remember_one(store: &mut Store, found: &Found, id: i64) -> rusqlite::Result<()> {
     match found {
         Found::New {

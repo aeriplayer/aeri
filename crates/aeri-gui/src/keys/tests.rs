@@ -2,7 +2,7 @@ use aeri_core::Volume;
 use aeri_layout::{DEFAULT_KEYS, Keymap};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
-use super::{CONTEXTS, bindings, handle, spelt};
+use super::{CONTEXTS, bindings, handle, spelled};
 use crate::actions;
 use crate::commands::Command;
 use crate::models::Request;
@@ -24,16 +24,16 @@ fn secondary_is_cmd_on_macos_and_ctrl_elsewhere_in_every_stroke() {
         "ctrl"
     };
 
-    assert_eq!(spelt("secondary-f"), format!("{secondary}-f"));
+    assert_eq!(spelled("secondary-f"), format!("{secondary}-f"));
     assert_eq!(
-        spelt("secondary-shift-k secondary-c"),
+        spelled("secondary-shift-k secondary-c"),
         format!("{secondary}-shift-k {secondary}-c")
     );
-    assert_eq!(spelt("space"), "space");
+    assert_eq!(spelled("space"), "space");
 }
 
 #[test]
-fn every_binding_of_the_default_keys_is_spelt_right_and_there_is_one_of_each_action() {
+fn every_binding_of_the_default_keys_is_spelled_right_and_there_is_one_of_each_action() {
     let parsed = keymap(DEFAULT_KEYS);
 
     let app = TestAppContext::single();

@@ -244,7 +244,7 @@ fn click_id(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 fn key(cx: &mut VisualTestContext, key: &str) {
-    cx.simulate_keystrokes(&crate::keys::spelt(key));
+    cx.simulate_keystrokes(&crate::keys::spelled(key));
     redraw(cx);
 }
 

@@ -630,7 +630,7 @@ impl Player {
     /// # Errors
     ///
     /// [`PlayerError::Engine`] when nothing is playing or the track cannot seek there, such
-    /// as past its end; playback carries on as it was.
+    /// as past its end; playback continues as it was.
     pub async fn seek(&self, seek: Seek) -> Result<(), PlayerError> {
         self.request(|reply| Command::Seek { seek, reply }).await
     }

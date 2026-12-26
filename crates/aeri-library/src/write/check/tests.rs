@@ -1067,8 +1067,8 @@ fn the_frame_walk_reads_every_header_form() {
         walked(2, 0, &frame(2, "TT2", b"x")),
         Some(vec!["TT2".to_owned()])
     );
-    // The whole tag unsynchronised: a zero follows each 0xFF, which the sizes leave out.
-    let unsynchronised: Vec<u8> = two(3)
+    // The whole tag unsynchronized: a zero follows each 0xFF, which the sizes leave out.
+    let unsynchronized: Vec<u8> = two(3)
         .into_iter()
         .flat_map(|byte| {
             if byte == 0xFF {
@@ -1078,7 +1078,7 @@ fn the_frame_walk_reads_every_header_form() {
             }
         })
         .collect();
-    assert_eq!(walked(3, 0x80, &unsynchronised), ids);
+    assert_eq!(walked(3, 0x80, &unsynchronized), ids);
     let extended_3 = [&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0][..], &two(3)].concat();
     assert_eq!(walked(3, 0x40, &extended_3), ids);
     let extended_4 = [&[0, 0, 0, 6, 1, 0][..], &two(4)].concat();
@@ -1402,7 +1402,7 @@ fn the_frame_walk_names_each_frame_as_lofty_does() {
 }
 
 #[test]
-fn the_frame_walk_takes_unsynchronisation_and_extended_headers_from_the_version() {
+fn the_frame_walk_takes_unsynchronization_and_extended_headers_from_the_version() {
     let ids = Some(vec!["AAAA".to_owned(), "BBBB".to_owned()]);
     for (version, flags) in [(3, 0), (4, 0x80)] {
         let body = [
