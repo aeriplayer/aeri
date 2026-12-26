@@ -5,8 +5,8 @@
 //!   before the change is heard.
 //! - `NowPlaying`: a track reached through the slot is now the one heard.
 //! - `Failed`: a track could not be opened, or failed while decoding, and was skipped.
-//! - `Heard`: a track is no longer heard, with how much of it was. It follows the `NowPlaying`,
-//!   `Ended` or `OutputFailed` it came with only where those are sent after it.
+//! - `Heard`: a track is no longer heard, with how much of it was. Its order against the other
+//!   events of the same change is not fixed.
 //! - `Ended`: playback ran out of audio. An explicit `stop` sends nothing.
 //! - `OutputFailed`: the output could not be used any further, and playback stopped. It says
 //!   what was being heard, and how far in, which the state no longer does.

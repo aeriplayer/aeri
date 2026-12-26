@@ -37,6 +37,7 @@ mod tests {
         async fn new(names: &[&str]) -> Self {
             let directory = tempfile::tempdir().expect("a directory");
             let music = directory.path().join("music");
+            fs_err::create_dir(&music).expect("a directory");
             for (at, name) in names.iter().enumerate() {
                 let folder = music.join(at.to_string());
                 fs_err::create_dir_all(&folder).expect("a directory");
@@ -248,6 +249,34 @@ mod tests {
 
             assert_eq!(world.counts(), [count], "after {millis} ms");
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_outside_the_library_counts_too() {
+        let world = World::new(&[]).await;
+        let file = world.directory.path().join("sine.flac");
+        let from =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../aeri-decode/tests/fixtures/sine.flac");
+        fs_err::copy(from, &file).expect("the fixture is copied");
+        world
+            .player
+            .append(world.list, vec![file])
+            .await
+            .expect("appends");
+        let world = world.reopened();
+        world
+            .player
+            .set_active(world.list)
+            .await
+            .expect("activates");
+        world.player.play().await.expect("plays");
+        world.hear(600).await;
+        world.player.stop().await.expect("stops");
+        world
+            .until("the play", |state| counts(state, world.list) == [1])
+            .await;
+
+        assert_eq!(world.counts(), [1]);
     }
 
     #[tokio::test]
