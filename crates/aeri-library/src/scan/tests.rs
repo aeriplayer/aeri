@@ -291,6 +291,48 @@ async fn a_vanished_file_is_marked_missing_and_kept_and_found_again_when_it_retu
 }
 
 #[tokio::test]
+async fn a_track_reconnected_to_a_name_without_an_audio_extension_stays_until_its_file_goes() {
+    let world = World::new();
+    let old = world.put("custom-field.flac", "a.flac");
+    world.scan().await;
+    let id = world.id_of(&old);
+    let new = world.music().join("a.bak");
+    fs_err::rename(&old, &new).expect("renamed");
+    world
+        .library
+        .reconnect(old, new.clone())
+        .await
+        .expect("reconnects");
+
+    assert_eq!(world.scan().await, report(0, 0, 1, 0, 0));
+    assert_eq!(world.missing_flag(id), 0);
+
+    fs_err::remove_file(&new).expect("the file is removed");
+
+    assert_eq!(world.scan().await, report(0, 0, 0, 1, 0));
+    assert_eq!(world.missing_flag(id), 1);
+}
+
+#[tokio::test]
+async fn tracks_at_names_that_start_with_a_dot_stay_and_bring_no_neighbor_with_them() {
+    let world = World::new();
+    let file = world.put("custom-field.flac", ".a.flac");
+    let inside = world.put("no-tags.mp3", ".closed/deeper/b.mp3");
+    world.put("no-tags.flac", ".closed/deeper/neighbor.flac");
+    world.put("no-tags.flac", ".closed/neighbor.flac");
+    world
+        .library
+        .tracks(vec![file.clone(), inside.clone()])
+        .await
+        .expect("reads");
+    let ids = [world.id_of(&file), world.id_of(&inside)];
+
+    assert_eq!(world.scan().await, report(0, 0, 2, 0, 0));
+    assert_eq!(ids.map(|id| world.missing_flag(id)), [0, 0]);
+    assert_eq!(world.rows(), 2);
+}
+
+#[tokio::test]
 async fn a_file_that_cannot_be_read_is_counted_and_keeps_the_row_it_had() {
     let world = World::new();
     let path = world.put("custom-field.flac", "one.flac");
@@ -813,7 +855,7 @@ mod stopping {
                 stopper.stop();
             });
 
-        assert!(list(entries, &stopper).is_none());
+        assert!(list(entries, directory.path(), &KnownFiles::new(), &stopper).is_none());
         assert_eq!(taken, 1);
     }
 }
