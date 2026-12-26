@@ -109,6 +109,7 @@ dependencies = [
  "aeri-script",
  "fastrand",
  "fs-err",
+ "jwalk",
  "serde",
  "tempfile",
  "thiserror",

@@ -31,6 +31,7 @@ flowchart TD
     frontend["frontend executor<br/>GPUI's, or the CLI's"]
     player["player thread<br/>playlists, queue, order; chooses the next track"]
     search["search thread<br/>runs autoplaylist queries"]
+    paths["path reader, one per read<br/>files, folders, M3U"]
     analysis["analysis threads, while a scan runs<br/>decode → loudness, half the cores"]
     engine["engine thread<br/>decode → DSP → sink.write"]
     library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · daily copy"]
@@ -40,6 +41,7 @@ flowchart TD
     player -->|"commands: mpsc + oneshot reply"| engine
     player -->|"writes, session restore"| library
     player -->|queries| search
+    frontend -->|"paths to read: oneshot reply"| paths
     frontend -->|"loudness scan: oneshot reply"| analysis
     engine -->|"rtrb ring + atomics"| callback
     engine -.->|events| player

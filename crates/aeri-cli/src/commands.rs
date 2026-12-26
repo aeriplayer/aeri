@@ -1,5 +1,5 @@
 //! The commands that read or change the library and play nothing: `scan`, `tag`, `replaygain`,
-//! `reconnect`, `import`, `export`.
+//! `reconnect`, `import`, `export`, and reading the paths `play` is given.
 
 use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
@@ -7,8 +7,8 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use aeri_player::{
-    ChangeSet, Job, JobKind, PlayerError, PlaylistId, ReplayGainOptions, ReplayGainPlan, TagEdits,
-    TagSelection,
+    ChangeSet, Job, JobKind, PathKind, PlayerError, PlaylistId, ReplayGainOptions, ReplayGainPlan,
+    TagEdits, TagSelection, read_paths,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::sync::watch;
@@ -315,6 +315,30 @@ pub(crate) async fn autoplaylist(
     Ok(())
 }
 
+/// The files `aeri play` was given, in the order given.
+///
+/// What is inside a folder or a playlist may be left out, and is named on standard error. A named
+/// path that gives nothing is an error, so it is reported before any audio opens.
+pub(crate) async fn files_to_play(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for (input, read) in inputs.iter().zip(read_paths(inputs.to_vec()).await?) {
+        let read = read.context("cannot play")?;
+        for left_out in read.left_out {
+            writeln!(io::stderr(), "left out: {:#}", anyhow::Error::new(left_out))?;
+        }
+        if read.files.is_empty() {
+            match read.kind {
+                PathKind::Folder => bail!("no playable files in {}", input.display()),
+                PathKind::File | PathKind::Playlist => {
+                    bail!("{} lists nothing to play", input.display())
+                }
+            }
+        }
+        files.extend(read.files);
+    }
+    Ok(files)
+}
+
 pub(crate) async fn import(player: &aeri_player::Player, file: &Path) -> Result<()> {
     let imported = player
         .import_m3u(file)
@@ -332,6 +356,9 @@ pub(crate) async fn import(player: &aeri_player::Player, file: &Path) -> Result<
         "{}",
         output::imported(imported.entries.len(), &name)
     )?;
+    for line in &imported.left_out {
+        writeln!(io::stderr(), "left out: {}: {line}", file.display())?;
+    }
     Ok(())
 }
 

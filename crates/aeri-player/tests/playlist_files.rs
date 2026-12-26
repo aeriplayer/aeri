@@ -99,20 +99,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_playlist_that_is_not_there_or_not_utf8_is_an_io_error() {
+    async fn a_playlist_that_is_not_there_is_an_io_error() {
         let world = World::new();
-        let bad = world.music().join("latin1.m3u");
-        fs_err::write(&bad, b"se\xf1or.flac\n").expect("written");
 
         let missing = world
             .player
             .import_m3u(&world.music().join("nope.m3u"))
             .await;
-        let latin1 = world.player.import_m3u(&bad).await;
 
         assert!(matches!(missing, Err(PlayerError::Io(_))), "{missing:?}");
-        assert!(matches!(latin1, Err(PlayerError::Io(_))), "{latin1:?}");
         assert_eq!(world.player.subscribe().borrow().playlists.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_named_as_a_playlist_is_refused() {
+        let world = World::new();
+        let text = world.music().join("list.txt");
+        fs_err::write(&text, "a.flac\n").expect("written");
+
+        let refused = world.player.import_m3u(&text).await;
+
+        assert!(
+            matches!(&refused, Err(PlayerError::NotAPlaylist(path)) if *path == text),
+            "{refused:?}"
+        );
+        assert_eq!(world.player.subscribe().borrow().playlists.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_url_and_a_line_that_is_not_utf8_are_left_out_of_an_import_and_named() {
+        let world = World::new();
+        let list = world.music().join("mix.m3u");
+        fs_err::write(
+            &list,
+            b"a.flac\nhttp://example.com/x.mp3\nse\xf1or.flac\nb.mp3\n",
+        )
+        .expect("written");
+
+        let imported = world.player.import_m3u(&list).await.expect("imports");
+
+        assert_eq!(imported.entries.len(), 2);
+        let left_out: Vec<_> = imported.left_out.iter().map(|line| line.number).collect();
+        assert_eq!(left_out, [2, 3]);
     }
 
     async fn playlist_of(world: &World, files: &[PathBuf]) -> PlaylistId {
