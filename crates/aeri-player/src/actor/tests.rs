@@ -131,6 +131,7 @@ fn a_player_is_active_when_something_plays_or_has_been_taken() {
     let offer = |item| Offer {
         item,
         place: None,
+        queued: false,
         track: stranger(),
     };
 
@@ -515,6 +516,28 @@ fn removing_the_place_behind_a_queued_file_moves_it_back_one() {
     let playing = heard(&harness);
     lost(&mut harness, playing, Some(HALF));
     assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(2)));
+}
+
+/// Playing the first entry, a queued file taken after it and not yet heard.
+fn queued_file_taken() -> (Harness, Item) {
+    let mut harness = harness(&["sine.flac", "sine.flac"]);
+    harness.play();
+    let loose = track("sine.flac", "loose");
+    let tracks = vec![Arc::clone(&loose)];
+    harness
+        .ask(|reply| Command::EnqueueTracks { tracks, reply })
+        .expect("queued");
+    let slot = Arc::clone(&harness.actor.offers.back().expect("offered").track);
+    harness.actor.on_event(EngineEvent::TookNext(slot));
+    harness.actor.publish();
+    (harness, Item::Track(loose))
+}
+
+#[test]
+fn quitting_while_a_queued_file_is_only_decoded_keeps_it_queued() {
+    let (harness, queued) = queued_file_taken();
+
+    assert_eq!(harness.actor.stored_queue, [queued]);
 }
 
 #[test]

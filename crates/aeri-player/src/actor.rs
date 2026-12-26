@@ -42,6 +42,8 @@ struct Offer {
     /// Where the order was once the item had been taken, moved back if that entry is removed.
     /// It is not yet known in the slot.
     place: Option<EntryId>,
+    /// Whether taking the item took it off the queue. It is not yet known in the slot.
+    queued: bool,
     track: Arc<Track>,
 }
 
@@ -260,6 +262,15 @@ impl Actor {
         }
     }
 
+    /// The queued items the engine has taken and not yet played, first to play first. An entry
+    /// removed since is not one.
+    fn unheard(&self) -> impl Iterator<Item = Item> + '_ {
+        self.taken
+            .iter()
+            .filter(|offer| offer.queued && self.track_at(&offer.item).is_some())
+            .map(|offer| offer.item.clone())
+    }
+
     /// Where the order is for what is being heard. What the engine has only taken after it
     /// does not yet count.
     fn heard_place(&self) -> Option<EntryId> {
@@ -286,7 +297,8 @@ impl Actor {
                 }
             }
         }
-        let queue: Vec<Item> = self.sequence.queue().collect();
+        // What is only decoded has left the queue, but has not been heard.
+        let queue: Vec<Item> = self.unheard().chain(self.sequence.queue()).collect();
         if queue != self.stored_queue {
             self.send(persist::queue(&queue));
             self.stored_queue = queue;
@@ -1004,6 +1016,7 @@ impl Actor {
             let offer = Offer {
                 item: item.clone(),
                 place: self.sequence.cursor(),
+                queued: false,
                 track: fresh(&track),
             };
             let started = if from.is_zero() {
@@ -1078,6 +1091,7 @@ impl Actor {
                     let offer = Offer {
                         item: item.clone(),
                         place: None,
+                        queued: false,
                         track: fresh(&track),
                     };
                     let handed = Arc::clone(&offer.track);
@@ -1130,6 +1144,7 @@ impl Actor {
         if self.offers.is_empty() {
             self.in_slot = None;
         }
+        offer.queued = self.sequence.queue().next().as_ref() == Some(&offer.item);
         self.sequence.take(offer.item.clone());
         offer.place = self.sequence.cursor();
         self.taken.push_back(offer);
