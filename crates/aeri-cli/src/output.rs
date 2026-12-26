@@ -156,6 +156,54 @@ pub(crate) fn reconnected(old: &Path, new: &Path) -> String {
     format!("reconnected {} to {}", old.display(), new.display())
 }
 
+pub(crate) fn nothing_moved() -> &'static str {
+    "no track that a playlist or the queue holds may have moved"
+}
+
+/// A track of a doubtful match and the files it may be, each line ended.
+pub(crate) fn may_have_moved(track: &Path, candidates: &[&Path]) -> String {
+    if let [only] = candidates {
+        return format!("{} may now be {}\n", Quoted(track), Quoted(only));
+    }
+    let mut said = format!("{} may be one of:\n", Quoted(track));
+    for candidate in candidates {
+        writeln!(said, "  {}", Quoted(candidate)).ok();
+    }
+    said
+}
+
+/// What follows the list of doubtful matches.
+pub(crate) fn may_have_moved_in_all(count: usize) -> String {
+    format!(
+        "{} may have moved; nothing was changed. --write reconnects each track that has one \
+         candidate",
+        tracks(count)
+    )
+}
+
+pub(crate) fn several_candidates(track: &Path) -> String {
+    left_alone(track, "several files may be it")
+}
+
+pub(crate) fn file_wanted_twice(track: &Path) -> String {
+    left_alone(track, "another track may be the same file")
+}
+
+/// A track whose match went between the list and the reconnect.
+pub(crate) fn no_longer_a_match(track: &Path) -> String {
+    format!(
+        "left alone {}: its match changed; run `reconnect` again",
+        Quoted(track)
+    )
+}
+
+fn left_alone(track: &Path, why: &str) -> String {
+    format!(
+        "left alone {}: {why}; name one with `reconnect OLD NEW`",
+        Quoted(track)
+    )
+}
+
 /// What an import made.
 pub(crate) fn imported(count: usize, playlist: &str) -> String {
     format!("imported {} into the playlist {playlist:?}", tracks(count))

@@ -1,6 +1,7 @@
 //! The commands that read or change the library and play nothing: `scan`, `tag`, `replaygain`,
 //! `reconnect`, `import`, `export`.
 
+use std::collections::HashMap;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,6 +48,74 @@ pub(crate) async fn reconnect(player: &aeri_player::Player, old: &Path, new: &Pa
         .await
         .with_context(|| format!("cannot reconnect {} to {}", old.display(), new.display()))?;
     writeln!(io::stdout(), "{}", output::reconnected(old, new))?;
+    Ok(())
+}
+
+/// Lists the doubtful matches, or with `write` reconnects each track that has one candidate no
+/// other such track has, and names those it leaves alone.
+pub(crate) async fn doubtful(player: &aeri_player::Player, write: bool) -> Result<()> {
+    let found = player
+        .doubtful_matches()
+        .await
+        .context("cannot look for moved files")?;
+    if found.is_empty() {
+        writeln!(io::stdout(), "{}", output::nothing_moved())?;
+        return Ok(());
+    }
+    let matches: Vec<(&Path, Vec<&Path>)> = found
+        .iter()
+        .filter_map(|found| {
+            let candidates = found
+                .candidates
+                .iter()
+                .filter_map(|file| file.source.file());
+            Some((found.track.source.file()?, candidates.collect()))
+        })
+        .collect();
+    if !write {
+        for (track, candidates) in &matches {
+            write!(
+                io::stdout(),
+                "{}",
+                output::may_have_moved(track, candidates)
+            )?;
+        }
+        writeln!(
+            io::stdout(),
+            "{}",
+            output::may_have_moved_in_all(matches.len())
+        )?;
+        return Ok(());
+    }
+
+    // A file that is the one candidate of two tracks is as doubtful as two candidates of one.
+    let mut wanted: HashMap<&Path, usize> = HashMap::new();
+    for (_, candidates) in &matches {
+        if let [only] = candidates.as_slice() {
+            *wanted.entry(only).or_default() += 1;
+        }
+    }
+    let mut certain = Vec::new();
+    for (track, candidates) in &matches {
+        match candidates.as_slice() {
+            [only] if wanted.get(only) == Some(&1) => {
+                certain.push(((*track).to_owned(), (*only).to_owned()));
+            }
+            [_] => writeln!(io::stderr(), "{}", output::file_wanted_twice(track))?,
+            _ => writeln!(io::stderr(), "{}", output::several_candidates(track))?,
+        }
+    }
+    let moved = player
+        .accept_matches(certain.clone())
+        .await
+        .context("cannot reconnect the moved files")?;
+    for (old, new) in &certain {
+        if moved.iter().any(|(from, _)| from == old) {
+            writeln!(io::stdout(), "{}", output::reconnected(old, new))?;
+        } else {
+            writeln!(io::stderr(), "{}", output::no_longer_a_match(old))?;
+        }
+    }
     Ok(())
 }
 

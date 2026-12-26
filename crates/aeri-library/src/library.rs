@@ -27,6 +27,7 @@ use crate::apply::{self, ApplyReport, CheckReport};
 use crate::backup::{Daily, Schedule};
 use crate::error::LibraryError;
 use crate::reconnect;
+use crate::reconnect::doubtful::{self, DoubtfulMatch};
 use crate::scan::{self, Rewrite, ScanReport};
 use crate::schema;
 use crate::session::{self, Edit, Session};
@@ -93,6 +94,13 @@ pub(crate) enum Job {
         old: PathBuf,
         new: PathBuf,
         reply: reconnect::Reply,
+    },
+    Doubtful {
+        reply: doubtful::Reply,
+    },
+    Accept {
+        matches: doubtful::Moves,
+        reply: doubtful::Accepted,
     },
     /// Files the apply thread wrote; `done` is answered once they are published.
     Rewritten {
@@ -320,6 +328,46 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
 
+    /// The tracks a scan would not reconnect by itself, ordered by path: each one that a
+    /// playlist holds, the queue's included, whose file is gone, and that some file there may
+    /// be. Its audio and length are that file's, or, for a track that lost its file before
+    /// its audio was stored, its format, length, title, artist and album. Looks at the disk,
+    /// and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first.
+    pub async fn doubtful_matches(&self) -> Result<Vec<DoubtfulMatch>, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Job::Doubtful { reply })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// Accepts [`doubtful matches`](Self::doubtful_matches), each as the track's path and one
+    /// of its candidates'. Each track takes its new path as [`reconnect`](Self::reconnect)
+    /// would give it, and all are moved in one step. A pair that is not a match by now, or
+    /// whose track or file an earlier pair took, is left alone. Returns the pairs it moved.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first. Nothing changes on an error.
+    pub async fn accept_matches(
+        &self,
+        matches: Vec<(PathBuf, PathBuf)>,
+    ) -> Result<Vec<(PathBuf, PathBuf)>, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Job::Accept { matches, reply })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
     /// Says what [`apply`](Self::apply) would do to each file of `changes`, and writes nothing.
     ///
     /// Each file is checked in turn, a failure of one not stopping the next.
@@ -497,6 +545,23 @@ fn write(mut store: Store, mut writer: Writer) {
                 // After the events, so that the owner has them before the caller has its answer.
                 if reply.send(result).is_err() {
                     tracing::debug!("nobody was waiting for the reconnect");
+                }
+            }
+            Job::Doubtful { reply } => {
+                let result = doubtful::find(&mut store).map_err(|source| store.error(source));
+                if reply.send(result).is_err() {
+                    tracing::debug!("nobody was waiting for the doubtful matches");
+                }
+            }
+            Job::Accept { matches, reply } => {
+                let result = doubtful::accept(&mut store, &matches, &writer.notify)
+                    .map_err(|source| store.error(source));
+                if store.published() != published {
+                    (writer.notify)(LibraryEvent::Changed);
+                }
+                // After the events, so that the owner has them before the caller has its answer.
+                if reply.send(result).is_err() {
+                    tracing::debug!("nobody was waiting for the accepted matches");
                 }
             }
             Job::Edit(edit) => {

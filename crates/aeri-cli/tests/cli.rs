@@ -271,6 +271,158 @@ mod tests {
         assert!(stderr.contains("there is still a file at"), "{stderr}");
     }
 
+    impl World {
+        /// What the playlist `list` holds, as an export names it.
+        fn exported(&self) -> String {
+            let out = self.music().join("out.m3u8");
+            self.stdout(&["export", "list", &out.display().to_string(), "--force"]);
+            fs_err::read_to_string(&out).expect("the file was written")
+        }
+
+        /// A playlist of `files`, all in a library folder that is then renamed from `before`
+        /// to `after`, which is scanned.
+        fn renamed_library_folder(&self, files: &[&str]) {
+            let before = self.music().join("before");
+            fs_err::create_dir(&before).expect("the folder");
+            for file in files {
+                self.put("no-tags.flac", &format!("before/{file}"));
+            }
+            let source = self.music().join("list.m3u8");
+            let lines: Vec<String> = files
+                .iter()
+                .map(|file| format!("before/{file}\n"))
+                .collect();
+            fs_err::write(&source, lines.concat()).expect("the playlist is written");
+            self.stdout(&["scan", &before.display().to_string()]);
+            self.stdout(&["import", &source.display().to_string()]);
+            let after = self.music().join("after");
+            fs_err::rename(&before, &after).expect("renamed");
+            self.stdout(&["scan", &after.display().to_string()]);
+        }
+
+        fn quoted(&self, file: &str) -> String {
+            format!("{:?}", self.music().join(file).display().to_string())
+        }
+    }
+
+    #[test]
+    fn reconnect_without_paths_lists_what_may_have_moved_and_changes_nothing() {
+        let world = World::new();
+        world.renamed_library_folder(&["a.flac"]);
+
+        let said = world.stdout(&["reconnect"]);
+
+        let (old, new) = (world.quoted("before/a.flac"), world.quoted("after/a.flac"));
+        assert_eq!(
+            said,
+            format!(
+                "{old} may now be {new}\n1 track may have moved; nothing was changed. --write \
+                 reconnects each track that has one candidate\n"
+            )
+        );
+        let text = world.exported();
+        assert!(text.contains("\nbefore/a.flac\n"), "{text}");
+    }
+
+    #[test]
+    fn reconnect_with_write_reconnects_the_tracks_of_a_renamed_library_folder() {
+        let world = World::new();
+        world.renamed_library_folder(&["a.flac"]);
+
+        let said = world.stdout(&["reconnect", "--write"]);
+
+        let (old, new) = (
+            world.music().join("before/a.flac"),
+            world.music().join("after/a.flac"),
+        );
+        assert_eq!(
+            said,
+            format!("reconnected {} to {}\n", old.display(), new.display())
+        );
+        let text = world.exported();
+        assert!(text.contains("\nafter/a.flac\n"), "{text}");
+    }
+
+    #[test]
+    fn reconnect_with_write_names_a_track_with_several_candidates_and_leaves_it() {
+        let world = World::new();
+        world.renamed_library_folder(&["a.flac"]);
+        world.put("no-tags.flac", "after/b.flac");
+        world.stdout(&["scan", &world.music().join("after").display().to_string()]);
+        let old = world.quoted("before/a.flac");
+        let (one, two) = (world.quoted("after/a.flac"), world.quoted("after/b.flac"));
+
+        let listed = world.stdout(&["reconnect"]);
+        let written = world.aeri(&["reconnect", "--write"]);
+
+        let both = format!("{old} may be one of:\n  {one}\n  {two}\n");
+        assert!(listed.starts_with(&both), "{listed}");
+        assert!(written.status.success());
+        assert_eq!(String::from_utf8_lossy(&written.stdout), "");
+        // The library also warns that it cannot watch the folder that was renamed away.
+        let line =
+            format!("left alone {old}: several files may be it; name one with `reconnect OLD NEW`");
+        let stderr = String::from_utf8_lossy(&written.stderr);
+        assert!(stderr.lines().any(|said| said == line), "{stderr}");
+        let text = world.exported();
+        assert!(text.contains("\nbefore/a.flac\n"), "{text}");
+    }
+
+    #[test]
+    fn reconnect_with_write_leaves_two_tracks_that_only_one_file_may_be() {
+        let world = World::new();
+        world.renamed_library_folder(&["a.flac", "b.flac"]);
+        fs_err::remove_file(world.music().join("after/b.flac")).expect("removed");
+
+        let written = world.aeri(&["reconnect", "--write"]);
+
+        assert!(written.status.success());
+        assert_eq!(String::from_utf8_lossy(&written.stdout), "");
+        let stderr = String::from_utf8_lossy(&written.stderr);
+        for track in ["before/a.flac", "before/b.flac"] {
+            let line = format!(
+                "left alone {}: another track may be the same file; name one with \
+                 `reconnect OLD NEW`",
+                world.quoted(track)
+            );
+            assert!(stderr.contains(&line), "{stderr}");
+        }
+    }
+
+    #[test]
+    fn reconnect_with_nothing_moved_says_so() {
+        let world = World::new();
+
+        for args in [&["reconnect"][..], &["reconnect", "--write"][..]] {
+            assert_eq!(
+                world.stdout(args),
+                "no track that a playlist or the queue holds may have moved\n"
+            );
+        }
+    }
+
+    #[test]
+    fn reconnect_takes_both_paths_or_neither_and_writes_only_without_them() {
+        let world = World::new();
+
+        let one = world.stderr_of_failure(&["reconnect", "old.flac"]);
+        let both = world.stderr_of_failure(&["reconnect", "old.flac", "new.flac", "--write"]);
+
+        assert!(one.contains("<NEW>"), "{one}");
+        assert!(both.contains("--write"), "{both}");
+    }
+
+    #[test]
+    fn reconnect_help_describes_the_command_with_and_without_paths() {
+        let world = World::new();
+
+        let help = world.stdout(&["reconnect", "--help"]);
+
+        for part in ["OLD", "NEW", "--write", "Without paths"] {
+            assert!(help.contains(part), "{help}");
+        }
+    }
+
     fn fails_naming(args: &[&str], needle: &str) {
         let output = aeri(args);
         let stderr = String::from_utf8_lossy(&output.stderr);

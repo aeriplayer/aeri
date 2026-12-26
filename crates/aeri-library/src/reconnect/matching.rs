@@ -157,7 +157,7 @@ impl Library<'_> {
     }
 }
 
-fn path_of(bytes: Vec<u8>) -> PathBuf {
+pub(super) fn path_of(bytes: Vec<u8>) -> PathBuf {
     OsString::from_vec(bytes).into()
 }
 
@@ -169,19 +169,12 @@ fn rows_of(
     let mut statement = connection.prepare(
         "SELECT id, path, missing, duration_ns FROM track WHERE audio = ?1 ORDER BY path",
     )?;
-    let mut values = connection
-        .prepare("SELECT value FROM tag WHERE track_id = ?1 AND field = ?2 ORDER BY ordinal")?;
     let mut found = statement.query([audio])?;
     let mut rows = Vec::new();
     while let Some(row) = found.next()? {
         let id = row.get(0)?;
         let path = path_of(row.get(1)?);
-        let mut tags: [Vec<String>; 3] = Default::default();
-        for (of, field) in tags.iter_mut().zip(["TITLE", "ARTIST", "ALBUM"]) {
-            *of = values
-                .query_map(params![id, field], |value| value.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-        }
+        let tags = tags_of(connection, id)?;
         let side = Side {
             name: path.file_name().map(ToOwned::to_owned),
             length_ns: row.get(3)?,
@@ -198,10 +191,23 @@ fn rows_of(
     Ok(rows)
 }
 
+/// Every value of the title, the artist and the album of the row `id`.
+pub(super) fn tags_of(connection: &Connection, id: i64) -> rusqlite::Result<[Vec<String>; 3]> {
+    let mut values = connection
+        .prepare("SELECT value FROM tag WHERE track_id = ?1 AND field = ?2 ORDER BY ordinal")?;
+    let mut tags: [Vec<String>; 3] = Default::default();
+    for (of, field) in tags.iter_mut().zip(["TITLE", "ARTIST", "ALBUM"]) {
+        *of = values
+            .query_map(params![id, field], |value| value.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(tags)
+}
+
 /// Whether the disk has a file of its own at `path`. A spelling that only differs in case, on a
 /// file system that ignores it, or a link, to one of the `others` is not one. When it cannot be
 /// told, there is one, so that nothing moves.
-fn has_file(path: &Path, others: &HashSet<&Path>) -> bool {
+pub(super) fn has_file(path: &Path, others: &HashSet<&Path>) -> bool {
     match fs_err::metadata(path) {
         Ok(metadata) if metadata.is_file() => fs_err::canonicalize(path).map_or(true, |real| {
             real == path || !others.contains(real.as_path())
