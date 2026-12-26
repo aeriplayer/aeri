@@ -811,6 +811,14 @@ mod tests {
     }
 
     #[test]
+    fn a_match_that_went_before_it_was_accepted_is_named_with_what_to_do() {
+        assert_eq!(
+            no_longer_a_match(Path::new("/music/a.flac")),
+            "left alone \"/music/a.flac\": its match changed; run `reconnect` again"
+        );
+    }
+
+    #[test]
     fn a_scan_report_names_every_count() {
         let report = aeri_player::ScanReport::default();
 
