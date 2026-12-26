@@ -35,6 +35,18 @@ impl FileChange {
         })
     }
 
+    /// Moves the file at `path` to `to`.
+    ///
+    /// `None` when `to` equals `path`. A change of case alone is a move.
+    #[must_use]
+    pub fn moved(path: PathBuf, stamp: FileStamp, to: PathBuf) -> Option<Self> {
+        (path.as_os_str() != to.as_os_str()).then_some(Self {
+            path,
+            stamp,
+            change: Change::Move { to },
+        })
+    }
+
     /// The file to change.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -63,6 +75,11 @@ impl FileChange {
 pub enum Change {
     /// Rewrites the file's tags.
     Tags(TagChange),
+    /// Gives the file another path. Its contents stay as they are.
+    Move {
+        /// The absolute path the file is to have, name and all.
+        to: PathBuf,
+    },
 }
 
 /// A file's tags before and after a change, which always differ.
@@ -127,9 +144,9 @@ pub struct FieldChange<'a> {
 
 /// Planned changes, one per path, in path order.
 ///
-/// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, one
-/// line each, with every line ended. Paths, names and values come from outside aeri, so they
-/// are escaped and can send no control character to a terminal.
+/// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, or the
+/// path it moves to, one line each, with every line ended. Paths, names and values come from
+/// outside aeri, so they are escaped and can send no control character to a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeSet(Box<[FileChange]>);
 
@@ -186,6 +203,11 @@ impl fmt::Display for ChangeSet {
                         write_values(f, field.after)?;
                         f.write_str("\n")?;
                     }
+                }
+                Change::Move { to } => {
+                    f.write_str("  → ")?;
+                    fmt::Debug::fmt(to, f)?;
+                    f.write_str("\n")?;
                 }
             }
         }
@@ -255,6 +277,7 @@ mod tests {
     fn tag_change(file: &FileChange) -> &TagChange {
         match file.change() {
             Change::Tags(tags) => tags,
+            Change::Move { .. } => panic!("{file:?} moves its file"),
         }
     }
 
@@ -424,6 +447,33 @@ mod tests {
                 "\"/music/b.mp3\"\n",
                 "  COMMENT: \"(none)\" → (none)\n",
             )
+        );
+    }
+
+    #[test]
+    fn a_move_to_the_same_path_is_no_change() {
+        let file = FileChange::moved("/m/a".into(), STAMP, "/m/a".into());
+
+        assert_eq!(file, None);
+    }
+
+    #[test]
+    fn a_move_of_case_or_spelling_alone_is_a_change() {
+        for to in ["/m/A", "/m//a", "/m/./a"] {
+            let file = FileChange::moved("/m/a".into(), STAMP, to.into()).expect("another path");
+
+            assert_eq!(file.change(), &Change::Move { to: to.into() }, "{to}");
+        }
+    }
+
+    #[test]
+    fn a_move_prints_the_old_path_and_the_new_one_escaped() {
+        let file = FileChange::moved("/m/a.flac".into(), STAMP, "/m/\n\x1b.flac".into())
+            .expect("another path");
+
+        assert_eq!(
+            ChangeSet::new([file]).expect("one path").to_string(),
+            "\"/m/a.flac\"\n  → \"/m/\\n\\u{1b}.flac\"\n"
         );
     }
 

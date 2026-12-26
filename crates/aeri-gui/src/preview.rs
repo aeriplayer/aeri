@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use aeri_core::{Change, ChangeSet, FileChange};
+use aeri_core::{Change, ChangeSet, FileChange, TagChange};
 use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, Job, JobKind, PlayerError};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
@@ -203,6 +203,8 @@ pub(crate) struct Preview {
 /// One line of the list, all of them equally high.
 enum Row {
     File(SharedString),
+    /// Where the file above moves to.
+    To(SharedString),
     Field {
         name: SharedString,
         /// `None` when the file does not have the field.
@@ -347,6 +349,10 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
         .gap(tokens::SPACE_2);
     match row {
         Row::File(path) => line.child(text("path", path.clone()).text_ellipsis_start()),
+        // Cut at the start like a path, so that the file name stays.
+        Row::To(to) => with_tooltip(line, to.clone())
+            .pl(tokens::SPACE_2)
+            .child(text("to", to.clone()).text_ellipsis_start()),
         Row::Field {
             name,
             before,
@@ -505,16 +511,28 @@ fn reasons(error: &ApplyError) -> impl Iterator<Item = Row> {
         .map(|reason| Row::Note(Tone::Error, one_line(&reason).into()))
 }
 
-/// A file's path, then each field whose values differ.
+/// A file's path, then where it moves to, or each field whose values differ.
 fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
-    let Change::Tags(change) = file.change();
+    let path = Row::File(one_line(&file.path().display().to_string()).into());
+    let rows: Vec<Row> = match file.change() {
+        Change::Tags(change) => field_rows(change).collect(),
+        Change::Move { to } => {
+            vec![Row::To(
+                format!("→ {}", one_line(&to.display().to_string())).into(),
+            )]
+        }
+    };
+    std::iter::once(path).chain(rows)
+}
+
+fn field_rows(change: &TagChange) -> impl Iterator<Item = Row> {
     let (before, after) = (change.before(), change.after());
     let names: BTreeSet<_> = before
         .iter()
         .chain(after.iter())
         .map(|(name, _)| name)
         .collect();
-    let fields = names.into_iter().filter_map(move |name| {
+    names.into_iter().filter_map(move |name| {
         let old = before.get(name.as_str());
         let new = after.get(name.as_str());
         (old != new).then(|| Row::Field {
@@ -522,9 +540,7 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
             before: joined(old),
             after: joined(new),
         })
-    });
-    let path = Row::File(one_line(&file.path().display().to_string()).into());
-    std::iter::once(path).chain(fields)
+    })
 }
 
 /// How far the write got: the count, the file it stopped at, and the files it never reached. A

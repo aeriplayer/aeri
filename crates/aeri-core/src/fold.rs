@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use icu_casemap::CaseMapper;
-use icu_normalizer::DecomposingNormalizer;
+use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use icu_properties::CodePointMapData;
 use icu_properties::props::GeneralCategory;
 
@@ -31,6 +31,20 @@ pub fn fold(text: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(folded)
     }
+}
+
+/// `name` as a disk that ignores case and Unicode form compares it.
+///
+/// Two names with one key can be one file there. Accents stay, unlike in [`fold`], so
+/// `Motörhead` and `Motorhead` keep two keys.
+#[must_use]
+pub fn name_key(name: &str) -> String {
+    // Decomposed first, so that folding sees each letter apart from its marks.
+    let decomposed = DecomposingNormalizer::new_nfd().normalize(name);
+    let cased = CaseMapper::new().fold_string(&decomposed);
+    ComposingNormalizer::new_nfc()
+        .normalize(&cased)
+        .into_owned()
 }
 
 fn folded(text: &str) -> String {
@@ -83,6 +97,27 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn a_name_key_ignores_case_and_unicode_form_and_keeps_accents() {
+        for (one, other) in [
+            ("A.flac", "a.flac"),
+            ("Mot\u{f6}rhead", "MOTO\u{308}RHEAD"),
+            ("Wei\u{df}", "WEISS"),
+        ] {
+            assert_eq!(name_key(one), name_key(other), "{one} {other}");
+        }
+        assert_ne!(name_key("Mot\u{f6}rhead"), name_key("Motorhead"));
+    }
+
+    proptest! {
+        #[test]
+        fn a_name_key_is_its_own_key(name in any::<String>()) {
+            let key = name_key(&name);
+
+            prop_assert_eq!(name_key(&key), key.as_str());
+        }
+    }
 
     #[test]
     fn names_from_a_metal_library_fold_to_the_spelling_a_keyboard_types() {

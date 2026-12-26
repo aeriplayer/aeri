@@ -67,9 +67,9 @@ pub(crate) fn move_row(
 ) -> rusqlite::Result<Option<i64>> {
     let joined = row_at(connection, to)?.filter(|joined| *joined != id);
     if let Some(joined) = joined {
-        // A row whose file was never read has nothing newer to give.
+        // A row whose file was never read, or is gone, has nothing newer to give.
         let read: bool = connection.query_row(
-            "SELECT codec IS NOT NULL FROM track WHERE id = ?1",
+            "SELECT codec IS NOT NULL AND missing = 0 FROM track WHERE id = ?1",
             [joined],
             |row| row.get(0),
         )?;
@@ -189,6 +189,40 @@ pub(crate) fn run(
     store.moves.add(row.path.clone(), target.clone());
     notify(LibraryEvent::Moved(vec![(row.path, target)]));
     store.publish().map_err(|source| store.error(source))
+}
+
+/// Records that aeri moved the file at `from` to `to`, and tells the owner. The caller publishes
+/// afterwards, so that the owner hears of a move before the snapshot that has it. Returns whether
+/// a track moved: none does when the library has none at `from`, which is also how it is when a
+/// scan reconnected the file first.
+pub(crate) fn moved(
+    store: &mut Store,
+    from: &Path,
+    to: &Path,
+    notify: &Notify,
+) -> rusqlite::Result<bool> {
+    let Some(row) = find(&store.connection, from)? else {
+        return Ok(false);
+    };
+    // The lookup also tries `from` resolved, which a change of case alone leads to `to`.
+    if row.path == to {
+        return Ok(false);
+    }
+    let transaction = store.connection.transaction()?;
+    let joined = move_row(&transaction, row.id, to)?;
+    // A scan that ran meanwhile may have found the old path empty.
+    transaction.execute("UPDATE track SET missing = 0 WHERE id = ?1", [row.id])?;
+    transaction.commit()?;
+    if let Some(joined) = joined {
+        store.gone(joined);
+    }
+    if let Err(source) = store.returned(row.id) {
+        store.distrust();
+        return Err(source);
+    }
+    store.moves.add(row.path.clone(), to.to_owned());
+    notify(LibraryEvent::Moved(vec![(row.path, to.to_owned())]));
+    Ok(true)
 }
 
 fn write(connection: &mut Connection, found: &Found, to: &Path) -> rusqlite::Result<Option<i64>> {

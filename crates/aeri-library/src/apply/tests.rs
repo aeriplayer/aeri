@@ -15,6 +15,8 @@ use crate::watch::QUIET;
 use crate::write::{TagProblem, WriteError};
 use crate::{Library, LibraryEvent};
 
+mod moves;
+
 fn stamp(path: &Path) -> FileStamp {
     FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("it has a time")
 }

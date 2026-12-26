@@ -1,9 +1,13 @@
-//! A change set, checked and written, on a thread of its own.
+//! A change set, checked and carried out, on a thread of its own.
 //!
 //! The thread, `aeri-library-apply`, takes one change set at a time, so two are never written at
 //! once, and a long write does not hold up the database's writer. The files it wrote are read
 //! again here, by the scanner's reader, and the database's writer stores them, so that the
 //! snapshot holds the new tags without a rescan.
+//!
+//! A moved file is stored before the next file is touched, so that a crash leaves at most one for
+//! a scan to find. The writer tells of each move as it stores it, and publishes a snapshot when
+//! the job ends, or sooner when a move takes the place another has just left.
 //!
 //! Each check and write is a job its owner is told of, from here. The thread looks at the job's
 //! [`Stopper`] before each file, so a job ends between two files once asked.
@@ -12,17 +16,20 @@
 //! thread goes on.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::iter;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use aeri_core::{Change, ChangeSet, FileChange, FileStamp, JobKind, Stopper, caught};
+use aeri_core::{Change, ChangeSet, FileChange, FileStamp, JobKind, Stopper, TagChange, caught};
 use rustix::fs::{Access, access};
 use rustix::io::Errno;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::apply::relocate::Plan;
+use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::library::{self, Notify};
 use crate::read;
@@ -32,6 +39,8 @@ use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, st
 
 #[cfg(test)]
 mod tests;
+
+mod relocate;
 
 /// What a check found: one result per file it looked at, in the change set's order.
 #[derive(Debug)]
@@ -70,14 +79,18 @@ impl CheckReport {
 pub struct Checked {
     /// The file, as the change set names it.
     pub path: PathBuf,
-    /// Other hard links to the file: they keep the old tags after a write.
+    /// Other hard links to a file whose tags change: they keep the old tags after a write.
     pub other_links: u64,
-    /// What a write would change beside the tags, or why the file cannot be written.
+    /// What a write would change beside the tags, which is nothing for a move, or why the file
+    /// cannot be written.
     pub result: Result<Box<[Normalization]>, ApplyError>,
 }
 
-/// How far a write got. Files are written in the change set's order, so those written come
-/// first, then the one that failed, then those not attempted.
+/// How far a write got.
+///
+/// Files are written in the change set's order, except that a move whose destination another move
+/// of the set leaves comes after it. Those written come first, then the one that failed, then
+/// those not attempted.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ApplyReport {
@@ -107,7 +120,8 @@ pub struct Failed {
     /// The file, as the change set names it.
     pub path: PathBuf,
     /// Why it was not written. See [`write()`](crate::write()) for the one error after which
-    /// the file may hold the new tags; after [`ApplyError::Panicked`] it never does.
+    /// the file may hold the new tags; after [`ApplyError::Panicked`] it never does. After
+    /// [`ApplyError::NotStored`] the file has moved.
     pub error: ApplyError,
 }
 
@@ -143,6 +157,114 @@ pub enum ApplyError {
         path: PathBuf,
         /// The path the earlier change names it by.
         first: PathBuf,
+    },
+
+    /// Something is at the destination, and nothing is ever replaced.
+    #[error("there is already a file at {}; move it away, or choose another path", .path.display())]
+    Exists {
+        /// The destination.
+        path: PathBuf,
+    },
+
+    /// Each of these moves waits for another to leave its place.
+    #[error(
+        "{} cannot move to {}: the files in the way move in a circle; move one of them elsewhere first",
+        .path.display(), .to.display()
+    )]
+    Cycle {
+        /// The file.
+        path: PathBuf,
+        /// Its destination.
+        to: PathBuf,
+    },
+
+    /// Two moves have one destination, compared without regard to case or Unicode form.
+    #[error(
+        "{} and {} would both be {}; give them different paths",
+        .path.display(), .other.display(), .to.display()
+    )]
+    SameDestination {
+        /// The file.
+        path: PathBuf,
+        /// The other one.
+        other: PathBuf,
+        /// The destination of this file.
+        to: PathBuf,
+    },
+
+    /// The destination is where the file is, under another spelling of its folders.
+    #[error(
+        "{} is already at {}; a move cannot change the name of a folder that stays",
+        .path.display(), .to.display()
+    )]
+    SamePlace {
+        /// The file.
+        path: PathBuf,
+        /// The destination.
+        to: PathBuf,
+    },
+
+    /// The destination is not a full path to a file.
+    #[error("{} cannot move to {}; give a full path that ends in a file name", .path.display(), .to.display())]
+    NotAPlace {
+        /// The file.
+        path: PathBuf,
+        /// The destination.
+        to: PathBuf,
+    },
+
+    /// Something that is not a folder is where one of the destination's folders would be.
+    #[error("{} is not a folder; choose another path", .path.display())]
+    NotAFolder {
+        /// What is there.
+        path: PathBuf,
+    },
+
+    /// A symlink is not moved.
+    #[error("{} is a link to {}; move that file instead", .path.display(), .target.display())]
+    Symlink {
+        /// The link.
+        path: PathBuf,
+        /// The file it leads to.
+        target: PathBuf,
+    },
+
+    /// The destination is on another disk.
+    #[error(
+        "{} is on another disk than {}; aeri cannot yet move files between disks",
+        .to.display(), .path.display()
+    )]
+    OtherDisk {
+        /// The file.
+        path: PathBuf,
+        /// The destination.
+        to: PathBuf,
+    },
+
+    /// The system refused to move the file, which is where it was.
+    #[error("cannot move {} to {}", .path.display(), .to.display())]
+    Move {
+        /// The file.
+        path: PathBuf,
+        /// The destination.
+        to: PathBuf,
+        /// What the system reported.
+        source: io::Error,
+    },
+
+    /// The file moved, and the library could not record it.
+    #[error(
+        "{} is now at {}, but the library did not record it; scan the folder, or run \
+         `aeri reconnect` with these two paths",
+        .path.display(), .to.display()
+    )]
+    NotStored {
+        /// Where the file was.
+        path: PathBuf,
+        /// Where it is.
+        to: PathBuf,
+        /// Why it was not recorded.
+        source: Box<LibraryError>,
     },
 
     /// The file's tags cannot be written.
@@ -231,29 +353,61 @@ fn check_all(
 ) {
     let kind = |changes| JobKind::Check { changes };
     let mut running = running(notify, changes, kind, stopper);
+    let plan = Plan::of(changes);
     let mut seen = Seen::new();
     let mut checked = Vec::new();
     let mut files = changes.files().iter();
     while !(reply.is_closed() || stopper.stop_requested())
         && let Some(file) = files.next()
     {
-        let result = as_this_files_error(file.path(), || {
-            let tags = prepare(file, &mut seen)?;
-            Ok(check(file.path(), file.stamp(), &tags)?)
+        let index = checked.len();
+        let result = as_this_files_error(file.path(), || match file.change() {
+            Change::Tags(change) => {
+                let tags = prepare(file, change, &mut seen)?;
+                Ok(check(file.path(), file.stamp(), &tags)?)
+            }
+            Change::Move { to } => {
+                prepare_move(&plan, index, file, to, &mut seen)?;
+                Ok(Box::default())
+            }
         });
         checked.push(Checked {
             path: file.path().to_owned(),
-            other_links: other_links(file.path()),
+            other_links: match file.change() {
+                Change::Tags(_) => other_links(file.path()),
+                Change::Move { .. } => 0,
+            },
             result,
         });
         running.advance(1);
     }
+    refuse_blocked(changes, &plan, &mut checked);
     let report = CheckReport {
         files: checked.into(),
         not_attempted: files.map(|file| file.path().to_owned()).collect(),
     };
     if reply.send(report).is_err() {
         tracing::debug!("nobody was waiting for the check");
+    }
+}
+
+/// Refuses each move that waits for one that cannot be made. A file a stopped check did not
+/// reach blocks nothing: nothing says it cannot move.
+fn refuse_blocked(changes: &ChangeSet, plan: &Plan<'_>, checked: &mut [Checked]) {
+    // A holder comes before whatever waits for it, so one pass follows a chain to its end.
+    for &index in &plan.order {
+        let stays = plan
+            .holder(index)
+            .and_then(|holder| checked.get(holder))
+            .is_some_and(|holder| holder.result.is_err());
+        let to = changes.files().get(index).map(FileChange::change);
+        if stays
+            && let Some(Change::Move { to }) = to
+            && let Some(file) = checked.get_mut(index)
+            && file.result.is_ok()
+        {
+            file.result = Err(ApplyError::Exists { path: to.clone() });
+        }
     }
 }
 
@@ -277,7 +431,8 @@ fn as_this_files_error<T>(
     })
 }
 
-/// Writes each file until one fails, it is asked to stop or nobody awaits the report any more.
+/// Writes or moves each file until one fails, it is asked to stop or nobody awaits the report
+/// any more.
 fn apply_all(
     changes: &Arc<ChangeSet>,
     reply: oneshot::Sender<ApplyReport>,
@@ -287,29 +442,56 @@ fn apply_all(
 ) {
     let kind = |changes| JobKind::Write { changes };
     let mut running = running(notify, changes, kind, stopper);
+    let plan = Plan::of(changes);
     let mut seen = Seen::new();
     let mut interner = Interner::default();
     let mut rewrites = Vec::new();
+    // Whether a move is stored that no snapshot has yet.
+    let mut unpublished = false;
     let mut applied = Vec::new();
     let mut failed = None;
-    let mut files = changes.files().iter();
+    let mut files = plan
+        .order
+        .iter()
+        .filter_map(|&index| Some((index, changes.files().get(index)?)));
     while !(reply.is_closed() || stopper.stop_requested())
-        && let Some(file) = files.next()
+        && let Some((index, file)) = files.next()
     {
         let path = file.path().to_owned();
-        // Only the staging is caught: it has all the parsing, and a panic in it cannot have
-        // replaced the file.
-        let written = as_this_files_error(file.path(), || {
-            let tags = prepare(file, &mut seen)?;
-            Ok(stage(file.path(), file.stamp(), &tags)?)
-        })
-        .and_then(|staged| Ok(staged.commit()?));
+        let written = match file.change() {
+            Change::Tags(change) => {
+                // Only the staging is caught: it has all the parsing, and a panic in it cannot
+                // have replaced the file.
+                as_this_files_error(file.path(), || {
+                    let tags = prepare(file, change, &mut seen)?;
+                    Ok(stage(file.path(), file.stamp(), &tags)?)
+                })
+                .and_then(|staged| Ok(staged.commit()?))
+                .map(|written| {
+                    read_back(&path, written.stamp, &mut interner, &mut rewrites);
+                    written.normalizations
+                })
+            }
+            Change::Move { to } => {
+                // The owner takes a track's tags from the snapshot by its path, which must not
+                // still have the one that has just left.
+                if unpublished && plan.holder(index).is_some() {
+                    publish_moves(writer);
+                    unpublished = false;
+                }
+                prepare_move(&plan, index, file, to, &mut seen)
+                    .and_then(|()| relocate::perform(&path, to))
+                    .and_then(|now| {
+                        unpublished |= store_move(&path, now, writer)?;
+                        Ok(Box::default())
+                    })
+            }
+        };
         match written {
-            Ok(written) => {
-                read_back(&path, written.stamp, &mut interner, &mut rewrites);
+            Ok(normalizations) => {
                 applied.push(Applied {
                     path,
-                    normalizations: written.normalizations,
+                    normalizations,
                 });
                 running.advance(1);
             }
@@ -320,17 +502,58 @@ fn apply_all(
         }
     }
     // Even when nobody awaits the report: the files are written all the same.
+    if unpublished {
+        publish_moves(writer);
+    }
     publish(rewrites, writer);
     let report = ApplyReport {
         applied: applied.into(),
         failed,
-        not_attempted: files.map(|file| file.path().to_owned()).collect(),
+        not_attempted: files.map(|(_, file)| file.path().to_owned()).collect(),
     };
     if let Err(report) = reply.send(report) {
         tracing::warn!(
             written = report.applied.len(),
             "a write of a change set was abandoned"
         );
+    }
+}
+
+/// Sends the writer a job and waits for its answer; `None` when it has stopped.
+fn ask<T>(
+    writer: &mpsc::UnboundedSender<library::Job>,
+    job: impl FnOnce(oneshot::Sender<T>) -> library::Job,
+) -> Option<T> {
+    let (done, answer) = oneshot::channel();
+    writer.send(job(done)).ok()?;
+    answer.blocking_recv().ok()
+}
+
+/// Has the writer move the track of the file that went from `from` to `to`, and waits for it.
+/// Returns whether it moved one, which no snapshot has yet.
+fn store_move(
+    from: &Path,
+    to: PathBuf,
+    writer: &mpsc::UnboundedSender<library::Job>,
+) -> Result<bool, ApplyError> {
+    let answer = ask(writer, |done| library::Job::Moved {
+        from: from.to_owned(),
+        to: to.clone(),
+        done,
+    });
+    answer
+        .unwrap_or(Err(LibraryError::Stopped))
+        .map_err(|source| ApplyError::NotStored {
+            path: from.to_owned(),
+            to,
+            source: Box::new(source),
+        })
+}
+
+/// Has the writer publish the moves it has stored, and waits until it has.
+fn publish_moves(writer: &mpsc::UnboundedSender<library::Job>) {
+    if ask(writer, |done| library::Job::Publish { done }).is_none() {
+        tracing::debug!("the library writer stopped before it published the moved files");
     }
 }
 
@@ -367,9 +590,7 @@ fn publish(rewrites: Vec<Rewrite>, writer: &mpsc::UnboundedSender<library::Job>)
     if rewrites.is_empty() {
         return;
     }
-    let (done, published) = oneshot::channel();
-    let job = library::Job::Rewritten { rewrites, done };
-    if writer.send(job).is_err() || published.blocking_recv().is_err() {
+    if ask(writer, |done| library::Job::Rewritten { rewrites, done }).is_none() {
         tracing::debug!("the library writer stopped before it stored the written files");
     }
 }
@@ -378,20 +599,18 @@ fn publish(rewrites: Vec<Rewrite>, writer: &mpsc::UnboundedSender<library::Job>)
 type Seen<'a> = HashMap<PathBuf, &'a Path>;
 
 /// What is looked at before a file's contents, in the same order for a check and a write.
-fn prepare<'a>(file: &'a FileChange, seen: &mut Seen<'a>) -> Result<WritableTags, ApplyError> {
+fn prepare<'a>(
+    file: &'a FileChange,
+    change: &TagChange,
+    seen: &mut Seen<'a>,
+) -> Result<WritableTags, ApplyError> {
     let path = file.path();
-    let Change::Tags(change) = file.change();
     let tags = WritableTags::try_from(change.after())?;
     let resolved = fs_err::canonicalize(path).map_err(|source| WriteError::Io {
         path: path.to_owned(),
         source,
     })?;
-    if let Some(&first) = seen.get(&resolved) {
-        return Err(ApplyError::SameFile {
-            path: path.to_owned(),
-            first: first.to_owned(),
-        });
-    }
+    first_time(&resolved, path, seen)?;
     // A file replaced by a copy needs no permission of its own, but one that is read-only says
     // that it is not to be changed.
     writable(&resolved, Access::WRITE_OK, || ApplyError::ReadOnlyFile {
@@ -406,6 +625,44 @@ fn prepare<'a>(file: &'a FileChange, seen: &mut Seen<'a>) -> Result<WritableTags
     }
     seen.insert(resolved, path);
     Ok(tags)
+}
+
+/// [`prepare`], for the move of the file at `index` to `to`.
+fn prepare_move<'a>(
+    plan: &Plan<'_>,
+    index: usize,
+    file: &'a FileChange,
+    to: &Path,
+    seen: &mut Seen<'a>,
+) -> Result<(), ApplyError> {
+    if let Some(refusal) = plan.refusal(index) {
+        return Err(refusal);
+    }
+    let path = file.path();
+    // A link is refused as one, not as the same file as what it points to.
+    let resolved = fs_err::canonicalize(path)
+        .ok()
+        .filter(|_| !path.is_symlink());
+    if let Some(resolved) = &resolved {
+        first_time(resolved, path, seen)?;
+    }
+    // A destination that a write has already freed reads as free; only a check finds it held.
+    relocate::prepare(path, file.stamp(), to, plan.holder(index).is_some())?;
+    if let Some(resolved) = resolved {
+        seen.insert(resolved, path);
+    }
+    Ok(())
+}
+
+/// Refuses a file that an earlier change of the job has under another path.
+fn first_time(resolved: &Path, path: &Path, seen: &Seen<'_>) -> Result<(), ApplyError> {
+    match seen.get(resolved) {
+        Some(&first) => Err(ApplyError::SameFile {
+            path: path.to_owned(),
+            first: first.to_owned(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Asks the system whether `path` may be used as `wanted`, without opening it.

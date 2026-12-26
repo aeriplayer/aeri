@@ -739,6 +739,83 @@ async fn a_track_that_cannot_be_looked_for_keeps_its_place_when_a_copy_is_named(
     assert_eq!(entry_paths(&world.library), [Source::File(old)]);
 }
 
+/// The writer's store over a database holding one track at `/old`, and what it tells.
+fn store_with_a_track() -> (
+    Store,
+    Notify,
+    std::sync::mpsc::Receiver<LibraryEvent>,
+    tempfile::TempDir,
+) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let connection = crate::schema::connect(&directory.path().join("library.db")).expect("opens");
+    insert(&connection, 1, "/old", Some("flac"));
+    title(&connection, 1, "kept");
+    let (store, _) = Store::open(connection).expect("loads");
+    let (events, told) = std::sync::mpsc::channel();
+    let notify: Notify = std::sync::Arc::new(move |event| {
+        events.send(event).expect("the test listens");
+    });
+    (store, notify, told, directory)
+}
+
+#[test]
+fn a_file_a_scan_reconnected_first_counts_as_moved() {
+    let (mut store, notify, told, _directory) = store_with_a_track();
+    move_row(&store.connection, 1, Path::new("/new")).expect("the scan moves it");
+
+    let stored = super::moved(&mut store, Path::new("/old"), Path::new("/new"), &notify);
+
+    assert_eq!(stored, Ok(false));
+    assert_eq!(told.try_recv().ok(), None);
+    assert_eq!(
+        rows(&store.connection),
+        [(1, b"/new".to_vec(), 1, Some("kept".to_owned()))]
+    );
+}
+
+#[test]
+fn a_track_a_scan_marked_missing_meanwhile_is_there_again_once_its_move_is_stored() {
+    let (mut store, notify, told, _directory) = store_with_a_track();
+    store
+        .connection
+        .execute("UPDATE track SET missing = 1", [])
+        .expect("marked");
+
+    let stored = super::moved(&mut store, Path::new("/old"), Path::new("/new"), &notify);
+
+    assert_eq!(stored, Ok(true));
+    assert_eq!(
+        told.try_recv().ok(),
+        Some(LibraryEvent::Moved(vec![("/old".into(), "/new".into())]))
+    );
+    let missing: i64 = store
+        .connection
+        .query_row("SELECT missing FROM track", [], |row| row.get(0))
+        .expect("there is one row");
+    assert_eq!(missing, 0);
+}
+
+/// A row left by a file that was deleted says less than the file that now takes its path.
+#[test]
+fn a_missing_row_at_the_new_path_gives_its_entries_and_not_its_tags() {
+    let connection = database();
+    insert(&connection, 1, "/old", Some("flac"));
+    insert(&connection, 2, "/new", Some("flac"));
+    title(&connection, 1, "the file's");
+    title(&connection, 2, "a deleted file's");
+    connection
+        .execute("UPDATE track SET missing = 1 WHERE id = 2", [])
+        .expect("marked");
+
+    let joined = move_row(&connection, 1, Path::new("/new")).expect("joins");
+
+    assert_eq!(joined, Some(2));
+    assert_eq!(
+        rows(&connection),
+        [(1, b"/new".to_vec(), 1, Some("the file's".to_owned()))]
+    );
+}
+
 /// An MP3 as some encoders write it: without the frame that states how long it is.
 fn headerless_mp3() -> Vec<u8> {
     let bytes = fs_err::read(fixture("no-tags.mp3")).expect("reads");
