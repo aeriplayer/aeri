@@ -26,6 +26,7 @@ mod message;
 mod persist;
 mod player;
 mod playlist;
+mod restore;
 mod searcher;
 mod sequence;
 mod settings;
@@ -38,8 +39,9 @@ pub use aeri_core::{ChangeSet, FileStamp, Job, JobId, JobKind, PlaybackOrder, St
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
 pub use aeri_library::{
-    Applied, ApplyError, ApplyReport, CheckReport, Checked, Cover, CoverError, CoverFormat, Failed,
-    LibraryError, Normalization, OtherTag, ScanReport, Snapshot, TagProblem, TagsError, WriteError,
+    Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyReason,
+    Cover, CoverError, CoverFormat, Failed, LibraryError, Normalization, OtherTag, RestoreError,
+    Restored, ScanReport, Snapshot, TagProblem, TagsError, WriteError, copies,
 };
 pub use aeri_script::{Fallbacks, Query};
 pub use error::{PlayerError, SequenceError};
@@ -48,6 +50,7 @@ pub use locations::{LocationError, default_database, default_settings, prepare_d
 pub use m3u::{M3uExport, parse_m3u, write_m3u};
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
+pub use restore::restore;
 pub use sequence::Sequence;
 pub use settings::SettingsError;
 pub use state::{PlayerState, ResumePoint, Seek};

@@ -2,7 +2,7 @@
 //! `import`, `export`.
 
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aeri_player::{PlayerError, PlaylistId, TagEdits, TagSelection};
@@ -10,6 +10,25 @@ use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::output;
 use crate::script;
+
+/// Puts `copy` back in place of the database, or with none lists the copies.
+pub(crate) fn restore(database: &Path, copy: Option<PathBuf>) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    let Some(copy) = copy else {
+        let copies = aeri_player::copies(database)?;
+        if copies.is_empty() {
+            writeln!(stdout, "{}", output::no_copies(database))?;
+        }
+        for copy in copies {
+            writeln!(stdout, "{}", output::copy(&copy))?;
+        }
+        return Ok(());
+    };
+    let database = aeri_player::prepare_database(database.to_owned())?;
+    let restored = aeri_player::restore(&database, &copy)?;
+    writeln!(stdout, "{}", output::restored(&restored))?;
+    Ok(())
+}
 
 pub(crate) async fn scan(player: &aeri_player::Player, directory: &Path) -> Result<()> {
     let report = player

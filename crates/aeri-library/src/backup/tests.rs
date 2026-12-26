@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use proptest::prelude::*;
 use rusqlite::Connection;
 
-use super::{Reason, parent_of, reason_of};
+use super::{CopyReason, parent_of, reason_of};
 
 use crate::schema::{MIGRATIONS, STEPS};
 use crate::testing::silent;
@@ -306,7 +306,7 @@ fn what_an_interrupted_copy_left_is_removed_before_the_next() {
 fn only_a_name_of_the_shape_aeri_gives_is_taken_for_a_copy() {
     assert_eq!(
         reason_of("20261225T140307.123Z-v4-migration.db"),
-        Some(Reason::Migration)
+        Some(CopyReason::Migration)
     );
     for name in [
         "20261225T140307Z-v4-migration.db",
@@ -337,7 +337,7 @@ proptest! {
     fn every_name_given_to_a_copy_is_recognized(
         time in "[0-9]{8}T[0-9]{6}\\.[0-9]{3}Z",
         version in any::<u32>(),
-        reason in prop::sample::select(Reason::ALL.to_vec()),
+        reason in prop::sample::select(CopyReason::ALL.to_vec()),
     ) {
         let name = format!("{time}-v{version}-{}.db", reason.name());
         prop_assert_eq!(reason_of(&name), Some(reason));

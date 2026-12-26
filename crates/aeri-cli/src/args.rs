@@ -109,6 +109,18 @@ pub(crate) enum Command {
         directory: PathBuf,
     },
 
+    /// Put a copy of the database back, or with no copy list those there are. The database it
+    /// replaces is kept among them.
+    ///
+    /// aeri must not have the database open. A copy that is damaged, made by a newer aeri, or not
+    /// aeri's is refused. After restoring a copy from an older aeri, scan again to bring the
+    /// tracks up to date.
+    Restore {
+        /// A name from the list, or the path of a copy.
+        #[arg(value_name = "COPY")]
+        copy: Option<PathBuf>,
+    },
+
     /// Say where a file that another program moved is now. Its track takes the new path and
     /// keeps its places in the playlists and the queue. No file is touched.
     Reconnect {
