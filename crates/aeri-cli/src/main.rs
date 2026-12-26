@@ -87,6 +87,7 @@ async fn run(cli: Cli) -> Result<()> {
             query,
             edits,
             write,
+            skip_unwritable,
         } => {
             // Refuse edits that contradict each other before opening the library.
             let edits = edits.into_tag_edits()?;
@@ -95,6 +96,7 @@ async fn run(cli: Cli) -> Result<()> {
                 &query,
                 &edits,
                 write,
+                skip_unwritable,
             )
             .await
         }

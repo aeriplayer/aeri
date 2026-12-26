@@ -239,14 +239,14 @@ impl Commands {
         self
     }
 
-    /// The same commands, which answer the first check with `check` and the first apply with
-    /// `apply`, and record each call in `calls`, for a test. `None` is an answer that never
-    /// comes.
+    /// The same commands, which answer the checks with `check` and the applies with `apply`, one
+    /// answer to a call in order, and record each call in `calls`, for a test. A call past the
+    /// last answer is never answered.
     #[cfg(test)]
     pub(crate) fn reviewing(
         mut self,
-        check: Option<Result<CheckReport, PlayerError>>,
-        apply: Option<Result<ApplyReport, PlayerError>>,
+        check: impl IntoIterator<Item = Result<CheckReport, PlayerError>>,
+        apply: impl IntoIterator<Item = Result<ApplyReport, PlayerError>>,
         calls: Rc<RefCell<Vec<Review>>>,
     ) -> Self {
         self.check = answering(check, Review::Check, Rc::clone(&calls));
@@ -297,14 +297,18 @@ impl Commands {
 
 #[cfg(test)]
 fn answering<R: 'static>(
-    answer: Option<Result<R, PlayerError>>,
+    answers: impl IntoIterator<Item = Result<R, PlayerError>>,
     call: fn(Arc<ChangeSet>) -> Review,
     calls: Rc<RefCell<Vec<Review>>>,
 ) -> Ask<R> {
-    let answer = RefCell::new(answer);
+    let answers = RefCell::new(
+        answers
+            .into_iter()
+            .collect::<std::collections::VecDeque<_>>(),
+    );
     Rc::new(move |changes, cx| {
         calls.borrow_mut().push(call(changes));
-        let answer = answer.borrow_mut().take();
+        let answer = answers.borrow_mut().pop_front();
         cx.spawn(async move |_| match answer {
             Some(answer) => Some(answer),
             None => std::future::pending().await,

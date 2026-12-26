@@ -756,6 +756,26 @@ async fn a_check_asked_to_stop_answers_for_the_files_it_looked_at_and_has_not_pa
 }
 
 #[tokio::test]
+async fn a_stopped_check_leaves_in_the_writable_part_the_files_it_did_not_reach() {
+    let world = World::new();
+    let [first, second, third] =
+        ["a.flac", "b.flac", "c.flac"].map(|name| world.put("no-tags.flac", name));
+    let changes = set([retitled(&first), retitled(&second), retitled(&third)]);
+    fs_err::set_permissions(&first, Permissions::from_mode(0o444)).expect("made read-only");
+    let (library, events) = listening(&world);
+    let _stopper = stop_at(&second, events);
+
+    let report = library
+        .check(Arc::clone(&changes))
+        .await
+        .expect("it is answered");
+
+    let kept = report.writable_part(&changes);
+    let kept: Vec<&Path> = kept.files().iter().map(FileChange::path).collect();
+    assert_eq!(kept, [&second, &third]);
+}
+
+#[tokio::test]
 async fn a_write_asked_to_stop_finishes_its_file_and_stores_the_tags_of_those_written() {
     let world = World::new();
     let [first, second, third] =

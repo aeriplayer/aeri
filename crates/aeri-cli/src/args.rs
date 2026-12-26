@@ -76,6 +76,11 @@ pub(crate) enum Command {
         /// Write the changes to the files.
         #[arg(long)]
         write: bool,
+
+        /// Leave out the files that cannot be written, naming them, and go on with the rest.
+        /// Without this, one such file stops them all.
+        #[arg(long)]
+        skip_unwritable: bool,
     },
 
     /// Make a playlist that a query fills and keeps current, and make it the one `play` plays.
@@ -475,12 +480,14 @@ mod tests {
             query,
             edits,
             write,
+            skip_unwritable,
         } = cli.command
         else {
             panic!("not tag");
         };
         assert_eq!(query, "q");
         assert!(write);
+        assert!(!skip_unwritable);
         assert_eq!(edits.set, [pair("A", "b=c"), pair("A", " d ")]);
         assert_eq!(edits.add, [pair("G", "-x")]);
         assert_eq!(edits.remove, [FieldName::from("M")]);
