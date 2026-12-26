@@ -1,8 +1,9 @@
 //! The settings file, `config.toml`: what the user can change about aeri without
 //! rebuilding it. For now it holds the fallback table of the script language.
 //!
-//! The file is written once, with the defaults in full, and never again: the file is the whole
-//! truth, and an entry the user deletes stays deleted.
+//! The file is written once, with the defaults in full, and never again. A section missing from it
+//! takes its defaults, so that a file written before a section existed still works; a section that
+//! is there is the whole truth, and an entry the user deletes from it stays deleted.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -66,8 +67,8 @@ pub enum SettingsError {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    #[serde(default)]
-    fallbacks: BTreeMap<String, Vec<String>>,
+    /// `None` when the file has no such section, which is not the same as an empty one.
+    fallbacks: Option<BTreeMap<String, Vec<String>>>,
 }
 
 /// The fallback table in the file at `path`. A file that does not exist is created first, holding
@@ -100,8 +101,11 @@ fn parse(path: &Path, text: &str) -> Result<Fallbacks, SettingsError> {
         message: error.message().to_owned(),
     })?;
 
+    let Some(entries) = file.fallbacks else {
+        return Ok(Fallbacks::defaults());
+    };
     let mut fallbacks = Fallbacks::default();
-    for (name, chain) in &file.fallbacks {
+    for (name, chain) in &entries {
         if name.is_empty() || chain.iter().any(String::is_empty) {
             return Err(SettingsError::EmptyName {
                 path: path.to_owned(),
