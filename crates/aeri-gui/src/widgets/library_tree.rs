@@ -94,9 +94,10 @@ impl Widget for LibraryTree {
 }
 
 impl LibraryTree {
-    /// Counts the first level again, and forgets the rest, when the library has changed.
+    /// Counts the first level again, and then what is open, when the library has changed. What
+    /// is open stays shown until it is counted again; what is closed is forgotten.
     fn reload(&mut self, cx: &Context<Self>) {
-        self.below.clear();
+        self.below.retain(|path, _| self.open.contains(path));
         self.counting.clear();
         let library = Arc::clone(self.library.read(cx));
         let key = self.levels[0].clone();
@@ -106,6 +107,8 @@ impl LibraryTree {
                 .await;
             this.update(cx, |this, cx| {
                 this.roots = found;
+                // A node closed since the library changed still holds what it held before.
+                this.below.retain(|path, _| this.open.contains(path));
                 // What was open is counted again, now that the library is as it is.
                 let open: Vec<Path> = this.open.iter().cloned().collect();
                 for path in open {
