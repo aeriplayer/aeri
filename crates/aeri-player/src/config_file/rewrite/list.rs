@@ -113,7 +113,6 @@ pub(super) fn value(
             let mut out = Vec::new();
             for (i, (path, node)) in entries.iter().enumerate() {
                 out.push(match (get(old, path), get(new, path)) {
-                    (Some(was), Some(is)) if same(was, is) => Element::Old(i, None),
                     (Some(was), Some(is)) => {
                         // The key as it is spelled, then the value.
                         let key = list.elements.get(i)?.body;
@@ -323,17 +322,21 @@ impl<'t> List<'t> {
     /// The list holding `elements`, spaced as this one is.
     fn write(&self, elements: Vec<Element>) -> String {
         let plain = |lead: &str| !lead.contains(['\n', '#']);
-        let multiline = !self.head.is_empty()
-            || !plain(self.closing)
-            || self
-                .elements
-                .iter()
-                .any(|element| !plain(element.lead) || element.tail.ends_with('\n'));
-        let first_space = self.elements.first().map_or("", |element| element.lead);
+        // Whether a new element gets a line of its own, as the last one has.
+        let multiline = self
+            .elements
+            .last()
+            .map_or(!self.head.is_empty(), |element| {
+                element.tail.ends_with('\n')
+            });
         let next_space = self.elements.get(1).map_or(" ", |element| element.lead);
         let indent = self.elements.last().map_or("  ", |element| {
             &element.lead[element.lead.rfind('\n').map_or(0, |at| at + 1)..]
         });
+        let first_space = self
+            .elements
+            .first()
+            .map_or(if multiline { indent } else { "" }, |element| element.lead);
 
         let mut out = Vec::new();
         // Comments that a removed element did not take with it.
@@ -384,6 +387,10 @@ impl<'t> List<'t> {
         text.push_str(&left);
         if count == 0 && plain(&text[1..]) && plain(self.closing) {
             text.truncate(1);
+        } else if self.elements.is_empty() && self.open == "{" && plain(&text[1..]) {
+            // With nothing to copy the spacing of, the usual one.
+            text.insert(1, ' ');
+            text.push(' ');
         } else {
             text.push_str(self.closing);
         }

@@ -262,6 +262,97 @@ fn an_item_added_to_a_list_of_lines_gets_a_line() {
 }
 
 #[test]
+fn a_new_item_is_placed_as_the_last_one_is() {
+    let cases = [
+        // `]` on the last item's line.
+        ("a = [\n  1, 2]\n", "a = [\n  1, 2, 9]\n"),
+        ("a = [ # open\n1]\n", "a = [ # open\n1, 9]\n"),
+        (
+            "a = [\n  # one\n  1,\n]\n",
+            "a = [\n  # one\n  1,\n  9,\n]\n",
+        ),
+        ("a = [ # open\n]\n", "a = [ # open\n  9\n]\n"),
+    ];
+    for (before, expected) in cases {
+        let after = edited(before, |table| items(table, "a").push(9.into()));
+        assert_eq!(after, expected, "{before:?}");
+    }
+}
+
+#[test]
+fn an_item_added_at_the_front_leaves_the_others_their_comments() {
+    let after = edited("a = [\n  1, # one\n  2, # two\n]\n", |table| {
+        items(table, "a").insert(0, 0.into());
+    });
+
+    assert_eq!(after, "a = [\n  0,\n  1, # one\n  2, # two\n]\n");
+}
+
+#[test]
+fn a_comma_in_a_comment_does_not_separate_items() {
+    let after = edited("a = [\n  1 # one, uno\n  , 2,\n]\n", |table| {
+        items(table, "a")[0] = 3.into();
+    });
+
+    assert_eq!(after, "a = [\n  3 # one, uno\n  , 2,\n]\n");
+}
+
+#[test]
+fn a_table_added_to_an_inline_table_is_inline() {
+    let after = edited("a = { x = 1 }\n", |table| {
+        let mut new = toml::Table::new();
+        new.insert("y".to_owned(), 2.into());
+        section(table, "a").insert("t".to_owned(), new.into());
+    });
+
+    assert_eq!(after, "a = { x = 1, t = { y = 2 } }\n");
+}
+
+#[test]
+fn a_change_of_a_floats_sign_or_from_or_to_not_a_number_is_saved() {
+    let after = edited(
+        "a = nan\nb = 1.5\nc = nan\nd = 0.0\ne = +nan\nf = 1.5\n",
+        |table| {
+            table.insert("a".to_owned(), (-f64::NAN).into());
+            table.insert("b".to_owned(), f64::NAN.into());
+            table.insert("c".to_owned(), 1.5.into());
+            table.insert("d".to_owned(), (-0.0).into());
+            table.insert("f".to_owned(), 2.5.into());
+        },
+    );
+
+    assert_eq!(
+        after,
+        "a = -nan\nb = nan\nc = 1.5\nd = -0.0\ne = +nan\nf = 2.5\n"
+    );
+}
+
+#[test]
+fn the_first_elements_of_a_new_array_of_tables_get_headers() {
+    let after = edited("# keys\n", |table| {
+        let mut element = toml::Table::new();
+        element.insert("v".to_owned(), 1.into());
+        table.insert("k".to_owned(), vec![toml::Value::Table(element)].into());
+    });
+
+    assert_eq!(after, "# keys\n\n[[k]]\nv = 1\n");
+}
+
+#[test]
+fn an_element_changes_and_another_is_added_after_it() {
+    let after = edited("[[k]]\nv = 1\n\n[[k]]\nv = 2\n", |table| {
+        let elements = items(table, "k");
+        elements[1]
+            .as_table_mut()
+            .expect("a table")
+            .insert("v".to_owned(), 9.into());
+        elements.push(elements[0].clone());
+    });
+
+    assert_eq!(after, "[[k]]\nv = 1\n\n[[k]]\nv = 9\n\n[[k]]\nv = 1\n");
+}
+
+#[test]
 fn a_nested_value_changes_alone() {
     let before =
         "a = [\n  { w = 1, deep = { list = [\n    'x', # ex\n    'y',\n  ] } }, # first\n]\n";
@@ -289,7 +380,7 @@ fn an_inline_table_loses_and_gains_keys_in_place() {
 
     assert_eq!(
         after,
-        "a = { y = 2, z = 3 } # a\nb = {x = 1}\nd = { p.q = 1, p.r = 2 }\n"
+        "a = { y = 2, z = 3 } # a\nb = { x = 1 }\nd = { p.q = 1, p.r = 2 }\n"
     );
 }
 
@@ -799,8 +890,38 @@ mod generated {
         }
     }
 
+    /// Some of `0..8` in order, each perhaps left out, with new items among them.
+    fn kept_and_added() -> impl Strategy<Value = Vec<i64>> {
+        prop::collection::vec((any::<bool>(), prop::option::of(100_i64..108)), 8).prop_map(
+            |choices| {
+                (0_i64..8)
+                    .zip(choices)
+                    .flat_map(|(item, (keep, new))| new.into_iter().chain(keep.then_some(item)))
+                    .collect()
+            },
+        )
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2048))]
+
+        #[test]
+        fn an_item_that_stays_in_a_list_keeps_its_comment(wanted in kept_and_added()) {
+            let line = |item: i64| format!("  {item}, # about {item}.\n");
+            let mut text = "a = [\n".to_owned();
+            text.extend((0..8).map(line));
+            text.push_str("]\n");
+            let items: Vec<Value> = wanted.iter().copied().map(Value::from).collect();
+            let mut table = Table::new();
+            table.insert("a".to_owned(), items.into());
+
+            let after = rewrite(&text, &table).unwrap_or_default();
+
+            for item in wanted.iter().filter(|item| **item < 8) {
+                let line = line(*item);
+                prop_assert!(after.contains(&line), "lost {line:?}:\n{after}");
+            }
+        }
 
         #[test]
         fn what_is_read_back_is_exactly_what_was_asked_for(

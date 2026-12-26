@@ -182,8 +182,8 @@ impl<'d> Edits<'d> {
         for (name, value) in wanted {
             match current.get(name) {
                 None => self.insert(path, name, value)?,
-                Some(old) if !same(old, value) => self.change(path, name, old, value)?,
-                Some(_) => {}
+                // One that did not change comes out as it was written.
+                Some(old) => self.change(path, name, old, value)?,
             }
         }
         Some(())

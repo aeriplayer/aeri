@@ -207,7 +207,8 @@ impl ConfigFile {
         };
         let target = fs_err::canonicalize(&self.path).map_err(write)?;
         let permissions = fs_err::metadata(&target).map_err(write)?.permissions();
-        let file = temporary(&target, &after).map_err(write)?;
+        let file = temporary(&target, &after, permissions.clone()).map_err(write)?;
+        // Exactly the old ones, with what the umask took off.
         file.as_file().set_permissions(permissions).map_err(write)?;
         file.as_file().sync_all().map_err(write)?;
         written(&target).map_err(write)?;
@@ -256,7 +257,8 @@ fn create(
     if let Some(directory) = path.parent() {
         fs_err::create_dir_all(directory)?;
     }
-    let file = temporary(path, default)?;
+    // The mode any new file gets, less the umask; a temporary file's own is owner-only.
+    let file = temporary(path, default, Permissions::from_mode(0o666))?;
     written(path)?;
     match file.persist_noclobber(path) {
         Ok(_) => Ok(()),
@@ -265,9 +267,9 @@ fn create(
     }
 }
 
-/// A file holding `text` beside `path`, to take its place. It is on disk before it has the name,
-/// so that a crash cannot leave an empty file there.
-fn temporary(path: &Path, text: &str) -> io::Result<NamedTempFile> {
+/// A file holding `text` beside `path`, to take its place, readable by no more than `permissions`
+/// says. It is on disk before it has the name, so that a crash cannot leave an empty file there.
+fn temporary(path: &Path, text: &str, permissions: Permissions) -> io::Result<NamedTempFile> {
     let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(ErrorKind::InvalidInput.into());
     };
@@ -276,8 +278,7 @@ fn temporary(path: &Path, text: &str) -> io::Result<NamedTempFile> {
     let mut file = tempfile::Builder::new()
         .prefix(&prefix)
         .suffix(".aeri-tmp")
-        // The mode any new file gets, less the umask; a temporary file's own is owner-only.
-        .permissions(Permissions::from_mode(0o666))
+        .permissions(permissions)
         .tempfile_in(directory)?;
     file.write_all(text.as_bytes())?;
     file.as_file().sync_all()?;
