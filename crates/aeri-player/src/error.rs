@@ -72,6 +72,10 @@ pub enum PlayerError {
     #[error("cannot look for the cover")]
     Cover(#[from] aeri_library::CoverError),
 
+    /// No track could be measured.
+    #[error("cannot measure loudness")]
+    Scan(#[from] aeri_analysis::ScanError),
+
     /// The library failed.
     #[error("the library failed")]
     Library(#[from] aeri_library::LibraryError),

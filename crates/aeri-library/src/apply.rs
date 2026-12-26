@@ -18,12 +18,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use aeri_core::{Change, ChangeSet, FileChange, FileStamp, JobKind, Stopper};
+use aeri_core::{Change, ChangeSet, FileChange, FileStamp, JobKind, Stopper, caught};
 use rustix::fs::{Access, access};
 use rustix::io::Errno;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::caught::caught;
 use crate::intern::Interner;
 use crate::library::{self, Notify};
 use crate::read;

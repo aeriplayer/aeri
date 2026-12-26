@@ -5,9 +5,10 @@ The map and the invariants. Each crate's own design is in its rustdoc (`cargo do
 ## Codemap
 
 ```text
-aeri-core       playback and track types, tag names, text folding, planned file changes, running jobs; no workspace dependencies
+aeri-core       playback and track types, tag names, text folding, planned file changes, running jobs, ReplayGain tag text, the panic guard; no workspace dependencies
 aeri-script     formats and queries over a track; no I/O (the language: SCRIPTING.md)
 aeri-layout     the layout and keys files, parsed without a toolkit
+aeri-analysis   ReplayGain loudness and peak by ebur128, on threads of its own; writes nothing
 aeri-audio      OutputSink, CoreAudioSink, PipeWireSink, the real-time bridge, FakeSink
 aeri-decode     Decoder over symphonia: FLAC and MP3
 aeri-dsp        DspNode, the chain, the registry
@@ -29,15 +30,17 @@ flowchart TD
     gui --> layout[aeri-layout]
     gui --> script
     layout --> script
+    player --> analysis[aeri-analysis]
     player --> engine[aeri-engine]
     player --> library[aeri-library]
     player --> script
     engine --> audio[aeri-audio]
     engine --> decode[aeri-decode]
     engine --> dsp[aeri-dsp]
+    analysis --> decode
 ```
 
-`deny.toml` holds the narrow edges: only `aeri-player` reaches the engine and the library, only the engine reaches audio, decoding and DSP, and only `aeri-gui` reaches `aeri-layout` and names GPUI. Frontends, including the planned `aeri-platform`, reach the application through `aeri-player`.
+`deny.toml` holds the narrow edges: only `aeri-player` reaches the engine, the library and the analysis, only the engine reaches audio and DSP, only the engine and the analysis reach decoding, and only `aeri-gui` reaches `aeri-layout` and names GPUI. Frontends, including the planned `aeri-platform`, reach the application through `aeri-player`.
 
 A crate is created by the first task that needs it. Where code shows a better split, reshape it.
 
@@ -50,6 +53,7 @@ flowchart TD
     frontend["frontend executor<br/>GPUI's, or the CLI's"]
     player["player thread<br/>playlists, queue, order; chooses the next track"]
     search["search thread<br/>runs autoplaylist queries"]
+    analysis["analysis threads, while a scan runs<br/>decode → loudness, half the cores"]
     engine["engine thread<br/>decode → DSP → sink.write"]
     library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · daily copy"]
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
@@ -58,6 +62,7 @@ flowchart TD
     player -->|"commands: mpsc + oneshot reply"| engine
     player -->|"writes, session restore"| library
     player -->|queries| search
+    frontend -->|"loudness scan: oneshot reply"| analysis
     engine -->|"rtrb ring + atomics"| callback
     engine -.->|events| player
     library -.->|events| player
@@ -71,7 +76,7 @@ There is no application-wide async runtime. The actors are named threads whose h
 Each holds everywhere. Changing one is the owner's decision, made in the pull request that changes it.
 
 1. **One process.** No daemon, no network API, no streaming to other devices, no mobile client. Windows, Intel macOS, ARM Linux, PulseAudio, ALSA and JACK are out of scope. *A desktop player is the product; each of those is a second product.*
-2. **aeri changes nothing it was not told to.** Scanning, indexing and playing never write to the user's files. Every write is an explicit action that previews its change set and can be a dry run, and a default may suggest a change, never make one. What aeri derives (normalised names, folded keys, computed gain) lives in its own database. *A library is years of someone's curation.*
+2. **aeri changes nothing it was not told to.** Scanning, indexing and playing never write to the user's files. Every write is an explicit action that previews its change set and can be a dry run, and a default may suggest a change, never make one. What aeri derives (normalised names, folded keys) lives in its own database. *A library is years of someone's curation.*
 3. **The audio callback is real-time.** No allocation or deallocation; no lock, channel, or `OnceLock` initialisation; no I/O or syscall beyond the audio API's; no logging; nothing that can panic, such as indexing, `unwrap` or overflowing arithmetic. Its inputs are the ring's consumer and the bridge's atomics (`aeri-audio`'s `bridge` rustdoc). No tool fully guards this: the allocation guard catches only the paths a test reaches. The target is zero underruns, not low latency: buffer generously. *A glitch is the one failure a listener always hears.*
 4. **State has one owner.** Long-lived mutable state belongs to one thread, reached by commands on a channel with a reply, published on a `watch` channel, with must-not-miss events on a channel of their own. A thread waits only on threads below it in the threads graph; whatever goes up, an event or a search result, is sent without waiting on an unbounded channel. Across crates the crate graph and the `UnboundedSender` that `Engine::new` and `Library::open` take enforce this; an event that carries a reply channel, or a wait between threads of one crate, is caught only in review. Shared data is immutable behind `Arc`. One exception, the flag behind `aeri_core::Stopper`: an atomic shared between threads that only goes from unset to set, guards no other data, and that no thread waits on. *No locks to order, no cycle of waits to deadlock, and a slow reader can never stall a writer.*
 5. **Frontends reach the application through one concrete `Player` handle.** It is a struct, not a trait: tests use the real `Player` over `FakeSink`. Platform integrations (MPRIS, Now Playing) are frontends too. *One seam to keep stable, and no mock to drift.*

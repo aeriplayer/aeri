@@ -4,37 +4,24 @@
 //! [`DecodeError::Panicked`], so the playback thread skips it as it does any track that fails.
 //! This is the playback thread's side only: nothing is caught in the audio callback.
 
-use std::panic::{self, AssertUnwindSafe};
 use std::time::Duration;
 
-use aeri_core::{ReplayGain, StreamSpec};
+use aeri_core::{ReplayGain, StreamSpec, caught};
 use aeri_decode::{DecodeError, Decoder};
 
 use crate::Opener;
 
 /// `open`, with a panic in it or in the decoder it gives made into an error.
+///
+/// Nothing half-changed is used after a panic: an opener keeps nothing between files, a decoder
+/// that panicked is only dropped, and the playback thread changes nothing of its own until the
+/// decoder has answered.
 pub(crate) fn opener(open: Opener) -> Opener {
     Box::new(move |source| {
         caught(|| {
             open(source).map(|decoder| -> Box<dyn Decoder> { Box::new(Guarded::new(decoder)) })
         })
         .unwrap_or_else(|reason| Err(DecodeError::Panicked { reason }))
-    })
-}
-
-/// Runs `work`, giving what it said if it panicked.
-///
-/// `AssertUnwindSafe` holds for what this module runs. An opener keeps nothing between files.
-/// A decoder that panicked is only dropped, and the playback thread changes nothing
-/// of its own until the decoder has answered.
-fn caught<T>(work: impl FnOnce() -> T) -> Result<T, Box<str>> {
-    panic::catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
-        payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("it gave no reason")
-            .into()
     })
 }
 
