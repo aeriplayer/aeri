@@ -14,6 +14,7 @@ use aeri_core::{
 use rusqlite::{Connection, Row};
 
 use crate::intern::Interner;
+use crate::plays;
 use crate::read::TrackRead;
 use crate::scan;
 
@@ -152,12 +153,27 @@ impl Catalog {
     pub(crate) fn remove(&mut self, id: i64) {
         self.0.remove(&id);
     }
+
+    /// Gives a track its play count. A snapshot already published keeps the track as it was.
+    /// Whether the catalog has the track.
+    pub(crate) fn set_play_count(&mut self, id: i64, count: u64) -> bool {
+        self.0
+            .get_mut(&id)
+            .map(|entry| Arc::make_mut(&mut entry.track).play_count = count)
+            .is_some()
+    }
 }
 
 /// An entry built from what the reader found, with its strings shared through `interner`.
-pub(crate) fn built(read: &TrackRead, stamp: Option<FileStamp>, interner: &mut Interner) -> Entry {
+pub(crate) fn built(
+    read: &TrackRead,
+    stamp: Option<FileStamp>,
+    play_count: u64,
+    interner: &mut Interner,
+) -> Entry {
     let mut track = Track::new(read.track.source.clone());
     track.properties = read.track.properties.clone();
+    track.play_count = play_count;
     track.tags = read
         .tags
         .iter()
@@ -184,8 +200,9 @@ const ONE_TRACK: &str = "SELECT id, path, duration_ns, sample_rate, channels, bi
 const ONE_TRACKS_TAGS: &str = "SELECT track_id, field, value FROM tag WHERE track_id = ?1 \
                                ORDER BY field, ordinal";
 
-/// Every present track, from two ordered queries.
+/// Every present track, from two ordered queries and one of the plays.
 pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite::Result<Catalog> {
+    let play_counts = plays::counts(connection)?;
     let mut track_statement = connection.prepare(TRACKS)?;
     let mut tag_statement = connection.prepare(TAGS)?;
     let track_rows =
@@ -208,6 +225,7 @@ pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite
             pairs.push((field, value));
         }
         track.tags = pairs.into_iter().collect::<Tags>();
+        track.play_count = play_counts.get(&id).copied().unwrap_or(0);
         catalog.insert(id, Entry::new(Arc::new(track), stamp));
     }
     Ok(catalog)
@@ -233,6 +251,7 @@ pub(crate) fn load_one(
         .query_map([id], |row| tag_pair(row, interner))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     track.tags = pairs.into_iter().collect::<Tags>();
+    track.play_count = plays::count_of(connection, id)?;
     Ok(Some(Entry::new(Arc::new(track), stamp)))
 }
 

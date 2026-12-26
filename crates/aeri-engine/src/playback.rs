@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::mem;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use aeri_audio::OutputSink;
 use aeri_core::{PlaybackState, ReplayGainMode, SampleRate, StreamSpec, Track, Transport, Volume};
@@ -85,14 +85,15 @@ pub(crate) struct Playback {
     last_published: Instant,
 }
 
-/// The track being decoded, and the one before it while that is still audible.
+/// The track being decoded, and those before it while they are still audible.
 struct Active {
     track: Arc<Track>,
     decoder: Box<dyn Decoder>,
     /// Where `track` starts in the sink's frame count.
     start: Segment,
-    /// The previous track, after a gapless change, until the sink reaches `start`.
-    previous: Option<(Arc<Track>, Segment)>,
+    /// The tracks before `track`, oldest first, after gapless changes, each until the sink
+    /// reaches the one after it. More than one only when a track is shorter than the output holds.
+    previous: VecDeque<(Arc<Track>, Segment)>,
     /// Tracks taken from the slot, with the sink frame they start at, whose `NowPlaying` is due.
     announce: VecDeque<(u64, Arc<Track>)>,
     /// A track already announced by `TookNext` that a seek pulled back from a pending reopen.
@@ -121,6 +122,47 @@ struct Segment {
     frame: u64,
     position: Duration,
     rate: SampleRate,
+    /// How much of the track was heard before `frame`, which a seek starts again from zero.
+    heard: Duration,
+    /// When the track's first audio reached the output.
+    began: Option<SystemTime>,
+}
+
+impl Segment {
+    fn new(frame: u64, position: Duration, rate: SampleRate) -> Self {
+        Self {
+            frame,
+            position,
+            rate,
+            heard: Duration::ZERO,
+            began: None,
+        }
+    }
+
+    /// How much of the track had been heard once the output had played `played` frames.
+    fn heard_by(&self, played: u64) -> Duration {
+        self.heard + self.rate.duration_of(played.saturating_sub(self.frame))
+    }
+
+    /// Notes when the track began to be heard, the output having played `played` frames.
+    fn hear(&mut self, played: u64) {
+        if played > self.frame && self.began.is_none() {
+            self.began = Some(SystemTime::now());
+        }
+    }
+}
+
+/// Says that `track` is no longer heard, the output having played `played` frames when it stopped
+/// being. Nothing is said of a track none of which was heard.
+fn let_go(events: &mut Emit, track: Arc<Track>, mut segment: Segment, played: u64) {
+    segment.hear(played);
+    if let Some(began) = segment.began {
+        events(EngineEvent::Heard {
+            track,
+            heard: segment.heard_by(played),
+            began,
+        });
+    }
 }
 
 impl Active {
@@ -139,12 +181,8 @@ impl Active {
         Self {
             track,
             decoder,
-            start: Segment {
-                frame: 0,
-                position,
-                rate,
-            },
-            previous: None,
+            start: Segment::new(0, position, rate),
+            previous: VecDeque::new(),
             announce,
             deferred: None,
             block: Vec::new(),
@@ -153,6 +191,39 @@ impl Active {
             paused: false,
             end: End::NotYet,
         }
+    }
+
+    /// The frame at which the track after `previous[index]` starts.
+    fn end_of_previous(&self, index: usize) -> u64 {
+        self.previous
+            .get(index + 1)
+            .map_or(self.start.frame, |(_, next)| next.frame)
+    }
+
+    /// Lets go of each previous track the output has played to its end.
+    fn let_previous_go(&mut self, events: &mut Emit, played: u64) {
+        while !self.previous.is_empty() {
+            let end = self.end_of_previous(0);
+            if played < end {
+                return;
+            }
+            if let Some((track, segment)) = self.previous.pop_front() {
+                let_go(events, track, segment, end);
+            }
+        }
+    }
+
+    /// Lets go of every track that was being heard: nothing more of them will be.
+    fn let_all_go(mut self, events: &mut Emit, played: u64) {
+        self.let_previous_go(events, played);
+        while let Some((track, segment)) = self.previous.pop_front() {
+            let end = self
+                .previous
+                .front()
+                .map_or(self.start.frame, |(_, next)| next.frame);
+            let_go(events, track, segment, played.min(end));
+        }
+        let_go(events, self.track, self.start, played);
     }
 }
 
@@ -204,9 +275,20 @@ impl Playback {
                 self.refresh();
             }
         }
+        self.stop_hearing();
         self.flush();
-        self.active = None;
         self.refresh();
+    }
+
+    /// Drops what is playing, saying what of it was heard. Call it before anything discards
+    /// the output's count. Whether anything was playing.
+    fn stop_hearing(&mut self) -> bool {
+        let played = self.sink.frames_played();
+        let Some(active) = self.active.take() else {
+            return false;
+        };
+        active.let_all_go(&mut self.events, played);
+        true
     }
 
     /// Discards what the output holds and what the chain remembers.
@@ -232,7 +314,7 @@ impl Playback {
                 (reply, Ok(()))
             }
             Command::Stop(reply) => {
-                if self.active.take().is_some() {
+                if self.stop_hearing() {
                     self.flush();
                     self.sink.set_paused(false);
                 }
@@ -302,12 +384,12 @@ impl Playback {
         from: Duration,
     ) -> Result<(), EngineError> {
         let spec = decoder.spec();
+        self.stop_hearing();
         // An output whose device went away unused is opened again: only `write` says so.
         if self.opened.is_some_and(|(open, _)| open == spec) && self.sink.write(&[]).is_ok() {
             self.sink.flush();
         } else {
             self.opened = None;
-            self.active = None;
             let negotiated = self.sink.configure(spec)?;
             if negotiated != spec {
                 tracing::warn!(
@@ -338,15 +420,21 @@ impl Playback {
     fn seek(&mut self, to: Duration) -> Result<(), EngineError> {
         let active = self.active.as_mut().ok_or(EngineError::NotPlaying)?;
         let landed = active.decoder.seek(to)?;
+        // What the flush discards is not heard, and the tracks before this one end with it.
+        let played = self.sink.frames_played();
+        active.let_previous_go(&mut self.events, played);
+        while let Some((track, segment)) = active.previous.pop_front() {
+            let_go(&mut self.events, track, segment, played);
+        }
         self.sink.flush();
         self.chain.reset();
-        let rate = active.decoder.spec().sample_rate;
+        active.start.hear(played);
         active.start = Segment {
+            heard: active.start.heard_by(played),
             frame: 0,
             position: landed,
-            rate,
+            ..active.start
         };
-        active.previous = None;
         active.block.clear();
         active.offset = 0;
         active.written = 0;
@@ -402,6 +490,9 @@ impl Playback {
             }
             Err(error) => {
                 if let Some((track, at)) = self.heard(played) {
+                    if let Some(active) = self.active.take() {
+                        active.let_all_go(&mut self.events, played);
+                    }
                     self.output_failed(track, Some(at), &error);
                 }
             }
@@ -453,16 +544,14 @@ impl Playback {
         if decoder.spec() == active.decoder.spec() {
             self.chain
                 .start_track(&TrackStart::new(decoder.spec(), decoder.replay_gain()));
-            let start = Segment {
-                frame: active.written,
-                position: Duration::ZERO,
-                rate: decoder.spec().sample_rate,
-            };
+            let start = Segment::new(active.written, Duration::ZERO, decoder.spec().sample_rate);
             active
                 .announce
                 .push_back((active.written, Arc::clone(&next)));
             let finished = mem::replace(&mut active.track, next);
-            active.previous = Some((finished, mem::replace(&mut active.start, start)));
+            active
+                .previous
+                .push_back((finished, mem::replace(&mut active.start, start)));
             active.decoder = decoder;
             active.block.clear();
             active.offset = 0;
@@ -490,10 +579,14 @@ impl Playback {
             return;
         }
         self.announce(None);
-        let Some(active) = self.active.take() else {
+        let Some(mut active) = self.active.take() else {
             return;
         };
-        match active.end {
+        let written = active.written;
+        let end = mem::replace(&mut active.end, End::NotYet);
+        // Drained: everything written was heard.
+        active.let_all_go(&mut self.events, written);
+        match end {
             End::Reopen(track, decoder) => {
                 if let Err(error) = self.start(Arc::clone(&track), decoder, true, Duration::ZERO) {
                     self.output_failed(track, Some(Duration::ZERO), &error);
@@ -506,16 +599,17 @@ impl Playback {
     /// The output was lost with all the audio written to it, `played` frames of it heard.
     fn lost_while_draining(&mut self, played: u64, error: &(dyn std::error::Error + 'static)) {
         let heard = self.heard(played);
-        let Some(active) = self.active.take() else {
+        let Some(mut active) = self.active.take() else {
             return;
         };
         let resume = if played < active.written {
             heard.map(|(track, at)| (track, Some(at)))
-        } else if let End::Reopen(next, _) = active.end {
+        } else if let End::Reopen(next, _) = mem::replace(&mut active.end, End::NotYet) {
             Some((next, Some(Duration::ZERO)))
         } else {
-            Some((active.track, None))
+            Some((Arc::clone(&active.track), None))
         };
+        active.let_all_go(&mut self.events, played);
         if let Some((track, at)) = resume {
             self.output_failed(track, at, error);
         }
@@ -539,10 +633,12 @@ impl Playback {
     /// most every [`PUBLISH_EVERY`].
     fn refresh(&mut self) {
         let played = self.sink.frames_played();
-        if let Some(active) = &mut self.active
-            && played >= active.start.frame
-        {
-            active.previous = None;
+        if let Some(active) = &mut self.active {
+            active.let_previous_go(&mut self.events, played);
+            for (_, segment) in &mut active.previous {
+                segment.hear(played);
+            }
+            active.start.hear(played);
         }
         self.announce(Some(played));
         let snapshot = self.snapshot(played);
@@ -565,9 +661,10 @@ impl Playback {
         };
         let (track, segment) = active
             .previous
-            .as_ref()
-            .filter(|_| played < active.start.frame)
-            .map_or((&active.track, active.start), |(track, segment)| {
+            .iter()
+            .enumerate()
+            .find(|&(index, _)| played < active.end_of_previous(index))
+            .map_or((&active.track, active.start), |(_, (track, segment))| {
                 (track, *segment)
             });
         let transport = if active.paused {
@@ -673,7 +770,9 @@ mod tests {
         let (first, second) = (fixture(), fixture());
         let decoder = (playback.open)(&second.source).expect("the fixture opens");
         let mut active = Active::new(Arc::clone(&second), decoder, Duration::ZERO, false);
-        active.previous = Some((Arc::clone(&first), active.start));
+        active
+            .previous
+            .push_back((Arc::clone(&first), active.start));
         active.start.frame = 44_100;
         playback.active = Some(active);
         let heard = |played| {

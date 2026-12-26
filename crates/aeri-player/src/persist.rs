@@ -1,7 +1,9 @@
 //! The player's state in the library's terms, and back.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use aeri_core::{PlaybackOrder, ReplayGainMode, Source, Track, Volume};
 use aeri_library::{Edit, Resume, Session, State};
@@ -18,6 +20,14 @@ pub(crate) struct Restored {
     pub(crate) volume: Volume,
     pub(crate) replay_gain: ReplayGainMode,
     pub(crate) resume: Option<ResumePoint>,
+}
+
+/// One play of the track at `path`, which began at `began`.
+pub(crate) fn add_play(path: &Path, began: SystemTime) -> Edit {
+    Edit::AddPlay {
+        path: path.to_owned(),
+        began,
+    }
 }
 
 /// A sequence, volume, gain and resume point from what was stored. Anything stored that does not
