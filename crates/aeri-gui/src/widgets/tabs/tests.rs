@@ -448,6 +448,30 @@ fn a_confirmation_ends_when_its_playlist_is_gone_and_not_before(app: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn an_edit_ends_when_its_playlist_is_gone_and_not_before(app: &mut TestAppContext) {
+    let (state, ids) = state_with(&["second"]);
+    let mut without = state.clone();
+    without.playlists = state.playlists.iter().take(1).cloned().collect();
+    let (harness, cx) = harness(app, state.clone());
+    let at = tab_at(cx, 1);
+    press(cx, at, Modifiers::none(), 2);
+
+    harness.session.update(cx, |session, cx| {
+        *session = state;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(named(&harness, cx), Some(ids[1]), "it is still there");
+
+    harness.session.update(cx, |session, cx| {
+        *session = without;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(named(&harness, cx), None);
+}
+
+#[gpui_kit::test]
 fn losing_focus_ends_an_edit_and_a_cancel_for_another_playlist_does_not(app: &mut TestAppContext) {
     let (state, ids) = state_with(&["second"]);
     let (harness, cx) = harness(app, state);
