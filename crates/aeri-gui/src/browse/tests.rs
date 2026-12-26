@@ -1,5 +1,8 @@
-use aeri_core::Track;
+use std::sync::Arc;
+
+use aeri_core::{Source, Track};
 use aeri_layout::path_query;
+use aeri_player::Snapshot;
 use aeri_script::{Fallbacks, Key, Query};
 use gpui_kit::{AppContext as _, TestAppContext};
 
@@ -15,7 +18,7 @@ fn query(source: &str) -> Query {
     Query::parse(source, &Fallbacks::default()).expect("a query")
 }
 
-fn titles(tracks: &[std::sync::Arc<Track>]) -> Vec<String> {
+fn titles(tracks: &[Arc<Track>]) -> Vec<String> {
     tracks
         .iter()
         .map(|track| track.tags.title().unwrap_or_default().to_owned())
@@ -56,6 +59,41 @@ fn a_part_chooses_the_tracks_it_matches_in_album_order_and_the_view_shows_them(
     assert_eq!(
         app.read_entity(&rig.viewed, |viewed, _| *viewed),
         Viewed::Selection
+    );
+}
+
+#[gpui_kit::test]
+fn an_album_of_several_discs_is_chosen_one_disc_after_the_other(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let tracks = [("2", "2"), ("1", "2"), ("2", "1"), ("1", "1")]
+        .into_iter()
+        .map(|(disc, number)| {
+            let mut track = Track::new(Source::File(format!("/m/{disc}-{number}.flac").into()));
+            track.tags = [
+                ("ALBUM", "Both"),
+                ("TITLE", &format!("{disc}-{number}")),
+                ("DISCNUMBER", disc),
+                ("TRACKNUMBER", number),
+            ]
+            .into_iter()
+            .map(|(name, value)| (name.into(), Arc::from(value)))
+            .collect();
+            Arc::new(track)
+        })
+        .collect();
+    rig.library.update(app, |library, cx| {
+        *library = Arc::new(Snapshot::from_tracks(tracks));
+        cx.notify();
+    });
+
+    rig.browse
+        .update(app, |browse, cx| browse.set(Part::Tree, album("Both"), cx));
+    app.run_until_parked();
+
+    let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
+    assert_eq!(
+        titles(&chosen.expect("chosen")),
+        ["1-1", "1-2", "2-1", "2-2"]
     );
 }
 
@@ -174,7 +212,7 @@ fn a_changed_library_chooses_again(app: &mut TestAppContext) {
     let mut more = catalog();
     more.truncate(2);
     rig.library.update(app, |library, cx| {
-        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(more));
+        *library = Arc::new(Snapshot::from_tracks(more));
         cx.notify();
     });
     app.run_until_parked();
