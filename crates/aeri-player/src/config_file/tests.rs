@@ -437,6 +437,15 @@ fn a_new_key_of_a_table_that_dotted_keys_make_is_written_dotted() {
 }
 
 #[test]
+fn a_table_that_dotted_keys_make_stays_when_emptied() {
+    let after = edited("[t]\nx.y = 1\nz = 2\n", |table| {
+        remove(section(section(table, "t"), "x"), "y");
+    });
+
+    assert_eq!(after, "[t]\nz = 2\nx = {}\n");
+}
+
+#[test]
 fn elements_of_an_array_of_tables_come_and_go_with_their_comments() {
     let before = "# keys\n\n# one\n[[k]]\nv = 1\n\n# two\n[[k]]\nv = 2\n\n# three\n[[k]]\nv = 3\n";
     let element = |v: i64| {
@@ -890,37 +899,43 @@ mod generated {
         }
     }
 
-    /// Some of `0..8` in order, each perhaps left out, with new items among them.
-    fn kept_and_added() -> impl Strategy<Value = Vec<i64>> {
-        prop::collection::vec((any::<bool>(), prop::option::of(100_i64..108)), 8).prop_map(
-            |choices| {
-                (0_i64..8)
-                    .zip(choices)
-                    .flat_map(|(item, (keep, new))| new.into_iter().chain(keep.then_some(item)))
-                    .collect()
-            },
-        )
+    /// A short list of few values, so that they repeat.
+    fn items() -> impl Strategy<Value = Vec<i64>> {
+        prop::collection::vec(0_i64..3, 0..8)
+    }
+
+    /// How many items the two have in common, in order: the slow way, trying every choice of `old`.
+    fn common(old: &[i64], new: &[i64]) -> usize {
+        (0_u32..1 << old.len())
+            .filter(|chosen| {
+                let mut new = new.iter();
+                old.iter()
+                    .enumerate()
+                    .filter(|(at, _)| chosen & (1 << at) != 0)
+                    .all(|(_, item)| new.any(|other| other == item))
+            })
+            .map(|chosen| chosen.count_ones() as usize)
+            .max()
+            .unwrap_or(0)
     }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2048))]
 
         #[test]
-        fn an_item_that_stays_in_a_list_keeps_its_comment(wanted in kept_and_added()) {
-            let line = |item: i64| format!("  {item}, # about {item}.\n");
+        fn as_many_items_of_a_list_as_can_stay_keep_their_comments(old in items(), new in items()) {
+            let line = |(at, item): (usize, &i64)| format!("  {item}, # about {at}.\n");
             let mut text = "a = [\n".to_owned();
-            text.extend((0..8).map(line));
+            text.extend(old.iter().enumerate().map(line));
             text.push_str("]\n");
-            let items: Vec<Value> = wanted.iter().copied().map(Value::from).collect();
+            let values: Vec<Value> = new.iter().copied().map(Value::from).collect();
             let mut table = Table::new();
-            table.insert("a".to_owned(), items.into());
+            table.insert("a".to_owned(), values.into());
 
             let after = rewrite(&text, &table).unwrap_or_default();
 
-            for item in wanted.iter().filter(|item| **item < 8) {
-                let line = line(*item);
-                prop_assert!(after.contains(&line), "lost {line:?}:\n{after}");
-            }
+            let stayed = old.iter().enumerate().filter(|item| after.contains(&line(*item))).count();
+            prop_assert!(stayed >= common(&old, &new), "{text}---\n{after}");
         }
 
         #[test]

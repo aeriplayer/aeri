@@ -209,7 +209,7 @@ impl<'d> Edits<'d> {
         match (old, new) {
             // A table with no header exists only through what is in it.
             (Value::Table(old), Value::Table(new))
-                if self.header(&path).is_some() || old.keys().any(|key| new.contains_key(key)) =>
+                if self.header(&path).is_some() || !new.is_empty() =>
             {
                 self.table(&path, old, new)
             }
@@ -232,10 +232,8 @@ impl<'d> Edits<'d> {
         for change in list::align(old, new) {
             match change {
                 list::Change::Kept(index) => next = index + 1,
-                list::Change::Removed(index) => {
-                    self.delete(&step(path, Step::Index(index)));
-                    next = index + 1;
-                }
+                // What follows it is one that stays, or nothing: never one added.
+                list::Change::Removed(index) => self.delete(&step(path, Step::Index(index))),
                 list::Change::Changed(index, to) => {
                     let element = step(path, Step::Index(index));
                     let (Value::Table(old), Value::Table(new)) = (old.get(index)?, new.get(to)?)
