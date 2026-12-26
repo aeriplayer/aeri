@@ -1160,6 +1160,29 @@ fn a_held_enter_on_the_previews_cancel_button_does_not_open_it_again(app: &TestA
 }
 
 #[gpui_kit::test]
+fn cancel_after_leaving_files_out_keeps_the_edits(app: &TestAppContext) {
+    let library = Library::new(&[
+        ("a.flac", "cover-embedded.flac"),
+        ("b.mp3", "cover-embedded.mp3"),
+    ]);
+    let changes = library.retitle(&["a.flac", "b.mp3"]);
+    library.make_read_only("a.flac");
+    let (calls, cx) = reviewing(app, library.check(&changes), None);
+    open_on(cx, 0, 1);
+    type_text(cx, "x");
+    let typed = edits(cx);
+    click_id(cx, "save-tags");
+    click_id(cx, "leave-out");
+    assert_eq!(calls.borrow().len(), 2, "both checks");
+
+    click_id(cx, "cancel-preview");
+
+    assert!(!previewing(cx));
+    assert!(dialog_is_open(cx));
+    assert_eq!(edits(cx), typed);
+}
+
+#[gpui_kit::test]
 fn close_after_a_write_closes_the_editor_too(app: &TestAppContext) {
     let (_library, check, apply) = reports(false);
     let (_calls, cx) = reviewing(app, check, Some(apply));

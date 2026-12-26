@@ -11,7 +11,7 @@
 //! A parser that panics on one file makes that file's error, [`ApplyError::Panicked`], and the
 //! thread goes on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::iter;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,19 @@ impl CheckReport {
     #[must_use]
     pub fn passed(&self) -> bool {
         self.not_attempted.is_empty() && self.files.iter().all(|file| file.result.is_ok())
+    }
+
+    /// `changes`, which this is the report of, without the files that cannot be written. Files a
+    /// stopped check did not reach stay: nothing says they cannot be written.
+    #[must_use]
+    pub fn writable_part(&self, changes: &ChangeSet) -> ChangeSet {
+        let refused: HashSet<&Path> = self
+            .files
+            .iter()
+            .filter(|file| file.result.is_err())
+            .map(|file| file.path.as_path())
+            .collect();
+        changes.filtered(|file| !refused.contains(file.path()))
     }
 }
 

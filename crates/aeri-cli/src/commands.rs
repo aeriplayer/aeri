@@ -47,12 +47,14 @@ pub(crate) fn search(
 }
 
 /// Shows what `edits` would change in the tracks `query` matches, checks each file that would
-/// change, and with `write` writes them. One file that fails its check stops all of them.
+/// change, and with `write` writes them. One file that fails its check stops all of them, unless
+/// `skip_unwritable` leaves it out.
 pub(crate) async fn tag(
     player: &aeri_player::Player,
     query: &str,
     edits: &TagEdits,
     write: bool,
+    skip_unwritable: bool,
 ) -> Result<()> {
     let query = script::query(query, &player.fallbacks())?;
     // The paths, their tags and their stamps must all come from this one snapshot.
@@ -77,20 +79,24 @@ pub(crate) async fn tag(
             output::checked(&file.path, file.other_links, &file.result)
         )?;
     }
-    let unwritable = report
-        .files
-        .iter()
-        .filter(|file| file.result.is_err())
-        .count();
-    if unwritable > 0 {
-        bail!(output::refused(unwritable, report.files.len()));
+    let writable = report.writable_part(&changes);
+    let unwritable = changes.files().len() - writable.files().len();
+    if unwritable > 0 && (!skip_unwritable || writable.is_empty()) {
+        bail!(output::refused(unwritable, changes.files().len()));
+    }
+    for file in report.files.iter().filter(|file| file.result.is_err()) {
+        writeln!(io::stderr(), "{}", output::left_out(&file.path))?;
     }
     if !write {
-        writeln!(io::stdout(), "{}", output::would_change(report.files.len()))?;
+        writeln!(
+            io::stdout(),
+            "{}",
+            output::would_change(writable.files().len())
+        )?;
         return Ok(());
     }
 
-    let report = player.apply(changes).await?;
+    let report = player.apply(Arc::new(writable)).await?;
     let said = writeln!(io::stdout(), "{}", output::wrote(report.applied.len()));
     // A closed stdout must not hide where a write stopped.
     if let Some(failed) = report.failed {

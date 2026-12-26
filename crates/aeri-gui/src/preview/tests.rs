@@ -87,11 +87,6 @@ fn harness_with_jobs(
     changes: ChangeSet,
     answers: Answers,
 ) -> (Calls, Entity<Arc<[Job]>>, &mut VisualTestContext) {
-    app.update(|cx| {
-        gpui_kit::init(cx);
-        tokens::install(cx);
-    });
-    bind_default_keys(app);
     let calls = Calls::default();
     let sent = Rc::clone(&calls);
     let commands = Commands::recorded_by(move |command| panic!("sent {command:?}")).reviewing(
@@ -100,10 +95,35 @@ fn harness_with_jobs(
         sent,
     );
     let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));
-    let cx = empty_window(app);
-    cx.update(|window, cx| super::open(changes, &commands, &jobs, window, cx));
-    redraw(cx);
+    let cx = open_with_jobs(app, changes, &commands, &jobs);
     (calls, jobs, cx)
+}
+
+/// A window with the preview of `changes` open over `commands`.
+fn open_preview<'a>(
+    app: &'a TestAppContext,
+    changes: ChangeSet,
+    commands: &Commands,
+) -> &'a mut VisualTestContext {
+    let jobs = app.update(|cx| cx.new(|_| Arc::from([])));
+    open_with_jobs(app, changes, commands, &jobs)
+}
+
+fn open_with_jobs<'a>(
+    app: &'a TestAppContext,
+    changes: ChangeSet,
+    commands: &Commands,
+    jobs: &Entity<Arc<[Job]>>,
+) -> &'a mut VisualTestContext {
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        tokens::install(cx);
+    });
+    bind_default_keys(app);
+    let cx = empty_window(app);
+    cx.update(|window, cx| super::open(changes, commands, jobs, window, cx));
+    redraw(cx);
+    cx
 }
 
 /// Lists a job of this kind and nothing else, `done` of two files into it.
@@ -409,6 +429,111 @@ fn a_file_with_an_error_blocks_accepting_and_shows_why(app: &TestAppContext) {
     key(cx, "enter");
 
     assert_eq!(applies(&calls), 0);
+}
+
+/// Three files, those of `bad` read-only, and the change set that retitles all of them.
+fn three_files(bad: &[&str]) -> (Library, ChangeSet) {
+    let library = Library::new(&[
+        ("a.flac", "cover-embedded.flac"),
+        ("b.mp3", "cover-embedded.mp3"),
+        ("c.flac", "cover-embedded.flac"),
+    ]);
+    let changes = library.retitle(&["a.flac", "b.mp3", "c.flac"]);
+    for name in bad {
+        library.make_read_only(name);
+    }
+    (library, changes)
+}
+
+#[gpui_kit::test]
+fn leaving_out_the_bad_file_checks_the_others_again_and_writes_only_them(app: &TestAppContext) {
+    let (library, changes) = three_files(&["b.mp3"]);
+    let others = library.retitle(&["a.flac", "c.flac"]);
+    let answers = [&changes, &others].map(|changes| Ok(library.check(changes)));
+    let calls = Calls::default();
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}")).reviewing(
+        answers,
+        None,
+        Rc::clone(&calls),
+    );
+    let cx = open_preview(app, changes.clone(), &commands);
+    assert_eq!(button(cx, "leave-out").as_deref(), Some("Leave out 1 file"));
+
+    click_id(cx, "leave-out");
+
+    assert_eq!(button(cx, "leave-out"), None);
+    let drawn = labels(cx);
+    assert!(
+        drawn.contains(&"Preview changes to 2 files".to_owned()),
+        "{drawn:?}"
+    );
+    assert!(
+        !drawn.iter().any(|text| text.contains("b.mp3")),
+        "{drawn:?}"
+    );
+    assert_eq!(
+        button(cx, "accept-preview").as_deref(),
+        Some("Write 2 files")
+    );
+    // The button that had the focus has gone, and the dialog's keys still work.
+    key(cx, "enter");
+
+    let others = Arc::new(others);
+    assert_eq!(
+        *calls.borrow(),
+        [
+            Review::Check(Arc::new(changes)),
+            Review::Check(Arc::clone(&others)),
+            Review::Apply(others),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_held_enter_on_leave_out_writes_nothing(app: &TestAppContext) {
+    let (library, changes) = three_files(&["b.mp3"]);
+    let others = library.retitle(&["a.flac", "c.flac"]);
+    let answers = [&changes, &others].map(|changes| Ok(library.check(changes)));
+    let calls = Calls::default();
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}")).reviewing(
+        answers,
+        None,
+        Rc::clone(&calls),
+    );
+    let cx = open_preview(app, changes, &commands);
+    tab_to(cx, "leave-out");
+
+    hold_enter(cx);
+    release_enter(cx);
+
+    assert_eq!(calls.borrow().len(), 2, "both checks");
+    assert_eq!(applies(&calls), 0);
+}
+
+#[gpui_kit::test]
+fn when_every_file_is_bad_there_is_nothing_to_accept(app: &TestAppContext) {
+    let (library, changes) = three_files(&["a.flac", "b.mp3", "c.flac"]);
+    let answers = checked(library.check(&changes));
+    let (calls, cx) = harness(app, changes, answers);
+    assert_eq!(
+        button(cx, "leave-out").as_deref(),
+        Some("Leave out 3 files")
+    );
+
+    click_id(cx, "leave-out");
+    click_id(cx, "accept-preview");
+    key(cx, "enter");
+
+    assert_eq!(calls.borrow().len(), 1, "the first check alone");
+    assert!(dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn there_is_nothing_to_leave_out_after_a_check_that_passed(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (_calls, cx) = harness(app, changes, answers);
+
+    assert_eq!(button(cx, "leave-out"), None);
 }
 
 #[gpui_kit::test]

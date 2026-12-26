@@ -157,6 +157,13 @@ impl ChangeSet {
         &self.0
     }
 
+    /// The changes `keep` accepts. It does not know whether some only make sense together, as
+    /// the moves of one folder do.
+    #[must_use]
+    pub fn filtered(&self, mut keep: impl FnMut(&FileChange) -> bool) -> Self {
+        Self(self.0.iter().filter(|file| keep(file)).cloned().collect())
+    }
+
     /// Whether no file is to be changed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -368,6 +375,17 @@ mod tests {
 
         assert_eq!(paths, [Path::new("a/b"), Path::new("a-b")]);
         assert!(!set.is_empty());
+    }
+
+    #[test]
+    fn a_filtered_set_holds_the_accepted_changes_in_path_order() {
+        let set =
+            ChangeSet::new([retitle("c"), retitle("a"), retitle("b")]).expect("distinct paths");
+
+        let kept = set.filtered(|file| file.path() != Path::new("b"));
+
+        let paths: Vec<_> = kept.files().iter().map(FileChange::path).collect();
+        assert_eq!(paths, [Path::new("a"), Path::new("c")]);
     }
 
     #[test]
