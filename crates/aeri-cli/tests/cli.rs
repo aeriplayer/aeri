@@ -717,6 +717,49 @@ mod tests {
         assert!(!shown.contains('\x1b'), "{shown:?}");
     }
 
+    #[test]
+    fn replaygain_shows_what_it_measured_and_writes_only_when_told() {
+        let world = World::new();
+        let file = world.put("no-tags.flac", "a.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let before = fs_err::read(&file).expect("it reads");
+
+        let dry = world.stdout(&["replaygain", ""]);
+
+        assert!(dry.contains("REPLAYGAIN_TRACK_GAIN: (none) →"), "{dry}");
+        assert!(dry.contains("REPLAYGAIN_TRACK_PEAK: (none) →"), "{dry}");
+        assert!(dry.contains("1 file would change"), "{dry}");
+        assert_eq!(fs_err::read(&file).expect("it reads"), before);
+
+        let written = world.stdout(&["replaygain", "", "--write"]);
+        let later = world.stdout(&["replaygain", "", "--write"]);
+        let again = world.stdout(&["replaygain", "", "--again"]);
+
+        assert!(written.contains("wrote 1 file"), "{written}");
+        assert_eq!(later.trim(), "0 files would change");
+        assert_eq!(again.trim(), "0 files would change");
+    }
+
+    #[test]
+    fn replaygain_names_what_it_cannot_measure_and_goes_on() {
+        let world = World::new();
+        world.put("no-tags.flac", "a.flac");
+        let broken = world.put("no-tags.flac", "b.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        fs_err::write(&broken, "not audio").expect("it is overwritten");
+
+        let output = world.aeri(&["replaygain", ""]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(output.status.success(), "{stderr}");
+        assert!(stdout.contains("1 file would change"), "{stdout}");
+        assert!(
+            stderr.contains("not measured") && stderr.contains("b.flac"),
+            "{stderr}"
+        );
+    }
+
     /// Imports the fixtures as the playlist `name`.
     fn import(world: &World, name: &str) {
         world.put("no-tags.flac", "a.flac");

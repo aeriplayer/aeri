@@ -11,7 +11,7 @@ use std::time::Duration;
 use aeri_core::{PlaybackState, Transport, Volume};
 use aeri_player::{
     ApplyError, BackupCopy, CopyReason, Normalization, PlaybackOrder, PlayerState, Playlist,
-    Position, Restored,
+    Position, Restored, UnmeasuredError,
 };
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
@@ -285,6 +285,16 @@ pub(crate) fn refused(unwritable: usize, files: usize) -> String {
 /// A file that `--skip-unwritable` leaves as it is. Why is in the lines of the check.
 pub(crate) fn left_out(path: &Path) -> String {
     format!("left out {}", Quoted(path))
+}
+
+/// A file a `ReplayGain` scan has no values for, and why.
+pub(crate) fn unmeasured(path: &Path, error: &UnmeasuredError) -> String {
+    let causes: Vec<String> = anyhow::Chain::new(error).map(ToString::to_string).collect();
+    format!(
+        "not measured: {}: {}",
+        Quoted(path),
+        Printable(&causes.join(": "))
+    )
 }
 
 /// How many files were written.

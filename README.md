@@ -48,6 +48,7 @@ aeri import mix.m3u8                    # a playlist named after the file
 aeri export "mix" out.m3u8 [--force]    # never replaces a file unless told to
 aeri --database ~/aeri.db play          # use another database
 aeri tag "bjork" --set GENRE=Pop        # show what would change in the tracks a query matches
+aeri replaygain "bjork"                 # measure their loudness and show the ReplayGain values
 ```
 
 The database is `~/Library/Application Support/aeri/library.db` on macOS and `~/.local/share/aeri/library.db` (or `$XDG_DATA_HOME/aeri/library.db`) on Linux. Before a new version of aeri changes its format, a copy is made in `library.db.backups/` beside it, and the last three are kept. A database named with `--database` has its copies in a directory of its own, `<database>.backups/`. Each copy is an ordinary SQLite file, named for the UTC time it was made.
@@ -65,6 +66,12 @@ A track is its path, so a file that another program moves or renames becomes a n
 
 ```sh
 aeri tag "bjork" --set GENRE=Pop --add GENRE=Electronic --remove COMMENT --write
+```
+
+`aeri replaygain <query>` measures each matching track that has no track gain: its loudness by EBU R128, brought to -18 LUFS as ReplayGain 2.0 does, and its largest sample. A mono track is measured as heard from both speakers, and one too short or quiet to measure gets `0.00 dB`. It shows the `REPLAYGAIN_TRACK_GAIN` and `REPLAYGAIN_TRACK_PEAK` each file would get, and **nothing is written without `--write`**. A run without it keeps nothing, so a later one measures again. `--again` also measures the tracks that have a gain, and `--skip-unwritable` is as for `tag`. A file that cannot be measured is named on standard error, and the rest go on. It uses at most half the processor's cores. Album values are not measured yet.
+
+```sh
+aeri replaygain "bjork" --write
 ```
 
 `aeri play <paths>` plays from a playlist called `play`, emptied each time. Quitting with `q` or Ctrl-C keeps your place; `aeri play` resumes the same track at the same position. A shuffled session resumes the same track and draws a fresh order around it.
@@ -94,7 +101,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Playback, the library, scripting and a first GUI are built. The database is copied before it is migrated, and `aeri restore` puts a copy back; there is no daily copy yet. The library can write FLAC and MP3 tags, replacing each file atomically. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel; when some files cannot be written, you can leave them out and write the rest. The GUI's status bar shows each scan, check and write that has run for a second with its progress, the rescans that follow a change under a scanned folder included. A scan, check or write that a caller started has a Stop button there; a stopped scan keeps what it read and reports that it was stopped, while an automatic rescan has none. Nothing in the GUI starts a scan yet. A `ReplayGain` menu beside the play controls shows whether off, track or album is chosen and changes it; the choice is kept after a restart. The tag preview shows how many files its own check or write has done, and a write can be stopped from it: the files already written stay written, and the report lists them and those not attempted.
+Playback, the library, scripting and a first GUI are built. The database is copied before it is migrated, and `aeri restore` puts a copy back; there is no daily copy yet. The library can write FLAC and MP3 tags, replacing each file atomically. Track ReplayGain can be measured and written from the command line with `aeri replaygain`; album values and a scan from the GUI are not built yet. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel; when some files cannot be written, you can leave them out and write the rest. The GUI's status bar shows each scan, check and write that has run for a second with its progress, the rescans that follow a change under a scanned folder included. A scan, check or write that a caller started has a Stop button there; a stopped scan keeps what it read and reports that it was stopped, while an automatic rescan has none. Nothing in the GUI starts a scan yet. A `ReplayGain` menu beside the play controls shows whether off, track or album is chosen and changes it; the choice is kept after a restart. The tag preview shows how many files its own check or write has done, and a write can be stopped from it: the files already written stay written, and the report lists them and those not attempted.
 
 ## Building from source
 

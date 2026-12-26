@@ -9,11 +9,10 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
-use aeri_core::Moves;
+use aeri_core::{Moves, caught};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use tokio::sync::oneshot;
 
-use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::library::{LibraryEvent, Notify};

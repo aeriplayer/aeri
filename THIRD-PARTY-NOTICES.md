@@ -9,8 +9,8 @@ The `symphonia` crates are version 0.6.1 with one fix of ours. The source they a
 
 ## Licences
 
-- Apache License 2.0 (88)
-- MIT License (29)
+- Apache License 2.0 (92)
+- MIT License (30)
 - Unicode License v3 (21)
 - Mozilla Public License 2.0 (6)
 - ISC License (2)
@@ -1319,6 +1319,7 @@ limitations under the License.
 
 Used by:
 
+- [bitflags 1.3.2](https://github.com/bitflags/bitflags)
 - [bitflags 2.13.2](https://github.com/bitflags/bitflags)
 - [cfg-if 1.0.5](https://github.com/rust-lang/cfg-if)
 - [coreaudio-rs 0.14.2](https://github.com/RustAudio/coreaudio-rs.git)
@@ -1847,6 +1848,7 @@ limitations under the License.
 
 Used by:
 
+- [aeri-analysis 0.1.0](https://github.com/aeriplayer/aeri)
 - [aeri-audio 0.1.0](https://github.com/aeriplayer/aeri)
 - [aeri-cli 0.1.0](https://github.com/aeriplayer/aeri)
 - [aeri-core 0.1.0](https://github.com/aeriplayer/aeri)
@@ -1857,6 +1859,8 @@ Used by:
 - [aeri-player 0.1.0](https://github.com/aeriplayer/aeri)
 - [aeri-script 0.1.0](https://github.com/aeriplayer/aeri)
 - [anyhow 1.0.104](https://github.com/dtolnay/anyhow)
+- [dasp_frame 0.11.0](https://github.com/rustaudio/dasp.git)
+- [dasp_sample 0.11.0](https://github.com/rustaudio/sample.git)
 - [document-features 0.2.12](https://github.com/slint-ui/document-features)
 - [libc 0.2.191](https://github.com/rust-lang/libc)
 - [litrs 1.0.1](https://github.com/LukasKalbertodt/litrs)
@@ -2050,6 +2054,36 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
 OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
+
+```
+
+## MIT License
+
+Used by:
+
+- [ebur128 0.1.11](https://github.com/sdroege/ebur128)
+
+```text
+Copyright (c) 2011 Jan Kokemüller
+Copyright (c) 2020 Sebastian Dröge <sebastian@centricular.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 ```
 

@@ -1,0 +1,24 @@
+[package]
+name                   = "aeri-analysis"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+rust-version.workspace = true
+publish.workspace      = true
+description            = "Loudness measurement: ReplayGain values from a track's audio"
+
+[lints]
+workspace = true
+
+[dependencies]
+aeri-core.workspace   = true
+aeri-decode.workspace = true
+ebur128.workspace     = true
+rayon.workspace       = true
+thiserror.workspace   = true
+tokio.workspace       = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

@@ -216,7 +216,7 @@ impl TagEdits {
         self.0.is_empty()
     }
 
-    fn applied(&self, before: &Tags) -> Tags {
+    pub(crate) fn applied(&self, before: &Tags) -> Tags {
         let edited: Vec<(&FieldName, Vec<Arc<str>>)> = self
             .0
             .iter()
