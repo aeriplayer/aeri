@@ -12,7 +12,7 @@ use gpui_kit::{App, AppContext as _, Entity};
 use tokio::sync::watch;
 
 use crate::browse::Browse;
-use crate::commands::{Commands, LastError};
+use crate::commands::{Commands, LastError, Made};
 use crate::moved::{Moved, Sources};
 use crate::replay_gain::Scan;
 
@@ -34,6 +34,8 @@ pub(crate) struct Models {
     pub(crate) replay_gain: Entity<Scan>,
     /// What the playlist view shows.
     pub(crate) viewed: Entity<Viewed>,
+    /// The playlist just made, which the playlist view then shows and its tab names.
+    pub(crate) made: Entity<Made>,
     /// What the tree, the filters and the search box choose.
     pub(crate) browse: Entity<Browse>,
     /// What the keys that belong to no widget ask of the ones that can do it.
@@ -102,7 +104,9 @@ impl Models {
         let jobs = fed(player.jobs(), cx);
         let playback = fed(player.playback(), cx);
         let fallbacks = player.fallbacks();
-        let commands = Commands::to(player, error.clone());
+        let made = cx.new(|_| None);
+        show_made(&made, &viewed, cx);
+        let commands = Commands::to(player, error.clone(), made.clone());
         let sources = Sources {
             library: library.clone(),
             session: session.clone(),
@@ -122,10 +126,25 @@ impl Models {
             jobs,
             moved: cx.new(|cx| Moved::new(sources, cx)),
             viewed,
+            made,
             commands,
             error,
         }
     }
+}
+
+/// Makes the playlist view show each playlist that `made` names.
+pub(crate) fn show_made(made: &Entity<Made>, viewed: &Entity<Viewed>, cx: &mut App) {
+    let viewed = viewed.clone();
+    cx.observe(made, move |made, cx| {
+        if let Some(playlist) = *made.read(cx) {
+            viewed.update(cx, |viewed, cx| {
+                *viewed = Viewed::Playlist(Some(playlist));
+                cx.notify();
+            });
+        }
+    })
+    .detach();
 }
 
 /// A model of `receiver`'s value, updated on GPUI's executor whenever it changes. The task ends

@@ -20,6 +20,12 @@ use aeri_player::{
 use aeri_script::{Query, SortKey};
 use gpui_kit::{App, Entity, SharedString, Task};
 
+/// What a new playlist is called until it is renamed.
+pub(crate) const NEW_PLAYLIST: &str = "New playlist";
+
+/// What a new autoplaylist is called until it is renamed.
+pub(crate) const NEW_AUTOPLAYLIST: &str = "New autoplaylist";
+
 /// One request to the player.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Command {
@@ -82,6 +88,8 @@ pub(crate) enum Command {
     },
     /// Make an empty playlist.
     CreatePlaylist { name: String },
+    /// Make a playlist that `query` fills.
+    CreateAutoplaylist { name: String, query: Query },
     /// Give a playlist another name.
     RenamePlaylist { playlist: PlaylistId, name: String },
     /// Delete a playlist, which nothing undoes.
@@ -97,6 +105,9 @@ pub(crate) enum Command {
 
 /// The last command's error, or `None` when it succeeded.
 pub(crate) type LastError = Option<SharedString>;
+
+/// The last playlist a command made empty or from a query, which is then shown and named.
+pub(crate) type Made = Option<PlaylistId>;
 
 type Measure = Rc<dyn Fn(ReplayGainPlan, &mut App) -> Task<Answer<ReplayGainReport>>>;
 type Sender = Rc<dyn Fn(Command, &mut App)>;
@@ -198,7 +209,7 @@ impl<F> Recall for Loan<F> {
 
 impl Commands {
     /// Commands that `player` carries out on GPUI's executor, recording each outcome in `error`.
-    pub(crate) fn to(player: Player, error: Entity<LastError>) -> Self {
+    pub(crate) fn to(player: Player, error: Entity<LastError>, made: Entity<Made>) -> Self {
         let lender = Rc::new(Lender {
             player: RefCell::new(Some(player)),
             ..Lender::default()
@@ -213,12 +224,23 @@ impl Commands {
         let measuring = Rc::clone(&lender);
         Self {
             send: Rc::new(move |command, cx| {
-                let error = error.clone();
+                let (error, made) = (error.clone(), made.clone());
                 let mut app = cx.to_async();
                 sending
                     .lend(cx, |player| async move {
                         let outcome = carry_out(&player, command).await;
-                        let message = outcome.err().map(|error| format!("{error}").into());
+                        let message = match outcome {
+                            Ok(playlist) => {
+                                if playlist.is_some() {
+                                    made.update(&mut app, |made, cx| {
+                                        *made = playlist;
+                                        cx.notify();
+                                    });
+                                }
+                                None
+                            }
+                            Err(error) => Some(format!("{error}").into()),
+                        };
                         error.update(&mut app, |error, cx| {
                             *error = message;
                             cx.notify();
@@ -423,8 +445,13 @@ fn answering<R: 'static>(
     })
 }
 
-async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError> {
-    match command {
+/// Carries `command` out, and returns the playlist it made for the user to name, if any.
+pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made, PlayerError> {
+    let done = match command {
+        Command::CreatePlaylist { name } => return player.create_playlist(name).await.map(Some),
+        Command::CreateAutoplaylist { name, query } => {
+            return player.create_autoplaylist(name, query).await.map(Some);
+        }
         Command::PlayEntry { playlist, entry } => player.play_entry(playlist, entry).await,
         Command::Remove { playlist, entries } => player.remove(playlist, entries).await,
         Command::Enqueue { playlist, entries } => player.enqueue(playlist, entries).await,
@@ -455,14 +482,14 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
         Command::Append { playlist, tracks } => {
             player.append(playlist, files(&tracks)).await.map(drop)
         }
-        Command::CreatePlaylist { name } => player.create_playlist(name).await.map(drop),
         Command::RenamePlaylist { playlist, name } => player.rename_playlist(playlist, name).await,
         Command::DeletePlaylist { playlist } => player.delete_playlist(playlist).await,
         Command::MovePlaylistBefore { playlist, before } => {
             player.move_playlist_before(playlist, before).await
         }
         Command::SetQuery { playlist, query } => player.set_query(playlist, query).await,
-    }
+    };
+    done.map(|()| None)
 }
 
 fn files(tracks: &[Arc<Track>]) -> Vec<PathBuf> {
