@@ -357,8 +357,8 @@ impl ReplayGainReport {
         self.stopped
     }
 
-    /// The albums that get track values only, because not every track of theirs was measured,
-    /// in the order they were planned.
+    /// The albums left without album values, because not every track of theirs was measured, in
+    /// the order they were planned. Their measured tracks get track values.
     #[must_use]
     pub fn albums_without_values(&self) -> &[Album] {
         &self.albums_without_values

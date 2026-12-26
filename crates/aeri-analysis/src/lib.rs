@@ -133,7 +133,8 @@ impl Analyzer {
     ///
     /// Waits first for a scan that is running, and calls `begin` once it is this scan's turn.
     /// What `begin` gives is called after each file, measured or not, and dropped when the scan
-    /// ends, however it ends. Asking `stopper` to stop ends the scan with what it had measured.
+    /// ends, however it ends. Both run on the scan's threads and must wait for nothing. Asking
+    /// `stopper` to stop ends the scan with what it had measured.
     ///
     /// # Errors
     ///
