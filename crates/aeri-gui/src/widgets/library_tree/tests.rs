@@ -282,3 +282,76 @@ fn a_node_holds_only_what_the_search_and_the_filters_leave_it(app: &mut TestAppC
     };
     assert_eq!(tracks.len(), 1);
 }
+
+/// Publishes `tracks` as the library, without letting anything be counted.
+fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<std::sync::Arc<aeri_core::Track>>) {
+    rig.library.update(cx, |library, cx| {
+        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(tracks));
+        cx.notify();
+    });
+}
+
+#[gpui_kit::test]
+fn open_nodes_keep_their_children_until_the_new_counts_arrive(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
+    cx.run_until_parked();
+    let before = shown(cx, &view);
+
+    publish(cx, &rig, crate::testing::catalog().split_off(1));
+
+    assert_eq!(shown(cx, &view), before);
+    cx.run_until_parked();
+    assert_eq!(
+        shown(cx, &view)[1],
+        (vec!["Cher".to_owned(), "Believe".to_owned()], 1)
+    );
+}
+
+#[gpui_kit::test]
+fn a_changed_library_leaves_the_tree_scrolled_where_it_was(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
+    cx.run_until_parked();
+    // Room for two rows of the five.
+    cx.simulate_resize(gpui_kit::size(px(300.0), tokens::ROW_HEIGHT * 2.0));
+    redraw(cx);
+    let offset = |cx: &VisualTestContext| {
+        cx.read_entity(&view, |view, _| {
+            view.scroll.0.borrow().base_handle.offset().y
+        })
+    };
+    view.update(cx, |view, cx| {
+        view.scroll
+            .scroll_to_item(4, gpui_kit::ScrollStrategy::Bottom);
+        cx.notify();
+    });
+    redraw(cx);
+    let scrolled = offset(cx);
+    assert!(scrolled < px(0.0), "scrolled down, got {scrolled:?}");
+
+    publish(cx, &rig, crate::testing::catalog());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(offset(cx), scrolled, "while the counts are found");
+
+    redraw(cx);
+    assert_eq!(offset(cx), scrolled, "when they have arrived");
+}
+
+#[gpui_kit::test]
+fn a_node_closed_while_the_library_changes_is_counted_again_when_opened(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
+    cx.run_until_parked();
+
+    publish(cx, &rig, crate::testing::catalog().split_off(1));
+    view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        shown(cx, &view)[1],
+        (vec!["Cher".to_owned(), "Believe".to_owned()], 1)
+    );
+}

@@ -204,6 +204,8 @@ pub(crate) struct PlaylistView {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     shown: Option<Shown>,
+    /// The browser's choice the selection of the library's tracks was last shown for.
+    choice: Option<u64>,
     selection: Selection,
     sorted: Option<(usize, Direction)>,
     scratch: String,
@@ -262,6 +264,7 @@ impl Widget for PlaylistView {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             shown: None,
+            choice: None,
             selection: Selection::default(),
             sorted: None,
             scratch: String::new(),
@@ -292,12 +295,15 @@ impl PlaylistView {
     }
 
     /// Makes what is shown what there is to show, grouping it again only when it is not the same
-    /// `Arc` as before, and keeping the selection on the entries it was on.
+    /// `Arc` as before, and keeping the selection on the entries it was on, or for the library's
+    /// tracks on the files it was on.
     fn sync(&mut self, cx: &App) {
         let now = self.source_to_show(cx);
         if unchanged(self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
             return;
         }
+        let choice = self.browse.read(cx).choice();
+        let same_choice = std::mem::replace(&mut self.choice, choice) == choice;
         match (self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
             (Some(Source::Playlist(was)), Some(Source::Playlist(now))) if was.id() == now.id() => {
                 let places: HashMap<EntryId, usize> = now
@@ -310,6 +316,15 @@ impl PlaylistView {
                     let entry = was.entries().get(at)?;
                     places.get(&entry.id).copied()
                 });
+            }
+            (Some(Source::Selection(was)), Some(Source::Selection(now))) if same_choice => {
+                let places: HashMap<&aeri_core::Source, usize> = now
+                    .iter()
+                    .enumerate()
+                    .map(|(at, track)| (&track.source, at))
+                    .collect();
+                self.selection
+                    .remap(|at| places.get(&was.get(at)?.source).copied());
             }
             _ => {
                 self.selection.clear();

@@ -840,3 +840,50 @@ fn the_view_is_editable_only_while_it_shows_a_playlist_that_is_not_an_autoplayli
 
     assert!(!editable(cx));
 }
+
+/// Publishes `tracks` as the library and lets the view catch up.
+fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<std::sync::Arc<aeri_core::Track>>) {
+    rig.library.update(cx, |library, cx| {
+        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(tracks));
+        cx.notify();
+    });
+    redraw(cx);
+}
+
+#[gpui_kit::test]
+fn selected_rows_of_the_library_follow_their_files_and_a_gone_one_is_dropped(
+    app: &mut TestAppContext,
+) {
+    let (harness, cx) = selection_harness(app);
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    // Cher's rows are a header, Believe, Love, a header and Hate.
+    click(cx, row(2));
+    press(cx, row(4), secondary, 1);
+    assert_eq!(harness.selected(cx), [1, 2]);
+
+    let mut changed = crate::testing::catalog();
+    changed.remove(0);
+    publish(cx, &harness, changed);
+
+    assert_eq!(harness.selected(cx), [0, 1], "Love and Hate moved up");
+
+    let mut changed = crate::testing::catalog();
+    changed.remove(1);
+    publish(cx, &harness, changed);
+
+    assert_eq!(harness.selected(cx), [1], "Love is gone, Hate is left");
+}
+
+#[gpui_kit::test]
+fn choosing_other_tracks_selects_none_of_them(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+    click(cx, row(2));
+
+    harness.rig.browse.update(cx, |browse, cx| {
+        let query = aeri_script::Query::parse("title:love", &Fallbacks::default()).expect("parses");
+        browse.set(crate::browse::Part::Search, Some(query), cx);
+    });
+    redraw(cx);
+
+    assert_eq!(harness.selected(cx), [0_usize; 0]);
+}
