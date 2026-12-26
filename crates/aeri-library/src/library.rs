@@ -212,6 +212,12 @@ impl Library {
     /// are marked missing and kept, and files already read that have not changed are not opened.
     /// Completes when the scan has been committed.
     ///
+    /// A scan of the whole tree also reconnects a track whose file is now at another path, as
+    /// [`reconnect`](Self::reconnect) would, when it is the one match for its audio: a
+    /// [`LibraryEvent::Moved`] says so before the snapshot in which it would be missing, and
+    /// [`ScanReport::moved`] counts it. A database written before aeri stored audio identities is
+    /// filled in by the next scan of each folder, which reads those files once.
+    ///
     /// While it runs, the scan is on the list of jobs with a [`Stopper`]. A scan that is stopped
     /// before it has looked at every file answers with what it did until then,
     /// [`ScanReport::stopped`] set, and marks nothing missing. Dropping the future ends the scan without a report.
@@ -241,6 +247,9 @@ impl Library {
     ///
     /// A track's path is the one a scan stores, with symlinks resolved, so it can differ from the
     /// path given: a file reached two ways is one track.
+    ///
+    /// A file that a track has moved to is reconnected as [`scan`](Self::scan) would, so that
+    /// naming it before any scan gives that track.
     ///
     /// # Errors
     ///
@@ -446,7 +455,7 @@ fn write(mut store: Store, mut writer: Writer) {
                 }
             }
             Job::Tracks { paths, reply } => {
-                tracks::run(&mut store, &paths, reply);
+                tracks::run(&mut store, &paths, reply, &writer.notify);
                 if store.published() != published {
                     (writer.notify)(LibraryEvent::Changed);
                 }

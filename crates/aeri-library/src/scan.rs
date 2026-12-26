@@ -16,6 +16,10 @@
 //!   `._name.flac` companions with no audio on exFAT and network volumes.
 //! - A walk that could not list a directory marks nothing missing, since its files would look gone.
 //! - A scan with nothing to do writes nothing.
+//! - A scan that got through the whole tree also reconnects the tracks whose files have moved, as
+//!   [`matching`] says which those are.
+//! - A file read before aeri knew audio by its identity is read once more for it, and counts as
+//!   unchanged.
 
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU8, NonZeroU32};
@@ -33,8 +37,10 @@ use tokio::sync::oneshot;
 use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
-use crate::library::Writer;
+use crate::library::{Notify, Writer};
+use crate::read::identity::AudioId;
 use crate::read::{self, TrackRead};
+use crate::reconnect::{self, matching};
 use crate::running::Running;
 use crate::store::Store;
 
@@ -52,12 +58,22 @@ pub struct ScanReport {
     pub unchanged: u64,
     /// Rows newly marked missing: their file was not in the tree.
     pub missing: u64,
+    /// Tracks reconnected to the path their file has now. Such a file counts in neither
+    /// [`added`](Self::added) nor [`missing`](Self::missing).
+    pub moved: u64,
     /// Files that could not be read. One with a row keeps its tags; one that was never read and
     /// is back where it was is counted in `added` too.
     pub unreadable: u64,
     /// Whether the scan was stopped before it had looked at every file. The counts are of what
     /// it did until then, and it marked nothing missing.
     pub stopped: bool,
+}
+
+/// What a scan has counted so far, and the rows it added.
+#[derive(Default)]
+struct Tally {
+    report: ScanReport,
+    arrived: HashSet<i64>,
 }
 
 /// Where a scan's answer goes.
@@ -80,6 +96,8 @@ pub(crate) struct Known {
     pub(crate) mtime_ns: i64,
     /// Whether the tags came from the file: a row can hold its size and time without that.
     pub(crate) was_read: bool,
+    /// Whether it was read without its audio's identity being taken.
+    pub(crate) unidentified: bool,
     pub(crate) missing: bool,
 }
 
@@ -122,11 +140,17 @@ pub(crate) enum Found {
     Returned {
         id: i64,
     },
+    /// A file that is as it was, read for its audio's identity.
+    Identified {
+        id: i64,
+        audio: Option<AudioId>,
+    },
 }
 
 struct Finished {
-    /// Rows under the root that the walk did not see.
-    vanished: Vec<i64>,
+    /// Rows under the root that the walk did not see, and whether each was marked missing
+    /// already.
+    unseen: HashMap<i64, bool>,
     /// Whether the walk could read the whole tree.
     complete: bool,
 }
@@ -202,7 +226,7 @@ fn scan(
         Err(source) => return Some(Err(LibraryError::Spawn(source))),
     };
 
-    let mut report = ScanReport::default();
+    let mut tally = Tally::default();
     let outcome = loop {
         match writer.queue.look(reply) {
             Control::Continue => {}
@@ -212,17 +236,23 @@ fn scan(
         match receiver.recv_timeout(LOOK_UP_EVERY) {
             Ok(Message::Listed(total)) => running.has_total(total),
             Ok(Message::Batch(batch)) => {
-                if let Err(source) = apply(store, &batch, &mut report) {
+                if let Err(source) = apply(store, &batch, &mut tally) {
                     break Some(Err(LibraryError::database(&canonical, source)));
                 }
                 running.advance(batch.examined);
             }
             Ok(Message::Finished(finished)) => {
-                break Some(finish(store, &canonical, &finished, &mut report));
+                break Some(finish(
+                    store,
+                    &canonical,
+                    &finished,
+                    &writer.notify,
+                    &mut tally,
+                ));
             }
             Ok(Message::Stopped) => {
-                report.stopped = true;
-                break Some(Ok(report));
+                tally.report.stopped = true;
+                break Some(Ok(tally.report));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break Some(Err(LibraryError::Stopped)),
@@ -268,14 +298,10 @@ fn prepare(connection: &Connection, root: &Path) -> rusqlite::Result<KnownFiles>
         connection.execute("INSERT INTO root (path) VALUES (?1)", [bytes])?;
     }
 
-    // Paths are stored as raw bytes, so what lies under `/music` is what sorts from `/music/` up
-    // to, not including, `/music0`: `0` is the byte after `/`.
-    let base = bytes.strip_suffix(b"/").unwrap_or(bytes);
-    let from = [base, b"/"].concat();
-    let until = [base, b"0"].concat();
+    let [from, until] = under(root);
     let mut statement = connection.prepare(
-        "SELECT path, id, size, mtime_ns, missing, codec IS NOT NULL FROM track \
-         WHERE path >= ?1 AND path < ?2",
+        "SELECT path, id, size, mtime_ns, missing, codec IS NOT NULL, \
+         codec IS NOT NULL AND audio IS NULL FROM track WHERE path >= ?1 AND path < ?2",
     )?;
     let rows = statement.query_map([from, until], |row| {
         Ok((
@@ -286,10 +312,20 @@ fn prepare(connection: &Connection, root: &Path) -> rusqlite::Result<KnownFiles>
                 mtime_ns: row.get(3)?,
                 missing: row.get::<_, i64>(4)? != 0,
                 was_read: row.get(5)?,
+                unidentified: row.get(6)?,
             },
         ))
     })?;
     rows.collect()
+}
+
+/// The bounds of the paths under `root`. Paths are stored as raw bytes, so what lies under
+/// `/music` is what sorts from `/music/` up to, not including, `/music0`: `0` is the byte after
+/// `/`.
+pub(crate) fn under(root: &Path) -> [Vec<u8>; 2] {
+    let bytes = root.as_os_str().as_bytes();
+    let base = bytes.strip_suffix(b"/").unwrap_or(bytes);
+    [[base, b"/"].concat(), [base, b"0"].concat()]
 }
 
 /// The audio files a walk found.
@@ -358,10 +394,10 @@ fn scan_tree(
         .iter()
         .map(|path| path.as_os_str().as_bytes())
         .collect();
-    let vanished = known
+    let unseen = known
         .iter()
-        .filter(|(path, row)| !row.missing && !seen.contains(path.as_slice()))
-        .map(|(_, row)| row.id)
+        .filter(|(path, _)| !seen.contains(path.as_slice()))
+        .map(|(_, row)| (row.id, row.missing))
         .collect();
 
     let count = |files: usize| u64::try_from(files).unwrap_or(u64::MAX);
@@ -382,7 +418,7 @@ fn scan_tree(
         all.then_some(())
     });
     send(match whole {
-        Some(()) => Message::Finished(Finished { vanished, complete }),
+        Some(()) => Message::Finished(Finished { unseen, complete }),
         None => Message::Stopped,
     })
 }
@@ -408,6 +444,7 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
     let same = row.filter(|row| row.size == size && row.mtime_ns == mtime_ns);
     if let Some(row) = same
         && row.was_read
+        && !row.unidentified
     {
         if row.missing {
             batch.files.push(Found::Returned { id: row.id });
@@ -422,6 +459,19 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
         .map_err(|reason| format!("aeri or its tag parser panicked: {reason}"))
         .and_then(|read| read.map_err(|error| error.to_string()));
     match read {
+        Ok(read) if same.is_some_and(|row| row.was_read) => {
+            if let Some(row) = same {
+                if row.missing {
+                    batch.files.push(Found::Returned { id: row.id });
+                } else {
+                    batch.unchanged += 1;
+                }
+                batch.files.push(Found::Identified {
+                    id: row.id,
+                    audio: read.audio,
+                });
+            }
+        }
         Ok(read) => batch.files.push(match row {
             Some(row) => Found::Rewritten {
                 id: row.id,
@@ -474,7 +524,8 @@ pub(crate) fn stamp_of(size: i64, mtime_ns: i64) -> Option<FileStamp> {
 }
 
 /// Writes one batch in one transaction, shows it in the catalogue, publishes, and counts it.
-fn apply(store: &mut Store, batch: &Batch, report: &mut ScanReport) -> rusqlite::Result<()> {
+fn apply(store: &mut Store, batch: &Batch, tally: &mut Tally) -> rusqlite::Result<()> {
+    let Tally { report, arrived } = tally;
     if !batch.files.is_empty() {
         let transaction = store.connection.transaction()?;
         let mut ids = Vec::with_capacity(batch.files.len());
@@ -489,15 +540,25 @@ fn apply(store: &mut Store, batch: &Batch, report: &mut ScanReport) -> rusqlite:
             store.distrust();
             return Err(error);
         }
-        store.publish()?;
-    }
-    for found in &batch.files {
-        match found {
-            Found::Rewritten {
-                was_missing: false, ..
-            } => report.changed += 1,
-            Found::New { .. } | Found::Rewritten { .. } | Found::Returned { .. } => {
-                report.added += 1;
+        // An identity is not part of the snapshot.
+        if batch
+            .files
+            .iter()
+            .any(|found| !matches!(found, Found::Identified { .. }))
+        {
+            store.publish()?;
+        }
+        for (found, id) in batch.files.iter().zip(ids) {
+            match found {
+                Found::Identified { .. } => {}
+                Found::Rewritten {
+                    was_missing: false, ..
+                } => report.changed += 1,
+                Found::New { .. } => {
+                    report.added += 1;
+                    arrived.insert(id);
+                }
+                Found::Rewritten { .. } | Found::Returned { .. } => report.added += 1,
             }
         }
     }
@@ -545,7 +606,7 @@ pub(crate) fn store_rewrites(store: &mut Store, rewrites: Vec<Rewrite>) -> rusql
             }
         }
     }
-    apply(store, &batch, &mut ScanReport::default())
+    apply(store, &batch, &mut Tally::default())
 }
 
 /// Shows what a committed batch wrote in the catalogue; `ids` are its rows, in order.
@@ -572,6 +633,7 @@ pub(crate) fn remember_one(store: &mut Store, found: &Found, id: i64) -> rusqlit
             ..
         } => store.written(id, read, stamp_of(*size, *mtime_ns)),
         Found::Returned { .. } => store.returned(id)?,
+        Found::Identified { .. } => {}
     }
     Ok(())
 }
@@ -581,6 +643,7 @@ pub(crate) struct Statements<'t> {
     insert: Statement<'t>,
     update: Statement<'t>,
     returned: Statement<'t>,
+    identified: Statement<'t>,
     delete_tags: Statement<'t>,
     insert_tag: Statement<'t>,
 }
@@ -590,15 +653,16 @@ impl<'t> Statements<'t> {
         Ok(Self {
             insert: transaction.prepare(
                 "INSERT INTO track (path, size, mtime_ns, missing, duration_ns, sample_rate, \
-                 channels, bit_depth, bitrate, codec) \
-                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 channels, bit_depth, bitrate, codec, audio) \
+                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?,
             update: transaction.prepare(
                 "UPDATE track SET size = ?2, mtime_ns = ?3, missing = 0, duration_ns = ?4, \
-                 sample_rate = ?5, channels = ?6, bit_depth = ?7, bitrate = ?8, codec = ?9 \
-                 WHERE id = ?1",
+                 sample_rate = ?5, channels = ?6, bit_depth = ?7, bitrate = ?8, codec = ?9, \
+                 audio = ?10 WHERE id = ?1",
             )?,
             returned: transaction.prepare("UPDATE track SET missing = 0 WHERE id = ?1")?,
+            identified: transaction.prepare("UPDATE track SET audio = ?2 WHERE id = ?1")?,
             delete_tags: transaction.prepare("DELETE FROM tag WHERE track_id = ?1")?,
             insert_tag: transaction.prepare(
                 "INSERT INTO tag (track_id, field, ordinal, value, source_key) \
@@ -612,6 +676,11 @@ impl<'t> Statements<'t> {
         match found {
             Found::Returned { id } => {
                 self.returned.execute([id])?;
+                Ok(*id)
+            }
+            Found::Identified { id, audio } => {
+                self.identified
+                    .execute(params![id, identity_column(audio.as_ref())])?;
                 Ok(*id)
             }
             Found::New {
@@ -631,6 +700,7 @@ impl<'t> Statements<'t> {
                     properties.bit_depth,
                     properties.bitrate_kbps,
                     properties.codec,
+                    properties.audio,
                 ])?;
                 self.store_tags(id, read)?;
                 Ok(id)
@@ -653,6 +723,7 @@ impl<'t> Statements<'t> {
                     properties.bit_depth,
                     properties.bitrate_kbps,
                     properties.codec,
+                    properties.audio,
                 ])?;
                 self.delete_tags.execute([id])?;
                 self.store_tags(*id, read)?;
@@ -679,17 +750,23 @@ impl<'t> Statements<'t> {
 }
 
 /// A track's properties as the columns hold them.
-struct Columns {
+struct Columns<'r> {
     duration_ns: Option<i64>,
     sample_rate: Option<u32>,
     channels: Option<u16>,
     bit_depth: Option<u8>,
     bitrate_kbps: Option<u32>,
     codec: Option<&'static str>,
+    audio: Option<&'r [u8]>,
 }
 
-impl Columns {
-    fn of(read: &TrackRead) -> Self {
+/// The `audio` column of a file that was read: empty when it has no audio.
+fn identity_column(audio: Option<&AudioId>) -> &[u8] {
+    audio.map_or(&[], |id| &id.0)
+}
+
+impl<'r> Columns<'r> {
+    fn of(read: &'r TrackRead) -> Self {
         let properties = &read.track.properties;
         Self {
             duration_ns: properties
@@ -702,32 +779,68 @@ impl Columns {
             codec: properties
                 .codec
                 .and_then(|codec| codec.extensions().first().copied()),
+            // A file that could not be read has no codec, and is still to be identified.
+            audio: properties
+                .codec
+                .map(|_| identity_column(read.audio.as_ref())),
         }
     }
 }
 
-/// Marks the rows the walk did not see, and counts them.
+/// Marks the rows the walk did not see, reconnects those whose files have moved, and counts
+/// both. A walk that could not read the whole tree does neither.
 fn finish(
     store: &mut Store,
     root: &Path,
     finished: &Finished,
-    report: &mut ScanReport,
+    notify: &Notify,
+    tally: &mut Tally,
 ) -> Result<ScanReport, LibraryError> {
-    let database = |source| LibraryError::database(root, source);
-    if finished.complete && !finished.vanished.is_empty() {
-        let transaction = store.connection.transaction().map_err(database)?;
-        for id in &finished.vanished {
-            transaction
-                .execute("UPDATE track SET missing = 1 WHERE id = ?1", [id])
-                .map_err(database)?;
-        }
-        transaction.commit().map_err(database)?;
-        for id in &finished.vanished {
-            store.gone(*id);
-        }
-        store.publish().map_err(database)?;
-        report.missing = u64::try_from(finished.vanished.len()).unwrap_or(u64::MAX);
+    let Tally { report, arrived } = tally;
+    if !finished.complete {
+        return Ok(*report);
     }
+    let database = |source| LibraryError::database(root, source);
+    let roots = store.roots().map_err(database)?;
+    let vanished: Vec<i64> = finished
+        .unseen
+        .iter()
+        .filter_map(|(id, was_missing)| (!was_missing).then_some(*id))
+        .collect();
+    let transaction = store.connection.transaction().map_err(database)?;
+    for id in &vanished {
+        transaction
+            .execute("UPDATE track SET missing = 1 WHERE id = ?1", [id])
+            .map_err(database)?;
+    }
+    let moved = matching::after_scan(&transaction, &roots, root, &finished.unseen, arrived)
+        .map_err(database)?;
+    // Dropped uncommitted otherwise: a scan with nothing to do writes nothing.
+    if vanished.is_empty() && moved.is_empty() {
+        return Ok(*report);
+    }
+    transaction.commit().map_err(database)?;
+    for id in &vanished {
+        store.gone(*id);
+    }
+    reconnect::announce(store, &moved, notify).map_err(database)?;
+    store.publish().map_err(database)?;
+
+    let count = |tracks: usize| u64::try_from(tracks).unwrap_or(u64::MAX);
+    let reconnected: HashSet<i64> = moved.iter().map(|track| track.id).collect();
+    report.missing = count(
+        vanished
+            .iter()
+            .filter(|id| !reconnected.contains(id))
+            .count(),
+    );
+    report.added -= count(
+        moved
+            .iter()
+            .filter(|track| arrived.contains(&track.joined))
+            .count(),
+    );
+    report.moved = count(moved.len());
     Ok(*report)
 }
 

@@ -102,6 +102,9 @@ impl World {
     /// Copies a fixture to `to`, under the music directory.
     pub(crate) fn put(&self, fixture_name: &str, to: &str) -> PathBuf {
         let path = self.music().join(to);
+        if let Some(parent) = path.parent() {
+            fs_err::create_dir_all(parent).expect("the parent is made");
+        }
         fs_err::copy(fixture(fixture_name), &path).expect("the fixture is copied");
         path
     }

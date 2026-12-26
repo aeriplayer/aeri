@@ -141,8 +141,13 @@ pub(crate) fn autoplaylist(count: usize, name: &str) -> String {
 /// What a scan found.
 pub(crate) fn scan_report(report: &aeri_player::ScanReport) -> String {
     format!(
-        "{} added, {} changed, {} unchanged, {} missing, {} unreadable",
-        report.added, report.changed, report.unchanged, report.missing, report.unreadable
+        "{} added, {} changed, {} unchanged, {} moved, {} missing, {} unreadable",
+        report.added,
+        report.changed,
+        report.unchanged,
+        report.moved,
+        report.missing,
+        report.unreadable
     )
 }
 
@@ -740,7 +745,7 @@ mod tests {
 
         assert_eq!(
             scan_report(&report),
-            "0 added, 0 changed, 0 unchanged, 0 missing, 0 unreadable"
+            "0 added, 0 changed, 0 unchanged, 0 moved, 0 missing, 0 unreadable"
         );
     }
 

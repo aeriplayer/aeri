@@ -122,6 +122,7 @@ fn report(added: u64, changed: u64, unchanged: u64, missing: u64, unreadable: u6
         changed,
         unchanged,
         missing,
+        moved: 0,
         unreadable,
         stopped: false,
     }
@@ -252,7 +253,8 @@ async fn a_file_touched_without_changing_its_size_is_read_again() {
 #[tokio::test]
 async fn a_vanished_file_is_marked_missing_and_kept_and_found_again_when_it_returns() {
     let world = World::new();
-    let kept = world.put("no-tags.flac", "kept.flac");
+    // Of other audio, or the vanished track would move to it.
+    let kept = world.put("no-tags.mp3", "kept.mp3");
     let path = world.put("custom-field.flac", "gone.flac");
     world.scan().await;
     let id = world.id_of(&path);
