@@ -3,7 +3,11 @@
 use std::sync::Arc;
 
 use aeri_core::{Job, JobKind, PlaybackState, Track, Transport};
+use aeri_player::{Album, AlbumBy, ReplayGainReport};
 use aeri_script::Format;
+
+use crate::preview::one_line;
+use crate::startup::chain;
 
 /// What the window title shows for the track playing, when the layout gives no format.
 pub(crate) const DEFAULT_TITLE: &str = "[{artist} — ]{title}";
@@ -110,6 +114,92 @@ pub(crate) fn reconnect_label(tracks: usize) -> String {
 /// What is said when not every accepted match was still one.
 pub(crate) fn left_behind(left: usize, asked: usize) -> String {
     format!("{left} of {asked} tracks were not reconnected: the files have changed since")
+}
+
+/// What a scan says it will measure.
+pub(crate) fn to_be_measured(tracks: usize, albums: usize) -> String {
+    if tracks == 0 {
+        return NOTHING_TO_MEASURE.to_owned();
+    }
+    let tracks = counted(tracks, "track");
+    match albums {
+        0 => format!("{tracks} will be measured"),
+        albums => format!("{tracks} and {} will be measured", counted(albums, "album")),
+    }
+}
+
+const NOTHING_TO_MEASURE: &str = "Nothing needs measuring";
+
+fn counted(count: usize, noun: &str) -> String {
+    match count {
+        1 => format!("1 {noun}"),
+        count => format!("{count} {noun}s"),
+    }
+}
+
+/// What `status` says of a scan that has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Scanned {
+    /// One line, naming what failed.
+    pub(crate) summary: String,
+    /// Each failed file with why, and each album left without values, one to a line.
+    pub(crate) detail: Option<String>,
+}
+
+impl Scanned {
+    pub(crate) fn nothing_to_measure() -> Self {
+        Self {
+            summary: NOTHING_TO_MEASURE.to_owned(),
+            detail: None,
+        }
+    }
+
+    /// What to say of `report`, whose changes are none when `unchanged`.
+    pub(crate) fn of(report: &ReplayGainReport, unchanged: bool) -> Self {
+        let mut summary = if unchanged && report.measured() > 0 {
+            "Nothing would change".to_owned()
+        } else {
+            format!("Measured {}", counted(report.measured(), "track"))
+        };
+        if report.stopped() {
+            summary = format!("Scan stopped. {summary}");
+        }
+        let mut detail = Vec::new();
+        if !report.failed().is_empty() {
+            let names: Vec<_> = report
+                .failed()
+                .iter()
+                .map(|file| {
+                    let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+                    one_line(&name.to_string_lossy())
+                })
+                .collect();
+            summary = format!("{summary}; {} failed: {}", names.len(), names.join(", "));
+            detail.extend(report.failed().iter().map(|file| {
+                let why = format!("{}: {}", file.path.display(), chain(&file.error));
+                one_line(&why)
+            }));
+        }
+        let albums: Vec<_> = report.albums_without_values().iter().collect();
+        if !albums.is_empty() {
+            let titles: Vec<_> = albums.iter().map(|album| one_line(&album.title)).collect();
+            summary = format!("{summary}; no album values: {}", titles.join(", "));
+            detail.extend(albums.into_iter().map(without_album_values));
+        }
+        Self {
+            summary,
+            detail: (!detail.is_empty()).then(|| detail.join("\n")),
+        }
+    }
+}
+
+fn without_album_values(album: &Album) -> String {
+    let by = match &album.by {
+        AlbumBy::Artist(artist) => artist.to_string(),
+        AlbumBy::Folder(folder) => folder.display().to_string(),
+        _ => String::new(),
+    };
+    one_line(&format!("No album values: {} ({by})", album.title))
 }
 
 #[cfg(test)]

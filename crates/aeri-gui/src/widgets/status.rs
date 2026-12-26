@@ -1,7 +1,8 @@
 //! `status`: what the engine is doing, a format for the track loaded, each job that has run for
 //! a second with its progress and, when a caller started it, a Stop button, how many tracks may
-//! have moved, with the button that opens the dialog over them, and the last command's error until
-//! the next one succeeds.
+//! have moved, with the button that opens the dialog over them, what the last `ReplayGain` scan
+//! measured, with the buttons that review and dismiss it, and the last command's error until the
+//! next one succeeds.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -12,18 +13,21 @@ use aeri_core::PlaybackState;
 use aeri_player::{Job, JobId, Stopper};
 use aeri_script::{Fallbacks, Format};
 use gpui_kit::component::button::Button;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
-    div,
+    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Window, div,
 };
 use serde::Deserialize;
 
 use crate::commands::LastError;
 use crate::models::Models;
 use crate::moved::{Moved, dialog};
-use crate::presentation::{job_text, may_have_moved, status_text};
+use crate::presentation::{Scanned, job_text, may_have_moved, status_text};
+use crate::preview::with_tooltip;
+use crate::replay_gain::{self, Scan};
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
@@ -43,6 +47,7 @@ pub(crate) struct Status {
     error: Entity<LastError>,
     jobs: Entity<Arc<[Job]>>,
     moved: Entity<Moved>,
+    replay_gain: Entity<Scan>,
     /// The listed jobs, and whether each has run long enough to be shown.
     seen: HashMap<JobId, bool>,
     /// What was last drawn, so that the position alone does not redraw the bar.
@@ -76,6 +81,8 @@ impl Widget for Status {
         cx.observe(&models.jobs, |this, _, cx| this.follow_jobs(cx))
             .detach();
         cx.observe(&models.moved, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.replay_gain, |_, _, cx| cx.notify())
+            .detach();
         let drawn = status_text(&format, models.playback.read(cx));
         let mut status = Self {
             format,
@@ -83,6 +90,7 @@ impl Widget for Status {
             error: models.error.clone(),
             jobs: models.jobs.clone(),
             moved: models.moved.clone(),
+            replay_gain: models.replay_gain.clone(),
             seen: HashMap::new(),
             drawn,
             drawn_jobs: Vec::new(),
@@ -153,6 +161,11 @@ impl Render for Status {
         let theme = cx.theme();
         let danger = theme.danger;
         let moved = self.moved.read(cx).mentioned().count();
+        let scanned = self
+            .replay_gain
+            .read(cx)
+            .ended()
+            .map(|(said, reviewable)| self.draw_scanned(said, reviewable));
         div()
             .size_full()
             .flex()
@@ -166,6 +179,7 @@ impl Render for Status {
             .child(SharedString::from(self.drawn.clone()))
             .children(self.drawn_jobs.iter().map(draw_job))
             .when(moved > 0, |bar| bar.child(self.draw_moved(moved)))
+            .children(scanned)
             .when_some(self.error.read(cx).clone(), |bar, message| {
                 bar.child(div().text_color(danger).child(message))
             })
@@ -187,6 +201,37 @@ impl Status {
                     .xsmall()
                     .on_click(move |_, window, cx| dialog::open(&moved, window, cx)),
             )
+    }
+}
+
+impl Status {
+    fn draw_scanned(&self, said: &Scanned, reviewable: bool) -> impl IntoElement + use<> {
+        let summary = SharedString::from(said.summary.clone());
+        let line = div().id("replay-gain-summary").min_w_0();
+        let line = match &said.detail {
+            Some(detail) => with_tooltip(line, detail.clone().into()),
+            None => line,
+        };
+        let review = reviewable.then(|| {
+            let scan = self.replay_gain.clone();
+            Button::new("review-replay-gain")
+                .label("Review")
+                .xsmall()
+                .on_click(move |_, window, cx| replay_gain::review(&scan, window, cx))
+        });
+        let scan = self.replay_gain.clone();
+        let dismiss = Button::new("dismiss-replay-gain")
+            .label("Dismiss")
+            .xsmall()
+            .on_click(move |_, _, cx| scan.update(cx, Scan::dismiss));
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_2)
+            .child(line.child(Label::new(summary).truncate()))
+            .children(review)
+            .child(dismiss)
     }
 }
 

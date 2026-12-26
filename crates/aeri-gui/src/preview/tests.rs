@@ -10,14 +10,12 @@ use aeri_core::{ChangeSet, FileChange, FileStamp, Tags};
 use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError, Stopper};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{
-    AppContext as _, Empty, Entity, TestAppContext, VisualTestContext, WindowOptions, open_window,
-};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use crate::commands::{Commands, Review};
 use crate::testing::{
-    Library, PAUSED_AT, Rooted, bind_default_keys, click, hold_enter, key_down, key_up,
-    pause_part_way, redraw, release_enter, stored_position, tap,
+    Library, PAUSED_AT, button, click, click_id, hold_enter, key_down, key_up, labels,
+    pause_part_way, redraw, release_enter, stored_position, tap, window_showing_nothing,
 };
 use crate::tokens;
 
@@ -119,8 +117,7 @@ fn open_with_jobs<'a>(
         gpui_kit::init(cx);
         tokens::install(cx);
     });
-    bind_default_keys(app);
-    let cx = empty_window(app);
+    let cx = window_showing_nothing(app);
     cx.update(|window, cx| super::open(changes, commands, jobs, window, cx));
     redraw(cx);
     cx
@@ -206,19 +203,6 @@ fn a_write_shows_its_own_progress_and_no_longer_the_checks(app: &TestAppContext)
     assert_eq!(progress(cx), ["Writing tags: 1 of 2"]);
 }
 
-fn empty_window(app: &TestAppContext) -> &mut VisualTestContext {
-    let (window, _) = app.update(|cx| {
-        open_window(WindowOptions::default(), cx, |window, cx| {
-            let view = cx.new(|_| Empty);
-            cx.new(|cx| Rooted::new(view.into(), window, cx))
-        })
-        .expect("the window opens")
-    });
-    let cx = VisualTestContext::from_window(window, app).into_mut();
-    redraw(cx);
-    cx
-}
-
 /// Two files whose check passes.
 fn passing() -> (Library, ChangeSet, Answers) {
     let library = Library::new(&[
@@ -234,28 +218,9 @@ fn dialog_is_open(cx: &mut VisualTestContext) -> bool {
     cx.update(WindowExt::has_active_dialog)
 }
 
-fn click_id(cx: &mut VisualTestContext, id: &'static str) {
-    let at = cx.update(|window, cx| {
-        window.render_frame(cx);
-        window.find(id).bounds().center()
-    });
-    click(cx, at);
-    redraw(cx);
-}
-
 fn key(cx: &mut VisualTestContext, key: &str) {
     cx.simulate_keystrokes(&crate::keys::spelled(key));
     redraw(cx);
-}
-
-/// The label of the button `id`, if it is drawn.
-fn button(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        window
-            .try_find(id)
-            .map(|button| button.label().expect("a label").to_string())
-    })
 }
 
 fn tab_to(cx: &mut VisualTestContext, id: &'static str) {
@@ -283,17 +248,6 @@ fn applies(calls: &Calls) -> usize {
 }
 
 /// Every piece of text on show, in the order it is drawn.
-fn labels(cx: &mut VisualTestContext) -> Vec<String> {
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
-            .iter()
-            .filter(|text| text.visible())
-            .map(|text| text.text().to_owned())
-            .collect()
-    })
-}
-
 #[gpui_kit::test]
 fn each_file_has_a_row_and_each_changed_field_one_below_it(app: &TestAppContext) {
     let (_calls, cx) = harness(app, two_files(), Answers::default());
@@ -951,7 +905,7 @@ fn closing_the_window_during_a_check_stores_the_position(app: &TestAppContext) {
     let error = app.update(|cx| cx.new(|_| None));
     let commands = Commands::to(library.player, error);
     app.update(|cx| commands.release_on_quit(cx));
-    let cx = empty_window(app);
+    let cx = window_showing_nothing(app);
     let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));
     // No redraw, which would run the tasks: the check stays unanswered.
     cx.update(|window, cx| super::open(changes, &commands, &jobs, window, cx));

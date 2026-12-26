@@ -206,6 +206,15 @@ impl ReplayGainPlan {
         self.units.iter().map(|unit| unit.tracks.len()).sum()
     }
 
+    /// How many albums will be measured.
+    #[must_use]
+    pub fn albums(&self) -> usize {
+        self.units
+            .iter()
+            .filter(|unit| unit.album.is_some())
+            .count()
+    }
+
     /// Whether there is nothing to measure.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -656,6 +665,21 @@ mod tests {
                 prop_assert_eq!(skipped, !again && has_values, "{}", path);
             }
         }
+    }
+
+    #[test]
+    fn a_plan_counts_its_albums_and_not_the_tracks_on_none() {
+        let plan = planned(
+            &[
+                ("/1/a", &[("ALBUM", "One")]),
+                ("/1/b", &[("ALBUM", "One")]),
+                ("/2/c", &[("ALBUM", "Two")]),
+                ("/3/d", &[]),
+            ],
+            &["/1/a", "/2/c", "/3/d"],
+        );
+
+        assert_eq!((plan.albums(), plan.len()), (2, 4));
     }
 
     fn written(gain_db: f64, peak: f64) -> (String, String) {
