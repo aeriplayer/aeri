@@ -113,12 +113,13 @@ fn write(connection: &Connection, directory: &Path, path: &Path) -> Result<(), C
     )?;
     check(partial.path())?;
     partial.as_file().sync_all()?;
-    partial
-        .persist_noclobber(path)
-        .map_err(|error| error.error)?;
+    // Not `persist_noclobber`: some filesystems, exFAT among them, have no rename that refuses to
+    // replace, and the name holds the millisecond.
+    partial.persist(path).map_err(|error| error.error)?;
     // The new names are only durable once the directories that hold them are.
-    sync_directory(directory)?;
-    sync_directory(parent_of(directory))?;
+    sync_directory(directory)
+        .and_then(|()| sync_directory(parent_of(directory)))
+        .inspect_err(|_| remove(path))?;
     Ok(())
 }
 
@@ -182,7 +183,7 @@ fn files(directory: &Path) -> impl Iterator<Item = (String, PathBuf)> {
 
 fn remove(path: &Path) {
     if let Err(error) = fs_err::remove_file(path) {
-        tracing::warn!(%error, "an old file among the database's copies could not be removed");
+        tracing::warn!(%error, "a file among the database's copies could not be removed");
     }
 }
 
