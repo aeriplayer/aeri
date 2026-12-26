@@ -50,6 +50,8 @@ aeri --database ~/aeri.db play          # use another database
 aeri tag "bjork" --set GENRE=Pop        # show what would change in the tracks a query matches
 ```
 
+The database is `~/Library/Application Support/aeri/library.db` on macOS and `~/.local/share/aeri/library.db` (or `$XDG_DATA_HOME/aeri/library.db`) on Linux. Before a new version of aeri changes its format, a copy is made in `library.db.backups/` beside it, and the last three are kept. A database named with `--database` has its copies in a directory of its own, `<database>.backups/`. Each copy is an ordinary SQLite file, named for the UTC time it was made.
+
 A track is its path, so a file that another program moves or renames becomes a new track, and the old one is marked missing. `aeri reconnect OLD NEW` says where the file at OLD is now: the track takes that path and is back in every playlist and the queue. No file is touched, only aeri's database.
 
 `aeri tag <query>` edits the tags of the tracks the query matches, and `""` matches the whole library. `--set FIELD=VALUE` replaces a field's values, `--add FIELD=VALUE` appends one, and `--remove FIELD` drops the field; each can be repeated. It shows each change and checks that each file can be written, and **nothing is written without `--write`**:
@@ -85,7 +87,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Playback, the library, scripting and a first GUI are built. The library can write FLAC and MP3 tags, replacing each file atomically. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel. The GUI's status bar shows each scan, check and write that has run for a second with its progress, the rescans that follow a change under a scanned folder included. A scan, check or write that a caller started has a Stop button there; a stopped scan keeps what it read and reports that it was stopped, while an automatic rescan has none. Nothing in the GUI starts a scan yet. The tag preview shows how many files its own check or write has done, and a write can be stopped from it: the files already written stay written, and the report lists them and those not attempted.
+Playback, the library, scripting and a first GUI are built. The database is copied before it is migrated; there is no daily copy and no restore command yet. The library can write FLAC and MP3 tags, replacing each file atomically. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel. The GUI's status bar shows each scan, check and write that has run for a second with its progress, the rescans that follow a change under a scanned folder included. A scan, check or write that a caller started has a Stop button there; a stopped scan keeps what it read and reports that it was stopped, while an automatic rescan has none. Nothing in the GUI starts a scan yet. A `ReplayGain` menu beside the play controls shows whether off, track or album is chosen and changes it; the choice is kept after a restart. The tag preview shows how many files its own check or write has done, and a write can be stopped from it: the files already written stay written, and the report lists them and those not attempted.
 
 ## Building from source
 
