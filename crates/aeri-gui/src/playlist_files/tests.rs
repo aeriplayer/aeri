@@ -322,6 +322,34 @@ fn quitting_waits_for_an_export_and_then_lets_go_of_the_player(app: &mut TestApp
     drop(export);
 }
 
+#[gpui_kit::test]
+fn quitting_waits_for_every_export_still_to_run(app: &mut TestAppContext) {
+    let (harness, cx) = holding(app, &["a.flac"]);
+    let (first, second) = (
+        harness.library.join("first.m3u8"),
+        harness.library.join("second.m3u8"),
+    );
+    let playlist = harness.state.borrow().playlists[0].id();
+    let commands = &harness.rig.models.commands;
+    let exports = cx.update(|_, cx| {
+        [&first, &second].map(|to| commands.export_playlist(playlist, to.clone(), true, cx))
+    });
+
+    commands.release();
+
+    assert_eq!(listed(&first), ["a.flac"]);
+    assert_eq!(listed(&second), ["a.flac"]);
+    drop(exports);
+}
+
+#[test]
+fn a_dialog_that_cannot_open_is_said_with_its_cause() {
+    assert_eq!(
+        super::no_dialog(&"no portal"),
+        "cannot open the file dialog: no portal"
+    );
+}
+
 #[test]
 fn the_suggested_name_is_the_playlists_with_no_separator() {
     assert_eq!(super::suggested_name("AC/DC live"), "AC-DC live.m3u8");
