@@ -948,7 +948,7 @@ mod tests {
             .await
             .expect("the fixture plays");
 
-        // Heard to its end with nothing after it, so there is nowhere in it to carry on from.
+        // Heard to its end with nothing after it, so there is nowhere in it to continue from.
         assert_eq!(
             resume(&next_event(&mut events).await),
             ("one".to_owned(), None)

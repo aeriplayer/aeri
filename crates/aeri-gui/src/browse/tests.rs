@@ -5,7 +5,7 @@ use gpui_kit::{AppContext as _, TestAppContext};
 
 use super::Part;
 use crate::models::Viewed;
-use crate::testing::{browse_rig, catalogue};
+use crate::testing::{browse_rig, catalog};
 
 fn key(source: &str) -> Key {
     Key::parse(source, &Fallbacks::default()).expect("a key")
@@ -146,7 +146,7 @@ fn a_scope_leaves_out_the_part_asked_about(app: &mut TestAppContext) {
     let scope = |app: &TestAppContext, part| {
         app.read_entity(&rig.browse, |browse, _| browse.scope_without(part))
     };
-    let tracks = catalogue();
+    let tracks = catalog();
 
     let without_filter = scope(app, filter).expect("the tree is left");
     assert_eq!(
@@ -171,7 +171,7 @@ fn a_changed_library_chooses_again(app: &mut TestAppContext) {
     app.run_until_parked();
     assert_eq!(chosen_len(app, &rig.browse), 2);
 
-    let mut more = catalogue();
+    let mut more = catalog();
     more.truncate(2);
     rig.library.update(app, |library, cx| {
         *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(more));

@@ -681,7 +681,7 @@ impl PlaylistView {
         let theme = cx.theme();
         let (selected, hover, accent) =
             (self.selection.contains(at), theme.list_hover, theme.primary);
-        let selected_colour = theme.list_active;
+        let selected_color = theme.list_active;
         let mut row = div()
             .id(("entry", index))
             .w_full()
@@ -696,7 +696,7 @@ impl PlaylistView {
             } else {
                 gpui_kit::transparent_black()
             })
-            .when(selected, |row| row.bg(selected_colour))
+            .when(selected, |row| row.bg(selected_color))
             .hover(move |style| style.bg(hover))
             .children(cells)
             .on_mouse_down(

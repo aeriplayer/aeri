@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn caps_capitalises_each_word_and_lowers_the_rest() {
+    fn caps_capitalizes_each_word_and_lowers_the_rest() {
         let cases = [
             ("dream theater", "Dream Theater"),
             ("DREAM THEATER", "Dream Theater"),
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(split_prefix("The Wall", &defaults), Some(("The", "Wall")));
         assert_eq!(split_prefix("a  day", &defaults), Some(("a", "day")));
         assert_eq!(split_prefix("THE wall", &defaults), Some(("THE", "wall")));
-        assert_eq!(split_prefix("Theatre Royal", &defaults), None);
+        assert_eq!(split_prefix("Theater Royal", &defaults), None);
         assert_eq!(split_prefix("The", &defaults), None);
         assert_eq!(split_prefix("The ", &defaults), None);
         assert_eq!(split_prefix("Wall The", &defaults), None);

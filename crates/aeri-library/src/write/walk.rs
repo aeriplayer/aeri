@@ -210,7 +210,7 @@ fn walk_frames(bytes: &[u8]) -> Option<(Vec<FrameId>, bool)> {
     }
     let size = syncsafe(&header[6..])?;
     let body = bytes.get(10..10 + size)?;
-    // Before `ID3v2.4` the whole tag is unsynchronised; since then each frame is, inside its size.
+    // Before `ID3v2.4` the whole tag is unsynchronized; since then each frame is, inside its size.
     let body: Cow<'_, [u8]> = if version < 4 && flags & 0x80 != 0 {
         let mut plain = Vec::new();
         UnsynchronizedStream::new(body)

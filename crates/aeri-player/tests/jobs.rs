@@ -96,7 +96,7 @@ mod tests {
         assert!(player.jobs().borrow().is_empty());
         let lock = world.lock();
 
-        // Spelt with a detour, to see that the folder listed is the resolved one.
+        // Spelled with a detour, to see that the folder listed is the resolved one.
         let running = scan(&player, world.music().join("../music"));
         let jobs = jobs_when(&player, "the scan", |jobs| !jobs.is_empty()).await;
         drop(lock);

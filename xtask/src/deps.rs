@@ -27,7 +27,7 @@ struct Graph {
 /// A dependency as a workspace crate declares it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Declared {
-    dependant: String,
+    dependent: String,
     dependency: String,
     external: bool,
     default_features: bool,
@@ -67,7 +67,7 @@ fn declared_dependencies(metadata: &Metadata) -> impl Iterator<Item = Declared> 
         .into_iter()
         .flat_map(|package| {
             package.dependencies.iter().map(|dependency| Declared {
-                dependant: package.name.to_string(),
+                dependent: package.name.to_string(),
                 dependency: dependency.name.clone(),
                 external: dependency.path.is_none(),
                 default_features: dependency.uses_default_features,
@@ -84,7 +84,7 @@ fn default_feature_violations(declared: &BTreeSet<Declared>) -> impl Iterator<It
             format!(
                 "{}: `{}` keeps its default features; set `default-features = false` and \
                  list the features the code uses",
-                d.dependant, d.dependency
+                d.dependent, d.dependency
             )
         })
 }
@@ -95,7 +95,7 @@ mod tests {
 
     fn declared(dependency: &str, external: bool, default_features: bool) -> Declared {
         Declared {
-            dependant: "member".into(),
+            dependent: "member".into(),
             dependency: dependency.into(),
             external,
             default_features,

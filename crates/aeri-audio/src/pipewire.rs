@@ -393,7 +393,7 @@ fn fill<R: RingReader>(
 #[expect(unsafe_code, reason = "PipeWire hands out audio buffers as bytes")]
 fn as_samples(bytes: &mut [u8]) -> &mut [f32] {
     // SAFETY: every bit pattern is a valid `f32`, and `align_to_mut` yields only aligned,
-    // in-bounds elements of the initialised bytes it is given.
+    // in-bounds elements of the initialized bytes it is given.
     let (head, samples, _) = unsafe { bytes.align_to_mut::<f32>() };
     if head.is_empty() { samples } else { &mut [] }
 }
@@ -703,12 +703,12 @@ mod tests {
             info
         };
 
-        let mono = parse(&format_pod(spec(1)).expect("mono serialises"));
+        let mono = parse(&format_pod(spec(1)).expect("mono serializes"));
         assert_eq!(mono.format(), spa::param::audio::AudioFormat::F32LE);
         assert_eq!((mono.rate(), mono.channels()), (48_000, 1));
         assert_eq!(mono.position()[0], spa::sys::SPA_AUDIO_CHANNEL_MONO);
 
-        let stereo = parse(&format_pod(spec(2)).expect("stereo serialises"));
+        let stereo = parse(&format_pod(spec(2)).expect("stereo serializes"));
         assert_eq!(
             stereo.position()[..2],
             [

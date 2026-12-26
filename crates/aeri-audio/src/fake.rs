@@ -134,7 +134,7 @@ impl FakeSinkObserver {
     }
 
     /// Makes every `configure` fail with [`SinkError::DeviceLost`], as when there is no
-    /// device to open, until [`accept`](Self::accept). The device that is open carries on;
+    /// device to open, until [`accept`](Self::accept). The device that is open continues;
     /// take it away with [`lose`](Self::lose).
     pub fn refuse(&self) {
         lock(&self.state).refusing = true;

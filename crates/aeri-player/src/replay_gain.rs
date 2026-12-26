@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn values_are_spelt_with_two_and_six_decimals() {
+    fn values_are_spelled_with_two_and_six_decimals() {
         assert_eq!(
             written(-6.479, 0.988_553_1),
             ("-6.48 dB".into(), "0.988553".into())

@@ -29,7 +29,7 @@ BEND = 62
 
 
 def centerline(t, bend=BEND):
-    """The river's centre at t in [0, 1], running top-left to bottom-right in an S.
+    """The river's center at t in [0, 1], running top-left to bottom-right in an S.
 
     Grain far from the river follows a gentler copy (smaller `bend`): offsetting the
     river's own curve that far would fold it into cusps.
@@ -106,11 +106,11 @@ def grain_lines():
             points = offset_curve(
                 dist, lambda t, lw=line_wobble, b=bank: b(t) * (1 - fade) + lw(t), samples=28, bend=bend
             )
-            colour = GRAIN_DARK if rng.random() < 0.62 else GRAIN_LIGHT
+            color = GRAIN_DARK if rng.random() < 0.62 else GRAIN_LIGHT
             width = rng.uniform(0.8, 2.6)
             opacity = rng.uniform(0.35, 0.8)
             lines.append(
-                f'<path d="{smooth_path(points, digits=0)}" stroke="{colour}" stroke-width="{width:.2f}" '
+                f'<path d="{smooth_path(points, digits=0)}" stroke="{color}" stroke-width="{width:.2f}" '
                 f'stroke-opacity="{opacity:.2f}" fill="none" stroke-linecap="round"/>'
             )
     return "\n    ".join(lines)

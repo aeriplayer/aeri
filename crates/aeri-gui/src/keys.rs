@@ -36,7 +36,7 @@ fn predicate(context: &str) -> String {
 }
 
 /// `key` as GPUI spells it: `secondary` is cmd on macOS and ctrl elsewhere.
-pub(crate) fn spelt(key: &str) -> String {
+pub(crate) fn spelled(key: &str) -> String {
     let secondary = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -62,7 +62,7 @@ pub(crate) struct BindingError {
     pub(crate) message: String,
 }
 
-/// The GPUI bindings of `keymap`, or what is wrong with the first key that is not spelt in a
+/// The GPUI bindings of `keymap`, or what is wrong with the first key that is not spelled in a
 /// way GPUI reads.
 pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, BindingError> {
     keymap
@@ -74,7 +74,7 @@ pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, Bin
                 column: binding.column,
                 message,
             };
-            let key = spelt(&binding.key);
+            let key = spelled(&binding.key);
             let action = named(&binding.action)
                 .ok_or_else(|| wrong(format!("unknown action `{}`", binding.action)))?;
             let context = KeyBindingContextPredicate::parse(&predicate(&binding.context))
