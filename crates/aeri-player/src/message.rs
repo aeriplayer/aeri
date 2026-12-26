@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use aeri_core::{PlaybackOrder, ReplayGainMode, Track, Volume};
+use aeri_core::{Job, JobId, PlaybackOrder, ReplayGainMode, Track, Volume};
 use aeri_engine::EngineEvent;
 use aeri_library::LibraryEvent;
 use aeri_script::{Query, SortKey};
@@ -22,6 +22,12 @@ pub(crate) enum Message {
     Command(Command),
     Engine(EngineEvent),
     Library(LibraryEvent),
+    /// A job of this crate's own started.
+    JobRunning(Job),
+    /// Such a job finished with one more file.
+    JobAdvanced(JobId),
+    /// Such a job ended, however it did.
+    JobEnded(JobId),
     /// What the search thread found for an autoplaylist.
     Searched(Found),
     /// Sent when the last handle is dropped. The engine holds a sender to the inbox too, so

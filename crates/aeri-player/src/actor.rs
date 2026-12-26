@@ -178,6 +178,9 @@ impl Actor {
                     self.publish();
                 }
                 Message::Library(event) => self.on_library(event),
+                Message::JobRunning(job) => self.job_running(job),
+                Message::JobAdvanced(id) => self.job_advanced(id),
+                Message::JobEnded(id) => self.job_ended(id),
                 Message::Searched(found) => self.searched(found),
                 Message::Shutdown => {
                     self.save_position(None);
@@ -444,6 +447,17 @@ impl Actor {
             match list.iter_mut().find(|listed| listed.id == job.id) {
                 Some(listed) => *listed = job,
                 None => list.push(job),
+            }
+            *jobs = list.into();
+        });
+    }
+
+    /// Counted here, so that the threads doing the job share no count.
+    fn job_advanced(&self, id: JobId) {
+        self.publishers.jobs.send_modify(|jobs| {
+            let mut list = jobs.to_vec();
+            if let Some(job) = list.iter_mut().find(|listed| listed.id == id) {
+                job.done = job.done.saturating_add(1);
             }
             *jobs = list.into();
         });
