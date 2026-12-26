@@ -1,6 +1,7 @@
-//! What is wrong in the tags of the library: in one track's, and across an album's.
+//! What is wrong in the tags of the library: in one track's, across an album's, and the tracks it
+//! holds more than once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -60,6 +61,16 @@ pub enum FindingKind {
         /// Each title, once.
         titles: Box<[Values]>,
     },
+    /// Several tracks have the same artist, title, album, disc number and track number, ignoring
+    /// case and accents. What they hold is given as the first of them spells it.
+    Duplicates {
+        /// The artists.
+        artists: Box<[Arc<str>]>,
+        /// The titles.
+        titles: Box<[Arc<str>]>,
+        /// The albums.
+        albums: Box<[Arc<str>]>,
+    },
 }
 
 /// What the tracks of an album share.
@@ -83,9 +94,11 @@ pub enum AlbumField {
 /// Each number with its total.
 const NUMBERS: [(&str, &str); 2] = [("TRACKNUMBER", "TOTALTRACKS"), ("DISCNUMBER", "TOTALDISCS")];
 
-/// What is wrong in the tags of the tracks in `snapshot`: first what is wrong in one track's
-/// own tags, track by track in path order, then what is wrong across an album, album by album in
-/// folder order.
+/// What is wrong in the tags of the tracks in `snapshot`.
+///
+/// First comes what is wrong in one track's own tags, track by track in path order, then what is
+/// wrong across an album, album by album in folder order, then each group of duplicate tracks, in
+/// the order of their first paths.
 ///
 /// An album is the tracks of one folder whose `ALBUM` is the same ignoring case and accents. A
 /// track without a `DISCNUMBER` is on disc 1. A field whose values are all blank counts as
@@ -114,7 +127,7 @@ pub fn tag_findings(snapshot: &Snapshot) -> Vec<Finding> {
         .collect();
 
     let mut albums: BTreeMap<_, Vec<(&Path, &Tags)>> = BTreeMap::new();
-    for (path, tags) in tracks {
+    for &(path, tags) in &tracks {
         if has(tags, "ALBUM") {
             albums
                 .entry((path.parent(), tags.folded("ALBUM")))
@@ -123,7 +136,79 @@ pub fn tag_findings(snapshot: &Snapshot) -> Vec<Finding> {
         }
     }
     findings.extend(albums.values().flat_map(|album| of_album(album)));
+    findings.extend(duplicates(&tracks));
     findings
+}
+
+/// What two tracks share when they are the same track.
+#[derive(PartialEq, Eq, Hash)]
+struct Identity<'a> {
+    artists: &'a [Arc<str>],
+    titles: &'a [Arc<str>],
+    albums: &'a [Arc<str>],
+    disc: Position<'a>,
+    track: Position<'a>,
+}
+
+/// Where a disc or track number puts a track. One that is not a number is compared as text, so
+/// that it matches neither a number nor a track without one.
+#[derive(PartialEq, Eq, Hash)]
+enum Position<'a> {
+    Absent,
+    Number(u64),
+    Text(&'a str),
+}
+
+impl<'a> Position<'a> {
+    fn of(tags: &'a Tags, field: &str) -> Self {
+        tags.folded(field)
+            .iter()
+            .find(|value| !value.trim().is_empty())
+            .map_or(Self::Absent, |value| {
+                value.parse().map_or(Self::Text(value), Self::Number)
+            })
+    }
+}
+
+/// The tracks, in path order, that are held more than once.
+fn duplicates(tracks: &[(&Path, &Tags)]) -> Vec<Finding> {
+    let mut same: HashMap<Identity, Vec<(&Path, &Tags)>> = HashMap::new();
+    for &(path, tags) in tracks {
+        if !["ARTIST", "TITLE", "ALBUM"]
+            .into_iter()
+            .all(|field| has(tags, field))
+        {
+            continue;
+        }
+        let disc = match Position::of(tags, "DISCNUMBER") {
+            Position::Absent => Position::Number(1),
+            disc => disc,
+        };
+        let identity = Identity {
+            artists: tags.folded("ARTIST"),
+            titles: tags.folded("TITLE"),
+            albums: tags.folded("ALBUM"),
+            disc,
+            track: Position::of(tags, "TRACKNUMBER"),
+        };
+        same.entry(identity).or_default().push((path, tags));
+    }
+    let mut groups: Vec<_> = same.into_values().filter(|group| group.len() > 1).collect();
+    groups.sort_unstable_by_key(|group| group.first().map(|(path, _)| *path));
+    groups
+        .into_iter()
+        .filter_map(|group| {
+            let (_, tags) = group.first()?;
+            Some(Finding {
+                kind: FindingKind::Duplicates {
+                    artists: tags.get("ARTIST").into(),
+                    titles: tags.get("TITLE").into(),
+                    albums: tags.get("ALBUM").into(),
+                },
+                paths: group.iter().map(|(path, _)| path.to_path_buf()).collect(),
+            })
+        })
+        .collect()
 }
 
 /// What is wrong in one track's own tags.

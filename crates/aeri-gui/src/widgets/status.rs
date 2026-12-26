@@ -181,7 +181,9 @@ impl Render for Status {
             .when(moved > 0, |bar| bar.child(self.draw_moved(moved)))
             .children(scanned)
             .when_some(self.error.read(cx).clone(), |bar, message| {
-                bar.child(div().text_color(danger).child(message))
+                // What a command left out can be long: the rest is in the tooltip.
+                let line = div().id("last-error").min_w_0().text_color(danger);
+                bar.child(with_tooltip(line, message.clone()).child(Label::new(message).truncate()))
             })
     }
 }

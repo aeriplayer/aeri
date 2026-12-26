@@ -122,6 +122,21 @@ mod tests {
     }
 
     #[test]
+    fn health_prints_each_group_of_duplicates() {
+        let world = World::new();
+        let first = world.put("id3v23-utf16.mp3", "a.mp3");
+        let second = world.put("id3v23-utf16.mp3", "b.mp3");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+
+        let output = world.aeri(&["health"]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let group = format!("\n  \"{}\"\n  \"{}\"\n", first.display(), second.display());
+        assert!(stdout.contains("one track more than once: "), "{stdout}");
+        assert!(stdout.contains(&group), "{stdout}");
+    }
+
+    #[test]
     fn health_of_a_library_with_nothing_wrong_exits_with_0() {
         let world = World::new();
 
