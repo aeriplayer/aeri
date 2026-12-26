@@ -473,6 +473,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stopped_scan_names_no_album_it_measured_nothing_of() {
+        let world = World::new();
+        let endless = world.put("endless.flac");
+        let (player, _, opened) = world.open().await;
+        on_one_album(&player, "Live", &[&endless]).await;
+        let scan = scan_of(&player, plan(&player, &[&endless], false));
+        let scanning = |job: &Job| job.kind == JobKind::ReplayGain;
+        let jobs = jobs_when(&player, |jobs| jobs.iter().any(scanning)).await;
+        tokio::task::spawn_blocking(move || opened.recv_timeout(PATIENCE))
+            .await
+            .expect("joined")
+            .expect("the scan opens the file");
+
+        let job = jobs.iter().find(|job| scanning(job)).expect("listed");
+        job.stopper.as_ref().expect("a caller started it").stop();
+        let report = scan.await.expect("joined");
+
+        assert!(report.stopped());
+        assert_eq!(report.albums_without_values(), []);
+    }
+
+    #[tokio::test]
     async fn a_scan_that_ran_to_its_end_says_it_was_not_stopped_and_leaves_the_list() {
         let world = World::new();
         let a = world.put("a.flac");
