@@ -1,4 +1,5 @@
-//! The commands that read or change the library and play nothing: `scan`, `tag`, `import`, `export`.
+//! The commands that read or change the library and play nothing: `scan`, `tag`, `reconnect`,
+//! `import`, `export`.
 
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -16,6 +17,15 @@ pub(crate) async fn scan(player: &aeri_player::Player, directory: &Path) -> Resu
         .await
         .with_context(|| format!("cannot scan {}", directory.display()))?;
     writeln!(io::stdout(), "{}", output::scan_report(&report))?;
+    Ok(())
+}
+
+pub(crate) async fn reconnect(player: &aeri_player::Player, old: &Path, new: &Path) -> Result<()> {
+    player
+        .reconnect(old.to_owned(), new.to_owned())
+        .await
+        .with_context(|| format!("cannot reconnect {} to {}", old.display(), new.display()))?;
+    writeln!(io::stdout(), "{}", output::reconnected(old, new))?;
     Ok(())
 }
 

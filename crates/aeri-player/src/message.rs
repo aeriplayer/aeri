@@ -57,6 +57,8 @@ pub(crate) enum Command {
     },
     TogglePause(Reply<()>),
     Stop(Reply<()>),
+    /// Answered once every message sent before it has been handled.
+    Settle(Reply<()>),
     Next(Reply<()>),
     Previous(Reply<()>),
     Seek {

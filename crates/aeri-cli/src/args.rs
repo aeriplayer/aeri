@@ -101,6 +101,18 @@ pub(crate) enum Command {
         directory: PathBuf,
     },
 
+    /// Say where a file that another program moved is now. Its track takes the new path and
+    /// keeps its places in the playlists and the queue. No file is touched.
+    Reconnect {
+        /// The path the file had.
+        #[arg(value_name = "OLD")]
+        old: PathBuf,
+
+        /// Where the file is now.
+        #[arg(value_name = "NEW")]
+        new: PathBuf,
+    },
+
     /// Make a playlist from an `.m3u` or `.m3u8` file, named after the file.
     Import {
         /// The playlist file.

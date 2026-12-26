@@ -57,6 +57,39 @@ pub enum LibraryError {
         source: io::Error,
     },
 
+    /// A reconnect named a track whose file has not moved.
+    #[error("there is still a file at {}, so its track has not moved", path.display())]
+    StillThere {
+        /// The path the track has.
+        path: PathBuf,
+    },
+
+    /// A reconnect named a path the library has no track for.
+    #[error("the library has no track at {}; name the path the track had", path.display())]
+    Unknown {
+        /// The path as it was given.
+        path: PathBuf,
+    },
+
+    /// The file to reconnect a track to cannot be read.
+    #[error("cannot read {}: {reason}", path.display())]
+    Unreadable {
+        /// The path as it was given.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
+
+    /// Whether a track's file is still where it was cannot be told.
+    #[error("cannot look for the file at {}", path.display())]
+    Look {
+        /// The path the track has.
+        path: PathBuf,
+        /// What the operating system reported.
+        #[source]
+        source: io::Error,
+    },
+
     /// The library stopped before the request finished.
     #[error("the library stopped before the request finished")]
     Stopped,

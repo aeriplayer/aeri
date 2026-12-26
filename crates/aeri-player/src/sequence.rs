@@ -104,6 +104,14 @@ pub(crate) struct Refresh {
     pub(crate) order: Option<Vec<EntryId>>,
 }
 
+/// An entry an autoplaylist no longer needs, and the one that stays for the same file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Dropped {
+    pub(crate) playlist: PlaylistId,
+    pub(crate) entry: EntryId,
+    pub(crate) kept: EntryId,
+}
+
 /// What a stored session holds, in the player's own types.
 #[derive(Debug, Default)]
 pub(crate) struct Parts {
@@ -662,6 +670,84 @@ impl Sequence {
             changed = true;
         }
         changed
+    }
+
+    /// Gives each entry whose file moved the track `moved` answers with, keeping its id. An
+    /// autoplaylist that then holds that file twice keeps the older entry, which takes the
+    /// other's places in the queue and as the current one.
+    pub(crate) fn relocate(
+        &mut self,
+        moved: impl Fn(&Track) -> Option<Arc<Track>>,
+    ) -> Vec<Dropped> {
+        let mut dropped = Vec::new();
+        for list in &mut self.playlists {
+            if !list
+                .entries()
+                .iter()
+                .any(|entry| moved(&entry.track).is_some())
+            {
+                continue;
+            }
+            let mut arrived = HashSet::new();
+            let entries: Vec<Entry> = list
+                .entries()
+                .iter()
+                .map(|entry| {
+                    let track = moved(&entry.track).inspect(|track| {
+                        arrived.extend(track.source.file().map(Path::to_owned));
+                    });
+                    Entry {
+                        id: entry.id,
+                        track: track.unwrap_or_else(|| Arc::clone(&entry.track)),
+                    }
+                })
+                .collect();
+            if list.is_autoplaylist() {
+                let mut oldest = HashMap::new();
+                let mut by_age: Vec<&Entry> = entries.iter().collect();
+                by_age.sort_unstable_by_key(|entry| entry.id);
+                for entry in by_age {
+                    let Some(path) = entry.track.source.file().filter(|p| arrived.contains(*p))
+                    else {
+                        continue;
+                    };
+                    let kept = *oldest.entry(path).or_insert(entry.id);
+                    if kept != entry.id {
+                        dropped.push(Dropped {
+                            playlist: list.id(),
+                            entry: entry.id,
+                            kept,
+                        });
+                    }
+                }
+            }
+            Arc::make_mut(list).set_entries(entries);
+        }
+        for &Dropped {
+            playlist,
+            entry,
+            kept,
+        } in &dropped
+        {
+            let gone = Position { playlist, entry };
+            let kept_at = Position {
+                playlist,
+                entry: kept,
+            };
+            for position in self.queue.iter_mut().chain(&mut self.current) {
+                if *position == gone {
+                    *position = kept_at;
+                }
+            }
+            if self.active == Some(playlist) && self.cursor == Some(entry) {
+                self.cursor = Some(kept);
+                if let Some(shuffle) = &mut self.shuffle {
+                    shuffle.take(kept, &mut self.rng);
+                }
+            }
+            self.remove_one(playlist, entry);
+        }
+        dropped
     }
 
     /// Removes every entry from the playlist and from the queue.
