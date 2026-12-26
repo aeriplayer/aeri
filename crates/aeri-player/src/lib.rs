@@ -4,6 +4,8 @@
 //! plays after what, and the playback engine, whose slot it keeps filled
 //!. Frontends depend on this crate and on nothing beneath it.
 //!
+//! [`tag_findings`] reports what is wrong in the tags of a library snapshot.
+//!
 //! What the tag editor decides is here too, as pure code, so that both frontends decide it
 //! alike: a [`TagSelection`] says what each field of some files holds, and turns [`TagEdits`]
 //! into a [`ChangeSet`]. So is what a `ReplayGain` scan measures and changes: a
@@ -20,7 +22,9 @@
 
 mod actor;
 mod block_on;
+mod config_file;
 mod error;
+mod health;
 mod ids;
 mod locations;
 mod lock;
@@ -50,7 +54,9 @@ pub use aeri_library::{
     RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError, WriteError, copies,
 };
 pub use aeri_script::{Fallbacks, Query};
+pub use config_file::{ConfigFile, ConfigFileError};
 pub use error::{PlayerError, SequenceError};
+pub use health::{AlbumField, Finding, FindingKind, tag_findings};
 pub use ids::{EntryId, Item, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
 pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};

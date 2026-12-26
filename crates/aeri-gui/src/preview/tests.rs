@@ -903,7 +903,8 @@ fn closing_the_window_during_a_check_stores_the_position(app: &TestAppContext) {
     let changes = library.retitle(&["a.flac"]);
     pause_part_way(&library.player);
     let error = app.update(|cx| cx.new(|_| None));
-    let commands = Commands::to(library.player, error);
+    let made = app.update(|cx| cx.new(|_| None));
+    let commands = Commands::to(library.player, error, made);
     app.update(|cx| commands.release_on_quit(cx));
     let cx = window_showing_nothing(app);
     let jobs: Entity<Arc<[Job]>> = app.update(|cx| cx.new(|_| Arc::from([])));

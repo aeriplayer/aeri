@@ -6,11 +6,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use aeri_script::Fallbacks;
 use serde::Deserialize;
+
+use crate::config_file::{ConfigFile, ConfigFileError};
 
 /// Why the settings file could not be used.
 #[derive(Debug, thiserror::Error)]
@@ -76,49 +77,16 @@ struct File {
 ///
 /// [`SettingsError`], naming the file and, for a file that is not valid, the line.
 pub(crate) fn load(path: &Path) -> Result<Fallbacks, SettingsError> {
-    load_after(path, || {})
+    let file = ConfigFile::open(path, &default_text())?;
+    parse(path, file.text())
 }
 
-/// [`load`], running `between` after the file is found missing and before it is created, which
-/// is where another process could create it.
-fn load_after(path: &Path, between: impl FnOnce()) -> Result<Fallbacks, SettingsError> {
-    match fs_err::read_to_string(path) {
-        Ok(text) => parse(path, &text),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            between();
-            create_defaults(path).map_err(|source| SettingsError::Create {
-                path: path.to_owned(),
-                source,
-            })?;
-            let text = fs_err::read_to_string(path).map_err(|source| SettingsError::Read {
-                path: path.to_owned(),
-                source,
-            })?;
-            parse(path, &text)
+impl From<ConfigFileError> for SettingsError {
+    fn from(error: ConfigFileError) -> Self {
+        match error {
+            ConfigFileError::Read { path, source } => Self::Read { path, source },
+            ConfigFileError::Create { path, source } => Self::Create { path, source },
         }
-        Err(source) => Err(SettingsError::Read {
-            path: path.to_owned(),
-            source,
-        }),
-    }
-}
-
-/// Writes the defaults to `path` unless something is already there, which is left as it is.
-fn create_defaults(path: &Path) -> std::io::Result<()> {
-    if let Some(directory) = path
-        .parent()
-        .filter(|directory| !directory.as_os_str().is_empty())
-    {
-        fs_err::create_dir_all(directory)?;
-    }
-    match fs_err::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(mut file) => file.write_all(default_text().as_bytes()),
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error),
     }
 }
 

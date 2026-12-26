@@ -6,13 +6,28 @@ use std::sync::Arc;
 use aeri_core::Track;
 use aeri_layout::combine;
 use aeri_player::Snapshot;
-use aeri_script::{Fallbacks, Query, search};
+use aeri_script::{Fallbacks, ParseError, Query, search};
 use gpui_kit::{App, AppContext as _, Context, Entity, EntityId, Task};
 
 use crate::models::Viewed;
 
 /// How the chosen tracks are ordered: by artist, album, disc and track, as an album is heard.
 const ORDER: &str = "sort:albumartist sort:album sort:discnumber sort:tracknumber";
+
+/// The query that keeps what searching for `typed` shows: `typed` itself when it has a `sort:`,
+/// else with the order of what is shown added. What the tree and the filters choose is left out.
+///
+/// # Errors
+///
+/// [`ParseError`] when `typed` is not a query.
+pub(crate) fn saved_query(typed: &str, fallbacks: &Fallbacks) -> Result<Query, ParseError> {
+    let query = Query::parse(typed, fallbacks)?;
+    if query.is_sorted() {
+        Ok(query)
+    } else {
+        Query::parse(&format!("{typed} {ORDER}"), fallbacks)
+    }
+}
 
 /// Who chose a part: the tree, a filter panel (by its view) or the search box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

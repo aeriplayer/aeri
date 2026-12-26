@@ -6,12 +6,13 @@ use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::iter;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::{PlaybackState, Transport, Volume};
 use aeri_player::{
-    Album, AlbumBy, ApplyError, BackupCopy, CopyReason, Item, Normalization, PlaybackOrder,
-    PlayerState, Playlist, Position, Restored, UnmeasuredError,
+    Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind, Item,
+    Normalization, PlaybackOrder, PlayerState, Playlist, Position, Restored, UnmeasuredError,
 };
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
@@ -61,10 +62,7 @@ impl Status {
 }
 
 /// Where `current` is in its playlist: its place from 1, and the playlist's length.
-fn place(
-    playlists: &[std::sync::Arc<Playlist>],
-    current: Option<Position>,
-) -> Option<(usize, usize)> {
+fn place(playlists: &[Arc<Playlist>], current: Option<Position>) -> Option<(usize, usize)> {
     let current = current?;
     let playlist = playlists
         .iter()
@@ -412,6 +410,70 @@ fn causes(error: &dyn Error) -> String {
         .join(": ")
 }
 
+/// What is wrong on one line, then each file it is wrong in on a line of its own. It quotes tags,
+/// which come from files, so they are escaped.
+pub(crate) fn finding(finding: &Finding) -> String {
+    let mut text = match &finding.kind {
+        FindingKind::Missing(field) => format!("missing {field}"),
+        FindingKind::Unwritable(problem) => problem.to_string(),
+        FindingKind::AboveTotal {
+            field,
+            number,
+            total,
+        } => format!("{field} {number} is above its total of {total}"),
+        FindingKind::Differs { field, versions } => {
+            let found = quoted(versions);
+            match field {
+                AlbumField::Name => format!("one album, its name spelled in several ways: {found}"),
+                AlbumField::Artist => format!("one album, more than one ALBUMARTIST: {found}"),
+                AlbumField::Date => format!("one album, more than one DATE: {found}"),
+                AlbumField::TrackTotal { disc } => {
+                    format!("one album, more than one TOTALTRACKS on disc {disc}: {found}")
+                }
+                AlbumField::DiscTotal => format!("one album, more than one TOTALDISCS: {found}"),
+            }
+        }
+        FindingKind::NoAlbumArtist { artists } => {
+            format!(
+                "one album, several artists and no ALBUMARTIST: {}",
+                quoted(artists)
+            )
+        }
+        FindingKind::SharedNumber {
+            disc,
+            track,
+            titles,
+        } => format!(
+            "one album, several titles as track {track} of disc {disc}: {}",
+            quoted(titles)
+        ),
+    };
+    text.push('\n');
+    for path in &finding.paths {
+        // Writing to a `String` cannot fail.
+        writeln!(text, "  {}", Quoted(path)).ok();
+    }
+    text
+}
+
+/// Each version quoted and escaped, with `+` between the values of one that has several.
+fn quoted(versions: &[Box<[Arc<str>]>]) -> String {
+    let version = |values: &[Arc<str>]| {
+        let values: Vec<String> = values.iter().map(|value| format!("{value:?}")).collect();
+        values.join(" + ")
+    };
+    let versions: Vec<String> = versions.iter().map(|values| version(values)).collect();
+    versions.join(", ")
+}
+
+pub(crate) fn findings_in_all(count: usize) -> String {
+    match count {
+        0 => "nothing to report".to_owned(),
+        1 => "1 finding".to_owned(),
+        _ => format!("{count} findings"),
+    }
+}
+
 /// A line saying what was left out of a folder or a playlist, and why. It can quote a playlist's
 /// text, so control characters are escaped.
 pub(crate) fn skipped(what: &str) -> String {
@@ -478,11 +540,11 @@ fn clock(position: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
+    use std::num::{NonZeroU64, NonZeroUsize};
     use std::sync::Arc;
 
     use aeri_core::{Source, Track};
-    use aeri_player::{FakeSink, Player, Sequence, TagEdits, TagSelection, WriteError};
+    use aeri_player::{FakeSink, Player, Sequence, TagEdits, TagProblem, TagSelection, WriteError};
 
     use super::*;
 
@@ -885,5 +947,96 @@ mod tests {
         sequence.remove(list, &[ids[1]]).expect("exists");
         assert_eq!(place(sequence.playlists(), at(list, ids[1])), None);
         assert_eq!(place(sequence.playlists(), at(other, ids[0])), None);
+    }
+
+    #[test]
+    fn a_finding_says_what_is_wrong_then_each_file_escaped() {
+        let one = NonZeroU64::MIN;
+        let two = NonZeroU64::MIN.saturating_add(1);
+        let versions = || -> Box<[Box<[Arc<str>]>]> {
+            Box::from([
+                Box::from([Arc::from("A\n")]),
+                Box::from([Arc::from("B"), Arc::from("C")]),
+            ])
+        };
+        let found = r#""A\n", "B" + "C""#;
+        let differs = |field| FindingKind::Differs {
+            field,
+            versions: versions(),
+        };
+        let cases = [
+            (
+                FindingKind::Missing("DATE".into()),
+                "missing DATE".to_owned(),
+            ),
+            (
+                FindingKind::Unwritable(TagProblem::Nul {
+                    field: "TITLE".into(),
+                }),
+                "TITLE: a value holds a NUL character; delete the character".to_owned(),
+            ),
+            (
+                FindingKind::AboveTotal {
+                    field: "DISCNUMBER".into(),
+                    number: two,
+                    total: one,
+                },
+                "DISCNUMBER 2 is above its total of 1".to_owned(),
+            ),
+            (
+                differs(AlbumField::Name),
+                format!("one album, its name spelled in several ways: {found}"),
+            ),
+            (
+                differs(AlbumField::Artist),
+                format!("one album, more than one ALBUMARTIST: {found}"),
+            ),
+            (
+                differs(AlbumField::Date),
+                format!("one album, more than one DATE: {found}"),
+            ),
+            (
+                differs(AlbumField::TrackTotal { disc: two }),
+                format!("one album, more than one TOTALTRACKS on disc 2: {found}"),
+            ),
+            (
+                differs(AlbumField::DiscTotal),
+                format!("one album, more than one TOTALDISCS: {found}"),
+            ),
+            (
+                FindingKind::NoAlbumArtist {
+                    artists: versions(),
+                },
+                format!("one album, several artists and no ALBUMARTIST: {found}"),
+            ),
+            (
+                FindingKind::SharedNumber {
+                    disc: one,
+                    track: two,
+                    titles: versions(),
+                },
+                format!("one album, several titles as track 2 of disc 1: {found}"),
+            ),
+        ];
+
+        for (kind, line) in cases {
+            let text = finding(&Finding {
+                kind,
+                paths: Box::from([PathBuf::from("/m/a\n.flac"), PathBuf::from("/m/b.flac")]),
+            });
+
+            assert_eq!(
+                text,
+                format!("{line}\n  \"/m/a\\n.flac\"\n  \"/m/b.flac\"\n")
+            );
+        }
+    }
+
+    #[test]
+    fn the_findings_are_counted() {
+        assert_eq!(
+            [0, 1, 2].map(findings_in_all),
+            ["nothing to report", "1 finding", "2 findings"]
+        );
     }
 }
