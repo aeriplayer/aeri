@@ -241,6 +241,7 @@ impl ReplayGainPlan {
         for (unit, results) in self.units.into_iter().zip(results) {
             let failed_before = failed.len();
             let mut tracks = Vec::new();
+            let reached = results.tracks.iter().any(Option::is_some);
             for (file, result) in unit.tracks.into_iter().zip(results.tracks) {
                 let Some(result) = result else {
                     stopped = true;
@@ -261,7 +262,7 @@ impl ReplayGainPlan {
             }
             // An album's values need every track of it.
             let album = results.together.filter(|_| failed.len() == failed_before);
-            if album.is_none() {
+            if album.is_none() && reached {
                 albums_without_values.extend(unit.album);
             }
             measured.extend(tracks.into_iter().map(|(file, stamp, loudness)| Leveled {
@@ -367,7 +368,8 @@ impl ReplayGainReport {
     }
 
     /// The albums left without album values, because not every track of theirs was measured, in
-    /// the order they were planned. Their measured tracks get track values.
+    /// the order they were planned. Their measured tracks get track values. An album that a
+    /// stop left with no track measured or [`failed`](Self::failed) is not among them.
     #[must_use]
     pub fn albums_without_values(&self) -> &[Album] {
         &self.albums_without_values

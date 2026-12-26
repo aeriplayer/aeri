@@ -489,3 +489,34 @@ fn the_buttons_stay_in_the_window_however_much_failed(app: &TestAppContext) {
         }
     });
 }
+
+#[gpui_kit::test]
+fn only_the_first_few_failures_and_albums_are_named(app: &TestAppContext) {
+    let names: Vec<String> = (0..8).map(|at| format!("{at}.flac")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), SONG)).collect();
+    let library = measurable(&files);
+    for (at, name) in names.iter().enumerate() {
+        let title = format!("Album {at}");
+        let changes = library.edit(&[name], &[("ALBUM", &title)]);
+        library.apply(&changes);
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut bench = bench(app, library, &names);
+    for path in &bench.paths[1..] {
+        fs_err::write(path, b"not audio").expect("written");
+    }
+
+    bench.scan();
+    bench.wait_for("the scan ends", |bench| bench.has("review-replay-gain"));
+
+    let summary = "Measured 1 track; \
+        7 failed: 1.flac, 2.flac, 3.flac, 4.flac, 5.flac and 2 more; \
+        no album values: Album 1, Album 2, Album 3, Album 4, Album 5 and 2 more";
+    let shown = labels(bench.cx);
+    assert!(shown.contains(&summary.to_owned()), "{shown:?}");
+    let detail = bench.detail().expect("why they failed");
+    let lines: Vec<_> = detail.lines().collect();
+    assert_eq!(lines.len(), 12, "{detail}");
+    assert_eq!(lines[5], "and 2 more files failed");
+    assert_eq!(lines[11], "and 2 more albums without values");
+}
