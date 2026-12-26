@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Source, Tags, Track};
 use rusqlite::Connection;
 
-use crate::testing::World;
+use crate::testing::{World, arrived_change};
 use crate::{Edit, schema};
 
 /// A time in 2026, `seconds` after a fixed one.
@@ -45,6 +45,35 @@ async fn a_play_is_published_with_its_track_counted() {
     assert_eq!(plays(&world, &path), 1);
     play(&world, &path, at(50));
     assert_eq!(plays(&world, &path), 2);
+}
+
+#[tokio::test]
+async fn a_play_says_that_the_library_changed() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (events, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    let library =
+        crate::Library::open(&directory.path().join("library.db"), events).expect("opens");
+    let music = directory
+        .path()
+        .canonicalize()
+        .expect("it exists")
+        .join("music");
+    fs_err::create_dir(&music).expect("made");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/custom-field.flac");
+    fs_err::copy(fixture, music.join("a.flac")).expect("copied");
+    library.scan(music.clone()).await.expect("scans");
+    library.session().expect("the writer answers");
+    assert!(arrived_change(&mut inbox).is_some(), "the scan");
+
+    library
+        .edit(Edit::AddPlay {
+            path: music.join("a.flac"),
+            began: at(1),
+        })
+        .expect("the library is open");
+    library.session().expect("the writer answers");
+
+    assert!(arrived_change(&mut inbox).is_some());
 }
 
 #[tokio::test]
