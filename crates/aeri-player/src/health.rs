@@ -1,0 +1,254 @@
+//! What is wrong in the tags of the library: in one track's, and across an album's.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aeri_core::{FieldName, Tags};
+use aeri_library::{Snapshot, TagProblem, WritableTags};
+
+/// The fields every track should have.
+const REQUIRED: [&str; 5] = ["TITLE", "ARTIST", "ALBUM", "TRACKNUMBER", "DATE"];
+
+/// One thing that is wrong, and the files it is wrong in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// What is wrong.
+    pub kind: FindingKind,
+    /// The files it is wrong in.
+    pub paths: Box<[PathBuf]>,
+}
+
+/// The values one field has in one version of it, in file order.
+type Values = Box<[Arc<str>]>;
+
+/// What is wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FindingKind {
+    /// A track lacks a field every track should have.
+    Missing(FieldName),
+    /// A track's tags hold something aeri refuses to write.
+    Unwritable(TagProblem),
+    /// A track or disc number is above its total.
+    AboveTotal {
+        /// `TRACKNUMBER` or `DISCNUMBER`.
+        field: FieldName,
+        /// The number.
+        number: NonZeroU64,
+        /// The total it is above.
+        total: NonZeroU64,
+    },
+    /// The tracks of an album do not agree on something they share.
+    Differs {
+        /// What they do not agree on.
+        field: AlbumField,
+        /// Each version the tracks have, once.
+        versions: Box<[Values]>,
+    },
+    /// An album has several artists and no album artist.
+    NoAlbumArtist {
+        /// Each artist, once.
+        artists: Box<[Values]>,
+    },
+    /// Two titles of an album have the same disc and track number.
+    SharedNumber {
+        /// The disc.
+        disc: NonZeroU64,
+        /// The track number.
+        track: NonZeroU64,
+        /// Each title, once.
+        titles: Box<[Values]>,
+    },
+}
+
+/// What the tracks of an album share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumField {
+    /// The spelling of `ALBUM`.
+    Name,
+    /// `ALBUMARTIST`.
+    Artist,
+    /// `DATE`.
+    Date,
+    /// `TOTALTRACKS`, on one disc.
+    TrackTotal {
+        /// The disc.
+        disc: NonZeroU64,
+    },
+    /// `TOTALDISCS`.
+    DiscTotal,
+}
+
+/// Each number with its total.
+const NUMBERS: [(&str, &str); 2] = [("TRACKNUMBER", "TOTALTRACKS"), ("DISCNUMBER", "TOTALDISCS")];
+
+/// What is wrong in the tags of the tracks in `snapshot`: first what is wrong in one track's
+/// own tags, track by track in path order, then what is wrong across an album, album by album in
+/// folder order.
+///
+/// An album is the tracks of one folder whose `ALBUM` is the same ignoring case and accents. A
+/// track without a `DISCNUMBER` is on disc 1.
+///
+/// A track whose file the library could not read is left out: it has no tags that came from the
+/// file.
+#[must_use]
+pub fn tag_findings(snapshot: &Snapshot) -> Vec<Finding> {
+    let mut tracks: Vec<(&Path, &Tags)> = snapshot
+        .tracks()
+        .iter()
+        .filter(|track| track.properties.codec.is_some())
+        .filter_map(|track| Some((track.source.file()?, &track.tags)))
+        .collect();
+    tracks.sort_unstable_by_key(|(path, _)| *path);
+
+    let mut findings: Vec<Finding> = tracks
+        .iter()
+        .flat_map(|(path, tags)| {
+            of_track(tags).map(|kind| Finding {
+                kind,
+                paths: Box::from([path.to_path_buf()]),
+            })
+        })
+        .collect();
+
+    let mut albums: BTreeMap<_, Vec<(&Path, &Tags)>> = BTreeMap::new();
+    for (path, tags) in tracks {
+        let name = tags.folded("ALBUM");
+        if name.iter().any(|key| !key.trim().is_empty()) {
+            albums
+                .entry((path.parent(), name))
+                .or_default()
+                .push((path, tags));
+        }
+    }
+    findings.extend(albums.values().flat_map(|album| of_album(album)));
+    findings
+}
+
+/// What is wrong in one track's own tags.
+fn of_track(tags: &Tags) -> impl Iterator<Item = FindingKind> {
+    let missing = REQUIRED
+        .into_iter()
+        .filter(|field| tags.get(field).is_empty())
+        .map(|field| FindingKind::Missing(FieldName::from(field)));
+    let unwritable = WritableTags::try_from(tags)
+        .err()
+        .into_iter()
+        .flat_map(|error| error.problems)
+        .map(FindingKind::Unwritable);
+    let above = NUMBERS.into_iter().filter_map(|(field, total_field)| {
+        let number = number(tags.get(field))?;
+        let total = self::number(tags.get(total_field)).filter(|total| number > *total)?;
+        Some(FindingKind::AboveTotal {
+            field: FieldName::from(field),
+            number,
+            total,
+        })
+    });
+    missing.chain(unwritable).chain(above)
+}
+
+/// The number above zero that a field's first value is, if it is one.
+fn number(values: &[Arc<str>]) -> Option<NonZeroU64> {
+    values.first()?.parse().ok()
+}
+
+/// What the tracks of one album, in path order, do not agree on.
+fn of_album(album: &[(&Path, &Tags)]) -> Vec<Finding> {
+    let paths = |tracks: &[(&Path, &Tags)]| -> Box<[PathBuf]> {
+        tracks.iter().map(|(path, _)| path.to_path_buf()).collect()
+    };
+    let all = || album.iter().map(|(_, tags)| *tags);
+    let exact = |field| versions(all().map(|tags| (tags.get(field), tags.get(field))));
+    let mut findings = Vec::new();
+    let mut differ = |field, found: Option<Box<[Values]>>, tracks| {
+        findings.extend(found.map(|versions| Finding {
+            kind: FindingKind::Differs { field, versions },
+            paths: paths(tracks),
+        }));
+    };
+
+    differ(AlbumField::Name, exact("ALBUM"), album);
+    differ(AlbumField::Artist, exact("ALBUMARTIST"), album);
+    differ(AlbumField::Date, exact("DATE"), album);
+    differ(AlbumField::DiscTotal, totals(all(), "TOTALDISCS"), album);
+
+    let mut discs: BTreeMap<NonZeroU64, Vec<(&Path, &Tags)>> = BTreeMap::new();
+    let mut numbered: BTreeMap<(NonZeroU64, NonZeroU64), Vec<(&Path, &Tags)>> = BTreeMap::new();
+    for &(path, tags) in album {
+        let Some(disc) = disc(tags) else { continue };
+        discs.entry(disc).or_default().push((path, tags));
+        if let Some(track) = number(tags.get("TRACKNUMBER"))
+            && !tags.get("TITLE").is_empty()
+        {
+            numbered
+                .entry((disc, track))
+                .or_default()
+                .push((path, tags));
+        }
+    }
+    for (disc, tracks) in &discs {
+        let found = totals(tracks.iter().map(|(_, tags)| *tags), "TOTALTRACKS");
+        differ(AlbumField::TrackTotal { disc: *disc }, found, tracks);
+    }
+
+    if all().all(|tags| tags.get("ALBUMARTIST").is_empty())
+        && let Some(artists) =
+            versions(all().map(|tags| (tags.folded("ARTIST"), tags.get("ARTIST"))))
+    {
+        findings.push(Finding {
+            kind: FindingKind::NoAlbumArtist { artists },
+            paths: paths(album),
+        });
+    }
+
+    findings.extend(numbered.into_iter().filter_map(|((disc, track), tracks)| {
+        let titles = tracks
+            .iter()
+            .map(|(_, tags)| (tags.folded("TITLE"), tags.get("TITLE")));
+        Some(Finding {
+            kind: FindingKind::SharedNumber {
+                disc,
+                track,
+                titles: versions(titles)?,
+            },
+            paths: paths(&tracks),
+        })
+    }));
+    findings
+}
+
+/// The disc a track is on: the first without a `DISCNUMBER`, and none when it is not a number.
+fn disc(tags: &Tags) -> Option<NonZeroU64> {
+    let values = tags.get("DISCNUMBER");
+    if values.is_empty() {
+        Some(NonZeroU64::MIN)
+    } else {
+        number(values)
+    }
+}
+
+/// The [`versions`] of a total, in which `09` is `9`.
+fn totals<'a>(tracks: impl Iterator<Item = &'a Tags>, field: &str) -> Option<Box<[Values]>> {
+    versions(tracks.map(|tags| {
+        let values = tags.get(field);
+        let key: Vec<&str> = values
+            .iter()
+            .map(|value| value.trim_start_matches('0'))
+            .collect();
+        (key, values)
+    }))
+}
+
+/// One of the values for each key, in key order, when there are several keys. A track without the
+/// field has no version of it.
+fn versions<'a, K: Ord>(
+    tracks: impl Iterator<Item = (K, &'a [Arc<str>])>,
+) -> Option<Box<[Values]>> {
+    let mut found = BTreeMap::new();
+    for (key, values) in tracks.filter(|(_, values)| !values.is_empty()) {
+        found.entry(key).or_insert(values);
+    }
+    (found.len() > 1).then(|| found.into_values().map(Values::from).collect())
+}

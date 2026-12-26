@@ -21,6 +21,7 @@
 mod actor;
 mod block_on;
 mod error;
+mod health;
 mod ids;
 mod locations;
 mod lock;
@@ -51,6 +52,7 @@ pub use aeri_library::{
 };
 pub use aeri_script::{Fallbacks, Query};
 pub use error::{PlayerError, SequenceError};
+pub use health::{AlbumField, Finding, FindingKind, tag_findings};
 pub use ids::{EntryId, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
 pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};

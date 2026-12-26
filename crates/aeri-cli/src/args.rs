@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_core::{FieldName, ReplayGainMode};
@@ -144,6 +145,15 @@ pub(crate) enum Command {
         skip_unwritable: bool,
     },
 
+    /// Report what is wrong in the tags of the library: missing fields, values aeri refuses to
+    /// write, and albums whose tracks disagree. Nothing is changed.
+    ///
+    /// It reports the tags as the last scan read them.
+    ///
+    /// Exits with 0 when there is nothing to report, 1 when there is, and 2 when it could not do
+    /// its work.
+    Health,
+
     /// Make a playlist that a query fills and keeps current, and make it the one `play` plays.
     Autoplaylist {
         /// The playlist's name.
@@ -214,6 +224,17 @@ pub(crate) enum Command {
         #[arg(long)]
         force: bool,
     },
+}
+
+impl Command {
+    /// The code `aeri` exits with when the command cannot do its work. `health` has 1 for what
+    /// it finds.
+    pub(crate) fn failure(&self) -> ExitCode {
+        match self {
+            Self::Health => ExitCode::from(2),
+            _ => ExitCode::FAILURE,
+        }
+    }
 }
 
 /// What `tag` does to each matched track. Each flag can be repeated.
