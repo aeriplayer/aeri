@@ -43,11 +43,14 @@ aeri keeps what it has read, your playlists, the queue and where you were in a d
 ```sh
 aeri scan ~/Music                       # read the tags of what is new or has changed
 aeri play                               # carry on where the last session left off
+aeri reconnect old.flac new.flac        # a file another program moved: keep its place
 aeri import mix.m3u8                    # a playlist named after the file
 aeri export "mix" out.m3u8 [--force]    # never replaces a file unless told to
 aeri --database ~/aeri.db play          # use another database
 aeri tag "bjork" --set GENRE=Pop        # show what would change in the tracks a query matches
 ```
+
+A track is its path, so a file that another program moves or renames becomes a new track, and the old one is marked missing. `aeri reconnect OLD NEW` says where the file at OLD is now: the track takes that path and is back in every playlist and the queue. No file is touched, only aeri's database.
 
 `aeri tag <query>` edits the tags of the tracks the query matches, and `""` matches the whole library. `--set FIELD=VALUE` replaces a field's values, `--add FIELD=VALUE` appends one, and `--remove FIELD` drops the field; each can be repeated. It shows each change and checks that each file can be written, and **nothing is written without `--write`**:
 

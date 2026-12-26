@@ -8,12 +8,15 @@
 //! playlist has entries, the player stops and reports the error.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{Job, JobId, PlaybackState, ReplayGainMode, Track, Transport, Volume};
+use aeri_core::{
+    Job, JobId, Moves, PlaybackState, ReplayGainMode, Source, Track, Transport, Volume,
+};
 use aeri_engine::{Engine, EngineError, EngineEvent};
-use aeri_library::{Edit, Library, LibraryEvent};
+use aeri_library::{Edit, Library, LibraryEvent, Snapshot};
 use aeri_script::{Query, SortKey};
 use tokio::sync::{mpsc, watch};
 
@@ -24,7 +27,7 @@ use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::persist::{self, Kept, Restored};
 use crate::playlist::Fill;
 use crate::searcher::{Found, Request, Searcher};
-use crate::sequence::{Sequence, newest_of};
+use crate::sequence::{Dropped, Sequence, newest_of};
 use crate::state::{PlayerState, ResumePoint, Seek};
 
 /// The most slot offers kept while the engine has not said what became of them. One older
@@ -68,6 +71,8 @@ pub(crate) struct Actor {
     failures: usize,
     /// Everything the player keeps across restarts goes to the library as edits.
     library: Library,
+    /// The files that moved, for tracks read before they did.
+    moves: Moves,
     /// Where `play` starts, after a restore or an output failure.
     resume: Option<ResumePoint>,
     /// The queue as the library has it.
@@ -80,6 +85,8 @@ pub(crate) struct Actor {
     /// for any other version is out of date and ignored.
     searching: HashMap<PlaylistId, u64>,
     next_version: u64,
+    /// The first version whose search was asked for after the last move.
+    outdated: u64,
     /// Callers waiting for their autoplaylist to be filled.
     waiting: HashMap<PlaylistId, Vec<Filled>>,
 }
@@ -99,6 +106,16 @@ fn chain(error: &(dyn std::error::Error + 'static)) -> String {
 
 fn fresh(track: &Track) -> Arc<Track> {
     Arc::new(track.clone())
+}
+
+/// `track` at its new path, if its file moved.
+fn relocated(moves: &Moves, track: &Track, snapshot: &Snapshot) -> Option<Arc<Track>> {
+    let to = moves.get(track.source.file()?)?;
+    Some(snapshot.get(to).cloned().unwrap_or_else(|| {
+        let mut at_new_path = track.clone();
+        at_new_path.source = Source::File(to.to_owned());
+        Arc::new(at_new_path)
+    }))
 }
 
 impl Actor {
@@ -126,9 +143,11 @@ impl Actor {
         });
         Self {
             library,
+            moves: Moves::default(),
             searcher,
             searching: HashMap::new(),
             next_version: 0,
+            outdated: 0,
             waiting: HashMap::new(),
             resume,
             stored_queue,
@@ -411,6 +430,7 @@ impl Actor {
                 self.follow_library();
                 self.refresh_all();
             }
+            LibraryEvent::Moved(moved) => self.moved(moved),
             LibraryEvent::JobRunning(job) => self.job_running(job),
             LibraryEvent::JobEnded(id) => self.job_ended(id),
             _ => tracing::debug!("ignoring a library event this player does not know"),
@@ -435,9 +455,64 @@ impl Actor {
         });
     }
 
+    /// Follows tracks to where their files are now. The answer to a search under way names the
+    /// old paths, so it is put out of date; the change that follows asks again.
+    fn moved(&mut self, moved: Vec<(PathBuf, PathBuf)>) {
+        for (from, to) in moved {
+            self.moves.add(from, to);
+        }
+        self.outdated = self.next_version;
+        let snapshot = Arc::clone(&self.library.snapshot().borrow());
+        self.follow_moves(&snapshot);
+        self.publish();
+    }
+
+    /// Gives the entries of moved files their new paths.
+    fn follow_moves(&mut self, snapshot: &Snapshot) {
+        let dropped = self
+            .sequence
+            .relocate(|track| relocated(&self.moves, track, snapshot));
+        for Dropped {
+            playlist,
+            entry,
+            kept,
+        } in dropped
+        {
+            let gone = Position { playlist, entry };
+            let kept = Position {
+                playlist,
+                entry: kept,
+            };
+            let resume = self.resume.as_mut().map(|resume| &mut resume.position);
+            let offered = self.playing.iter_mut().chain(&mut self.taken);
+            for position in resume
+                .into_iter()
+                .chain(offered.map(|offer| &mut offer.position))
+            {
+                if *position == gone {
+                    *position = kept;
+                }
+            }
+            self.send(persist::remove(playlist, &[entry]));
+        }
+        // The slot may hold a track by its old path, which can no longer be opened.
+        let stale = self.in_slot.is_some_and(|position| {
+            let offered = self.offers.iter().rev().find(|o| o.position == position);
+            offered.map(|o| &o.track.source)
+                != self.track_at(position).as_ref().map(|track| &track.source)
+        });
+        if stale {
+            self.in_slot = None;
+        }
+        self.refill();
+    }
+
     /// Gives ordinary playlists the tracks as the library has them now.
     fn follow_library(&mut self) {
         let snapshot = Arc::clone(&self.library.snapshot().borrow());
+        // A new file where a moved one was is its own track.
+        self.moves.forget(|path| snapshot.get(path).is_some());
+        self.follow_moves(&snapshot);
         if self.sequence.follow(|path| snapshot.get(path).cloned()) {
             self.publish();
         }
@@ -488,7 +563,7 @@ impl Actor {
             version,
             tracks,
         } = found;
-        if self.searching.get(&playlist) != Some(&version) {
+        if version < self.outdated || self.searching.get(&playlist) != Some(&version) {
             return;
         }
         self.searching.remove(&playlist);
@@ -526,7 +601,11 @@ impl Actor {
         let snapshot = Arc::clone(&self.library.snapshot().borrow());
         let tracks: Vec<Arc<Track>> = tracks
             .into_iter()
-            .map(|track| newest_of(&track, |path| snapshot.get(path).cloned()).unwrap_or(track))
+            .map(|track| {
+                relocated(&self.moves, &track, &snapshot)
+                    .or_else(|| newest_of(&track, |path| snapshot.get(path).cloned()))
+                    .unwrap_or(track)
+            })
             .collect();
         let kept = tracks.clone();
         let result = self.sequence.append(to, tracks);
@@ -694,6 +773,7 @@ impl Actor {
                 let result = self.stop();
                 self.answer(reply, result);
             }
+            Command::Settle(reply) => self.answer(reply, Ok(())),
             Command::Next(reply) => {
                 let target = self.sequence.peek_skip_next();
                 let result = self.begin_or_nothing(target);

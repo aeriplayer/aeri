@@ -16,6 +16,7 @@ use crate::caught::caught;
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::read::{self, TrackRead};
+use crate::reconnect;
 use crate::scan::{self, Found, Known, Statements};
 use crate::session;
 use crate::store::Store;
@@ -41,7 +42,7 @@ pub(crate) fn run(store: &mut Store, paths: &[PathBuf], reply: Reply) {
 
 /// `path` as a scan would store it, with its symlinks resolved. For a file that is not there,
 /// those of the folders that are; a path none of which can be resolved stays as given.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     path.ancestors()
         .find_map(|ancestor| {
             let mut canonical = fs_err::canonicalize(ancestor).ok()?;
@@ -55,7 +56,14 @@ fn resolved(path: &Path) -> PathBuf {
 /// now. One that cannot be read still gets a row, without tags, and one that is not there gets a
 /// row marked missing, so that an entry can always point at it.
 fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Track>>> {
-    let named: Vec<PathBuf> = paths.par_iter().map(|path| resolved(path)).collect();
+    let mut named: Vec<PathBuf> = paths.par_iter().map(|path| resolved(path)).collect();
+    for path in &mut named {
+        if let Some(to) = reconnect::moved_to(&store.connection, &store.moves, path)?
+            && !path.exists()
+        {
+            *path = to.to_owned();
+        }
+    }
     let mut index: HashMap<&Path, usize> = HashMap::new();
     let mut unique: Vec<&Path> = Vec::new();
     let order: Vec<usize> = named

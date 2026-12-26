@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::apply::{self, ApplyReport, CheckReport};
 use crate::error::LibraryError;
+use crate::reconnect;
 use crate::scan::{self, Rewrite, ScanReport};
 use crate::schema;
 use crate::session::{self, Edit, Session};
@@ -34,8 +35,11 @@ use crate::watch::{QUIET, Watcher};
 #[non_exhaustive]
 pub enum LibraryEvent {
     /// A job published a new snapshot: a scan, a rescan, a read of files the library had not
-    /// seen, or a write of a change set. A job that changed nothing sends nothing.
+    /// seen, a reconnect, or a write of a change set. A job that changed nothing sends nothing.
     Changed,
+    /// Tracks moved to new paths, each as the path it had and the one it has. Sent before the
+    /// [`Changed`](Self::Changed) of the snapshot that has them there.
+    Moved(Vec<(PathBuf, PathBuf)>),
     /// A job started, or got further: the entry is what it is now.
     JobRunning(aeri_core::Job),
     /// The job ended, however it did. Its caller may have had its answer already.
@@ -78,6 +82,11 @@ pub(crate) enum Job {
         reply: tracks::Reply,
     },
     Edit(Edit),
+    Reconnect {
+        old: PathBuf,
+        new: PathBuf,
+        reply: reconnect::Reply,
+    },
     /// Files the apply thread wrote; `done` is answered once they are published.
     Rewritten {
         rewrites: Vec<Rewrite>,
@@ -237,6 +246,33 @@ impl Library {
         self.inner
             .jobs
             .send(Job::Tracks { paths, reply })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// Says that the file of the track at `old` is now the one at `new`: the track takes that
+    /// path, with what the file holds now, and so keeps its entries. A track the library
+    /// already has at `new` joins it: its entries become the moved track's, and it goes. No
+    /// file is touched.
+    ///
+    /// `old` and `new` are resolved as [`tracks`](Self::tracks) resolves a path, and a track
+    /// stored under a linked path can also be named by that path. Requests sent later, or
+    /// still queued, that name `old` reach the moved track, for as long as the library is open
+    /// and no new file is at `old`.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Unknown`] when the library has no track at `old`,
+    /// [`LibraryError::StillThere`] when the file at `old` is there and is not the one at
+    /// `new`, [`LibraryError::Unreadable`] when `new` cannot be read, [`LibraryError::Look`]
+    /// when whether `old` has a file cannot be told, [`LibraryError::Database`] when SQLite
+    /// fails and [`LibraryError::Stopped`] when the library shuts down first. Nothing changes
+    /// on an error.
+    pub async fn reconnect(&self, old: PathBuf, new: PathBuf) -> Result<(), LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Job::Reconnect { old, new, reply })
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
@@ -408,6 +444,16 @@ fn write(mut store: Store, mut writer: Writer) {
                 tracks::run(&mut store, &paths, reply);
                 if store.published() != published {
                     (writer.notify)(LibraryEvent::Changed);
+                }
+            }
+            Job::Reconnect { old, new, reply } => {
+                let result = reconnect::run(&mut store, &old, &new, &writer.notify);
+                if store.published() != published {
+                    (writer.notify)(LibraryEvent::Changed);
+                }
+                // After the events, so that the owner has them before the caller has its answer.
+                if reply.send(result).is_err() {
+                    tracing::debug!("nobody was waiting for the reconnect");
                 }
             }
             Job::Edit(edit) => {
