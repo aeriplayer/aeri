@@ -769,7 +769,6 @@ impl PlaylistView {
             });
         }
         let (view, session) = (cx.entity().downgrade(), self.session.clone());
-        // Only a playlist's entries can be queued, so the library's rows are not offered it.
         let queueable = source.playlist().is_some();
         Self::drop_zone(row, at, cx)
             .context_menu(move |menu, window, cx| {
