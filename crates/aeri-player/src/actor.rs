@@ -39,7 +39,8 @@ const UNREPORTED_OFFERS: usize = 16;
 #[derive(Debug)]
 struct Offer {
     item: Item,
-    /// Where the order was once the item had been taken. It is not yet known in the slot.
+    /// Where the order was once the item had been taken, moved back if that entry is removed.
+    /// It is not yet known in the slot.
     place: Option<EntryId>,
     track: Arc<Track>,
 }
@@ -67,7 +68,7 @@ pub(crate) struct Actor {
     in_slot: Option<Item>,
     /// Taken from the slot by the engine and not yet heard, first taken first.
     taken: VecDeque<Offer>,
-    /// The entry being heard.
+    /// What is being heard.
     playing: Option<Offer>,
     /// Failures since a track last played.
     failures: usize,
@@ -259,15 +260,11 @@ impl Actor {
         }
     }
 
-    /// Where the order is for what is being heard. A track on its own leaves the order alone,
-    /// so while one plays, what the engine has taken after it is not yet counted.
+    /// Where the order is for what is being heard. What the engine has only taken after it
+    /// does not yet count.
     fn heard_place(&self) -> Option<EntryId> {
         match &self.playing {
-            Some(Offer {
-                item: Item::Track(_),
-                place,
-                ..
-            }) if !self.taken.is_empty() => *place,
+            Some(offer) if !self.taken.is_empty() => offer.place,
             _ => self.sequence.cursor(),
         }
     }
@@ -282,6 +279,13 @@ impl Actor {
     /// Stores the queue and the state when they have changed. How far into the track is not a
     /// change: it is stored by [`save_position`](Self::save_position), on pause, seek and exit.
     fn persist(&mut self) {
+        for (gone, before) in self.sequence.take_removed() {
+            for offer in self.playing.iter_mut().chain(&mut self.taken) {
+                if offer.place == Some(gone) {
+                    offer.place = before;
+                }
+            }
+        }
         let queue: Vec<Item> = self.sequence.queue().collect();
         if queue != self.stored_queue {
             self.send(persist::queue(&queue));
@@ -528,6 +532,11 @@ impl Actor {
             {
                 if *item == gone {
                     *item = kept.clone();
+                }
+            }
+            for offer in self.playing.iter_mut().chain(&mut self.taken) {
+                if offer.place == Some(entry) {
+                    offer.place = kept.entry().map(|position| position.entry);
                 }
             }
             self.send(persist::remove(playlist, &[entry]));
@@ -1190,12 +1199,13 @@ impl Actor {
             return;
         };
         // Asked before stopping forgets what the engine had taken.
-        let ran_ahead = matches!(item, Item::Track(_)) && !self.taken.is_empty();
+        let ran_ahead = !self.taken.is_empty();
         if let Err(error) = self.stop() {
             tracing::warn!(%error, "cannot stop after the output failed");
         }
         // The order moves on from the track heard, not from one only decoded. A track on its own
-        // has no place in the order to jump to, so the order goes back to where it was.
+        // has no place in the order to jump to, and nor has a removed entry, so the order first
+        // goes back to where it was.
         if ran_ahead {
             self.sequence.return_to(place);
         }

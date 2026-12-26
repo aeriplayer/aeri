@@ -45,6 +45,9 @@ pub struct Sequence {
     queue: VecDeque<Item>,
     order: PlaybackOrder,
     stop_after_current: bool,
+    /// Entries removed from the active playlist since [`take_removed`](Self::take_removed), each
+    /// with the one the order had before it.
+    removed: Vec<(EntryId, Option<EntryId>)>,
     /// Present exactly when the order is shuffle and there is an active playlist.
     shuffle: Option<Shuffle>,
     rng: Rng,
@@ -127,8 +130,8 @@ pub(crate) struct Parts {
 impl Sequence {
     /// A sequence holding `parts`. What does not hold together is dropped: a queued or current
     /// entry that is in no playlist, a cursor that is not in the active one, an active playlist
-    /// that does not exist (the first playlist
-    /// stands in). Ids are handed out above every id given. Shuffle draws a fresh pass.
+    /// that does not exist (the first playlist stands in). Ids are handed out above every id
+    /// given. Shuffle draws a fresh pass.
     pub(crate) fn from_parts(seed: u64, parts: Parts) -> Self {
         let Parts {
             playlists,
@@ -187,6 +190,7 @@ impl Sequence {
             queue: VecDeque::new(),
             order: PlaybackOrder::Default,
             stop_after_current: false,
+            removed: Vec::new(),
             shuffle: None,
             rng: Rng::with_seed(seed),
         }
@@ -576,6 +580,11 @@ impl Sequence {
         if self.active != Some(from) {
             return;
         }
+        let before = self
+            .shuffle
+            .as_ref()
+            .map_or(predecessor, |shuffle| shuffle.taken_before(entry));
+        self.removed.push((entry, before));
         if let Some(shuffle) = &mut self.shuffle {
             shuffle.remove(entry);
         }
@@ -585,6 +594,12 @@ impl Sequence {
                 .as_ref()
                 .map_or(predecessor, Shuffle::last_taken);
         }
+    }
+
+    /// What has been removed from the order since this was last asked, so that a place kept
+    /// outside the sequence can move back as the cursor does.
+    pub(crate) fn take_removed(&mut self) -> Vec<(EntryId, Option<EntryId>)> {
+        std::mem::take(&mut self.removed)
     }
 
     /// Makes `playlist` an autoplaylist filled by `fill`, or an ordinary one when it is `None`.

@@ -473,6 +473,51 @@ fn an_output_failure_during_a_queued_file_played_before_the_order_keeps_its_star
 }
 
 #[test]
+fn quitting_while_the_next_entry_is_only_decoded_stores_the_place_of_the_one_heard() {
+    let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
+    harness.play();
+    let slot = offered(&harness, 0);
+
+    harness.actor.on_event(EngineEvent::TookNext(slot));
+
+    assert_eq!(harness.actor.kept(None).cursor, Some(harness.ids[0]));
+}
+
+#[test]
+fn removing_the_place_behind_a_queued_file_moves_it_back_one() {
+    let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
+    harness.play();
+    harness.ask(Command::Next).expect("skips to the second");
+    let loose = vec![track("sine.flac", "loose")];
+    harness
+        .ask(|reply| Command::EnqueueTracks {
+            tracks: loose,
+            reply,
+        })
+        .expect("queued");
+    harness.ask(Command::Next).expect("skips to the queued one");
+    let slot = offered(&harness, 0);
+    harness.actor.on_event(EngineEvent::TookNext(slot));
+    harness.actor.publish();
+    let (from, entries) = (harness.list, vec![harness.ids[1]]);
+
+    harness
+        .ask(|reply| {
+            Command::Playlist(PlaylistCommand::Remove {
+                from,
+                entries,
+                reply,
+            })
+        })
+        .expect("removed");
+
+    assert_eq!(harness.actor.kept(None).cursor, Some(harness.ids[0]));
+    let playing = heard(&harness);
+    lost(&mut harness, playing, Some(HALF));
+    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(2)));
+}
+
+#[test]
 fn an_output_failure_naming_a_taken_track_carries_on_with_it() {
     let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
     harness.play();
