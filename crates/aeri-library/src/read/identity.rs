@@ -42,7 +42,7 @@ pub(super) fn of_window<R: Read + Seek>(
 
 /// Where the audio can start: past every `ID3v2` tag at the start, and past the zeros that
 /// taggers leave after one.
-fn after_leading_tags<R: Read + Seek>(reader: &mut R) -> io::Result<u64> {
+pub(super) fn after_leading_tags<R: Read + Seek>(reader: &mut R) -> io::Result<u64> {
     let mut at = 0;
     let mut block = Vec::new();
     loop {
@@ -66,7 +66,7 @@ fn after_leading_tags<R: Read + Seek>(reader: &mut R) -> io::Result<u64> {
 
 /// Where the audio ends: before every `ID3v1`, enhanced `ID3v1`, `APEv2`, `Lyrics3v2` and
 /// appended `ID3v2.4` tag, in whatever order they are stacked.
-fn before_trailing_tags<R: Read + Seek>(reader: &mut R, len: u64) -> io::Result<u64> {
+pub(super) fn before_trailing_tags<R: Read + Seek>(reader: &mut R, len: u64) -> io::Result<u64> {
     let mut end = len;
     loop {
         let size = trailing_tag(reader, end)?;

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use aeri_core::Source;
 use rusqlite::Connection;
@@ -733,4 +734,99 @@ async fn a_track_that_cannot_be_looked_for_keeps_its_place_when_a_copy_is_named(
 
     named.expect("read");
     assert_eq!(entry_paths(&world.library), [Source::File(old)]);
+}
+
+/// An MP3 as some encoders write it: without the frame that states how long it is.
+fn headerless_mp3() -> Vec<u8> {
+    let bytes = fs_err::read(fixture("no-tags.mp3")).expect("reads");
+    bytes[417..].repeat(60)
+}
+
+/// An `APEv2` tag of one item, about 2 KB.
+fn ape_tag() -> Vec<u8> {
+    let value = [b'x'; 2000];
+    let mut tag = 2000_u32.to_le_bytes().to_vec();
+    tag.extend(0_u32.to_le_bytes());
+    tag.extend(b"Comment\0");
+    tag.extend(value);
+    let size = u32::try_from(tag.len() + 32).expect("small");
+    tag.extend(b"APETAGEX");
+    for word in [2000, size, 1, 0, 0, 0] {
+        tag.extend(word.to_le_bytes());
+    }
+    tag
+}
+
+#[tokio::test]
+async fn an_mp3_without_a_length_header_that_is_moved_and_tagged_is_reconnected() {
+    let world = World::new();
+    let old = world.music().join("old.mp3");
+    fs_err::write(&old, headerless_mp3()).expect("written");
+    world.library.scan(world.music()).await.expect("scans");
+    let new = world.music().join("new.mp3");
+    fs_err::rename(&old, &new).expect("renamed");
+    fs_err::write(&new, [headerless_mp3(), ape_tag()].concat()).expect("tagged");
+
+    let report = world.library.scan(world.music()).await.expect("scans");
+
+    assert_eq!((report.moved, report.added, report.missing), (1, 0, 0));
+    assert_eq!(stored(&world), [new]);
+}
+
+#[test]
+fn a_tag_at_the_end_of_an_mp3_without_a_length_header_is_not_counted_in_its_length() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let read = |name: &str, bytes: Vec<u8>| {
+        let path = directory.path().join(name);
+        fs_err::write(&path, bytes).expect("written");
+        crate::read_track(&path).expect("reads").track.properties
+    };
+
+    let bare = read("bare.mp3", headerless_mp3());
+    let tagged = read("tagged.mp3", [headerless_mp3(), ape_tag()].concat());
+
+    assert_eq!(bare.duration, Some(Duration::from_nanos(7_836_734_693)));
+    assert_eq!(tagged.duration, bare.duration);
+    assert_eq!(tagged.bitrate_kbps, bare.bitrate_kbps);
+}
+
+#[test]
+fn an_mp3_whose_end_tag_claims_to_cover_the_audio_is_still_read() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("damaged.mp3");
+    let mut bytes = [headerless_mp3(), ape_tag()].concat();
+    // The footer's size field, which counts the items and the footer.
+    let size = u32::try_from(bytes.len()).expect("small").to_le_bytes();
+    let field = bytes.len() - 20;
+    bytes[field..field + 4].copy_from_slice(&size);
+    fs_err::write(&path, bytes).expect("written");
+
+    assert!(crate::read_track(&path).is_ok());
+}
+
+#[tokio::test]
+async fn a_tagged_mp3_stored_with_its_tags_counted_into_the_length_is_reconnected() {
+    let world = World::new();
+    let old = world.music().join("old.mp3");
+    fs_err::write(&old, [headerless_mp3(), ape_tag()].concat()).expect("written");
+    world.library.scan(world.music()).await.expect("scans");
+    // As the database was before the migration: the tag is part of the length.
+    world
+        .raw()
+        .execute_batch("UPDATE track SET duration_ns = 7941224489; PRAGMA user_version = 7;")
+        .expect("turned back");
+    let database = world.database();
+    let World { directory, library } = world;
+    drop(library);
+    let (events, _inbox) = mpsc::unbounded_channel::<LibraryEvent>();
+    let library = Library::open(&database, events).expect("opens");
+    let music = old.parent().expect("a folder").to_owned();
+    library.scan(music.clone()).await.expect("scans");
+    let new = music.join("new.mp3");
+    fs_err::rename(&old, &new).expect("renamed");
+
+    let report = library.scan(music).await.expect("scans");
+
+    assert_eq!((report.moved, report.added, report.missing), (1, 0, 0));
+    drop(directory);
 }
