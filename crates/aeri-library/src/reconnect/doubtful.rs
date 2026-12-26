@@ -47,11 +47,16 @@ const SAME_AUDIO: &str = "SELECT gone.id, gone.path, found.id, found.path \
     AND coalesce(found.duration_ns = gone.duration_ns, 1) \
     WHERE length(gone.audio) > 0 AND gone.id IN (SELECT track_id FROM playlist_entry)";
 
-const BEFORE_AUDIO_WAS_STORED: &str = "SELECT gone.id, gone.path, found.id, found.path \
-    FROM track AS gone JOIN track AS found \
+// The held rows are gathered first and the library is read once against them: joined the other
+// way, SQLite reads every row once for each held one, seconds for a large library.
+const BEFORE_AUDIO_WAS_STORED: &str = "WITH gone AS MATERIALIZED (\
+    SELECT id, path, codec, duration_ns FROM track \
+    WHERE audio IS NULL AND id IN (SELECT track_id FROM playlist_entry)) \
+    SELECT gone.id, gone.path, found.id, found.path \
+    FROM track AS found CROSS JOIN gone \
     ON found.codec = gone.codec AND found.duration_ns = gone.duration_ns \
-    AND found.id <> gone.id AND found.missing = 0 \
-    WHERE gone.audio IS NULL AND gone.id IN (SELECT track_id FROM playlist_entry)";
+    AND found.id <> gone.id \
+    WHERE found.missing = 0";
 
 fn joined(connection: &Connection, query: &str) -> rusqlite::Result<Vec<Pair>> {
     connection
@@ -128,7 +133,7 @@ pub(crate) fn accept(store: &mut Store, asked: &Moves, notify: &Notify) -> rusql
         let Some((id, joined)) = open.remove(&(from.clone(), to.clone())) else {
             continue;
         };
-        // A pair names a missing row and a present one, so no id is in both places.
+        // A pair names a track without a file and a row with one, so no id is in both places.
         if taken.contains(&id) || taken.contains(&joined) {
             continue;
         }
