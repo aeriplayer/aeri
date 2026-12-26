@@ -582,6 +582,9 @@ async fn two_tracks_that_one_file_could_be_stay_missing() {
 async fn a_stopped_scan_reconnects_nothing() {
     let (world, old) = listed("song.mp3").await;
     fs_err::rename(&old, world.music().join("new.mp3")).expect("renamed");
+    // A second file to read: whichever the folder lists first, the other is left when the scan
+    // stops, so the scan counts as stopped.
+    world.put("no-tags.flac", "extra.flac");
     let database = world.database();
     let music = world.music();
     let World { directory, library } = world;
