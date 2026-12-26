@@ -282,6 +282,11 @@ pub(crate) fn refused(unwritable: usize, files: usize) -> String {
     )
 }
 
+/// A file that `--skip-unwritable` leaves as it is. Why is in the lines of the check.
+pub(crate) fn left_out(path: &Path) -> String {
+    format!("left out {}", Quoted(path))
+}
+
 /// How many files were written.
 pub(crate) fn wrote(files: usize) -> String {
     format!("wrote {}", counted_files(files))

@@ -597,6 +597,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn skip_unwritable_writes_the_other_files_and_names_those_left_out() {
+        let (world, paths) = tagged();
+        let before = fs_err::read(&paths[0]).expect("there");
+        let mut permissions = fs_err::metadata(&paths[0]).expect("there").permissions();
+        permissions.set_readonly(true);
+        fs_err::set_permissions(&paths[0], permissions).expect("made read-only");
+        let left_out = format!("left out {:?}\n", paths[0]);
+        let line = ["tag", "", "--set", "ALBUM=X", "--skip-unwritable"];
+
+        for (write, ending) in [
+            (
+                &[][..],
+                "\n1 file would change; nothing was written. Use --write to write it\n",
+            ),
+            (&["--write"], "\nwrote 1 file\n"),
+        ] {
+            let output = world.aeri(&[&line[..], write].concat());
+
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stderr}");
+            assert_eq!(stderr, left_out);
+            let shown = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                shown.contains(&format!("{:?}: cannot be written: ", paths[0])),
+                "{shown}"
+            );
+            assert!(shown.ends_with(ending), "{shown}");
+        }
+        assert_eq!(fs_err::read(&paths[0]).expect("there"), before);
+        let albums = world.stdout(&["search", "", "--format", "{album}"]);
+        assert_eq!(
+            albums.lines().filter(|&album| album == "X").count(),
+            1,
+            "{albums}"
+        );
+    }
+
+    #[test]
+    fn skip_unwritable_with_no_file_left_to_write_is_refused() {
+        let (world, paths) = tagged();
+        for path in &paths {
+            let mut permissions = fs_err::metadata(path).expect("there").permissions();
+            permissions.set_readonly(true);
+            fs_err::set_permissions(path, permissions).expect("made read-only");
+        }
+
+        let output = world.aeri(&[
+            "tag",
+            "",
+            "--set",
+            "ALBUM=X",
+            "--skip-unwritable",
+            "--write",
+        ]);
+
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.ends_with("Error: 2 of 2 files cannot be written; nothing was written\n"),
+            "{stderr}"
+        );
+    }
+
     /// What a dry run says about a file whose two names for the album artist disagree.
     fn refusal(edits: &[&str]) -> (std::path::PathBuf, String) {
         let world = World::new();

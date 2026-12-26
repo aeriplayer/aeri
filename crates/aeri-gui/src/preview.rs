@@ -1,6 +1,8 @@
 //! The preview of a change set: each file and each changed field, before and after, which the
-//! user accepts or cancels. Nothing in the GUI writes to a file by another way. While the change
-//! set is checked and written, the preview says how far that has got, and a write can be stopped.
+//! user accepts or cancels. Nothing in the GUI writes to a file by another way. Files the check
+//! says cannot be written block it until the user leaves them out, which checks the rest again.
+//! While the change set is checked and written, the preview says how far that has got, and a write
+//! can be stopped.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -110,6 +112,16 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
         }
         Stage::Done(_) | Stage::Failed => (0, None),
     };
+    let leave_out = (blocked > 0).then(|| {
+        let preview = preview.clone();
+        Button::new("leave-out")
+            .label(leave_out_label(blocked))
+            // There would be nothing left to write.
+            .disabled(blocked == files)
+            .on_click(move |_, window, cx| {
+                preview.update(cx, |preview, cx| preview.leave_out(window, cx));
+            })
+    });
     let blocked = (blocked > 0).then(|| {
         Label::new(cannot_be_written(blocked))
             .flex_1()
@@ -155,6 +167,7 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
     DialogFooter::new()
         .children(progress)
         .children(blocked)
+        .children(leave_out)
         .child(cancel)
         .children(accept)
 }
@@ -180,7 +193,7 @@ struct Preview {
     /// Takes the focus when the button that had it goes, so the dialog's keys still work.
     focus: FocusHandle,
     /// Dropped with the dialog, which ends the check.
-    _check: Task<()>,
+    check: Task<()>,
 }
 
 /// One line of the list, all of them equally high.
@@ -211,12 +224,7 @@ impl Preview {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
-        let check = commands.check(Arc::clone(&changes), cx);
-        let check = cx.spawn(async move |preview, cx| {
-            let answer = check.await;
-            // There is no one to tell once the dialog has gone.
-            let _gone = preview.update(cx, |preview, cx| preview.checked(answer, cx));
-        });
+        let check = Self::check(&changes, commands, cx);
         Self {
             rows: change_rows(&changes, &[]),
             changes,
@@ -225,8 +233,34 @@ impl Preview {
             stage: Stage::Checking,
             resting: None,
             focus: cx.focus_handle(),
-            _check: check,
+            check,
         }
+    }
+
+    /// Asks for a check of `changes`, and takes its answer. Dropping the task ends the check.
+    fn check(changes: &Arc<ChangeSet>, commands: &Commands, cx: &mut Context<Self>) -> Task<()> {
+        let check = commands.check(Arc::clone(changes), cx);
+        cx.spawn(async move |preview, cx| {
+            let answer = check.await;
+            // There is no one to tell once the dialog has gone.
+            let _gone = preview.update(cx, |preview, cx| preview.checked(answer, cx));
+        })
+    }
+
+    /// Drops the files the check says cannot be written, and checks the rest again.
+    fn leave_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Stage::Checked(report) = &self.stage else {
+            return;
+        };
+        let rest = Arc::new(report.writable_part(&self.changes));
+        // The button that was pressed goes with the files.
+        self.focus.focus(window, cx);
+        self.rows = change_rows(&rest, &[]);
+        let check = Self::check(&rest, &self.commands, cx);
+        drop(std::mem::replace(&mut self.check, check));
+        self.changes = rest;
+        self.stage = Stage::Checking;
+        cx.notify();
     }
 
     fn writing(&self) -> bool {
@@ -392,6 +426,13 @@ fn cannot_be_written(files: usize) -> String {
     match files {
         1 => "1 file cannot be written".to_owned(),
         files => format!("{files} files cannot be written"),
+    }
+}
+
+fn leave_out_label(files: usize) -> String {
+    match files {
+        1 => "Leave out 1 file".to_owned(),
+        files => format!("Leave out {files} files"),
     }
 }
 
