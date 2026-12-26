@@ -63,6 +63,10 @@ name              = "lock"
 required-features = ["test-util"]
 
 [[test]]
+name              = "restore"
+required-features = ["test-util"]
+
+[[test]]
 name              = "cover"
 required-features = ["test-util"]
 

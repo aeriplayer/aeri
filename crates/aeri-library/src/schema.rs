@@ -5,7 +5,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations, SchemaVersion};
 
-use crate::backup::{self, Reason};
+use crate::backup::{self, CopyReason};
 use crate::error::LibraryError;
 
 /// Applied in order; the schema's version is how many have run (`PRAGMA user_version`).
@@ -53,7 +53,7 @@ fn migrate(connection: &mut Connection, path: &Path) -> Result<(), LibraryError>
     if let SchemaVersion::Inside(found) = version
         && found.get() < STEPS.len()
     {
-        backup::copy(connection, path, Reason::Migration).map_err(|failed| {
+        backup::copy(connection, path, CopyReason::Migration).map_err(|failed| {
             LibraryError::Backup {
                 path: failed.path,
                 source: failed.source,

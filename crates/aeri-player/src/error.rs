@@ -76,6 +76,10 @@ pub enum PlayerError {
     #[error("the library failed")]
     Library(#[from] aeri_library::LibraryError),
 
+    /// A copy of the database could not be restored.
+    #[error(transparent)]
+    Restore(#[from] aeri_library::RestoreError),
+
     /// The settings file could not be used.
     #[error("the settings file cannot be used")]
     Settings(#[from] crate::settings::SettingsError),
@@ -83,4 +87,20 @@ pub enum PlayerError {
     /// The playback engine refused the command.
     #[error("playback failed")]
     Engine(#[from] aeri_engine::EngineError),
+}
+
+impl PlayerError {
+    /// Whether the database itself could not be opened, so that putting back a copy of it with
+    /// [`restore`](crate::restore()) may help.
+    #[must_use]
+    pub const fn restore_may_help(&self) -> bool {
+        matches!(
+            self,
+            Self::Library(
+                aeri_library::LibraryError::NewerSchema { .. }
+                    | aeri_library::LibraryError::Database { .. }
+                    | aeri_library::LibraryError::Backup { .. }
+            )
+        )
+    }
 }

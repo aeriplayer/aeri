@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use aeri_layout::DEFAULT_LAYOUT;
+use aeri_player::LibraryError;
 use aeri_script::Fallbacks;
 
 use super::*;
@@ -192,6 +193,29 @@ fn any_other_player_error_is_shown_with_its_causes_and_the_settings_path() {
     );
     assert!(
         failure.detail.contains("/config/aeri/config.toml"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_database_that_cannot_be_opened_names_aeri_restore() {
+    let locations = Locations {
+        database: PathBuf::from("/data/aeri/library.db"),
+        settings: PathBuf::from("/config/aeri/config.toml"),
+        layout: PathBuf::from("/config/aeri/layout.toml"),
+        keys: PathBuf::from("/config/aeri/keys.toml"),
+    };
+    let error = PlayerError::Library(LibraryError::NewerSchema {
+        path: locations.database.clone(),
+        found: 9,
+        supported: 5,
+    });
+
+    let failure = player_failure(&error, &locations);
+
+    assert!(
+        failure.detail.contains("schema version 9") && failure.detail.contains("`aeri restore`"),
         "{}",
         failure.detail
     );
