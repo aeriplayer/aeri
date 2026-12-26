@@ -30,7 +30,7 @@ use gpui_kit::{
 /// A player with one playlist of five tracks in two albums, and a state that has them.
 pub(crate) struct Seed {
     pub(crate) player: Player,
-    pub(crate) _directory: tempfile::TempDir,
+    pub(crate) directory: tempfile::TempDir,
     pub(crate) playlist: PlaylistId,
     pub(crate) entries: Vec<EntryId>,
     pub(crate) state: PlayerState,
@@ -80,7 +80,7 @@ pub(crate) fn seed() -> Seed {
     let state = player.subscribe().borrow().clone();
     Seed {
         player,
-        _directory: directory,
+        directory,
         playlist,
         entries,
         state,
