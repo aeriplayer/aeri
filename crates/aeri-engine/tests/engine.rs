@@ -4,9 +4,9 @@
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     use aeri_audio::{FakeSink, FakeSinkObserver, OutputSink, SinkCall, SinkError};
     use aeri_core::{
@@ -14,7 +14,7 @@ mod tests {
         StreamSpec, Tags, Track, Transport, Volume,
     };
     use aeri_decode::{DecodeError, Decoder};
-    use aeri_engine::{Engine, EngineError, EngineEvent, FakeDecoder};
+    use aeri_engine::{Engine, EngineError, EngineEvent, FakeDecoder, Opener};
     use tokio::sync::{mpsc, watch};
     use tokio::time::timeout;
 
@@ -475,11 +475,21 @@ mod tests {
         Volume::from_linear(0.5).expect("in range")
     }
 
-    async fn next_event(events: &mut Events) -> EngineEvent {
+    async fn any_event(events: &mut Events) -> EngineEvent {
         timeout(PATIENCE, events.recv())
             .await
             .expect("an event arrived in time")
             .expect("the engine is still sending")
+    }
+
+    /// The next event about what plays. What was heard of a track has its own tests, below.
+    async fn next_event(events: &mut Events) -> EngineEvent {
+        loop {
+            let event = any_event(events).await;
+            if !matches!(event, EngineEvent::Heard { .. }) {
+                return event;
+            }
+        }
     }
 
     fn label(event: &EngineEvent) -> String {
@@ -1201,6 +1211,255 @@ mod tests {
 
         observer.allow(2_000);
         assert_eq!(label(&next_event(&mut events).await), "now second");
+    }
+
+    /// The next `Heard`, past any other event: its title, how much was heard, and when it began.
+    async fn next_heard(events: &mut Events) -> (String, Duration, SystemTime) {
+        loop {
+            if let EngineEvent::Heard {
+                track,
+                heard,
+                began,
+            } = any_event(events).await
+            {
+                let title = track.tags.title().unwrap_or_default().to_owned();
+                return (title, heard, began);
+            }
+        }
+    }
+
+    async fn heard_part(events: &mut Events) -> (String, Duration) {
+        let (title, heard, _) = next_heard(events).await;
+        (title, heard)
+    }
+
+    fn part(title: &str, frames: usize) -> (String, Duration) {
+        (title.to_owned(), lasting(frames))
+    }
+
+    /// A held engine playing a second of audio called "one".
+    async fn playing_one() -> (
+        Engine,
+        watch::Receiver<PlaybackState>,
+        Events,
+        FakeSinkObserver,
+    ) {
+        let (sink, observer) = held_sink();
+        let (engine, state, events) = engine(sink);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        (engine, state, events, observer)
+    }
+
+    #[tokio::test]
+    async fn a_track_played_through_was_heard_whole_from_when_it_began() {
+        let before = SystemTime::now();
+        let (_engine, _state, mut events, observer) = playing_one().await;
+
+        observer.release();
+        let (title, heard, began) = next_heard(&mut events).await;
+
+        assert_eq!((title, heard), part("one", FRAMES));
+        assert!(before <= began && began <= SystemTime::now(), "{began:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_track_was_heard_as_far_as_it_played() {
+        let (engine, mut state, mut events, observer) = playing_one().await;
+        observer.allow(FRAMES as u64 / 2);
+        position_reaches(&mut state, lasting(FRAMES / 2)).await;
+
+        engine.stop().await.expect("stop is answered");
+
+        assert_eq!(heard_part(&mut events).await, part("one", FRAMES / 2));
+    }
+
+    #[tokio::test]
+    async fn a_skipped_track_was_heard_as_far_as_it_played() {
+        let (engine, mut state, mut events, observer) = playing_one().await;
+        observer.allow(10_000);
+        position_reaches(&mut state, lasting(10_000)).await;
+
+        engine
+            .play(track("sine.flac", "two"))
+            .await
+            .expect("the fixture plays");
+
+        assert_eq!(heard_part(&mut events).await, part("one", 10_000));
+    }
+
+    #[tokio::test]
+    async fn time_paused_adds_nothing_to_what_was_heard() {
+        let (engine, mut state, mut events, observer) = playing_one().await;
+        observer.allow(10_000);
+        position_reaches(&mut state, lasting(10_000)).await;
+        engine.pause().await.expect("pause is answered");
+        observer.release();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        engine.stop().await.expect("stop is answered");
+
+        assert_eq!(heard_part(&mut events).await, part("one", 10_000));
+    }
+
+    #[tokio::test]
+    async fn what_a_seek_skips_is_not_heard_and_what_it_replays_is_heard_again() {
+        for (to, rest) in [(750, FRAMES / 4), (0, FRAMES)] {
+            let (engine, mut state, mut events, observer) = playing_one().await;
+            observer.allow(10_000);
+            position_reaches(&mut state, lasting(10_000)).await;
+
+            engine
+                .seek(Duration::from_millis(to))
+                .await
+                .expect("the fixture seeks");
+            observer.release();
+
+            assert_eq!(
+                heard_part(&mut events).await,
+                part("one", 10_000 + rest),
+                "after a seek to {to} ms"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn tracks_that_follow_each_other_are_each_heard_whole() {
+        for next in ["sine.flac", "sine-48k.flac"] {
+            let (engine, _state, mut events, observer) = playing_one().await;
+            engine
+                .set_next(Some(track(next, "two")))
+                .await
+                .expect("set_next is answered");
+
+            observer.release();
+            let first = heard_part(&mut events).await;
+            let (title, heard, _) = next_heard(&mut events).await;
+
+            assert_eq!(first, part("one", FRAMES), "before {next}");
+            assert_eq!((title.as_str(), heard), ("two", Duration::from_secs(1)));
+        }
+    }
+
+    /// Two tracks can be decoded to their ends while the one before them is still going out.
+    #[tokio::test]
+    async fn tracks_shorter_than_the_output_holds_are_each_heard() {
+        let lengths = |source: &Source| match source.file().and_then(Path::to_str) {
+            Some("one") => 5_000,
+            Some("two") => 2_000,
+            _ => 100,
+        };
+        let open: Opener = Box::new(move |source| {
+            Ok(Box::new(FakeDecoder::new(
+                spec(44_100),
+                lengths(source),
+                ReplayGain::default(),
+            )))
+        });
+        let (sink, observer) = held_sink();
+        let (events, mut received) = mpsc::unbounded_channel::<EngineEvent>();
+        let engine =
+            Engine::spawn_with(Box::new(sink), events, open).expect("the playback thread starts");
+        engine.play(track("one", "one")).await.expect("it plays");
+        engine
+            .set_next(Some(track("two", "two")))
+            .await
+            .expect("set_next is answered");
+        // Room for the rest of "one" and only some of "two".
+        observer.allow(1_200);
+        assert_eq!(label(&next_event(&mut received).await), "took two");
+        engine
+            .set_next(Some(track("three", "three")))
+            .await
+            .expect("set_next is answered");
+        // Room for the rest of "two" and all of "three", with "one" still going out.
+        observer.allow(2_000);
+        assert_eq!(label(&next_event(&mut received).await), "took three");
+
+        observer.release();
+
+        for (title, frames) in [("one", 5_000), ("two", 2_000), ("three", 100)] {
+            assert_eq!(heard_part(&mut received).await, part(title, frames));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_seek_ends_the_hearing_of_the_track_still_on_its_way_out() {
+        let (engine, mut state, mut events, observer) = playing_one().await;
+        engine
+            .set_next(Some(track("sine.flac", "two")))
+            .await
+            .expect("set_next is answered");
+        observer.allow(FRAMES as u64 - 100);
+        assert_eq!(label(&next_event(&mut events).await), "took two");
+        position_reaches(&mut state, lasting(FRAMES - 100)).await;
+
+        engine
+            .seek(Duration::ZERO)
+            .await
+            .expect("the fixture seeks");
+
+        assert_eq!(heard_part(&mut events).await, part("one", FRAMES - 100));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_engine_says_what_was_heard() {
+        let (engine, mut state, mut events, observer) = playing_one().await;
+        observer.allow(10_000);
+        position_reaches(&mut state, lasting(10_000)).await;
+
+        drop(engine);
+
+        assert_eq!(heard_part(&mut events).await, part("one", 10_000));
+    }
+
+    #[tokio::test]
+    async fn an_output_failure_says_what_was_heard_even_if_the_output_forgets() {
+        let (inner, observer) = held_sink();
+        let (engine, mut state, mut events) = engine(Forgetful { inner, lost: false });
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        observer.allow(FRAMES as u64 / 2);
+        position_reaches(&mut state, lasting(FRAMES / 2)).await;
+
+        observer.lose();
+
+        assert_eq!(heard_part(&mut events).await, part("one", FRAMES / 2));
+    }
+
+    #[tokio::test]
+    async fn an_output_lost_while_draining_says_what_was_heard() {
+        let (inner, observer) = held_sink();
+        let (engine, mut state, mut events) = engine(Forgetful { inner, lost: false });
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        observer.allow(FRAMES as u64 - 100);
+        position_reaches(&mut state, lasting(FRAMES - 100)).await;
+
+        observer.lose();
+
+        assert_eq!(heard_part(&mut events).await, part("one", FRAMES - 100));
+    }
+
+    #[tokio::test]
+    async fn an_output_that_cannot_be_opened_says_what_was_heard_of_the_track_before() {
+        let (engine, mut state, mut events, observer) = playing_one().await;
+        observer.allow(10_000);
+        position_reaches(&mut state, lasting(10_000)).await;
+        observer.refuse();
+
+        engine
+            .play(track("sine-48k.flac", "two"))
+            .await
+            .expect_err("there is no output");
+
+        assert_eq!(heard_part(&mut events).await, part("one", 10_000));
     }
 
     /// How many blocks a [`Faulty`] decoder gives before it panics.
