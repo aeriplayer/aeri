@@ -85,8 +85,9 @@ pub(crate) struct Actor {
     /// for any other version is out of date and ignored.
     searching: HashMap<PlaylistId, u64>,
     next_version: u64,
-    /// The first version whose search was asked for after the last move.
-    outdated: u64,
+    /// The library has told of a move and not yet of the snapshot that has it, so a search can
+    /// still find the old paths.
+    move_unpublished: bool,
     /// Callers waiting for their autoplaylist to be filled.
     waiting: HashMap<PlaylistId, Vec<Filled>>,
 }
@@ -147,7 +148,7 @@ impl Actor {
             searcher,
             searching: HashMap::new(),
             next_version: 0,
-            outdated: 0,
+            move_unpublished: false,
             waiting: HashMap::new(),
             resume,
             stored_queue,
@@ -430,6 +431,7 @@ impl Actor {
     fn on_library(&mut self, event: LibraryEvent) {
         match event {
             LibraryEvent::Changed => {
+                self.move_unpublished = false;
                 self.follow_library();
                 self.refresh_all();
             }
@@ -469,13 +471,13 @@ impl Actor {
         });
     }
 
-    /// Follows tracks to where their files are now. The answer to a search under way names the
-    /// old paths, so it is put out of date; the change that follows asks again.
+    /// Follows tracks to where their files are now. No search is answered until the change that
+    /// follows, which runs every query again.
     fn moved(&mut self, moved: Vec<(PathBuf, PathBuf)>) {
         for (from, to) in moved {
             self.moves.add(from, to);
         }
-        self.outdated = self.next_version;
+        self.move_unpublished = true;
         let snapshot = Arc::clone(&self.library.snapshot().borrow());
         self.follow_moves(&snapshot);
         self.publish();
@@ -571,15 +573,15 @@ impl Actor {
         }
     }
 
-    /// Applies what a search found, unless a newer one has been asked for since, and answers those
-    /// waiting for the playlist.
+    /// Applies what a search found, unless a newer one has been asked for since or a move is
+    /// unpublished, and answers those waiting for the playlist.
     fn searched(&mut self, found: Found) {
         let Found {
             playlist,
             version,
             tracks,
         } = found;
-        if version < self.outdated || self.searching.get(&playlist) != Some(&version) {
+        if self.move_unpublished || self.searching.get(&playlist) != Some(&version) {
             return;
         }
         self.searching.remove(&playlist);
