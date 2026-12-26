@@ -16,8 +16,8 @@ use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div,
-    px, uniform_list,
+    ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    TestSupportExt as _, Window, div, px, rems, uniform_list,
 };
 
 use super::Moved;
@@ -292,7 +292,11 @@ impl Review {
                     Checkbox::new(("moved-group", index))
                         .min_w_0()
                         .accessibility_label(folder.clone())
-                        .child(path_line(folder.clone()))
+                        .child(
+                            path_line(folder.clone())
+                                .id(("moved-old", index))
+                                .test_support(),
+                        )
                         .checked(state.ticked)
                         .disabled(!state.enabled)
                         .on_click(cx.listener(move |review, checked: &bool, _, cx| {
@@ -301,11 +305,15 @@ impl Review {
                 )
             }
             Row::NewFolder(folder) => with_tooltip(line.id(("moved-row", index)), folder.clone())
-                // Under the old folder: past the group's box and the gap after it.
-                .pl(tokens::SPACE_4 + tokens::SPACE_2)
+                // Under the old folder: the group's box is 1 rem, and the gap after it half.
+                .pl(rems(1.5))
                 .gap(tokens::SPACE_2)
-                .child("→")
-                .child(path_line(folder.clone())),
+                .child(div().id(("moved-arrow", index)).test_support().child("→"))
+                .child(
+                    path_line(folder.clone())
+                        .id(("moved-new", index))
+                        .test_support(),
+                ),
             &Row::Track(at) => {
                 let choice = self.choices.get(at)?;
                 let whole = shown(&choice.track).into();

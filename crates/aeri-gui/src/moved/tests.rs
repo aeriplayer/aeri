@@ -392,3 +392,20 @@ fn a_long_candidate_path_is_cut_to_the_width_of_the_dialog(app: &TestAppContext)
     // The rows are the two folder lines, the track, and then its candidates.
     assert!(fits(cx, ("moved-candidate", 3)));
 }
+
+#[gpui_kit::test]
+fn the_new_folder_is_on_a_line_under_the_old_one(app: &TestAppContext) {
+    let (library, _) = renamed();
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = status(app, &mut rig, &shared(&library));
+
+    press(cx, "review-moved");
+
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let [old, arrow, new] = [("moved-old", 0), ("moved-arrow", 1), ("moved-new", 1)]
+            .map(|id: (&'static str, usize)| window.find(id).bounds());
+        assert!(new.top() > old.bottom());
+        assert_eq!(arrow.left(), old.left());
+    });
+}
