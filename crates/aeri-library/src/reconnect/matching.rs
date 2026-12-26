@@ -65,8 +65,8 @@ pub(crate) fn of_files(
     arrived: &HashSet<i64>,
 ) -> rusqlite::Result<Vec<Moved>> {
     let mut statement = connection.prepare(
-        "SELECT audio FROM track WHERE id = ?1 AND length(audio) > 0 AND \
-         (SELECT count(*) FROM track AS other WHERE other.audio = track.audio) > 1",
+        "SELECT audio FROM track WHERE id = ?1 AND length(audio) > 0 AND EXISTS \
+         (SELECT 1 FROM track AS other WHERE other.audio = track.audio AND other.id <> ?1)",
     )?;
     let mut audios = BTreeSet::new();
     for id in named {
