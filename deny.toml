@@ -1,7 +1,7 @@
 # Adding a target pulls in other paths through the build scripts (`libc` runs other tools for
 # FreeBSD and Emscripten): read them first.
 [graph]
-targets      = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+targets      = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
 all-features = true
 
 [advisories]

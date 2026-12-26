@@ -70,7 +70,7 @@ There is no application-wide async runtime. The actors are named threads whose h
 
 Each holds everywhere. Changing one is the owner's decision, made in the pull request that changes it.
 
-1. **One process.** No daemon, no network API, no streaming to other devices, no mobile client. Windows, Intel macOS, PulseAudio, ALSA and JACK are out of scope. *A desktop player is the product; each of those is a second product.*
+1. **One process.** No daemon, no network API, no streaming to other devices, no mobile client. Windows, Intel macOS, ARM Linux, PulseAudio, ALSA and JACK are out of scope. *A desktop player is the product; each of those is a second product.*
 2. **aeri changes nothing it was not told to.** Scanning, indexing and playing never write to the user's files. Every write is an explicit action that previews its change set and can be a dry run, and a default may suggest a change, never make one. What aeri derives (normalised names, folded keys, computed gain) lives in its own database. *A library is years of someone's curation.*
 3. **The audio callback is real-time.** No allocation or deallocation; no lock, channel, or `OnceLock` initialisation; no I/O or syscall beyond the audio API's; no logging; nothing that can panic, such as indexing, `unwrap` or overflowing arithmetic. Its inputs are the ring's consumer and the bridge's atomics (`aeri-audio`'s `bridge` rustdoc). No tool fully guards this: the allocation guard catches only the paths a test reaches. The target is zero underruns, not low latency: buffer generously. *A glitch is the one failure a listener always hears.*
 4. **State has one owner.** Long-lived mutable state belongs to one thread, reached by commands on a channel with a reply, published on a `watch` channel, with must-not-miss events on a channel of their own. A thread waits only on threads below it in the threads graph; whatever goes up, an event or a search result, is sent without waiting on an unbounded channel. Across crates the crate graph and the `UnboundedSender` that `Engine::new` and `Library::open` take enforce this; an event that carries a reply channel, or a wait between threads of one crate, is caught only in review. Shared data is immutable behind `Arc`. One exception, the flag behind `aeri_core::Stopper`: an atomic shared between threads that only goes from unset to set, guards no other data, and that no thread waits on. *No locks to order, no cycle of waits to deadlock, and a slow reader can never stall a writer.*
@@ -92,4 +92,4 @@ Each holds everywhere. Changing one is the owner's decision, made in the pull re
 | Target | Notes |
 | --- | --- |
 | `aarch64-apple-darwin` | macOS 15 or later (`MACOSX_DEPLOYMENT_TARGET` in `.cargo/config.toml`) |
-| `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | Any distribution with PipeWire |
+| `x86_64-unknown-linux-gnu` | Any distribution with PipeWire |

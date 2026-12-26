@@ -27,7 +27,7 @@ Good defaults, and every one of them overridable: it works the moment you instal
 
 Not all of this exists yet. [Status](#status) says what works now, and the [milestones](https://github.com/aeriplayer/aeri/milestones) what comes next.
 
-aeri supports Apple Silicon Macs. Linux with PipeWire builds and passes CI, but is experimental: it has not been checked by listening. No support for Windows is planned.
+aeri supports Apple Silicon Macs. x86_64 Linux with PipeWire builds and passes CI, but is experimental: it has not been checked by listening. No support for Windows is planned.
 
 ## What works today
 
