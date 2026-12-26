@@ -42,7 +42,17 @@ fn with_length(duration: Duration) -> Track {
 fn text_renders_as_itself() {
     assert_eq!(render("a — b é", &track(&[])), "a — b é");
     assert_eq!(render("", &track(&[])), "");
-    assert_eq!(render("{{x}} [[y]]", &track(&[])), "{x} [y]");
+    assert_eq!(render(r"\{x\} \[y\] \\", &track(&[])), r"{x} [y] \");
+}
+
+#[test]
+fn a_backslash_writes_a_literal_delimiter_inside_and_outside_sections() {
+    let tagged = track(&[("COUNTRY", "US"), ("MEDIA", "FLAC")]);
+
+    assert_eq!(render(r"[ \[{country}\]]", &tagged), " [US]");
+    assert_eq!(render(r"[ \[{country}\]]", &track(&[])), "");
+    assert_eq!(render(r"\[{media}\]", &tagged), "[FLAC]");
+    assert_eq!(render(r"[\{{media}\} \\]", &tagged), r"{FLAC} \");
 }
 
 #[test]
@@ -315,7 +325,7 @@ proptest! {
     }
 
     #[test]
-    fn text_without_delimiters_renders_as_itself(text in "[^{}\\[\\]]{0,48}") {
+    fn text_without_delimiters_renders_as_itself(text in "[^{}\\[\\]\\\\]{0,48}") {
         prop_assert_eq!(render(&text, &track(&[])), text);
     }
 
@@ -323,7 +333,7 @@ proptest! {
     fn rendering_is_unchanged_by_printing_and_parsing_the_format_again(
         pieces in prop::collection::vec(
             prop::sample::select(vec![
-                "a", " ", "é", "{{", "}}", "[[", "]]", "{a}", "{b}", "{a ?? b}", "{\"s\"}", "{7}",
+                "a", " ", "é", r"\{", r"\}", r"\[", r"\]", r"\\", "{a}", "{b}", "{a ?? b}", "{\"s\"}", "{7}",
                 "{length}", "{ext}", "[{a}]", "[x{b}y[{a}]]", "{`é`}", "{missing ?? a}",
             ]),
             0..12,

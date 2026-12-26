@@ -126,19 +126,18 @@ impl Parser<'_> {
 
         while let Some(character) = self.peek() {
             let at = self.pos;
-            let rest = self.rest();
             match character {
-                '{' if rest.starts_with("{{") => {
-                    text.push('{');
-                    self.pos += 2;
-                }
-                '}' if rest.starts_with("}}") => {
-                    text.push('}');
-                    self.pos += 2;
-                }
-                '[' | ']' if open.is_empty() && rest.chars().nth(1) == Some(character) => {
-                    text.push(character);
-                    self.pos += 2;
+                '\\' => {
+                    self.pos += 1;
+                    match self.bump() {
+                        Some(escaped @ ('[' | ']' | '{' | '}' | '\\')) => text.push(escaped),
+                        _ => {
+                            return Err(ParseError {
+                                span: at..self.pos,
+                                kind: ParseErrorKind::InvalidTextEscape,
+                            });
+                        }
+                    }
                 }
                 '{' => {
                     flush(&mut text, &mut nodes);
