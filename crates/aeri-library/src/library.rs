@@ -109,6 +109,10 @@ impl Drop for Inner {
 
 impl Library {
     /// Opens the database at `path`, creating it if it does not exist, and loads the snapshot.
+    /// A database an older aeri wrote is copied into `<path>.backups/` before it is migrated; the
+    /// last three such copies are kept.
+    ///
+    /// Only one library may have a database open: `aeri-player` holds a lock to see to it.
     /// `events` is the caller's own channel: the writer sends a [`LibraryEvent`] on it,
     /// converted to the caller's message type, each time a job publishes a new snapshot and as
     /// each scan, check and write starts, gets further and ends, the last two from
@@ -124,7 +128,8 @@ impl Library {
     /// # Errors
     ///
     /// [`LibraryError::Database`] when SQLite cannot open, configure, migrate, or read the
-    /// file, [`LibraryError::NewerSchema`] when a newer aeri wrote it, and
+    /// file, [`LibraryError::NewerSchema`] when a newer aeri wrote it,
+    /// [`LibraryError::Backup`] when it cannot be copied before it is migrated, and
     /// [`LibraryError::Spawn`] when the operating system refuses one of the library's threads.
     pub fn open<E>(path: &Path, events: mpsc::UnboundedSender<E>) -> Result<Self, LibraryError>
     where
