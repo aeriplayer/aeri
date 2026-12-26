@@ -60,7 +60,7 @@ pub use health::{AlbumField, Finding, FindingKind, tag_findings};
 pub use ids::{EntryId, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
 pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};
-pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, read_paths};
+pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, is_playlist, read_paths};
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
 pub use replay_gain::{

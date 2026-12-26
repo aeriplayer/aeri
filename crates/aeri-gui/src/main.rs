@@ -8,6 +8,7 @@ mod keys;
 mod load;
 mod models;
 mod moved;
+mod playlist_files;
 mod presentation;
 mod preview;
 mod replay_gain;
