@@ -6,7 +6,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use aeri_core::{PlaybackState, Source};
+    use aeri_core::{PlaybackState, Source, Track};
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{PlaybackOrder, Player, PlayerState, PlaylistId, Query, Seek};
     use tempfile::TempDir;
@@ -143,7 +143,15 @@ mod tests {
             })
     }
 
-    /// The folder of the track playing, which says which track of the world it is.
+    /// The folder of a track, which says which track of the world it is.
+    fn folder(track: &Track) -> Option<String> {
+        let Source::File(path) = &track.source else {
+            return None;
+        };
+        Some(path.parent()?.file_name()?.to_string_lossy().into_owned())
+    }
+
+    /// The folder of the track playing.
     fn playing(state: &PlayerState) -> Option<String> {
         let current = state.current?;
         let playlist = state
@@ -151,10 +159,7 @@ mod tests {
             .iter()
             .find(|p| p.id() == current.playlist)?;
         let entry = playlist.entries().iter().find(|e| e.id == current.entry)?;
-        let Source::File(path) = &entry.track.source else {
-            return None;
-        };
-        Some(path.parent()?.file_name()?.to_string_lossy().into_owned())
+        folder(&entry.track)
     }
 
     #[tokio::test]
@@ -292,8 +297,9 @@ mod tests {
     }
 
     /// Plays the autoplaylist of `query` over three tracks from its first entry, one track at
-    /// a time, and says which tracks were heard, up to the first `most`.
-    async fn heard_in(query: &str, most: usize) -> Vec<String> {
+    /// a time. Says the order it lists them in before any play, which is the order a scan found
+    /// them in and so differs between systems, and the tracks heard, up to the first `most`.
+    async fn heard_in(query: &str, most: usize) -> (Vec<String>, Vec<String>) {
         let world = World::new(&["sine.flac", "sine.flac", "sine.flac"]).await;
         let query = Query::parse(query, &world.player.fallbacks()).expect("parses");
         let list = world
@@ -301,6 +307,19 @@ mod tests {
             .create_autoplaylist("auto".to_owned(), query)
             .await
             .expect("creates");
+        let listed: Vec<String> = world
+            .player
+            .subscribe()
+            .borrow()
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id() == list)
+            .expect("it is there")
+            .entries()
+            .iter()
+            .filter_map(|entry| folder(&entry.track))
+            .collect();
+        assert_eq!(listed.len(), 3);
         world.player.set_active(list).await.expect("activates");
         world.player.play().await.expect("plays");
         let mut heard = vec![playing(&world.player.subscribe().borrow()).expect("playing")];
@@ -329,21 +348,24 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
             world.observer.allow(SECOND);
         }
-        heard
+        (listed, heard)
     }
 
     #[tokio::test]
     async fn an_autoplaylist_of_the_unplayed_plays_each_once_in_order() {
-        assert_eq!(heard_in("play_count:=0", 6).await, ["0", "1", "2"]);
+        let (listed, heard) = heard_in("play_count:=0", 6).await;
+        assert_eq!(heard, listed);
     }
 
     #[tokio::test]
     async fn an_autoplaylist_with_the_most_played_first_plays_each_once_in_order() {
-        assert_eq!(heard_in("sort:-play_count", 6).await, ["0", "1", "2"]);
+        let (listed, heard) = heard_in("sort:-play_count", 6).await;
+        assert_eq!(heard, listed);
     }
 
     #[tokio::test]
     async fn an_autoplaylist_with_the_least_played_first_plays_each_once_then_goes_round() {
-        assert_eq!(heard_in("sort:play_count", 3).await, ["0", "1", "2"]);
+        let (listed, heard) = heard_in("sort:play_count", 3).await;
+        assert_eq!(heard, listed);
     }
 }
