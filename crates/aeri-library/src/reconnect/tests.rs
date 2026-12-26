@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use aeri_core::Source;
@@ -263,4 +264,89 @@ async fn the_reconnected_track_has_what_the_new_file_holds() {
             .map(|s| s.size),
         fs_err::metadata(&other).ok().map(|m| m.len())
     );
+}
+
+/// The paths the database holds.
+fn stored(world: &World) -> Vec<PathBuf> {
+    world
+        .raw()
+        .prepare("SELECT path FROM track ORDER BY id")
+        .expect("prepares")
+        .query_map([], |row| {
+            let bytes: Vec<u8> = row.get(0)?;
+            Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+        })
+        .expect("queries")
+        .collect::<rusqlite::Result<_>>()
+        .expect("the rows are there")
+}
+
+#[tokio::test]
+async fn a_reconnect_is_stored_and_a_row_at_the_new_path_leaves_the_snapshot() {
+    let (world, old, new) = moved().await;
+    world.library.scan(world.music()).await.expect("scans");
+
+    world
+        .library
+        .reconnect(old, new.clone())
+        .await
+        .expect("reconnects");
+
+    assert_eq!(stored(&world), [new.as_path()]);
+    let sources: Vec<Source> = world.snapshot().iter().map(|t| t.source.clone()).collect();
+    assert_eq!(sources, [Source::File(new)]);
+}
+
+#[tokio::test]
+async fn a_track_whose_file_is_still_there_is_not_reconnected() {
+    let world = World::new();
+    let old = world.put("no-tags.flac", "old.flac");
+    world.library.scan(world.music()).await.expect("scans");
+    let new = world.put("no-tags.flac", "new.flac");
+
+    let refused = world.library.reconnect(old.clone(), new).await;
+
+    assert!(
+        matches!(&refused, Err(LibraryError::StillThere { path }) if *path == old),
+        "{refused:?}"
+    );
+    assert_eq!(stored(&world), [old]);
+}
+
+#[tokio::test]
+async fn a_folder_where_the_file_was_does_not_keep_the_track_there() {
+    let (world, old, new) = moved().await;
+    fs_err::create_dir(&old).expect("made");
+
+    world
+        .library
+        .reconnect(old, new.clone())
+        .await
+        .expect("reconnects");
+
+    assert_eq!(stored(&world), [new]);
+}
+
+#[tokio::test]
+async fn a_track_that_cannot_be_looked_for_is_not_reconnected() {
+    let world = World::new();
+    fs_err::create_dir(world.music().join("shut")).expect("made");
+    let old = world.put("no-tags.flac", "shut/old.flac");
+    world.library.scan(world.music()).await.expect("scans");
+    let new = world.put("no-tags.flac", "new.flac");
+    let shut = world.music().join("shut");
+    let mode = |mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        fs_err::set_permissions(&shut, permissions).expect("the folder's mode is set");
+    };
+
+    mode(0o000);
+    let refused = world.library.reconnect(old.clone(), new).await;
+    mode(0o755);
+
+    assert!(
+        matches!(&refused, Err(LibraryError::Look { path, .. }) if *path == old),
+        "{refused:?}"
+    );
+    assert_eq!(stored(&world), [old]);
 }
