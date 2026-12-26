@@ -15,13 +15,14 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ListSizingBehavior, ParentElement as _,
-    Pixels, Render, SharedString, Styled as _, Window, div, px, uniform_list,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div,
+    px, uniform_list,
 };
 
 use super::Moved;
 use crate::presentation::{moved_title, reconnect_label};
-use crate::preview::one_line;
+use crate::preview::{one_line, with_tooltip};
 use crate::tokens;
 
 const WIDTH: Pixels = px(760.0);
@@ -194,31 +195,45 @@ impl Review {
     }
 
     fn include(&mut self, choices: Range<usize>, included: bool, cx: &mut Context<Self>) {
-        for choice in self.choices.get_mut(choices).into_iter().flatten() {
-            choice.included = included;
+        for at in choices {
+            if let Some(choice) = self.choices.get_mut(at) {
+                choice.included = included;
+            }
+            if included {
+                self.claim(at);
+            }
         }
         cx.notify();
     }
 
-    /// Gives the track at `at` its candidate, and takes that file from any other that had it.
+    /// Gives the track at `at` its candidate.
     fn choose(&mut self, at: usize, candidate: usize, cx: &mut Context<Self>) {
-        let Some(file) = self
-            .choices
-            .get(at)
-            .and_then(|choice| choice.candidates.get(candidate))
-            .cloned()
-        else {
+        if let Some(choice) = self.choices.get_mut(at) {
+            choice.file = Some(candidate);
+            choice.included = true;
+            self.claim(at);
+            cx.notify();
+        }
+    }
+
+    /// Takes the file of the track at `at` from any other that had it: a track whose candidates
+    /// are offered forgets its choice, and one with a certain file is left out, to be ticked
+    /// again.
+    fn claim(&mut self, at: usize) {
+        let Some(file) = self.choices.get(at).and_then(Choice::taken).cloned() else {
             return;
         };
         for (other, choice) in self.choices.iter_mut().enumerate() {
-            if other == at {
-                choice.file = Some(candidate);
-                choice.included = true;
-            } else if choice.file.and_then(|file| choice.candidates.get(file)) == Some(&file) {
+            let has_it = choice.file.and_then(|file| choice.candidates.get(file)) == Some(&file);
+            if other == at || !has_it {
+                continue;
+            }
+            if choice.asks {
                 choice.file = None;
+            } else {
+                choice.included = false;
             }
         }
-        cx.notify();
     }
 
     fn row(&self, index: usize, row: &Row, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -240,7 +255,7 @@ impl Review {
                 let none = with_file.peek().is_none();
                 let all = with_file.all(|choice| choice.included);
                 let choices = choices.clone();
-                line.child(
+                with_tooltip(line.id(("moved-row", index)), heading.clone()).child(
                     Checkbox::new(("moved-group", index))
                         .label(heading.clone())
                         .checked(!none && all)
@@ -260,15 +275,18 @@ impl Review {
                     .map(|new| name(new))
                     .filter(|new| *new != old);
                 let label = new.map_or_else(|| old.clone(), |new| format!("{old} → {new}"));
-                line.pl(tokens::SPACE_3).child(
-                    Checkbox::new(("moved-track", at))
-                        .label(label)
-                        .checked(choice.taken().is_some())
-                        .disabled(choice.file.is_none())
-                        .on_click(cx.listener(move |review, checked: &bool, _, cx| {
-                            review.include(at..at + 1, *checked, cx);
-                        })),
-                )
+                let whole = shown(&choice.track).into();
+                with_tooltip(line.id(("moved-row", index)), whole)
+                    .pl(tokens::SPACE_3)
+                    .child(
+                        Checkbox::new(("moved-track", at))
+                            .label(label)
+                            .checked(choice.taken().is_some())
+                            .disabled(choice.file.is_none())
+                            .on_click(cx.listener(move |review, checked: &bool, _, cx| {
+                                review.include(at..at + 1, *checked, cx);
+                            })),
+                    )
             }
             &Row::Candidate {
                 choice: at,
@@ -276,14 +294,17 @@ impl Review {
             } => {
                 let choice = self.choices.get(at)?;
                 let path = choice.candidates.get(candidate)?;
-                line.pl(tokens::SPACE_3 + tokens::SPACE_3).child(
-                    Radio::new(("moved-candidate", index))
-                        .label(shown(path))
-                        .checked(choice.file == Some(candidate))
-                        .on_click(cx.listener(move |review, _, _, cx| {
-                            review.choose(at, candidate, cx);
-                        })),
-                )
+                let whole: SharedString = shown(path).into();
+                with_tooltip(line.id(("moved-row", index)), whole.clone())
+                    .pl(tokens::SPACE_3 + tokens::SPACE_3)
+                    .child(
+                        Radio::new(("moved-candidate", index))
+                            .label(whole)
+                            .checked(choice.file == Some(candidate))
+                            .on_click(cx.listener(move |review, _, _, cx| {
+                                review.choose(at, candidate, cx);
+                            })),
+                    )
             }
         })
     }
@@ -313,4 +334,48 @@ fn shown(path: &Path) -> String {
 fn name(path: &Path) -> String {
     path.file_name()
         .map_or_else(|| shown(path), |name| one_line(&name.to_string_lossy()))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    fn choice(track: &str, candidates: &[&str], asks: bool) -> Choice {
+        Choice {
+            track: track.into(),
+            candidates: candidates.iter().map(PathBuf::from).collect(),
+            file: (!asks).then_some(0),
+            included: true,
+            asks,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_certain_track_whose_file_was_taken_can_take_it_back(app: &mut TestAppContext) {
+        let review = app.new(|_| {
+            Review::new(vec![
+                choice("/old/a", &["/new/x"], false),
+                choice("/old/b", &["/new/x", "/other/y"], true),
+            ])
+        });
+        let pair = |track: &str, file: &str| (PathBuf::from(track), PathBuf::from(file));
+        // The track with a choice is in the group of no one folder, which comes first.
+        let certain = app.read_entity(&review, |review, _| {
+            review.choices.iter().position(|choice| !choice.asks)
+        });
+        let certain = certain.expect("one is certain");
+        let asking = 1 - certain;
+
+        review.update(app, |review, cx| review.choose(asking, 0, cx));
+        let chosen = app.read_entity(&review, |review, _| review.chosen());
+        assert_eq!(chosen, [pair("/old/b", "/new/x")]);
+
+        review.update(app, |review, cx| {
+            review.include(certain..certain + 1, true, cx);
+        });
+        let chosen = app.read_entity(&review, |review, _| review.chosen());
+        assert_eq!(chosen, [pair("/old/a", "/new/x")]);
+    }
 }
