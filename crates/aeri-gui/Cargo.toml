@@ -24,6 +24,11 @@ thiserror.workspace   = true
 tokio.workspace       = true
 toml.workspace        = true
 
+# Runs on the main thread, without the standard harness.
+[[test]]
+name    = "icons"
+harness = false
+
 [dev-dependencies]
 aeri-player        = { workspace = true, features = ["test-util"] }
 gpui-kit           = { workspace = true, features = ["test-support"] }
