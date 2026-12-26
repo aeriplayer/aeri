@@ -4,6 +4,8 @@
 //! plays after what, and the playback engine, whose slot it keeps filled
 //!. Frontends depend on this crate and on nothing beneath it.
 //!
+//! [`tag_findings`] reports what is wrong in the tags of a library snapshot.
+//!
 //! What the tag editor decides is here too, as pure code, so that both frontends decide it
 //! alike: a [`TagSelection`] says what each field of some files holds, and turns [`TagEdits`]
 //! into a [`ChangeSet`]. So is what a `ReplayGain` scan measures and changes: a

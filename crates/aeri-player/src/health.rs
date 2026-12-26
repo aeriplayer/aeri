@@ -88,7 +88,8 @@ const NUMBERS: [(&str, &str); 2] = [("TRACKNUMBER", "TOTALTRACKS"), ("DISCNUMBER
 /// folder order.
 ///
 /// An album is the tracks of one folder whose `ALBUM` is the same ignoring case and accents. A
-/// track without a `DISCNUMBER` is on disc 1.
+/// track without a `DISCNUMBER` is on disc 1. A field whose values are all blank counts as
+/// absent.
 ///
 /// A track whose file the library could not read is left out: it has no tags that came from the
 /// file.
@@ -114,10 +115,9 @@ pub fn tag_findings(snapshot: &Snapshot) -> Vec<Finding> {
 
     let mut albums: BTreeMap<_, Vec<(&Path, &Tags)>> = BTreeMap::new();
     for (path, tags) in tracks {
-        let name = tags.folded("ALBUM");
-        if name.iter().any(|key| !key.trim().is_empty()) {
+        if has(tags, "ALBUM") {
             albums
-                .entry((path.parent(), name))
+                .entry((path.parent(), tags.folded("ALBUM")))
                 .or_default()
                 .push((path, tags));
         }
@@ -130,7 +130,7 @@ pub fn tag_findings(snapshot: &Snapshot) -> Vec<Finding> {
 fn of_track(tags: &Tags) -> impl Iterator<Item = FindingKind> {
     let missing = REQUIRED
         .into_iter()
-        .filter(|field| tags.get(field).is_empty())
+        .filter(|field| !has(tags, field))
         .map(|field| FindingKind::Missing(FieldName::from(field)));
     let unwritable = WritableTags::try_from(tags)
         .err()
@@ -147,6 +147,15 @@ fn of_track(tags: &Tags) -> impl Iterator<Item = FindingKind> {
         })
     });
     missing.chain(unwritable).chain(above)
+}
+
+/// Whether the track has the field: a value that is not blank.
+fn has(tags: &Tags, field: &str) -> bool {
+    any_text(tags.get(field))
+}
+
+fn any_text(values: &[Arc<str>]) -> bool {
+    values.iter().any(|value| !value.trim().is_empty())
 }
 
 /// The number above zero that a field's first value is, if it is one.
@@ -180,7 +189,7 @@ fn of_album(album: &[(&Path, &Tags)]) -> Vec<Finding> {
         let Some(disc) = disc(tags) else { continue };
         discs.entry(disc).or_default().push((path, tags));
         if let Some(track) = number(tags.get("TRACKNUMBER"))
-            && !tags.get("TITLE").is_empty()
+            && has(tags, "TITLE")
         {
             numbered
                 .entry((disc, track))
@@ -193,7 +202,7 @@ fn of_album(album: &[(&Path, &Tags)]) -> Vec<Finding> {
         differ(AlbumField::TrackTotal { disc: *disc }, found, tracks);
     }
 
-    if all().all(|tags| tags.get("ALBUMARTIST").is_empty())
+    if !all().any(|tags| has(tags, "ALBUMARTIST"))
         && let Some(artists) =
             versions(all().map(|tags| (tags.folded("ARTIST"), tags.get("ARTIST"))))
     {
@@ -222,10 +231,10 @@ fn of_album(album: &[(&Path, &Tags)]) -> Vec<Finding> {
 /// The disc a track is on: the first without a `DISCNUMBER`, and none when it is not a number.
 fn disc(tags: &Tags) -> Option<NonZeroU64> {
     let values = tags.get("DISCNUMBER");
-    if values.is_empty() {
-        Some(NonZeroU64::MIN)
-    } else {
+    if any_text(values) {
         number(values)
+    } else {
+        Some(NonZeroU64::MIN)
     }
 }
 
@@ -247,7 +256,7 @@ fn versions<'a, K: Ord>(
     tracks: impl Iterator<Item = (K, &'a [Arc<str>])>,
 ) -> Option<Box<[Values]>> {
     let mut found = BTreeMap::new();
-    for (key, values) in tracks.filter(|(_, values)| !values.is_empty()) {
+    for (key, values) in tracks.filter(|(_, values)| any_text(values)) {
         found.entry(key).or_insert(values);
     }
     (found.len() > 1).then(|| found.into_values().map(Values::from).collect())

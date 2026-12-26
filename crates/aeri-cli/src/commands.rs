@@ -1,5 +1,5 @@
 //! The commands that read or change the library and play nothing: `scan`, `tag`, `replaygain`,
-//! `reconnect`, `import`, `export`, and reading the paths `play` is given.
+//! `health`, `reconnect`, `import`, `export`, and reading the paths `play` is given.
 
 use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};

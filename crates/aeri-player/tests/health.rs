@@ -273,4 +273,24 @@ mod tests {
 
         assert_eq!((folders, albums), (vec![], vec![]));
     }
+
+    #[test]
+    fn a_blank_value_is_no_value() {
+        let found = pair(
+            &[("ALBUMARTIST", " ")],
+            &[("ARTIST", "Guest"), ("TITLE", " "), ("TRACKNUMBER", "1")],
+        );
+
+        let artists = values(&["Band", "Guest"]);
+        assert_eq!(
+            found,
+            [
+                finding(
+                    FindingKind::Missing(FieldName::from("TITLE")),
+                    &["/m/2.flac"]
+                ),
+                finding(FindingKind::NoAlbumArtist { artists }, &BOTH),
+            ]
+        );
+    }
 }

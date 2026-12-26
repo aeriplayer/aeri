@@ -146,7 +146,7 @@ pub(crate) enum Command {
     },
 
     /// Report what is wrong in the tags of the library: missing fields, values aeri refuses to
-    /// write, and albums whose tracks disagree. Nothing is changed.
+    /// write, numbers above their totals, and albums whose tracks disagree. Nothing is changed.
     ///
     /// It reports the tags as the last scan read them.
     ///
