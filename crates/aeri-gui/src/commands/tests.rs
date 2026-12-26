@@ -127,3 +127,40 @@ fn the_chosen_replay_gain_mode_is_there_after_a_restart() {
         ReplayGainMode::Track
     );
 }
+
+#[test]
+fn appending_adds_the_tracks_at_the_end_even_twice() {
+    let library = Library::new(&[
+        ("a.flac", "cover-embedded.flac"),
+        ("b.flac", "cover-embedded.flac"),
+    ]);
+    library.hold(&["a.flac"]);
+    let playlist = library.player.subscribe().borrow().playlists[0].id();
+    let snapshot = library.player.library().borrow().clone();
+    let tracks: Arc<[_]> = ["b.flac", "a.flac"]
+        .iter()
+        .filter_map(|name| {
+            snapshot
+                .tracks()
+                .iter()
+                .find(|track| track.source.file() == Some(&library.path(name)))
+                .cloned()
+        })
+        .collect();
+
+    block_on(carry_out(
+        &library.player,
+        Command::Append { playlist, tracks },
+    ))
+    .expect("it is carried out");
+
+    let held: Vec<_> = library.player.subscribe().borrow().playlists[0]
+        .entries()
+        .iter()
+        .filter_map(|entry| entry.track.source.file().map(std::path::Path::to_path_buf))
+        .collect();
+    assert_eq!(
+        held,
+        ["a.flac", "b.flac", "a.flac"].map(|name| library.path(name))
+    );
+}

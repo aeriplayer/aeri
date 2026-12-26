@@ -304,6 +304,39 @@ pub(crate) fn click(cx: &mut VisualTestContext, at: Point<Pixels>) {
     press(cx, at, Modifiers::none(), 1);
 }
 
+/// A state with the playlists `list`, one filled by a query, and `other`, in that tab order, and
+/// the id of `other`.
+pub(crate) fn playlists() -> (PlayerState, PlaylistId) {
+    let seed = seed();
+    let query =
+        aeri_player::Query::parse("title:a", &seed.player.fallbacks()).expect("the query parses");
+    let other = block_on(async {
+        seed.player
+            .create_autoplaylist("auto".to_owned(), query)
+            .await?;
+        seed.player.create_playlist("other".to_owned()).await
+    })
+    .expect("made");
+    let state = seed.player.subscribe().borrow().clone();
+    (state, other)
+}
+
+/// Opens the context menu at `at` and picks from its `Add to playlist`, which is its first item:
+/// `New playlist` when `after` is 0, else the playlist that many items after it.
+pub(crate) fn add_to_playlist(cx: &mut VisualTestContext, at: Point<Pixels>, after: usize) {
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in ["down", "right"]
+        .into_iter()
+        .chain(std::iter::repeat_n("down", after))
+        .chain(["enter"])
+    {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
+}
+
 /// The models a widget reads, the entities behind them, and what the widget has sent.
 pub(crate) struct Rig {
     pub(crate) models: Models,

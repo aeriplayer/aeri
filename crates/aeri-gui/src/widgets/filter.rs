@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
+use aeri_core::Track;
 use aeri_layout::counts;
-use aeri_player::Snapshot;
+use aeri_player::{PlayerState, Snapshot};
 use aeri_script::{Fallbacks, Key, Query};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
@@ -15,6 +16,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
+use super::add_to::{self, Destination};
 use crate::browse::{Browse, Part};
 use crate::commands::{Command, Commands};
 use crate::models::Models;
@@ -33,6 +35,7 @@ pub(crate) struct Filter {
     key: Key,
     browse: Entity<Browse>,
     library: Entity<Arc<Snapshot>>,
+    session: Entity<PlayerState>,
     commands: Commands,
     scroll: UniformListScrollHandle,
     values: Counts,
@@ -60,6 +63,7 @@ impl Widget for Filter {
             key,
             browse: models.browse.clone(),
             library: models.library.clone(),
+            session: models.session.clone(),
             commands: models.commands.clone(),
             scroll: UniformListScrollHandle::new(),
             values: Vec::new(),
@@ -115,27 +119,22 @@ impl Filter {
         cx.notify();
     }
 
-    /// Sends the chosen tracks to a new playlist, and plays them when `play` is set.
-    fn send(&self, name: &str, play: bool, cx: &mut Context<Self>) {
-        if let Some(tracks) = self.browse.read(cx).chosen() {
-            let command = Command::SendToNewPlaylist {
-                name: name.to_owned(),
-                tracks: Arc::clone(tracks),
-                play: play.then_some(0),
-            };
-            self.commands.send(command, cx);
-        }
+    /// Sends what `command` makes of the tracks of `value`, or of `(all)` when it is `None`, once
+    /// they are found. It is not chosen.
+    fn send_tracks_of(
+        &self,
+        value: Option<&str>,
+        command: impl FnOnce(Arc<[Arc<Track>]>) -> Command + 'static,
+        cx: &Context<Self>,
+    ) {
+        let query = value.map(|value| Query::equals(&self.key, value));
+        let found = self.browse.read(cx).tracks_if(Self::me(cx), query, cx);
+        add_to::send_found(found, &self.commands, command, cx);
     }
 
-    /// A click on a value: a double click sends it to a new playlist and plays it, a single one
-    /// chooses it.
-    /// Sends the tracks of `value` to a new playlist, choosing them first when they are not the
-    /// ones chosen.
-    fn send_from(&mut self, value: Option<Arc<str>>, name: &str, cx: &mut Context<Self>) {
-        if self.chosen != value {
-            self.choose(value, cx);
-        }
-        self.send(name, false, cx);
+    fn add(&self, value: Option<&str>, to: Destination, cx: &Context<Self>) {
+        let name = playlist_name(value);
+        self.send_tracks_of(value, move |tracks| to.take(name, tracks), cx);
     }
 
     /// How many rows the list has: `(all)` and then each value.
@@ -143,9 +142,17 @@ impl Filter {
         self.values.len() + 1
     }
 
+    /// A click on a value: a double click sends it to a new playlist and plays it, a single one
+    /// chooses it.
     fn clicked(&mut self, value: Option<Arc<str>>, clicks: usize, cx: &mut Context<Self>) {
         if clicks == 2 {
-            self.send(value.as_deref().unwrap_or("Library"), true, cx);
+            let name = playlist_name(value.as_deref());
+            let play = |tracks| Command::SendToNewPlaylist {
+                name,
+                tracks,
+                play: Some(0),
+            };
+            self.send_tracks_of(value.as_deref(), play, cx);
         } else {
             self.choose(value, cx);
         }
@@ -166,7 +173,7 @@ impl Filter {
             || ("(all)".into(), None),
             |(value, count)| (SharedString::from(value.to_string()), Some(count)),
         );
-        let name = label.to_string();
+        let session = self.session.clone();
         let view = cx.entity().downgrade();
         let choose = key.clone();
         div()
@@ -191,19 +198,20 @@ impl Filter {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.clicked(choose.clone(), event.click_count(), cx);
             }))
-            .context_menu(move |menu, _, _| {
-                let view = view.clone();
-                let name = name.clone();
-                let send = key.clone();
-                menu.item(
-                    PopupMenuItem::new("Send to new playlist").on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| this.send_from(send.clone(), &name, cx))
-                            .ok();
-                    }),
-                )
+            .context_menu(move |menu, window, cx| {
+                let (view, value) = (view.clone(), key.clone());
+                add_to::submenu(menu, &session, window, cx, move |to, cx| {
+                    view.update(cx, |this, cx| this.add(value.as_deref(), to, cx))
+                        .ok();
+                })
             })
             .into_any_element()
     }
+}
+
+/// What a playlist made from `value`, or from `(all)`, is called.
+fn playlist_name(value: Option<&str>) -> String {
+    value.unwrap_or("Library").to_owned()
 }
 
 /// Whether a row for `key` is the chosen one. `(all)`, which has no key, is never shown chosen.
