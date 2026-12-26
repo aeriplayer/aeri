@@ -21,6 +21,8 @@ use crate::scan::{self, Found, Statements};
 use crate::store::Store;
 use crate::tracks::resolved;
 
+pub(crate) mod matching;
+
 /// Where the answer goes.
 pub(crate) type Reply = oneshot::Sender<Result<(), LibraryError>>;
 
@@ -73,8 +75,8 @@ pub(crate) fn move_row(
         if read {
             connection.execute(
                 "UPDATE track SET (size, mtime_ns, missing, duration_ns, sample_rate, channels, \
-                 bit_depth, bitrate, codec) = (SELECT size, mtime_ns, missing, duration_ns, \
-                 sample_rate, channels, bit_depth, bitrate, codec FROM track WHERE id = ?2) \
+                 bit_depth, bitrate, codec, audio) = (SELECT size, mtime_ns, missing, duration_ns, \
+                 sample_rate, channels, bit_depth, bitrate, codec, audio FROM track WHERE id = ?2) \
                  WHERE id = ?1",
                 [id, joined],
             )?;
@@ -95,6 +97,44 @@ pub(crate) fn move_row(
         params![id, to.as_os_str().as_bytes()],
     )?;
     Ok(joined)
+}
+
+/// A track that [`matching`] has moved in the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Moved {
+    /// The track's row, which stays.
+    pub(crate) id: i64,
+    /// The row that was at the new path, which has gone into it.
+    pub(crate) joined: i64,
+    pub(crate) from: PathBuf,
+    pub(crate) to: PathBuf,
+}
+
+/// Shows committed moves in the catalogue and tells the owner of them. The caller publishes
+/// afterwards, so that the owner hears of a move before the snapshot that has it.
+pub(crate) fn announce(
+    store: &mut Store,
+    moved: &[Moved],
+    notify: &Notify,
+) -> rusqlite::Result<()> {
+    if moved.is_empty() {
+        return Ok(());
+    }
+    for track in moved {
+        store.gone(track.joined);
+        if let Err(error) = store.returned(track.id) {
+            store.distrust();
+            return Err(error);
+        }
+        store.moves.add(track.from.clone(), track.to.clone());
+    }
+    notify(LibraryEvent::Moved(
+        moved
+            .iter()
+            .map(|track| (track.from.clone(), track.to.clone()))
+            .collect(),
+    ));
+    Ok(())
 }
 
 /// Reconnects the track at `old` to the file at `new`. The move is told to the owner before the

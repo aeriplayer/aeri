@@ -4,6 +4,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use super::identity::syncsafe;
+
 const ID3V1_LEN: u64 = 128;
 
 /// Where the audio of a file ends and where an `ID3v2` tag at its start does, read from the file's
@@ -62,12 +64,6 @@ pub(super) fn kbps(bytes: u64, duration: Duration) -> Option<NonZeroU32> {
     }
     let rate = (u128::from(bytes) * 8_000_000 + nanos / 2) / nanos;
     u32::try_from(rate).ok().and_then(NonZeroU32::new)
-}
-
-fn syncsafe(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .fold(0, |size, byte| size * 128 + u64::from(byte & 0x7F))
 }
 
 /// Reads up to `buffer.len()` bytes, fewer only at the end of the file.

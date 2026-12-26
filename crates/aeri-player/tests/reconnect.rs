@@ -189,9 +189,11 @@ mod tests {
         let old = world.put("alpha/sine.flac");
         world.player.scan(world.music()).await.expect("scans");
         let (list, ids) = world.playlist("mine", &[&old]).await;
-        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+        // A copy, so that nothing reconnects by itself while both are there.
+        let new = world.put("beta/sine.flac");
         world.player.scan(world.music()).await.expect("scans");
         let (other, other_ids) = world.playlist("other", &[&new]).await;
+        fs_err::remove_file(&old).expect("removed");
 
         world
             .player
@@ -210,12 +212,12 @@ mod tests {
     #[tokio::test]
     async fn an_autoplaylist_that_holds_both_keeps_the_older_entry_and_its_places() {
         let world = World::new();
-        world.put("alpha/sine.flac");
+        let old = world.put("alpha/sine.flac");
         world.player.scan(world.music()).await.expect("scans");
         let auto = world.autoplaylist("auto", "sine").await;
         let older = world.entries(auto)[0].0;
-        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
-        // Read without a scan, so the old track is not yet marked missing.
+        // A copy, so that reading it reconnects nothing by itself.
+        let new = world.put("beta/sine.flac");
         world.playlist("other", &[&new]).await;
         world
             .until("the second match", |state| state.playlists[0].len() == 2)
@@ -223,6 +225,7 @@ mod tests {
         let newer = world.entries(auto)[1].0;
         world.player.enqueue(auto, newer).await.expect("queued");
         world.player.play_entry(auto, newer).await.expect("plays");
+        fs_err::remove_file(&old).expect("removed");
 
         world
             .player
@@ -257,17 +260,15 @@ mod tests {
     #[tokio::test]
     async fn a_dropped_entry_that_was_to_play_next_does_not_play() {
         let world = World::new();
-        world.put("alpha/sine.flac");
+        let old = world.put("alpha/sine.flac");
         world.player.scan(world.music()).await.expect("scans");
         let auto = world.autoplaylist("auto", "sine").await;
-        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+        let new = world.put("beta/sine.flac");
         world.playlist("other", &[&new]).await;
         world
             .until("the second match", |state| state.playlists[0].len() == 2)
             .await;
         let older = world.entries(auto)[0].0;
-        // The old file is opened for the first entry, so it is put back until it has been.
-        fs_err::copy(&new, &old).expect("copied");
         world.player.play_entry(auto, older).await.expect("plays");
         fs_err::remove_file(&old).expect("removed");
 
@@ -417,5 +418,57 @@ mod tests {
             assert!(error.to_string().starts_with(why), "{error}");
         }
         assert_eq!(kept(&world, list), before);
+    }
+
+    #[tokio::test]
+    async fn a_scan_after_a_folder_is_renamed_keeps_its_tracks_everywhere() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old]).await;
+        let auto = world.autoplaylist("auto", "sine").await;
+        let in_auto = world.entries(auto)[0].0;
+        world.player.enqueue(auto, in_auto).await.expect("queued");
+        world.player.play_entry(list, ids[0]).await.expect("plays");
+        let new = world.path("beta/sine.flac");
+        fs_err::rename(world.path("alpha"), world.path("beta")).expect("renamed");
+
+        let report = world.player.scan(world.music()).await.expect("scans");
+
+        assert_eq!((report.added, report.missing, report.moved), (0, 0, 1));
+        world
+            .until("the new path", |state| {
+                state.playlists.iter().all(|list| {
+                    list.entries()
+                        .iter()
+                        .all(|entry| entry.track.source == Source::File(new.clone()))
+                })
+            })
+            .await;
+        assert_eq!(world.entries(list), [(ids[0], new.clone())]);
+        assert_eq!(world.entries(auto), [(in_auto, new)]);
+        assert_eq!(world.state().queue.len(), 1);
+        assert_eq!(world.state().queue[0].entry, in_auto);
+        assert_eq!(world.state().current.map(|at| at.entry), Some(ids[0]));
+    }
+
+    #[tokio::test]
+    async fn adding_a_moved_file_before_a_scan_reconnects_its_track() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old]).await;
+        let (_, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+
+        let (other, other_ids) = world.playlist("other", &[&new]).await;
+
+        world
+            .until("the new path", |state| {
+                state.playlists[0].entries()[0].track.source == Source::File(new.clone())
+            })
+            .await;
+        assert_eq!(world.entries(list), [(ids[0], new.clone())]);
+        assert_eq!(world.entries(other), [(other_ids[0], new)]);
+        assert_eq!(world.player.library().borrow().tracks().len(), 1);
     }
 }

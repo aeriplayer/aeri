@@ -1,6 +1,6 @@
 //! Resolving paths to tracks, reading the files the library has not read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,8 +14,9 @@ use tokio::sync::oneshot;
 
 use crate::error::LibraryError;
 use crate::intern::Interner;
+use crate::library::Notify;
 use crate::read::{self, TrackRead};
-use crate::reconnect;
+use crate::reconnect::{self, matching};
 use crate::scan::{self, Found, Known, Statements};
 use crate::session;
 use crate::store::Store;
@@ -32,8 +33,8 @@ enum Plan {
     Absent,
 }
 
-pub(crate) fn run(store: &mut Store, paths: &[PathBuf], reply: Reply) {
-    let result = resolve(store, paths).map_err(|source| store.error(source));
+pub(crate) fn run(store: &mut Store, paths: &[PathBuf], reply: Reply, notify: &Notify) {
+    let result = resolve(store, paths, notify).map_err(|source| store.error(source));
     if reply.send(result).is_err() {
         tracing::debug!("nobody was waiting for the tracks");
     }
@@ -54,7 +55,11 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
 /// A track for each path, in order. A file the library has not read, or that changed, is read
 /// now. One that cannot be read still gets a row, without tags, and one that is not there gets a
 /// row marked missing, so that an entry can always point at it.
-fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Track>>> {
+fn resolve(
+    store: &mut Store,
+    paths: &[PathBuf],
+    notify: &Notify,
+) -> rusqlite::Result<Vec<Arc<Track>>> {
     let mut named: Vec<PathBuf> = paths.par_iter().map(|path| resolved(path)).collect();
     for path in &mut named {
         if let Some(to) = reconnect::moved_to(&store.connection, &store.moves, path)?
@@ -84,6 +89,7 @@ fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Tra
         })
         .collect();
 
+    let roots = store.roots()?;
     let transaction = store.connection.transaction()?;
     let mut ids = Vec::with_capacity(plans.len());
     {
@@ -96,9 +102,17 @@ fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Tra
             });
         }
     }
+    // A file named before a scan has seen it move is reconnected here, by the same rules.
+    let arrived: HashSet<i64> = plans
+        .iter()
+        .zip(&ids)
+        .filter(|(plan, _)| matches!(plan, Plan::Write(Found::New { .. })))
+        .map(|(_, id)| *id)
+        .collect();
+    let moved = matching::of_files(&transaction, &roots, &ids, &arrived)?;
     transaction.commit()?;
 
-    let mut wrote = false;
+    let mut wrote = !moved.is_empty();
     for (plan, id) in plans.iter().zip(&ids) {
         if let Plan::Write(found) = plan {
             wrote = true;
@@ -106,6 +120,12 @@ fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Tra
                 store.distrust();
                 return Err(error);
             }
+        }
+    }
+    reconnect::announce(store, &moved, notify)?;
+    for track in &moved {
+        for id in ids.iter_mut().filter(|id| **id == track.joined) {
+            *id = track.id;
         }
     }
     if wrote {
@@ -128,7 +148,8 @@ fn resolve(store: &mut Store, paths: &[PathBuf]) -> rusqlite::Result<Vec<Arc<Tra
 
 fn known_rows(store: &Store, paths: &[&Path]) -> rusqlite::Result<Vec<Option<Known>>> {
     let mut statement = store.connection.prepare(
-        "SELECT id, size, mtime_ns, missing, codec IS NOT NULL FROM track WHERE path = ?1",
+        "SELECT id, size, mtime_ns, missing, codec IS NOT NULL, \
+         codec IS NOT NULL AND audio IS NULL FROM track WHERE path = ?1",
     )?;
     paths
         .iter()
@@ -141,6 +162,7 @@ fn known_rows(store: &Store, paths: &[&Path]) -> rusqlite::Result<Vec<Option<Kno
                         mtime_ns: row.get(2)?,
                         missing: row.get::<_, i64>(3)? != 0,
                         was_read: row.get(4)?,
+                        unidentified: row.get(5)?,
                     })
                 })
                 .optional()
@@ -178,6 +200,7 @@ fn plan(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Plan {
             TrackRead {
                 track: Track::new(Source::File(path.to_owned())),
                 tags: Box::new([]),
+                audio: None,
             }
         }
     };

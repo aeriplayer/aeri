@@ -143,6 +143,9 @@ pub(crate) enum Command {
     },
 
     /// Add a directory to the library, reading the tags of what is new or has changed.
+    /// A file that was moved or renamed is found again by its audio, whatever its tags now say,
+    /// and its track keeps its places in the playlists and the queue. A doubtful match is left
+    /// alone.
     Scan {
         /// The directory to scan.
         #[arg(value_name = "DIR")]

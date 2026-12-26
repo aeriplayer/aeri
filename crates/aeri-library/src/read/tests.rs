@@ -788,3 +788,50 @@ mod errors {
         }
     }
 }
+
+/// The identities of every readable fixture with the extension `extension`.
+fn identities(extension: &str) -> Vec<Option<AudioId>> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    fs_err::read_dir(fixtures)
+        .expect("listed")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.extension().is_some_and(|found| found == extension))
+        .filter_map(|path| read_track(&path).ok())
+        .map(|read| read.audio)
+        .collect()
+}
+
+#[test]
+fn the_same_audio_has_one_identity_whatever_its_tags() {
+    for extension in ["flac", "mp3"] {
+        let identities = identities(extension);
+
+        assert!(identities.len() > 5, "{extension}");
+        assert!(identities[0].is_some(), "{extension}");
+        assert!(
+            identities.iter().all(|found| *found == identities[0]),
+            "{extension}: {identities:?}"
+        );
+    }
+    assert_ne!(identities("flac")[0], identities("mp3")[0]);
+}
+
+#[test]
+fn a_flac_without_the_md5_of_its_audio_is_known_by_its_first_bytes() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let directory = tempfile::tempdir().expect("a directory");
+    let without = |name: &str, header_md5_at: usize| {
+        let mut bytes = fs_err::read(fixtures.join(name)).expect("read");
+        bytes[header_md5_at..header_md5_at + 16].fill(0);
+        let path = directory.path().join(name);
+        fs_err::write(&path, bytes).expect("written");
+        read_track(&path).expect("reads").audio
+    };
+    // `fLaC`, the block's header, and the 18 bytes of `STREAMINFO` before the MD5.
+    let plain = without("no-tags.flac", 26);
+    let tagged = without("custom-field.flac", 26);
+
+    assert!(plain.is_some());
+    assert_eq!(plain, tagged);
+    assert_ne!(plain, identities("flac")[0]);
+}

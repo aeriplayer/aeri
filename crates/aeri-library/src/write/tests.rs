@@ -1320,3 +1320,44 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn every_fixture_that_can_be_written_keeps_its_audios_identity() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut written = Vec::new();
+    for entry in fs_err::read_dir(fixtures).expect("listed") {
+        let from = entry.expect("an entry").path();
+        let name = from.file_name().expect("a name").to_owned();
+        let path = directory.path().join(&name);
+        fs_err::copy(&from, &path).expect("copied");
+        let Ok(before) = read_track(&path) else {
+            continue;
+        };
+        let tags = tags(&[
+            ("TITLE", "A new and rather longer title"),
+            ("ARTIST", "Someone else"),
+        ]);
+        let tags = WritableTags::try_from(&tags).expect("writable tags");
+        let stamp = FileStamp::of(&fs_err::metadata(&path).expect("there")).expect("stamped");
+        if write(&path, stamp, &tags).is_err() {
+            continue;
+        }
+
+        let after = read_track(&path).expect("reads");
+
+        assert!(before.audio.is_some(), "{name:?}");
+        assert_eq!(after.audio, before.audio, "{name:?}");
+        written.push(name);
+    }
+    for tagged_at_the_end in [
+        "mp3-v1-ape.mp3",
+        "id3v1-only.mp3",
+        "id3-v1-and-v2-disagree.mp3",
+    ] {
+        assert!(
+            written.iter().any(|name| name == tagged_at_the_end),
+            "{tagged_at_the_end} was not written: {written:?}"
+        );
+    }
+}

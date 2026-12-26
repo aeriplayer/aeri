@@ -1,12 +1,17 @@
 //! Files that have moved, so that a path from before can be followed to the file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Where the files that moved are now. A file moved twice is followed in one step, from
 /// either of its earlier paths.
 #[derive(Debug, Clone, Default)]
-pub struct Moves(BTreeMap<PathBuf, PathBuf>);
+pub struct Moves {
+    to: BTreeMap<PathBuf, PathBuf>,
+    /// The paths that lead to each path in `to`, so that moving a whole folder does not look
+    /// through every earlier move for each of its files.
+    from: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+}
 
 impl Moves {
     /// Records that the file at `from` is now at `to`.
@@ -14,28 +19,48 @@ impl Moves {
         if from == to {
             return;
         }
-        for earlier in self.0.values_mut() {
-            if *earlier == from {
-                earlier.clone_from(&to);
-            }
-        }
+        let mut earlier = self.from.remove(&from).unwrap_or_default();
         // What is at `to` now is this file, so nothing moves on from there, and a file that
         // moved back has not moved.
-        self.0.remove(&to);
-        self.0.retain(|old, new| old != new);
-        self.0.insert(from, to);
+        self.remove(&to);
+        earlier.remove(&to);
+        self.remove(&from);
+        earlier.insert(from);
+        for path in &earlier {
+            self.to.insert(path.clone(), to.clone());
+        }
+        self.from.entry(to).or_default().extend(earlier);
+    }
+
+    fn remove(&mut self, path: &Path) {
+        if let Some(now) = self.to.remove(path)
+            && let Some(leading) = self.from.get_mut(&now)
+        {
+            leading.remove(path);
+            if leading.is_empty() {
+                self.from.remove(&now);
+            }
+        }
     }
 
     /// Where the file that was at `from` is now, if it moved.
     #[must_use]
     pub fn get(&self, from: &Path) -> Option<&Path> {
-        self.0.get(from).map(PathBuf::as_path)
+        self.to.get(from).map(PathBuf::as_path)
     }
 
     /// Forgets the moves from each path that `occupied` says has a file again: that path now
     /// means the new file.
     pub fn forget(&mut self, occupied: impl Fn(&Path) -> bool) {
-        self.0.retain(|from, _| !occupied(from));
+        let gone: Vec<PathBuf> = self
+            .to
+            .keys()
+            .filter(|path| occupied(path))
+            .cloned()
+            .collect();
+        for path in gone {
+            self.remove(&path);
+        }
     }
 }
 
@@ -100,6 +125,37 @@ mod tests {
                     prop_assert_eq!(moves.get(to), None);
                     let start = PathBuf::from(from.to_string());
                     prop_assert_ne!(to, start.as_path());
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn moving_and_forgetting_agree_with_the_rules_applied_to_a_plain_map(
+            steps in prop::collection::vec((0..5u8, 0..5u8, any::<bool>()), 0..30),
+        ) {
+            let mut moves = Moves::default();
+            let mut model = BTreeMap::<PathBuf, PathBuf>::new();
+            for (from, to, forget) in steps {
+                let (from, to) = (PathBuf::from(from.to_string()), PathBuf::from(to.to_string()));
+                if forget {
+                    moves.forget(|path| path == from);
+                    model.remove(&from);
+                } else {
+                    moves.add(from.clone(), to.clone());
+                    if from != to {
+                        for earlier in model.values_mut().filter(|now| **now == from) {
+                            earlier.clone_from(&to);
+                        }
+                        model.remove(&to);
+                        model.retain(|old, now| old != now);
+                        model.insert(from, to);
+                    }
+                }
+                for path in 0..5u8 {
+                    let path = PathBuf::from(path.to_string());
+                    prop_assert_eq!(moves.get(&path), model.get(&path).map(PathBuf::as_path));
                 }
             }
         }

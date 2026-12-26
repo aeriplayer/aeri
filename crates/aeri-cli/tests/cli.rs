@@ -115,11 +115,11 @@ mod tests {
 
         assert_eq!(
             first.trim(),
-            "2 added, 0 changed, 0 unchanged, 0 missing, 0 unreadable"
+            "2 added, 0 changed, 0 unchanged, 0 moved, 0 missing, 0 unreadable"
         );
         assert_eq!(
             second.trim(),
-            "0 added, 0 changed, 2 unchanged, 0 missing, 0 unreadable"
+            "0 added, 0 changed, 2 unchanged, 0 moved, 0 missing, 0 unreadable"
         );
     }
 

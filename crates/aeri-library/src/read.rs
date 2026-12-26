@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use aeri_core::{AudioProperties, Channels, Codec, FieldName, SampleRate, Source, Tags, Track};
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_FLAC, CODEC_ID_MP3};
+use symphonia::core::codecs::audio::{AudioCodecParameters, VerificationCheck};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::FORMAT_ID_FLAC;
@@ -39,9 +40,11 @@ use symphonia::core::meta::{
 };
 
 use crate::intern::Interner;
+use identity::AudioId;
 
 mod bitrate;
 pub(crate) mod genre;
+pub(crate) mod identity;
 pub(crate) mod map;
 
 pub(crate) use map::variants;
@@ -57,6 +60,8 @@ pub struct TrackRead {
     pub track: Track,
     /// Every tag value in file order, with the key it was found under.
     pub tags: Box<[TagEntry]>,
+    /// What the file's audio is known by. `None` when it has none.
+    pub(crate) audio: Option<AudioId>,
 }
 
 /// One tag value, and where in the file it came from.
@@ -303,24 +308,11 @@ pub(crate) fn inspect<R: MediaSource + 'static, T>(
         CODEC_ID_MP3 => Format::Mp3,
         _ => return Err(unsupported()),
     };
-    let sample_rate = params.sample_rate.and_then(SampleRate::new);
-
-    let mut properties = AudioProperties::default();
-    properties.codec = Some(format.codec());
-    properties.sample_rate = sample_rate;
-    properties.channels = params
-        .channels
-        .as_ref()
-        .and_then(|channels| u16::try_from(channels.count()).ok())
-        .and_then(Channels::new);
-    properties.bit_depth = params
-        .bits_per_sample
-        .and_then(|bits| u8::try_from(bits).ok())
-        .and_then(NonZeroU8::new);
-    properties.duration = sample_rate
-        .zip(track.num_frames)
-        .map(|(rate, frames)| rate.duration_of(frames))
-        .filter(|length| !length.is_zero());
+    let decoded_md5 = match params.verification_check {
+        Some(VerificationCheck::Md5(md5)) => Some(AudioId(md5)),
+        _ => None,
+    };
+    let mut properties = stated_properties(format, params, track.num_frames);
 
     let container = reader.format_info().format;
     let mut metadata = reader.metadata();
@@ -333,9 +325,14 @@ pub(crate) fn inspect<R: MediaSource + 'static, T>(
         }
     });
     let taken = take(revision);
+    let mut stream = reader.into_inner();
     // A FLAC reader has consumed exactly its metadata blocks when probing returns, so where it
     // stands is where the audio starts; an MP3 reader stands one frame further on.
-    let flac_start = matches!(format, Format::Flac).then(|| reader.into_inner().pos());
+    let flac_start = matches!(format, Format::Flac).then(|| stream.pos());
+    let audio = match decoded_md5 {
+        Some(md5) => Some(md5),
+        None => identity::of_window(&mut stream, flac_start).map_err(io)?,
+    };
     properties.bitrate_kbps = layout
         .audio_bytes(flac_start)
         .zip(properties.duration)
@@ -365,8 +362,35 @@ pub(crate) fn inspect<R: MediaSource + 'static, T>(
     let read = TrackRead {
         track,
         tags: entries,
+        audio,
     };
     Ok((read, raws, taken))
+}
+
+/// The properties a file's headers state.
+fn stated_properties(
+    format: Format,
+    params: &AudioCodecParameters,
+    frames: Option<u64>,
+) -> AudioProperties {
+    let sample_rate = params.sample_rate.and_then(SampleRate::new);
+    let mut properties = AudioProperties::default();
+    properties.codec = Some(format.codec());
+    properties.sample_rate = sample_rate;
+    properties.channels = params
+        .channels
+        .as_ref()
+        .and_then(|channels| u16::try_from(channels.count()).ok())
+        .and_then(Channels::new);
+    properties.bit_depth = params
+        .bits_per_sample
+        .and_then(|bits| u8::try_from(bits).ok())
+        .and_then(NonZeroU8::new);
+    properties.duration = sample_rate
+        .zip(frames)
+        .map(|(rate, frames)| rate.duration_of(frames))
+        .filter(|length| !length.is_zero());
+    properties
 }
 
 /// The metadata that holds a file's tags and pictures: the only one of an MP3, and a FLAC's own

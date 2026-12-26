@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -7,7 +8,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::testing::{World, fixture};
-use crate::{Edit, Library};
+use crate::{Edit, Library, ScanReport};
 
 fn database() -> Connection {
     let directory = tempfile::tempdir().expect("a directory");
@@ -283,8 +284,12 @@ fn stored(world: &World) -> Vec<PathBuf> {
 
 #[tokio::test]
 async fn a_reconnect_is_stored_and_a_row_at_the_new_path_leaves_the_snapshot() {
-    let (world, old, new) = moved().await;
+    // Scanned while both were there, so that no scan reconnects them by itself.
+    let world = World::new();
+    let old = world.put("no-tags.flac", "old.flac");
+    let new = world.put("no-tags.flac", "new.flac");
     world.library.scan(world.music()).await.expect("scans");
+    fs_err::remove_file(&old).expect("removed");
 
     world
         .library
@@ -349,4 +354,380 @@ async fn a_track_that_cannot_be_looked_for_is_not_reconnected() {
         "{refused:?}"
     );
     assert_eq!(stored(&world), [old]);
+}
+
+/// Puts a new playlist holding `paths` in the stored state.
+fn playlist(world: &World, paths: &[&Path]) {
+    world
+        .library
+        .edit(Edit::CreatePlaylist {
+            id: 1,
+            name: "mine".to_owned(),
+        })
+        .expect("sent");
+    let entries = (1..).zip(paths.iter().map(|path| path.to_path_buf()));
+    world
+        .library
+        .edit(Edit::Append {
+            playlist: 1,
+            entries: entries.collect(),
+        })
+        .expect("sent");
+    // Stored before a test writes through its own connection, which the writer would refuse.
+    world.library.session().expect("loads");
+}
+
+#[tokio::test]
+async fn a_renamed_folder_is_followed_by_the_next_scan() {
+    let world = World::new();
+    let old = world.put("id3v24-multi-artist.mp3", "before/song.mp3");
+    world.library.scan(world.music()).await.expect("scans");
+    playlist(&world, &[&old]);
+    let new = world.music().join("after/song.mp3");
+    fs_err::rename(world.music().join("before"), world.music().join("after")).expect("renamed");
+
+    let report = world.library.scan(world.music()).await.expect("scans");
+
+    assert_eq!(stored(&world), [new.as_path()]);
+    assert_eq!(entry_paths(&world.library), [Source::File(new)]);
+    assert_eq!((report.added, report.missing), (0, 0));
+}
+
+async fn scan(world: &World, folder: &Path) -> ScanReport {
+    let scanned = world.library.scan(folder.to_owned()).await;
+    scanned.expect("scans")
+}
+
+fn counts(report: ScanReport) -> (u64, u64, u64) {
+    (report.added, report.missing, report.moved)
+}
+
+/// A scanned library with one tagged MP3, in a playlist, beside a file of other audio.
+async fn listed(at: &str) -> (World, PathBuf) {
+    let world = World::new();
+    world.put("no-tags.flac", "bystander.flac");
+    let old = world.put("id3v24-multi-artist.mp3", at);
+    scan(&world, &world.music()).await;
+    playlist(&world, &[&old]);
+    (world, old)
+}
+
+/// The one track of the playlist, and the database's rows for MP3s, are at `path`.
+fn followed(world: &World, path: &Path) {
+    assert_eq!(entry_paths(&world.library), [Source::File(path.to_owned())]);
+    let mp3s: Vec<PathBuf> = stored(world)
+        .into_iter()
+        .filter(|path| !path.ends_with("bystander.flac"))
+        .collect();
+    assert_eq!(mp3s, [path]);
+}
+
+#[tokio::test]
+async fn a_renamed_and_retagged_file_is_followed() {
+    let (world, old) = listed("song.mp3").await;
+    let new = world.music().join("renamed.mp3");
+    fs_err::copy(fixture("id3v24-genres.mp3"), &new).expect("copied");
+    fs_err::remove_file(&old).expect("removed");
+    let read = crate::read_track(&new).expect("reads");
+    assert_ne!(read.track.tags, world.snapshot()[1].tags);
+
+    let report = scan(&world, &world.music()).await;
+
+    assert_eq!(counts(report), (0, 0, 1));
+    followed(&world, &new);
+    let shown = world.snapshot();
+    assert!(shown.iter().any(|track| track.tags == read.track.tags));
+}
+
+#[tokio::test]
+async fn a_change_of_case_only_is_followed() {
+    let (world, old) = listed("Folder/song.mp3").await;
+    let new = world.music().join("folder/song.mp3");
+    fs_err::rename(
+        old.parent().expect("a folder"),
+        new.parent().expect("a folder"),
+    )
+    .expect("renamed");
+
+    let report = scan(&world, &world.music()).await;
+
+    assert_eq!(counts(report), (0, 0, 1));
+    followed(&world, &new);
+}
+
+/// Two library folders, the track in the first, then moved to the second.
+async fn moved_between_folders() -> (World, PathBuf, PathBuf, [PathBuf; 2]) {
+    let world = World::new();
+    let folders = ["one", "two"].map(|name| world.music().join(name));
+    let old = world.put("id3v24-multi-artist.mp3", "one/song.mp3");
+    world.put("no-tags.flac", "one/bystander.flac");
+    world.put("custom-field.flac", "two/bystander.flac");
+    for folder in &folders {
+        scan(&world, folder).await;
+    }
+    playlist(&world, &[&old]);
+    let new = world.music().join("two/song.mp3");
+    fs_err::rename(&old, &new).expect("moved");
+    (world, old, new, folders)
+}
+
+/// The MP3s the database holds, in no order: a walk may list a folder in any.
+fn mp3s(world: &World) -> BTreeSet<PathBuf> {
+    let is_mp3 = |path: &PathBuf| path.extension().is_some_and(|end| end == "mp3");
+    stored(world).into_iter().filter(is_mp3).collect()
+}
+
+#[tokio::test]
+async fn a_move_between_library_folders_is_followed_when_the_new_one_is_scanned_first() {
+    let (world, _, new, [_, to]) = moved_between_folders().await;
+
+    let report = scan(&world, &to).await;
+
+    assert_eq!(counts(report), (0, 0, 1));
+    assert_eq!(mp3s(&world), BTreeSet::from([new.clone()]));
+    assert_eq!(entry_paths(&world.library), [Source::File(new)]);
+}
+
+#[tokio::test]
+async fn a_move_between_library_folders_is_followed_when_the_old_one_is_scanned_first() {
+    let (world, _, new, [from, to]) = moved_between_folders().await;
+
+    let first = scan(&world, &from).await;
+    let second = scan(&world, &to).await;
+
+    assert_eq!(counts(first), (0, 1, 0));
+    assert_eq!(counts(second), (0, 0, 1));
+    assert_eq!(mp3s(&world), BTreeSet::from([new.clone()]));
+    assert_eq!(entry_paths(&world.library), [Source::File(new)]);
+}
+
+#[tokio::test]
+async fn a_copy_seen_before_the_original_went_takes_its_track() {
+    let (world, old) = listed("song.mp3").await;
+    let copy = world.put("id3v24-multi-artist.mp3", "copy.mp3");
+    let while_both = scan(&world, &world.music()).await;
+    assert_eq!(counts(while_both), (1, 0, 0));
+    assert_eq!(entry_paths(&world.library), [Source::File(old.clone())]);
+    fs_err::remove_file(&old).expect("removed");
+
+    let report = scan(&world, &world.music()).await;
+
+    assert_eq!(counts(report), (0, 0, 1));
+    followed(&world, &copy);
+}
+
+#[tokio::test]
+async fn a_copy_with_other_tags_that_was_seen_first_does_not_take_the_track() {
+    let (world, old) = listed("song.mp3").await;
+    world.put("id3v24-genres.mp3", "copy.mp3");
+    scan(&world, &world.music()).await;
+    fs_err::remove_file(&old).expect("removed");
+
+    let report = scan(&world, &world.music()).await;
+
+    assert_eq!(counts(report), (0, 1, 0));
+    assert_eq!(entry_paths(&world.library), [Source::File(old)]);
+}
+
+#[tokio::test]
+async fn a_track_whose_library_folder_is_empty_stays_where_it_was() {
+    let (world, old, new, [from, to]) = moved_between_folders().await;
+    fs_err::remove_file(from.join("bystander.flac")).expect("removed");
+
+    let report = scan(&world, &to).await;
+
+    assert_eq!(counts(report), (1, 0, 0));
+    assert_eq!(mp3s(&world), BTreeSet::from([old.clone(), new]));
+    assert_eq!(entry_paths(&world.library), [Source::File(old)]);
+}
+
+#[tokio::test]
+async fn a_track_outside_every_library_folder_needs_its_folder_to_stay() {
+    let world = World::new();
+    fs_err::create_dir(world.music().join("scanned")).expect("made");
+    let old = world.put("id3v24-multi-artist.mp3", "loose/song.mp3");
+    world.library.tracks(vec![old.clone()]).await.expect("read");
+    playlist(&world, &[&old]);
+    let new = world.music().join("scanned/song.mp3");
+    fs_err::rename(&old, &new).expect("moved");
+
+    let while_empty = scan(&world, &world.music().join("scanned")).await;
+    world.put("no-tags.flac", "loose/other.flac");
+    let once_there = scan(&world, &world.music().join("scanned")).await;
+
+    assert_eq!(counts(while_empty), (1, 0, 0));
+    // The file is no longer new, and its tags are the track's.
+    assert_eq!(counts(once_there), (0, 0, 1));
+    assert_eq!(entry_paths(&world.library), [Source::File(new)]);
+}
+
+#[tokio::test]
+async fn two_tracks_that_one_file_could_be_stay_missing() {
+    let world = World::new();
+    world.put("no-tags.flac", "bystander.flac");
+    let one = world.put("id3v24-multi-artist.mp3", "one.mp3");
+    let two = world.put("id3v24-multi-artist.mp3", "two.mp3");
+    scan(&world, &world.music()).await;
+    fs_err::remove_file(&two).expect("removed");
+    let three = world.music().join("three.mp3");
+    fs_err::rename(&one, &three).expect("renamed");
+
+    let report = scan(&world, &world.music()).await;
+
+    assert_eq!(counts(report), (1, 2, 0));
+    assert_eq!(mp3s(&world), BTreeSet::from([one, two, three]));
+}
+
+#[tokio::test]
+async fn a_stopped_scan_reconnects_nothing() {
+    let (world, old) = listed("song.mp3").await;
+    fs_err::rename(&old, world.music().join("new.mp3")).expect("renamed");
+    let database = world.database();
+    let music = world.music();
+    let World { directory, library } = world;
+    drop(library);
+    let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
+    let library = Library::open(&database, events).expect("opens");
+    // The scan's stopper, for the thread that reads the new file to use.
+    let (give, given) = std::sync::mpsc::channel::<aeri_core::Stopper>();
+    let given = std::sync::Mutex::new(given);
+    crate::testing::on_read_under(&music, move || {
+        let stopper = given.lock().expect("not poisoned").recv();
+        stopper.expect("given").stop();
+    });
+
+    let scanning = tokio::spawn({
+        let library = library.clone();
+        async move { library.scan(music).await }
+    });
+    loop {
+        if let Some(LibraryEvent::JobRunning(job)) = inbox.recv().await {
+            give.send(job.stopper.expect("a caller started it"))
+                .expect("the scan reads");
+            break;
+        }
+    }
+    let report = scanning.await.expect("joins").expect("scans");
+
+    assert!(report.stopped);
+    assert_eq!(report.moved, 0);
+    assert_eq!(entry_paths(&library), [Source::File(old)]);
+    drop(directory);
+}
+
+#[tokio::test]
+async fn naming_a_moved_file_reconnects_it_before_any_scan() {
+    let (world, old) = listed("song.mp3").await;
+    let new = world.music().join("new.mp3");
+    fs_err::rename(&old, &new).expect("renamed");
+
+    let bystander = world.music().join("bystander.flac");
+    let named = world.library.tracks(vec![new.clone(), bystander]).await;
+
+    // The tracks as the library has them now, tags and all.
+    let named = named.expect("resolves");
+    let shown = world.snapshot();
+    assert_eq!(named[0].source, Source::File(new.clone()));
+    assert!(named.iter().all(|track| shown.contains(track)));
+    followed(&world, &new);
+    let gone = Source::File(old);
+    assert!(world.snapshot().iter().all(|track| track.source != gone));
+}
+
+#[tokio::test]
+async fn naming_a_copy_leaves_the_original_its_track() {
+    let (world, old) = listed("song.mp3").await;
+    let copy = world.put("id3v24-multi-artist.mp3", "copy.mp3");
+
+    world
+        .library
+        .tracks(vec![copy.clone()])
+        .await
+        .expect("read");
+
+    assert_eq!(entry_paths(&world.library), [Source::File(old.clone())]);
+    assert_eq!(mp3s(&world), BTreeSet::from([old, copy]));
+}
+
+#[tokio::test]
+async fn a_database_from_before_audio_was_stored_is_filled_by_the_next_scan() {
+    let (world, old) = listed("song.mp3").await;
+    world
+        .raw()
+        .execute("UPDATE track SET audio = NULL", [])
+        .expect("forgotten");
+    let world = world.reopened();
+
+    let report = scan(&world, &world.music()).await;
+
+    assert_eq!(report.unchanged, 2);
+    assert_eq!((report.added, report.changed), (0, 0));
+    let unfilled: i64 = world
+        .raw()
+        .query_row(
+            "SELECT count(*) FROM track WHERE audio IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("counted");
+    assert_eq!(unfilled, 0);
+    let new = world.music().join("new.mp3");
+    fs_err::rename(&old, &new).expect("renamed");
+    assert_eq!(scan(&world, &world.music()).await.moved, 1);
+    followed(&world, &new);
+}
+
+/// Moves the listed track's file to `new.mp3`, lets `stand_in` put something where it was, and
+/// names the new file.
+async fn named_after_a_move(stand_in: impl FnOnce(&Path, &Path)) -> (World, PathBuf, PathBuf) {
+    let (world, old) = listed("song.mp3").await;
+    let new = world.music().join("new.mp3");
+    fs_err::rename(&old, &new).expect("renamed");
+    stand_in(&old, &new);
+    world.library.tracks(vec![new.clone()]).await.expect("read");
+    (world, old, new)
+}
+
+#[tokio::test]
+async fn a_folder_or_a_link_to_the_new_file_where_the_old_one_was_is_not_the_old_file() {
+    let (world, _, new) = named_after_a_move(|old, _| {
+        fs_err::create_dir(old).expect("made");
+    })
+    .await;
+    followed(&world, &new);
+
+    let (world, _, new) = named_after_a_move(|old, new| {
+        fs_err::os::unix::fs::symlink(new, old).expect("linked");
+    })
+    .await;
+    followed(&world, &new);
+}
+
+#[tokio::test]
+async fn a_link_to_another_file_where_the_old_one_was_keeps_the_track() {
+    let (world, old, _) = named_after_a_move(|old, _| {
+        let other = old.with_file_name("bystander.flac");
+        fs_err::os::unix::fs::symlink(other, old).expect("linked");
+    })
+    .await;
+
+    assert_eq!(entry_paths(&world.library), [Source::File(old)]);
+}
+
+#[tokio::test]
+async fn a_track_that_cannot_be_looked_for_keeps_its_place_when_a_copy_is_named() {
+    let (world, old) = listed("shut/song.mp3").await;
+    let copy = world.put("id3v24-multi-artist.mp3", "copy.mp3");
+    let shut = world.music().join("shut");
+    let mode = |mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        fs_err::set_permissions(&shut, permissions).expect("the folder's mode is set");
+    };
+
+    mode(0o000);
+    let named = world.library.tracks(vec![copy]).await;
+    mode(0o755);
+
+    named.expect("read");
+    assert_eq!(entry_paths(&world.library), [Source::File(old)]);
 }
