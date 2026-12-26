@@ -15,7 +15,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tokio::sync::watch;
 
-use aeri_core::{FileStamp, Track};
+use aeri_core::{FileStamp, Moves, Track};
 
 use crate::error::LibraryError;
 use crate::intern::Interner;
@@ -29,6 +29,9 @@ pub(crate) struct Store {
     /// library.
     interner: Interner,
     catalogue: Catalogue,
+    /// The files that moved since the library opened, for requests sent with a path from
+    /// before.
+    pub(crate) moves: Moves,
     publisher: watch::Sender<Arc<Snapshot>>,
     /// The catalogue may differ from the database, so the next publish rebuilds it.
     stale: bool,
@@ -48,6 +51,7 @@ impl Store {
             connection,
             interner,
             catalogue,
+            moves: Moves::default(),
             publisher,
             stale: false,
             published: 0,

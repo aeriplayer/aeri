@@ -239,6 +239,38 @@ mod tests {
         assert!(stderr.contains("/no/such/list.m3u8"), "{stderr}");
     }
 
+    #[test]
+    fn a_reconnected_track_is_in_its_playlist_at_its_new_path() {
+        let world = World::new();
+        let old = world.put("no-tags.flac", "a.flac");
+        let source = world.music().join("list.m3u8");
+        fs_err::write(&source, "a.flac\n").expect("the playlist is written");
+        world.stdout(&["import", &source.display().to_string()]);
+        let new = world.music().join("b.flac");
+        fs_err::rename(&old, &new).expect("renamed");
+        let (old, new) = (old.display().to_string(), new.display().to_string());
+
+        let said = world.stdout(&["reconnect", &old, &new]);
+
+        assert_eq!(said.trim(), format!("reconnected {old} to {new}"));
+        let out = world.music().join("out.m3u8");
+        world.stdout(&["export", "list", &out.display().to_string()]);
+        let text = fs_err::read_to_string(&out).expect("the file was written");
+        assert!(text.contains("\nb.flac\n"), "{text}");
+    }
+
+    #[test]
+    fn a_reconnect_of_a_file_that_is_still_there_fails_and_says_why() {
+        let world = World::new();
+        let old = world.put("no-tags.flac", "a.flac").display().to_string();
+        let new = world.put("no-tags.flac", "b.flac").display().to_string();
+        world.stdout(&["scan", &world.music().display().to_string()]);
+
+        let stderr = world.stderr_of_failure(&["reconnect", &old, &new]);
+
+        assert!(stderr.contains("there is still a file at"), "{stderr}");
+    }
+
     fn fails_naming(args: &[&str], needle: &str) {
         let output = aeri(args);
         let stderr = String::from_utf8_lossy(&output.stderr);

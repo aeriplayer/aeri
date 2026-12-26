@@ -1,0 +1,421 @@
+//! `Player::reconnect`: a track whose file was moved by another program takes the new path and
+//! keeps its place everywhere.
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use aeri_core::{PlaybackState, Source};
+    use aeri_engine::{FakeSink, FakeSinkObserver};
+    use aeri_player::{EntryId, Player, PlayerError, PlayerState, PlaylistId, Query};
+    use tempfile::TempDir;
+    use tokio::time::timeout;
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// A player over a temporary database, and a music directory. Files are named as the fake
+    /// decoder knows them, and told apart by the folder they are in.
+    struct World {
+        directory: TempDir,
+        player: Player,
+        observer: FakeSinkObserver,
+    }
+
+    impl World {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().expect("a directory");
+            fs_err::create_dir(directory.path().join("music")).expect("a directory");
+            let (player, observer) = Self::open(&directory);
+            Self {
+                directory,
+                player,
+                observer,
+            }
+        }
+
+        fn open(directory: &TempDir) -> (Player, FakeSinkObserver) {
+            let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+            let observer = sink.observer();
+            observer.hold();
+            let player = Player::with_fake_sink(sink, 1, &directory.path().join("library.db"))
+                .expect("the player opens");
+            (player, observer)
+        }
+
+        fn reopened(self) -> Self {
+            let Self {
+                directory, player, ..
+            } = self;
+            drop(player);
+            let (player, observer) = Self::open(&directory);
+            Self {
+                directory,
+                player,
+                observer,
+            }
+        }
+
+        fn music(&self) -> PathBuf {
+            fs_err::canonicalize(self.directory.path().join("music")).expect("it exists")
+        }
+
+        /// The path of `folder/name` under the music directory, whether or not it is there.
+        fn path(&self, file: &str) -> PathBuf {
+            self.music().join(file)
+        }
+
+        fn put(&self, file: &str) -> PathBuf {
+            let to = self.path(file);
+            let fixture = if to.extension().is_some_and(|ext| ext == "mp3") {
+                "no-tags.mp3"
+            } else {
+                "no-tags.flac"
+            };
+            fs_err::create_dir_all(to.parent().expect("a folder")).expect("a directory");
+            fs_err::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../aeri-library/tests/fixtures")
+                    .join(fixture),
+                &to,
+            )
+            .expect("the fixture is copied");
+            to
+        }
+
+        /// Moves a file as another program would.
+        fn mv(&self, from: &str, to: &str) -> (PathBuf, PathBuf) {
+            let (from, to) = (self.path(from), self.path(to));
+            fs_err::create_dir_all(to.parent().expect("a folder")).expect("a directory");
+            fs_err::rename(&from, &to).expect("renamed");
+            (from, to)
+        }
+
+        fn state(&self) -> PlayerState {
+            self.player.subscribe().borrow().clone()
+        }
+
+        async fn until(&self, what: &str, condition: impl FnMut(&PlayerState) -> bool) {
+            let mut roster = self.player.subscribe();
+            timeout(PATIENCE, roster.wait_for(condition))
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+                .expect("the player is running");
+        }
+
+        async fn playlist(&self, name: &str, paths: &[&Path]) -> (PlaylistId, Vec<EntryId>) {
+            let list = self
+                .player
+                .create_playlist(name.to_owned())
+                .await
+                .expect("creates");
+            let paths = paths.iter().map(|path| path.to_path_buf()).collect();
+            let entries = self.player.append(list, paths).await.expect("appends");
+            (list, entries)
+        }
+
+        async fn autoplaylist(&self, name: &str, query: &str) -> PlaylistId {
+            let query = Query::parse(query, &self.player.fallbacks()).expect("parses");
+            self.player
+                .create_autoplaylist(name.to_owned(), query)
+                .await
+                .expect("creates")
+        }
+
+        fn entries(&self, playlist: PlaylistId) -> Vec<(EntryId, PathBuf)> {
+            self.state()
+                .playlists
+                .iter()
+                .find(|list| list.id() == playlist)
+                .map_or_default(|list| {
+                    list.entries()
+                        .iter()
+                        .map(|entry| match &entry.track.source {
+                            Source::File(path) => (entry.id, path.clone()),
+                            other => panic!("{other:?}"),
+                        })
+                        .collect()
+                })
+        }
+    }
+
+    /// The samples the sine fixture plays: one second in stereo at 44.1 kHz.
+    const ONE_SINE: usize = 2 * 44_100;
+
+    #[tokio::test]
+    async fn a_moved_track_keeps_its_entries_everywhere_and_after_a_restart() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old, &old]).await;
+        let auto = world.autoplaylist("auto", "sine").await;
+        let auto_ids: Vec<EntryId> = world.entries(auto).iter().map(|entry| entry.0).collect();
+        world.player.enqueue(list, ids[1]).await.expect("queued");
+        world.player.play_entry(list, ids[0]).await.expect("plays");
+        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+
+        world
+            .player
+            .reconnect(old, new.clone())
+            .await
+            .expect("reconnects");
+
+        let moved = vec![(ids[0], new.clone()), (ids[1], new.clone())];
+        assert_eq!(world.entries(list), moved);
+        assert_eq!(world.entries(auto), [(auto_ids[0], new.clone())]);
+        assert_eq!(world.state().queue.len(), 1);
+        assert_eq!(world.state().queue[0].entry, ids[1]);
+        assert_eq!(world.state().current.map(|at| at.entry), Some(ids[0]));
+
+        let world = world.reopened();
+        world
+            .until("the autoplaylist", |state| {
+                state.playlists.len() == 2 && state.playlists[1].len() == 1
+            })
+            .await;
+        assert_eq!(world.entries(list), moved);
+        assert_eq!(world.entries(auto), [(auto_ids[0], new)]);
+        assert_eq!(world.state().queue[0].entry, ids[1]);
+        assert_eq!(
+            world.state().resume.map(|resume| resume.position.entry),
+            Some(ids[0])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_row_already_at_the_new_path_joins_with_its_entries() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old]).await;
+        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (other, other_ids) = world.playlist("other", &[&new]).await;
+
+        world
+            .player
+            .reconnect(old, new.clone())
+            .await
+            .expect("reconnects");
+
+        assert_eq!(world.entries(list), [(ids[0], new.clone())]);
+        assert_eq!(world.entries(other), [(other_ids[0], new.clone())]);
+        assert_eq!(world.player.library().borrow().tracks().len(), 1);
+        let world = world.reopened();
+        assert_eq!(world.entries(list), [(ids[0], new.clone())]);
+        assert_eq!(world.entries(other), [(other_ids[0], new)]);
+    }
+
+    #[tokio::test]
+    async fn an_autoplaylist_that_holds_both_keeps_the_older_entry_and_its_places() {
+        let world = World::new();
+        world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let auto = world.autoplaylist("auto", "sine").await;
+        let older = world.entries(auto)[0].0;
+        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+        // Read without a scan, so the old track is not yet marked missing.
+        world.playlist("other", &[&new]).await;
+        world
+            .until("the second match", |state| state.playlists[0].len() == 2)
+            .await;
+        let newer = world.entries(auto)[1].0;
+        world.player.enqueue(auto, newer).await.expect("queued");
+        world.player.play_entry(auto, newer).await.expect("plays");
+
+        world
+            .player
+            .reconnect(old, new.clone())
+            .await
+            .expect("reconnects");
+
+        assert_eq!(world.entries(auto), [(older, new.clone())]);
+        let state = world.state();
+        assert_eq!(state.current.map(|at| at.entry), Some(older));
+        assert_eq!(
+            state.queue.iter().map(|at| at.entry).collect::<Vec<_>>(),
+            [older]
+        );
+        let world = world.reopened();
+        assert_eq!(world.entries(auto), [(older, new)]);
+        assert_eq!(
+            world
+                .state()
+                .queue
+                .iter()
+                .map(|at| at.entry)
+                .collect::<Vec<_>>(),
+            [older]
+        );
+        assert_eq!(
+            world.state().resume.map(|resume| resume.position.entry),
+            Some(older)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_entry_that_was_to_play_next_does_not_play() {
+        let world = World::new();
+        world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let auto = world.autoplaylist("auto", "sine").await;
+        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+        world.playlist("other", &[&new]).await;
+        world
+            .until("the second match", |state| state.playlists[0].len() == 2)
+            .await;
+        let older = world.entries(auto)[0].0;
+        // The old file is opened for the first entry, so it is put back until it has been.
+        fs_err::copy(&new, &old).expect("copied");
+        world.player.play_entry(auto, older).await.expect("plays");
+        fs_err::remove_file(&old).expect("removed");
+
+        world.player.reconnect(old, new).await.expect("reconnects");
+        world.observer.release();
+
+        world
+            .until("playback to end", |state| state.current.is_none())
+            .await;
+        assert_eq!(world.observer.played().len(), ONE_SINE);
+    }
+
+    #[tokio::test]
+    async fn an_append_that_names_the_old_path_ends_on_the_moved_track() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old]).await;
+        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+        world
+            .player
+            .reconnect(old.clone(), new.clone())
+            .await
+            .expect("reconnects");
+
+        let added = world.player.append(list, vec![old]).await.expect("appends");
+
+        let both = [(ids[0], new.clone()), (added[0], new)];
+        assert_eq!(world.entries(list), both);
+        assert_eq!(world.reopened().entries(list), both);
+    }
+
+    #[tokio::test]
+    async fn a_new_file_at_the_old_path_is_its_own_track() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old]).await;
+        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+        world
+            .player
+            .reconnect(old.clone(), new.clone())
+            .await
+            .expect("reconnects");
+        world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+
+        let added = world
+            .player
+            .append(list, vec![old.clone()])
+            .await
+            .expect("appends");
+
+        assert_eq!(world.entries(list), [(ids[0], new), (added[0], old)]);
+    }
+
+    #[tokio::test]
+    async fn a_change_of_case_alone_can_be_reconnected() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old]).await;
+        let (old, new) = world.mv("alpha/sine.flac", "alpha/Sine.flac");
+
+        world
+            .player
+            .reconnect(old, new.clone())
+            .await
+            .expect("reconnects");
+
+        assert_eq!(world.entries(list), [(ids[0], new)]);
+    }
+
+    #[tokio::test]
+    async fn the_next_track_is_played_from_where_it_moved_to() {
+        let world = World::new();
+        let first = world.put("alpha/sine.flac");
+        let second = world.put("alpha/sine.mp3");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&first, &second]).await;
+        world.player.play_entry(list, ids[0]).await.expect("plays");
+        let (old, new) = world.mv("alpha/sine.mp3", "beta/sine.mp3");
+
+        world
+            .player
+            .reconnect(old, new.clone())
+            .await
+            .expect("reconnects");
+        world.observer.release();
+
+        let mut playback = world.player.playback();
+        let heard = timeout(
+            PATIENCE,
+            playback.wait_for(|state| match state {
+                PlaybackState::Active { track, .. } => track.source.file() != Some(&first),
+                _ => false,
+            }),
+        )
+        .await
+        .expect("the second track starts in time")
+        .expect("the engine is running")
+        .clone();
+        let PlaybackState::Active { track, .. } = heard else {
+            panic!("{heard:?}");
+        };
+        assert_eq!(track.source.file(), Some(new.as_path()));
+    }
+
+    /// What a refusal must leave alone.
+    fn kept(world: &World, list: PlaylistId) -> (Vec<(EntryId, PathBuf)>, usize) {
+        (
+            world.entries(list),
+            world.player.library().borrow().tracks().len(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_is_refused_and_changes_nothing() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        let other = world.put("beta/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, _) = world.playlist("mine", &[&old]).await;
+        let before = kept(&world, list);
+
+        let still_there = world.player.reconnect(old.clone(), other.clone()).await;
+        let same = world.player.reconnect(old.clone(), old.clone()).await;
+        fs_err::remove_file(&old).expect("removed");
+        let unknown = world
+            .player
+            .reconnect(world.path("alpha/never.flac"), other)
+            .await;
+        let unreadable = world
+            .player
+            .reconnect(old, world.path("beta/gone.flac"))
+            .await;
+
+        for (refused, why) in [
+            (still_there, "there is still a file at"),
+            (same, "there is still a file at"),
+            (unknown, "the library has no track at"),
+            (unreadable, "cannot read"),
+        ] {
+            let Err(PlayerError::Library(error)) = refused else {
+                panic!("{why}: {refused:?}");
+            };
+            assert!(error.to_string().starts_with(why), "{error}");
+        }
+        assert_eq!(kept(&world, list), before);
+    }
+}
