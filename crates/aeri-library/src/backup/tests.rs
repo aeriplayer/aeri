@@ -171,12 +171,20 @@ fn a_copy_whose_name_cannot_be_made_durable_is_not_kept() {
     assert_eq!(user_version(&tree.database()), current() - 1);
 }
 
-/// Overwrites the last page of the database with noise: a table or an index that can no longer be
-/// read, behind a header and a schema that still can.
+/// Overwrites the first page of the track table with noise: a table that can no longer be read,
+/// behind a header and a schema that still can.
 fn damage(path: &Path) {
+    let page: u32 = Connection::open(path)
+        .expect("the database opens")
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'track'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the table has a page");
+    let start = (usize::try_from(page).expect("it fits") - 1) * 4096;
     let mut bytes = fs_err::read(path).expect("the database reads");
-    let page = bytes.len() - 4096;
-    bytes[page..].fill(0xa5);
+    bytes[start..start + 4096].fill(0xa5);
     fs_err::write(path, bytes).expect("the database is written");
 }
 

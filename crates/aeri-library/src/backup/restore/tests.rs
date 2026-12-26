@@ -258,8 +258,8 @@ fn a_newer_copy_is_refused() {
         matches!(
             error,
             RestoreError::Newer {
-                found: 7,
-                supported: 6,
+                found: 8,
+                supported: 7,
                 ..
             }
         ),

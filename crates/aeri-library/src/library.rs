@@ -98,6 +98,10 @@ pub(crate) enum Job {
     Doubtful {
         reply: doubtful::Reply,
     },
+    Dismiss {
+        paths: Vec<PathBuf>,
+        reply: doubtful::Dismissed,
+    },
     Accept {
         matches: doubtful::Moves,
         reply: doubtful::Accepted,
@@ -347,6 +351,23 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
 
+    /// Marks the tracks at `paths` as [`dismissed`](DoubtfulMatch::dismissed). They are still
+    /// listed, until a scan or a reconnect finds their files again and clears the mark. A path
+    /// without a track is ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first. Nothing changes on an error.
+    pub async fn dismiss_matches(&self, paths: Vec<PathBuf>) -> Result<(), LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Job::Dismiss { paths, reply })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
     /// Accepts [`doubtful matches`](Self::doubtful_matches), each as the track's path and one
     /// of its candidates'. Each track takes its new path as [`reconnect`](Self::reconnect)
     /// would give it, and all are moved in one step. A pair that is not a match by now, or
@@ -551,6 +572,13 @@ fn write(mut store: Store, mut writer: Writer) {
                 let result = doubtful::find(&mut store).map_err(|source| store.error(source));
                 if reply.send(result).is_err() {
                     tracing::debug!("nobody was waiting for the doubtful matches");
+                }
+            }
+            Job::Dismiss { paths, reply } => {
+                let result = doubtful::dismiss(&mut store.connection, &paths)
+                    .map_err(|source| store.error(source));
+                if reply.send(result).is_err() {
+                    tracing::debug!("nobody was waiting for the dismissed matches");
                 }
             }
             Job::Accept { matches, reply } => {
