@@ -16,7 +16,9 @@ use super::{
 };
 use crate::commands::Command;
 use crate::models::Viewed;
-use crate::testing::{Rig, block_on, browse_rig, click, press, redraw, rig, seed};
+use crate::testing::{
+    Rig, add_to_playlist, block_on, browse_rig, click, playlists, press, redraw, rig, seed,
+};
 use crate::widget::Widget as _;
 
 const SETTINGS: &str = r#"
@@ -508,6 +510,68 @@ fn playing_a_row_of_the_selection_sends_all_of_it_to_a_new_playlist_from_that_ro
     assert_eq!(name, "Selection");
     assert_eq!(tracks.len(), 3);
     assert_eq!(*play, Some(2));
+}
+
+#[gpui_kit::test]
+fn the_menu_adds_the_selected_rows_to_the_playlist_picked(app: &mut TestAppContext) {
+    let (state, other) = playlists();
+    let (harness, cx) = harness(app, state, SETTINGS);
+    click(cx, row(entry_row(0)));
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    press(cx, row(entry_row(3)), secondary, 1);
+
+    add_to_playlist(cx, row(entry_row(3)), 2);
+
+    let sent = harness.sent();
+    let [Command::Append { playlist, tracks }] = sent.as_slice() else {
+        panic!("one append, got {sent:?}");
+    };
+    assert_eq!(*playlist, other, "the autoplaylist is not offered");
+    let titles: Vec<_> = tracks.iter().filter_map(|t| t.tags.title()).collect();
+    assert_eq!(titles, ["c", "e"]);
+    assert_eq!(
+        harness.rig.viewed.read_with(cx, |viewed, _| *viewed),
+        Viewed::default()
+    );
+}
+
+#[gpui_kit::test]
+fn the_menu_adds_rows_of_the_library_to_the_playlist_picked(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+    let (state, other) = playlists();
+    harness
+        .rig
+        .session
+        .update(cx, |session, _| *session = state);
+
+    add_to_playlist(cx, row(4), 2);
+
+    let sent = harness.sent();
+    let [Command::Append { playlist, tracks }] = sent.as_slice() else {
+        panic!("one append, got {sent:?}");
+    };
+    assert_eq!(*playlist, other);
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(
+        harness.rig.viewed.read_with(cx, |viewed, _| *viewed),
+        Viewed::Selection
+    );
+}
+
+#[gpui_kit::test]
+fn the_menu_sends_the_row_under_the_pointer_to_a_new_playlist(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, seed().state, SETTINGS);
+    click(cx, row(entry_row(0)));
+
+    add_to_playlist(cx, row(entry_row(1)), 0);
+
+    let sent = harness.sent();
+    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(name, "Selection");
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(*play, None);
 }
 
 #[gpui_kit::test]

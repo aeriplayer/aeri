@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use aeri_script::{Fallbacks, Query};
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
 
 use super::{Filter, is_chosen};
 use crate::browse::Part;
 use crate::commands::Command;
-use crate::testing::{Rig, browse_rig, redraw};
+use crate::testing::{Rig, add_to_playlist, browse_rig, playlists, redraw};
+use crate::tokens;
 use crate::widget::Widget as _;
+use crate::widgets::add_to::Destination;
 
 fn harness(app: &mut TestAppContext) -> (Rig, Entity<Filter>, &mut VisualTestContext) {
     let rig = browse_rig(app);
@@ -79,40 +81,6 @@ fn what_the_other_parts_choose_narrows_the_counts_but_its_own_choice_does_not(
 }
 
 #[gpui_kit::test]
-fn the_chosen_tracks_can_be_sent_to_a_new_playlist_and_played(app: &mut TestAppContext) {
-    let (rig, view, cx) = harness(app);
-    view.update(cx, |view, cx| view.choose(Some(Arc::from("Rock")), cx));
-    cx.run_until_parked();
-
-    view.update(cx, |view, cx| view.send("Rock", true, cx));
-    view.update(cx, |view, cx| view.send("Rock again", false, cx));
-
-    let sent = rig.sent();
-    let [
-        Command::SendToNewPlaylist { name, tracks, play },
-        Command::SendToNewPlaylist {
-            play: not_played, ..
-        },
-    ] = sent.as_slice()
-    else {
-        panic!("two sends, got {sent:?}");
-    };
-    assert_eq!(name, "Rock");
-    assert_eq!(tracks.len(), 2);
-    assert_eq!(*play, Some(0));
-    assert_eq!(*not_played, None);
-}
-
-#[gpui_kit::test]
-fn nothing_is_sent_when_nothing_is_chosen(app: &mut TestAppContext) {
-    let (rig, view, cx) = harness(app);
-
-    view.update(cx, |view, cx| view.send("x", true, cx));
-
-    assert_eq!(rig.sent(), []);
-}
-
-#[gpui_kit::test]
 fn the_list_is_counted_again_only_when_what_it_counts_in_changes(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app);
     let counted = cx.read_entity(&view, |view, _| {
@@ -170,6 +138,7 @@ fn one_click_chooses_a_value_and_two_send_it_to_a_new_playlist(app: &mut TestApp
     assert_eq!(rig.sent(), []);
 
     view.update(cx, |view, cx| view.clicked(Some(Arc::from("Pop")), 2, cx));
+    cx.run_until_parked();
     let sent = rig.sent();
     let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
         panic!("one send, got {sent:?}");
@@ -180,43 +149,64 @@ fn one_click_chooses_a_value_and_two_send_it_to_a_new_playlist(app: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn a_double_click_on_all_names_the_playlist_library(app: &mut TestAppContext) {
+fn a_double_click_on_all_sends_what_the_other_parts_choose_as_library(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app);
 
     view.update(cx, |view, cx| view.clicked(None, 2, cx));
     cx.run_until_parked();
+    assert_eq!(rig.sent(), [], "nothing is chosen, so nothing is sent");
 
-    assert!(
-        rig.sent().is_empty(),
-        "nothing is chosen, so nothing is sent"
-    );
-    view.update(cx, |view, cx| view.choose(Some(Arc::from("Pop")), cx));
-    cx.run_until_parked();
+    let search = Query::parse("title:love", &Fallbacks::default()).expect("a query");
+    rig.browse
+        .update(cx, |browse, cx| browse.set(Part::Search, Some(search), cx));
     view.update(cx, |view, cx| view.clicked(None, 2, cx));
+    cx.run_until_parked();
+
     let sent = rig.sent();
-    let [Command::SendToNewPlaylist { name, .. }] = sent.as_slice() else {
+    let [Command::SendToNewPlaylist { name, tracks, .. }] = sent.as_slice() else {
         panic!("one send, got {sent:?}");
     };
     assert_eq!(name, "Library");
+    assert_eq!(tracks.len(), 2);
 }
 
 #[gpui_kit::test]
-fn sending_from_a_value_that_is_not_chosen_chooses_it_and_one_that_is_stays_chosen(
-    app: &mut TestAppContext,
-) {
+fn a_value_that_is_not_chosen_sends_its_own_tracks(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app);
     view.update(cx, |view, cx| view.choose(Some(Arc::from("Pop")), cx));
     cx.run_until_parked();
 
     view.update(cx, |view, cx| {
-        view.send_from(Some(Arc::from("Rock")), "Rock", cx);
+        view.add(Some("Rock"), Destination::New, cx);
     });
     cx.run_until_parked();
-    assert_eq!(chosen_len(cx, &rig), 2, "Rock is chosen now");
 
-    view.update(cx, |view, cx| {
-        view.send_from(Some(Arc::from("Rock")), "Rock", cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(chosen_len(cx, &rig), 2, "choosing it again would let it go");
+    let sent = rig.sent();
+    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(name, "Rock");
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(*play, None);
+    assert_eq!(chosen_len(cx, &rig), 3, "Pop stays chosen");
+}
+
+#[gpui_kit::test]
+fn the_menu_adds_a_value_to_the_playlist_picked_and_chooses_nothing(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    let (state, other) = playlists();
+    rig.session.update(cx, |session, _| *session = state);
+    view.update(cx, |view, cx| view.choose(Some(Arc::from("Pop")), cx));
+    redraw(cx);
+
+    // The third row is `Pop`, after `(all)` and `Metal`; the fourth is `Rock`.
+    add_to_playlist(cx, point(px(100.0), tokens::ROW_HEIGHT * 3.5), 2);
+
+    let sent = rig.sent();
+    let [Command::Append { playlist, tracks }] = sent.as_slice() else {
+        panic!("one append, got {sent:?}");
+    };
+    assert_eq!(*playlist, other, "the autoplaylist is not offered");
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(chosen_len(cx, &rig), 3, "Pop stays chosen");
 }

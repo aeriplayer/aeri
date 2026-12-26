@@ -1,10 +1,15 @@
 use aeri_script::Fallbacks;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Entity, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+};
 
 use super::{LibraryTree, arrow};
+use crate::browse::Part;
 use crate::commands::Command;
-use crate::testing::{Rig, browse_rig, redraw};
+use crate::testing::{Rig, add_to_playlist, browse_rig, playlists, redraw};
+use crate::tokens;
 use crate::widget::Widget as _;
+use crate::widgets::add_to::Destination;
 
 fn harness(app: &mut TestAppContext) -> (Rig, Entity<LibraryTree>, &mut VisualTestContext) {
     let rig = browse_rig(app);
@@ -123,27 +128,6 @@ fn a_node_with_quotes_and_non_ascii_letters_is_chosen_exactly(app: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn the_chosen_node_is_sent_named_after_its_path(app: &mut TestAppContext) {
-    let (rig, view, cx) = harness(app);
-    view.update(cx, |view, cx| {
-        view.choose(Some(path(&["Cher", "Closer"])), cx);
-    });
-    cx.run_until_parked();
-
-    view.update(cx, |view, cx| {
-        view.send(&super::node_name(&path(&["Cher", "Closer"])), true, cx);
-    });
-
-    let sent = rig.sent();
-    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
-        panic!("one send, got {sent:?}");
-    };
-    assert_eq!(name, "Cher — Closer");
-    assert_eq!(tracks.len(), 1);
-    assert_eq!(*play, Some(0));
-}
-
-#[gpui_kit::test]
 fn a_changed_library_counts_what_was_open_again(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app);
     view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
@@ -204,6 +188,7 @@ fn one_click_chooses_a_node_and_two_send_it_to_a_new_playlist(app: &mut TestAppC
     assert_eq!(rig.sent(), []);
 
     view.update(cx, |view, cx| view.clicked(&cher, 2, cx));
+    cx.run_until_parked();
     let sent = rig.sent();
     let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
         panic!("one send, got {sent:?}");
@@ -214,21 +199,86 @@ fn one_click_chooses_a_node_and_two_send_it_to_a_new_playlist(app: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn sending_from_a_node_that_is_not_chosen_chooses_it_and_one_that_is_stays_chosen(
-    app: &mut TestAppContext,
-) {
-    let (_, view, cx) = harness(app);
-    let (cher, nails) = (path(&["Cher"]), path(&["Nails"]));
-    view.update(cx, |view, cx| view.choose(Some(cher.clone()), cx));
+fn a_double_click_on_a_node_that_is_not_chosen_sends_its_own_tracks(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    view.update(cx, |view, cx| view.choose(Some(path(&["Cher"])), cx));
+    cx.run_until_parked();
+    let nails = aeri_layout::TreeNode {
+        path: path(&["Nails"]),
+        ..node(true, false)
+    };
+
+    view.update(cx, |view, cx| view.clicked(&nails, 2, cx));
     cx.run_until_parked();
 
-    view.update(cx, |view, cx| view.send_from(&nails, "Nails", cx));
-    assert!(cx.read_entity(&view, |view, _| view.is_chosen(&nails)));
-    assert!(!cx.read_entity(&view, |view, _| view.is_chosen(&cher)));
+    let sent = rig.sent();
+    let [Command::SendToNewPlaylist { tracks, .. }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(tracks.len(), 1);
+}
 
-    view.update(cx, |view, cx| view.send_from(&nails, "Nails", cx));
-    assert!(
-        cx.read_entity(&view, |view, _| view.is_chosen(&nails)),
-        "choosing it again would not hold it chosen"
+/// The middle of the node at `index`.
+fn row(index: u8) -> Point<Pixels> {
+    point(px(100.0), tokens::ROW_HEIGHT * (f32::from(index) + 0.5))
+}
+
+#[gpui_kit::test]
+fn the_menu_adds_a_node_to_the_playlist_picked_and_chooses_nothing(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    let (state, other) = playlists();
+    rig.session.update(cx, |session, _| *session = state);
+    view.update(cx, |view, cx| view.choose(Some(path(&["Cher"])), cx));
+    redraw(cx);
+
+    add_to_playlist(cx, row(2), 2);
+
+    let sent = rig.sent();
+    let [Command::Append { playlist, tracks }] = sent.as_slice() else {
+        panic!("one append, got {sent:?}");
+    };
+    assert_eq!(*playlist, other, "the autoplaylist is not offered");
+    assert_eq!(tracks.len(), 1, "Nails holds one track");
+    assert!(cx.read_entity(&view, |view, _| view.is_chosen(&path(&["Cher"]))));
+    assert_eq!(
+        cx.read_entity(&rig.browse, |b, _| b.chosen().map(|t| t.len())),
+        Some(3)
     );
+}
+
+#[gpui_kit::test]
+fn the_menu_sends_a_node_to_a_new_playlist_named_after_its_path(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
+    redraw(cx);
+
+    add_to_playlist(cx, row(2), 0);
+
+    let sent = rig.sent();
+    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(name, "Cher — Closer");
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(*play, None);
+}
+
+#[gpui_kit::test]
+fn a_node_holds_only_what_the_search_and_the_filters_leave_it(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    let search = aeri_script::Query::parse("title:love", &Fallbacks::default()).expect("a query");
+    rig.browse
+        .update(cx, |browse, cx| browse.set(Part::Search, Some(search), cx));
+    cx.run_until_parked();
+
+    view.update(cx, |view, cx| {
+        view.add(&path(&["Cher"]), Destination::New, cx);
+    });
+    cx.run_until_parked();
+
+    let sent = rig.sent();
+    let [Command::SendToNewPlaylist { tracks, .. }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(tracks.len(), 1);
 }
