@@ -432,9 +432,13 @@ mod tests {
     #[tokio::test]
     async fn a_stopped_scan_gives_a_finished_album_all_its_values_and_others_track_values_only() {
         let world = World::new();
-        let files = ["a1.flac", "a2.flac", "b1.flac", "endless.flac"].map(|name| world.put(name));
-        let [a1, a2, b1, endless] = &files;
+        let files = ["a1.flac", "a2.flac", "b1.flac"].map(|name| world.put(name));
+        let [a1, a2, b1] = &files;
         let (player, _, _) = world.open().await;
+        // An album is measured in the order the library first added its tracks: `endless` is
+        // added last, so that one scan thread finishes the three others before it.
+        let endless = &world.put("endless.flac");
+        player.scan(world.music()).await.expect("the folder scans");
         on_one_album(&player, "First", &[a1, a2]).await;
         on_one_album(&player, "Second", &[b1, endless]).await;
 
