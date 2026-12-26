@@ -1,4 +1,5 @@
-use std::os::unix::fs::symlink;
+use std::fs::Permissions;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -273,4 +274,94 @@ fn a_folder_that_cannot_be_made_takes_those_made_above_it_along() {
 
     assert!(performed.is_err(), "{performed:?}");
     assert_eq!(names(&root), ["a"]);
+}
+
+/// Two folders, `music` holding `a` and `elsewhere` holding another link to it.
+fn linked_elsewhere(root: &Path) -> (PathBuf, PathBuf) {
+    let (music, elsewhere) = (root.join("music"), root.join("elsewhere"));
+    fs_err::create_dir(&music).expect("made");
+    fs_err::create_dir(&elsewhere).expect("made");
+    file(&music.join("a"));
+    fs_err::hard_link(music.join("a"), elsewhere.join("a")).expect("linked");
+    (music.join("a"), elsewhere.join("a"))
+}
+
+fn is_own(from: &Path, to: &Path) -> bool {
+    let metadata = |path| fs_err::symlink_metadata(path).expect("it is there");
+    is_own_entry(from, &metadata(from), to, &metadata(to))
+}
+
+/// A disk that ignores case finds the file's own entry under another spelling, which this asks
+/// of one that need not.
+#[test]
+fn a_linked_file_found_in_its_own_folder_is_its_own_entry_and_elsewhere_is_not() {
+    let (_directory, root) = directory();
+    let (path, other) = linked_elsewhere(&root);
+    symlink(root.join("music"), root.join("link")).expect("linked");
+
+    assert!(is_own(&path, &path));
+    assert!(is_own(&path, &root.join("link/a")));
+    assert!(!is_own(&path, &other));
+    assert!(look_then_rename(&path, &path).is_ok());
+
+    fs_err::hard_link(&path, root.join("music/b")).expect("linked");
+    assert!(!is_own(&path, &root.join("music/b")));
+    assert!(!is_own(&path, &path));
+}
+
+#[test]
+fn a_file_with_one_link_is_its_own_entry_without_listing_its_folder() {
+    let (_directory, root) = directory();
+    let path = root.join("a");
+    file(&path);
+    fs_err::set_permissions(&root, Permissions::from_mode(0o333)).expect("set");
+
+    let own = is_own(&path, &path);
+    fs_err::set_permissions(&root, Permissions::from_mode(0o755)).expect("set");
+
+    assert!(own);
+}
+
+#[test]
+fn a_destination_that_cannot_be_looked_at_is_an_error_and_not_free() {
+    let (_directory, root) = directory();
+    let path = root.join("a");
+    let planned = file(&path);
+    let locked = root.join("locked");
+    fs_err::create_dir(&locked).expect("made");
+    fs_err::set_permissions(&locked, Permissions::from_mode(0o000)).expect("set");
+    // Longer than any file system takes.
+    let long = root.join("x".repeat(300));
+
+    let below = prepare(&path, planned, &locked.join("folder/a"), false);
+    let at = prepare(&path, planned, &long, false);
+    fs_err::set_permissions(&locked, Permissions::from_mode(0o755)).expect("set");
+
+    for result in [below, at] {
+        assert!(
+            matches!(result, Err(ApplyError::Write(WriteError::Io { .. }))),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_only_folder_is_neither_moved_from_nor_into() {
+    let (_directory, root) = directory();
+    let locked = root.join("locked");
+    fs_err::create_dir(&locked).expect("made");
+    let (inside, outside) = (locked.join("a"), root.join("a"));
+    let (planned_inside, planned_outside) = (file(&inside), file(&outside));
+    fs_err::set_permissions(&locked, Permissions::from_mode(0o555)).expect("set");
+
+    let from = prepare(&inside, planned_inside, &root.join("b"), false);
+    let into = prepare(&outside, planned_outside, &locked.join("new/b"), false);
+    fs_err::set_permissions(&locked, Permissions::from_mode(0o755)).expect("set");
+
+    for result in [from, into] {
+        assert!(
+            matches!(&result, Err(ApplyError::ReadOnlyFolder { path }) if *path == locked),
+            "{result:?}"
+        );
+    }
 }

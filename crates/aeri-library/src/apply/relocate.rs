@@ -228,11 +228,10 @@ pub(super) fn prepare(
         writable_folder(ancestor)?;
     }
 
-    match fs_err::symlink_metadata(to) {
-        Err(error) if is_absent(&error) => Ok(()),
-        Err(error) => Err(io(to)(error)),
+    match occupant(to).map_err(io(to))? {
+        None => Ok(()),
         // The file itself under another spelling.
-        Ok(there) if is_own_entry(path, &source, to, &there) => {
+        Some(there) if is_own_entry(path, &source, to, &there) => {
             if resolved(folder).join(name) == resolved_path {
                 return Err(ApplyError::SamePlace {
                     path: path.to_owned(),
@@ -241,10 +240,19 @@ pub(super) fn prepare(
             }
             Ok(())
         }
-        Ok(_) if freed => Ok(()),
-        Ok(_) => Err(ApplyError::Exists {
+        Some(_) if freed => Ok(()),
+        Some(_) => Err(ApplyError::Exists {
             path: to.to_owned(),
         }),
+    }
+}
+
+/// What is at `path`, a link not followed; `None` when nothing is.
+fn occupant(path: &Path) -> io::Result<Option<Metadata>> {
+    match fs_err::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -283,17 +291,13 @@ pub(super) fn perform(path: &Path, to: &Path) -> Result<PathBuf, ApplyError> {
 /// Makes `folder` and those above it that are not there, and adds each one it makes to `made`,
 /// outermost first.
 fn make_folders(folder: &Path, made: &mut Vec<PathBuf>) -> io::Result<()> {
-    if folder.is_dir() {
-        return Ok(());
-    }
-    if let Some(parent) = folder.parent() {
-        make_folders(parent, made)?;
-    }
-    match fs_err::create_dir(folder) {
-        Ok(()) => made.push(folder.to_owned()),
-        // Made meanwhile by another program, so not this move's to remove.
-        Err(error) if error.kind() == ErrorKind::AlreadyExists && folder.is_dir() => {}
-        Err(error) => return Err(error),
+    let missing: Vec<&Path> = folder
+        .ancestors()
+        .take_while(|folder| !folder.is_dir())
+        .collect();
+    for folder in missing.into_iter().rev() {
+        fs_err::create_dir(folder)?;
+        made.push(folder.to_owned());
     }
     Ok(())
 }
@@ -322,13 +326,12 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// Renames unless something other than the file itself is at `to`. Another program could put a
 /// file there between the look and the rename.
 fn look_then_rename(from: &Path, to: &Path) -> io::Result<()> {
-    match fs_err::symlink_metadata(to) {
-        Ok(there) if !is_own_entry(from, &fs_err::symlink_metadata(from)?, to, &there) => {
-            Err(ErrorKind::AlreadyExists.into())
-        }
-        Err(error) if !is_absent(&error) => Err(error),
-        _ => fs_err::rename(from, to),
+    if let Some(there) = occupant(to)?
+        && !is_own_entry(from, &fs_err::symlink_metadata(from)?, to, &there)
+    {
+        return Err(ErrorKind::AlreadyExists.into());
     }
+    fs_err::rename(from, to)
 }
 
 /// Whether what is at `to` is the entry of the file at `from` under another spelling, and not

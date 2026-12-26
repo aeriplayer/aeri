@@ -519,6 +519,16 @@ fn apply_all(
     }
 }
 
+/// Sends the writer a job and waits for its answer; `None` when it has stopped.
+fn ask<T>(
+    writer: &mpsc::UnboundedSender<library::Job>,
+    job: impl FnOnce(oneshot::Sender<T>) -> library::Job,
+) -> Option<T> {
+    let (done, answer) = oneshot::channel();
+    writer.send(job(done)).ok()?;
+    answer.blocking_recv().ok()
+}
+
 /// Has the writer move the track of the file that went from `from` to `to`, and waits for it.
 /// Returns whether it moved one, which no snapshot has yet.
 fn store_move(
@@ -526,27 +536,23 @@ fn store_move(
     to: PathBuf,
     writer: &mpsc::UnboundedSender<library::Job>,
 ) -> Result<bool, ApplyError> {
-    let (done, stored) = oneshot::channel();
-    let job = library::Job::Moved {
+    let answer = ask(writer, |done| library::Job::Moved {
         from: from.to_owned(),
         to: to.clone(),
         done,
-    };
-    let answer = match writer.send(job) {
-        Ok(()) => stored.blocking_recv().unwrap_or(Err(LibraryError::Stopped)),
-        Err(_) => Err(LibraryError::Stopped),
-    };
-    answer.map_err(|source| ApplyError::NotStored {
-        path: from.to_owned(),
-        to,
-        source: Box::new(source),
-    })
+    });
+    answer
+        .unwrap_or(Err(LibraryError::Stopped))
+        .map_err(|source| ApplyError::NotStored {
+            path: from.to_owned(),
+            to,
+            source: Box::new(source),
+        })
 }
 
 /// Has the writer publish the moves it has stored, and waits until it has.
 fn publish_moves(writer: &mpsc::UnboundedSender<library::Job>) {
-    let (done, published) = oneshot::channel();
-    if writer.send(library::Job::Publish { done }).is_err() || published.blocking_recv().is_err() {
+    if ask(writer, |done| library::Job::Publish { done }).is_none() {
         tracing::debug!("the library writer stopped before it published the moved files");
     }
 }
@@ -584,9 +590,7 @@ fn publish(rewrites: Vec<Rewrite>, writer: &mpsc::UnboundedSender<library::Job>)
     if rewrites.is_empty() {
         return;
     }
-    let (done, published) = oneshot::channel();
-    let job = library::Job::Rewritten { rewrites, done };
-    if writer.send(job).is_err() || published.blocking_recv().is_err() {
+    if ask(writer, |done| library::Job::Rewritten { rewrites, done }).is_none() {
         tracing::debug!("the library writer stopped before it stored the written files");
     }
 }
