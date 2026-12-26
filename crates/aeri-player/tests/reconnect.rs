@@ -140,6 +140,9 @@ mod tests {
         }
     }
 
+    /// The samples the sine fixture plays: one second in stereo at 44.1 kHz.
+    const ONE_SINE: usize = 2 * 44_100;
+
     #[tokio::test]
     async fn a_moved_track_keeps_its_entries_everywhere_and_after_a_restart() {
         let world = World::new();
@@ -249,6 +252,32 @@ mod tests {
             world.state().resume.map(|resume| resume.position.entry),
             Some(older)
         );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_entry_that_was_to_play_next_does_not_play() {
+        let world = World::new();
+        world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let auto = world.autoplaylist("auto", "sine").await;
+        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+        world.playlist("other", &[&new]).await;
+        world
+            .until("the second match", |state| state.playlists[0].len() == 2)
+            .await;
+        let older = world.entries(auto)[0].0;
+        // The old file is opened for the first entry, so it is put back until it has been.
+        fs_err::copy(&new, &old).expect("copied");
+        world.player.play_entry(auto, older).await.expect("plays");
+        fs_err::remove_file(&old).expect("removed");
+
+        world.player.reconnect(old, new).await.expect("reconnects");
+        world.observer.release();
+
+        world
+            .until("playback to end", |state| state.current.is_none())
+            .await;
+        assert_eq!(world.observer.played().len(), ONE_SINE);
     }
 
     #[tokio::test]

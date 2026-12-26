@@ -681,6 +681,13 @@ impl Sequence {
     ) -> Vec<Dropped> {
         let mut dropped = Vec::new();
         for list in &mut self.playlists {
+            if !list
+                .entries()
+                .iter()
+                .any(|entry| moved(&entry.track).is_some())
+            {
+                continue;
+            }
             let mut arrived = HashSet::new();
             let entries: Vec<Entry> = list
                 .entries()
@@ -695,9 +702,6 @@ impl Sequence {
                     }
                 })
                 .collect();
-            if arrived.is_empty() {
-                continue;
-            }
             if list.is_autoplaylist() {
                 let mut oldest = HashMap::new();
                 let mut by_age: Vec<&Entry> = entries.iter().collect();

@@ -495,11 +495,13 @@ impl Actor {
             }
             self.send(persist::remove(playlist, &[entry]));
         }
-        // The slot may hold a track by its old path, which can no longer be opened.
+        // The slot may hold a track by its old path, which can no longer be opened. A dropped
+        // entry there needs nothing: the refill takes it out.
         let stale = self.in_slot.is_some_and(|position| {
-            let offered = self.offers.iter().rev().find(|o| o.position == position);
-            offered.map(|o| &o.track.source)
-                != self.track_at(position).as_ref().map(|track| &track.source)
+            self.track_at(position).is_some_and(|track| {
+                let offered = self.offers.iter().rev().find(|o| o.position == position);
+                offered.is_some_and(|offer| offer.track.source != track.source)
+            })
         });
         if stale {
             self.in_slot = None;
