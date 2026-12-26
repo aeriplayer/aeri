@@ -145,8 +145,8 @@ pub struct FieldChange<'a> {
 /// Planned changes, one per path, in path order.
 ///
 /// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, or the
-/// path it moves to, one line each, with every line ended. Paths, names and values come from outside aeri, so they
-/// are escaped and can send no control character to a terminal.
+/// path it moves to, one line each, with every line ended. Paths, names and values come from
+/// outside aeri, so they are escaped and can send no control character to a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeSet(Box<[FileChange]>);
 

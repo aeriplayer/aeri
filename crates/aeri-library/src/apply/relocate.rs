@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::Metadata;
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
+use std::path::{Component, Path, PathBuf};
 
 use aeri_core::{Change, ChangeSet, FileChange, FileStamp};
 use rustix::fs::{Access, CWD, RenameFlags, renameat_with};
@@ -170,7 +170,9 @@ pub(super) fn prepare(
         let path = at.to_owned();
         move |source| ApplyError::from(WriteError::Io { path, source })
     };
-    let (Some(folder), Some(name), true) = (to.parent(), to.file_name(), to.is_absolute()) else {
+    // `..` would have folders made that the path then steps out of.
+    let full = to.is_absolute() && !to.components().any(|part| part == Component::ParentDir);
+    let (Some(folder), Some(name), true) = (to.parent(), to.file_name(), full) else {
         return Err(ApplyError::NotAPlace {
             path: path.to_owned(),
             to: to.to_owned(),
@@ -230,7 +232,7 @@ pub(super) fn prepare(
         Err(error) if is_absent(&error) => Ok(()),
         Err(error) => Err(io(to)(error)),
         // The file itself under another spelling.
-        Ok(there) if is_only_name(&source, &there) => {
+        Ok(there) if is_own_entry(path, &source, to, &there) => {
             if resolved(folder).join(name) == resolved_path {
                 return Err(ApplyError::SamePlace {
                     path: path.to_owned(),
@@ -287,7 +289,7 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// file there between the look and the rename.
 fn look_then_rename(from: &Path, to: &Path) -> io::Result<()> {
     match fs_err::symlink_metadata(to) {
-        Ok(there) if !is_only_name(&fs_err::symlink_metadata(from)?, &there) => {
+        Ok(there) if !is_own_entry(from, &fs_err::symlink_metadata(from)?, to, &there) => {
             Err(ErrorKind::AlreadyExists.into())
         }
         Err(error) if !is_absent(&error) => Err(error),
@@ -295,10 +297,32 @@ fn look_then_rename(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether `there` is `source` itself, and not another file or another hard link to it: what is
-/// found at another path is then this file under another spelling.
-fn is_only_name(source: &Metadata, there: &Metadata) -> bool {
-    identity(source) == identity(there) && source.nlink() == 1
+/// Whether what is at `to` is the entry of the file at `from` under another spelling, and not
+/// another file or another hard link to it.
+fn is_own_entry(from: &Path, source: &Metadata, to: &Path, there: &Metadata) -> bool {
+    identity(source) == identity(there)
+        && (source.nlink() == 1 || is_only_link_in_one_folder(from, to, source.ino()))
+}
+
+/// Whether both paths are in one folder, which has a single entry for the file `inode`: looking
+/// up either name can then only have found that entry.
+fn is_only_link_in_one_folder(from: &Path, to: &Path, inode: u64) -> bool {
+    let (Some(from), Some(to)) = (from.parent(), to.parent()) else {
+        return false;
+    };
+    let folder = |path| {
+        fs_err::metadata(path)
+            .ok()
+            .map(|metadata| identity(&metadata))
+    };
+    folder(from).is_some()
+        && folder(from) == folder(to)
+        && fs_err::read_dir(from).is_ok_and(|entries| {
+            entries
+                .filter(|entry| entry.as_ref().is_ok_and(|entry| entry.ino() == inode))
+                .count()
+                == 1
+        })
 }
 
 fn is_absent(error: &io::Error) -> bool {

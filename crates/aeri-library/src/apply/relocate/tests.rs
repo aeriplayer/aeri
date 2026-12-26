@@ -20,6 +20,13 @@ fn stamp(path: &Path) -> FileStamp {
     FileStamp::of(&fs_err::symlink_metadata(path).expect("it is there")).expect("it has a time")
 }
 
+fn names(folder: &Path) -> Vec<OsString> {
+    fs_err::read_dir(folder)
+        .expect("it lists")
+        .map(|entry| entry.expect("it lists").file_name())
+        .collect()
+}
+
 #[test]
 fn a_chain_is_ordered_from_its_free_end() {
     let (order, cyclic) = order(&[Some(1), Some(2), None, None]);
@@ -82,7 +89,12 @@ fn a_move_needs_a_full_path_to_a_file() {
     let path = root.join("a");
     let planned = file(&path);
 
-    for to in [Path::new("b"), Path::new("/"), &root.join("..")] {
+    for to in [
+        Path::new("b"),
+        Path::new("/"),
+        &root.join(".."),
+        &root.join("new/../b"),
+    ] {
         let result = prepare(&path, planned, to, false);
 
         assert!(
@@ -177,6 +189,27 @@ fn another_hard_link_to_the_file_is_in_the_way() {
         Err(ErrorKind::AlreadyExists)
     );
     assert!(path.exists() && link.exists());
+}
+
+/// As a file is that was linked into the library from elsewhere.
+#[test]
+fn a_change_of_case_alone_works_for_a_file_linked_from_another_folder() {
+    let (_directory, root) = directory();
+    fs_err::create_dir(root.join("elsewhere")).expect("made");
+    fs_err::create_dir(root.join("music")).expect("made");
+    let path = root.join("music/a");
+    let planned = file(&path);
+    fs_err::hard_link(&path, root.join("elsewhere/a")).expect("linked");
+    let upper = root.join("music/A");
+    // A disk that tells the two names apart has nothing at the destination.
+
+    let prepared = prepare(&path, planned, &upper, false);
+    let performed = perform(&path, &upper);
+
+    assert!(prepared.is_ok(), "{prepared:?}");
+    assert!(performed.is_ok(), "{performed:?}");
+    assert_eq!(names(&root.join("music")), ["A"]);
+    assert_eq!(names(&root.join("elsewhere")), ["a"]);
 }
 
 /// What a disk that cannot be asked not to replace gets instead.
