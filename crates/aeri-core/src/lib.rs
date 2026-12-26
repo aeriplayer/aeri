@@ -21,7 +21,7 @@ mod volume;
 
 pub use caught::caught;
 pub use change::{Change, ChangeSet, DuplicatePathError, FieldChange, FileChange, TagChange};
-pub use fold::fold;
+pub use fold::{fold, name_key};
 pub use job::{Job, JobId, JobKind, Stopper};
 pub use moves::Moves;
 pub use order::PlaybackOrder;

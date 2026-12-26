@@ -1,7 +1,8 @@
 //! The music library: a SQLite database on one writer thread, and the snapshot of its tracks
 //! that readers hold. [`WritableTags`] is the form tags must take to be written to a file,
 //! [`check()`] says what writing them would change, and [`write()`] writes them.
-//! [`Library::check`] and [`Library::apply`] do the same for a whole change set.
+//! [`Library::check`] and [`Library::apply`] do the same for a whole change set, which can also
+//! move files.
 //!
 //! This crate depends on `aeri-core` only. `aeri-player` owns a [`Library`] on behalf of
 //! every frontend.
