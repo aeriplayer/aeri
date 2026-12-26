@@ -1,4 +1,4 @@
-use aeri_core::PlaybackState;
+use aeri_core::{PlaybackState, ReplayGainMode};
 use aeri_player::PlaybackOrder;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
@@ -135,4 +135,48 @@ fn the_transport_has_no_settings() {
 
     assert!(Transport::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(Transport::settings(&with_key, &fallbacks).is_err());
+}
+
+#[test]
+fn the_gain_menu_ticks_the_current_mode_and_choosing_one_sets_it() {
+    let choices = super::gain_choices(ReplayGainMode::Track);
+
+    assert_eq!(
+        choices.map(|choice| (choice.label, choice.checked, choice.command)),
+        [
+            ("Off", false, Command::SetReplayGain(ReplayGainMode::Off)),
+            ("Track", true, Command::SetReplayGain(ReplayGainMode::Track)),
+            (
+                "Album",
+                false,
+                Command::SetReplayGain(ReplayGainMode::Album)
+            ),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn choosing_a_mode_in_the_gain_menu_sends_it(app: &mut TestAppContext) {
+    let (rig, _, cx) = harness(app, PlaybackState::Stopped);
+
+    press_button(cx, "ReplayGain: Album");
+    redraw(cx);
+    cx.simulate_keystrokes("down enter");
+
+    assert_eq!(rig.sent(), [Command::SetReplayGain(ReplayGainMode::Off)]);
+}
+
+#[gpui_kit::test]
+fn a_mode_changed_elsewhere_is_shown(app: &mut TestAppContext) {
+    let (rig, _, cx) = harness(app, PlaybackState::Stopped);
+    assert!(cx.debug_bounds("ReplayGain: Album").is_some());
+
+    rig.session.update(cx, |state, cx| {
+        state.replay_gain = ReplayGainMode::Off;
+        cx.notify();
+    });
+    redraw(cx);
+
+    assert!(cx.debug_bounds("ReplayGain: Off").is_some());
+    assert!(cx.debug_bounds("ReplayGain: Album").is_none());
 }

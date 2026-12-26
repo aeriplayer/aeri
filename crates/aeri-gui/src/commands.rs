@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::task::Poll;
 
-use aeri_core::{ChangeSet, Track, Volume};
+use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
     ApplyReport, CheckReport, Cover, EntryId, PlaybackOrder, Player, PlayerError, PlaylistId, Seek,
 };
@@ -60,6 +60,8 @@ pub(crate) enum Command {
     SetStopAfterCurrent(bool),
     /// Set the output volume.
     SetVolume(Volume),
+    /// Choose which `ReplayGain` value is applied.
+    SetReplayGain(ReplayGainMode),
     /// Make a playlist of these tracks, and play from the one at `play`, if any.
     SendToNewPlaylist {
         name: String,
@@ -331,6 +333,7 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
         Command::SetOrder(order) => player.set_order(order).await,
         Command::SetStopAfterCurrent(stop) => player.set_stop_after_current(stop).await,
         Command::SetVolume(volume) => player.set_volume(volume).await,
+        Command::SetReplayGain(mode) => player.set_replay_gain(mode).await,
         Command::SendToNewPlaylist { name, tracks, play } => {
             let playlist = player.create_playlist(name).await?;
             let paths = tracks
