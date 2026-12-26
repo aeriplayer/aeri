@@ -155,7 +155,7 @@ fn read_only(database: &Path) -> rusqlite::Result<Connection> {
 /// [`RestoreError::Unreadable`], [`RestoreError::Newer`] or [`RestoreError::Foreign`] when the
 /// copy cannot be used, [`RestoreError::Keep`] when the database cannot be kept, and
 /// [`RestoreError::Replace`] when the copy cannot be put in place. The database is then the one it
-/// was.
+/// was. [`RestoreError::Unflushed`] when the copy is in place but may not survive a power cut.
 pub fn restore(database: &Path, copy: &Path) -> Result<Restored, RestoreError> {
     restore_through(database, copy, |_| Ok(()))
 }
@@ -177,19 +177,26 @@ pub(super) fn restore_through(
     mut reached: impl FnMut(Step) -> io::Result<()>,
 ) -> Result<Restored, RestoreError> {
     let copy = resolve(database, copy);
-    // A database that is a link is replaced where it is, and stays a link.
-    let target = fs_err::canonicalize(database).unwrap_or_else(|_| database.to_owned());
+    let target = target_of(database);
     let replace = |source: CopyFault| RestoreError::Replace {
         database: database.to_owned(),
         source: source.into(),
     };
     let staged = suffixed(&target, STAGED);
-    remove_if_there(&staged).map_err(|error| replace(error.into()))?;
+    for leftover in [&staged, &suffixed(&staged, "-journal")] {
+        remove_if_there(leftover).map_err(|error| replace(error.into()))?;
+    }
     let done = stage(&copy, &staged).and_then(|()| {
         reached(Step::Staged).map_err(|error| replace(error.into()))?;
         let kept = keep(database, &target)?;
         reached(Step::Kept).map_err(|error| replace(error.into()))?;
         install(&staged, &target, kept.as_ref(), &mut reached).map_err(replace)?;
+        sync_directory(parent_of(&target))
+            .and_then(|()| reached(Step::Installed))
+            .map_err(|source| RestoreError::Unflushed {
+                database: database.to_owned(),
+                source,
+            })?;
         Ok(kept)
     });
     let kept = match done {
@@ -216,6 +223,17 @@ pub(super) fn restore_through(
     Ok(Restored {
         copy,
         kept: kept.map(|kept| kept.path),
+    })
+}
+
+/// The file to replace: a database that is a link is replaced where it points, and stays a link.
+fn target_of(database: &Path) -> PathBuf {
+    fs_err::canonicalize(database).unwrap_or_else(|_| {
+        // A link to a file that is not there.
+        fs_err::read_link(database).map_or_else(
+            |_| database.to_owned(),
+            |link| parent_of(database).join(link),
+        )
     })
 }
 
@@ -405,8 +423,6 @@ fn install(
     sync_directory(parent_of(target))?;
     reached(Step::LogsRemoved)?;
     fs_err::rename(staged, target)?;
-    sync_directory(parent_of(target))?;
-    reached(Step::Installed)?;
     Ok(())
 }
 

@@ -29,7 +29,6 @@ const TIME_SHAPE: &str = "00000000T000000.000Z";
 
 /// Why a copy is made: the last part of its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum CopyReason {
     /// The daily copy.
     Daily,

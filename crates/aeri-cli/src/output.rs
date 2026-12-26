@@ -161,8 +161,21 @@ pub(crate) fn exported(count: usize, file: &str) -> String {
 pub(crate) fn restore_command(database: Option<&Path>) -> String {
     database.map_or_else(
         || "aeri restore".to_owned(),
-        |database| format!("aeri --database {} restore", database.display()),
+        |database| {
+            let path = shell_word(&database.display().to_string());
+            format!("aeri --database {path} restore")
+        },
     )
+}
+
+/// `text` as one word of a POSIX shell.
+fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-".contains(c);
+    if text.chars().all(plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 pub(crate) fn no_copies(database: &Path) -> String {
@@ -176,7 +189,6 @@ pub(crate) fn copy(copy: &BackupCopy) -> String {
         CopyReason::Daily => "daily",
         CopyReason::Migration => "before a migration",
         CopyReason::Restore => "before a restore",
-        _ => "made by aeri",
     };
     let contents = copy.contents.map_or_else(
         || "cannot be read".to_owned(),
@@ -384,11 +396,40 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_is_listed_with_why_it_was_made() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let database = directory.path().join("library.db");
+        let copies = directory.path().join("library.db.backups");
+        fs_err::create_dir(&copies).expect("made");
+        for (name, wanted) in [
+            ("20000101T000000.000Z-v5-daily.db", "daily"),
+            ("20000101T000000.000Z-v5-migration.db", "before a migration"),
+            ("20000101T000000.000Z-v5-restore.db", "before a restore"),
+        ] {
+            fs_err::write(copies.join(name), "junk").expect("written");
+            let listed = aeri_player::copies(&database).expect("listed");
+
+            let line = copy(&listed[0]);
+
+            assert!(
+                line.starts_with(name)
+                    && line.ends_with(&format!("days old  {wanted}  cannot be read")),
+                "{line}"
+            );
+            fs_err::remove_file(copies.join(name)).expect("removed");
+        }
+    }
+
+    #[test]
     fn the_restore_command_names_the_database_only_when_one_was_named() {
         assert_eq!(restore_command(None), "aeri restore");
         assert_eq!(
             restore_command(Some(Path::new("/x/lib.db"))),
             "aeri --database /x/lib.db restore"
+        );
+        assert_eq!(
+            restore_command(Some(Path::new("/a b/it's.db"))),
+            r"aeri --database '/a b/it'\''s.db' restore"
         );
     }
 

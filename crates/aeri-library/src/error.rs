@@ -140,6 +140,20 @@ pub enum RestoreError {
         #[source]
         source: BackupError,
     },
+
+    /// The copy is in place of the database, which could not be made durable.
+    #[error(
+        "the copy is in place of {}, but that could not be flushed to disk, so a power cut may \
+         undo it; restore again",
+        database.display()
+    )]
+    Unflushed {
+        /// The database.
+        database: PathBuf,
+        /// What the operating system reported.
+        #[source]
+        source: io::Error,
+    },
 }
 
 /// A failure reported by the database engine.

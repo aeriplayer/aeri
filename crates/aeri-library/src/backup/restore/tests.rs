@@ -200,8 +200,9 @@ fn a_copy_that_is_not_there_is_refused() {
 
     let error = refused(&tree, Path::new("nowhere.db"));
 
+    // A name that is no copy's is taken as a path.
     assert!(
-        matches!(error, RestoreError::Unreadable { .. }),
+        matches!(&error, RestoreError::Unreadable { path, .. } if path == Path::new("nowhere.db")),
         "{error:?}"
     );
 }
@@ -334,6 +335,19 @@ fn a_database_that_is_a_link_stays_one() {
 }
 
 #[test]
+fn a_link_to_a_database_that_is_gone_stays_a_link() {
+    let tree = Tree::new();
+    let copy = tree.copy();
+    fs_err::remove_file(tree.database()).expect("removed");
+    fs_err::os::unix::fs::symlink("elsewhere.db", tree.database()).expect("linked");
+
+    restore(&tree.database(), &copy).expect("it restores");
+
+    assert!(tree.database().is_symlink());
+    assert_eq!(playlists(&tree.0.path().join("elsewhere.db")), ["mine"]);
+}
+
+#[test]
 fn restoring_the_oldest_of_three_copies_leaves_it_listed() {
     let tree = Tree::new();
     let made: Vec<PathBuf> = (0..3)
@@ -388,7 +402,8 @@ fn a_restore_stopped_after_any_step_leaves_the_old_database_or_the_restored_one(
         .expect_err("it was stopped");
 
         assert!(reached_it, "{stop:?}");
-        assert!(matches!(error, RestoreError::Replace { .. }), "{error:?}");
+        let said_installed = matches!(error, RestoreError::Unflushed { .. });
+        assert_eq!(said_installed, stop == Step::Installed, "{error:?}");
         assert_eq!(playlists(&tree.database()), wanted, "{stop:?}");
         drop(Library::open(&tree.database(), silent()).expect("it opens"));
     }
@@ -427,6 +442,39 @@ fn a_copy_that_cannot_be_put_in_place_leaves_no_half_made_one() {
         "{error:?}"
     );
     assert!(!backup::suffixed(&tree.database(), ".restoring").exists());
+}
+
+#[test]
+fn a_database_whose_log_cannot_be_folded_into_it_is_not_replaced() {
+    let tree = Tree::new();
+    let copy = tree.copy();
+    tree.execute("DELETE FROM playlist");
+    // Another program reading it, which aeri's lock does not keep out.
+    let reader = schema::connect(&tree.database()).expect("opens");
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM playlist;")
+        .expect("it reads");
+
+    let error = restore(&tree.database(), &copy).expect_err("the database is being read");
+
+    assert!(matches!(error, RestoreError::Replace { .. }), "{error:?}");
+    drop(reader);
+    assert_eq!(playlists(&tree.database()), [""; 0]);
+}
+
+#[test]
+fn a_log_that_cannot_be_removed_stops_the_restore() {
+    let tree = Tree::new();
+    let copy = tree.copy();
+    fs_err::remove_file(tree.database()).expect("removed");
+    let log = backup::suffixed(&tree.database(), "-wal");
+    let _ = fs_err::remove_file(&log);
+    fs_err::create_dir_all(log.join("in the way")).expect("made");
+
+    let error = restore(&tree.database(), &copy).expect_err("the log stays");
+
+    assert!(matches!(error, RestoreError::Replace { .. }), "{error:?}");
+    assert!(!tree.database().exists());
 }
 
 #[test]
