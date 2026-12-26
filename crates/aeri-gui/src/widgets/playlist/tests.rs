@@ -588,6 +588,26 @@ fn rows_of_the_library_are_queued_as_tracks(app: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_menu_queues_a_row_of_the_library(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+    let at = row(4);
+
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in ["down", "down", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
+
+    let sent = harness.sent();
+    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+        panic!("one enqueue, got {sent:?}");
+    };
+    assert_eq!(tracks.len(), 1);
+}
+
+#[gpui_kit::test]
 fn the_menu_adds_rows_of_the_library_to_the_playlist_picked(app: &mut TestAppContext) {
     let (harness, cx) = selection_harness(app);
     let (state, other) = playlists();
