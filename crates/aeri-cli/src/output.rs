@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aeri_core::{PlaybackState, Transport, Volume};
-use aeri_player::{ApplyError, Normalization, PlaybackOrder, PlayerState, Playlist, Position};
+use aeri_player::{
+    ApplyError, BackupCopy, CopyReason, Normalization, PlaybackOrder, PlayerState, Playlist,
+    Position, Restored,
+};
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
 #[derive(Debug, Clone, Copy)]
@@ -154,6 +157,70 @@ pub(crate) fn exported(count: usize, file: &str) -> String {
 }
 
 /// How many files a dry run found to change.
+/// The command that lists the copies of `database`, the default one when none was named.
+pub(crate) fn restore_command(database: Option<&Path>) -> String {
+    database.map_or_else(
+        || "aeri restore".to_owned(),
+        |database| format!("aeri --database {} restore", database.display()),
+    )
+}
+
+pub(crate) fn no_copies(database: &Path) -> String {
+    format!("there are no copies of {}", database.display())
+}
+
+/// One copy in the list: its name, how old it is, why it was made and what it holds.
+pub(crate) fn copy(copy: &BackupCopy) -> String {
+    let age = copy.age.map_or_else(|| "age unknown".to_owned(), age);
+    let reason = match copy.reason {
+        CopyReason::Daily => "daily",
+        CopyReason::Migration => "before a migration",
+        CopyReason::Restore => "before a restore",
+        _ => "made by aeri",
+    };
+    let contents = copy.contents.map_or_else(
+        || "cannot be read".to_owned(),
+        |contents| {
+            format!(
+                "{}, {}",
+                counted(contents.tracks, "track"),
+                counted(contents.playlists, "playlist")
+            )
+        },
+    );
+    format!("{}  {age}  {reason}  {contents}", copy.name)
+}
+
+/// An age in the largest whole unit it has.
+fn age(age: Duration) -> String {
+    let minutes = age.as_secs() / 60;
+    let (count, unit) = match minutes {
+        0 => return "just now".to_owned(),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    let count = u32::try_from(count).unwrap_or(u32::MAX);
+    format!("{} old", counted(count, unit))
+}
+
+fn counted(count: u32, unit: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
+/// What a restore did, ending with the name that undoes it.
+pub(crate) fn restored(restored: &Restored) -> String {
+    let done = format!("restored {}", restored.copy.display());
+    match restored.kept.as_deref().and_then(Path::file_name) {
+        Some(name) => format!(
+            "{done}; the database it replaced is kept as {}",
+            name.display()
+        ),
+        None => done,
+    }
+}
+
 pub(crate) fn would_change(files: usize) -> String {
     match files {
         0 => "0 files would change".to_owned(),
@@ -299,6 +366,31 @@ mod tests {
     use aeri_player::{FakeSink, Player, Sequence, TagEdits, TagSelection, WriteError};
 
     use super::*;
+
+    #[test]
+    fn an_age_is_given_in_the_largest_whole_unit_it_has() {
+        for (seconds, wanted) in [
+            (0, "just now"),
+            (59, "just now"),
+            (60, "1 minute old"),
+            (3599, "59 minutes old"),
+            (3600, "1 hour old"),
+            (86_399, "23 hours old"),
+            (86_400, "1 day old"),
+            (172_800, "2 days old"),
+        ] {
+            assert_eq!(age(Duration::from_secs(seconds)), wanted, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn the_restore_command_names_the_database_only_when_one_was_named() {
+        assert_eq!(restore_command(None), "aeri restore");
+        assert_eq!(
+            restore_command(Some(Path::new("/x/lib.db"))),
+            "aeri --database /x/lib.db restore"
+        );
+    }
 
     fn song(path: &str) -> Arc<Track> {
         Arc::new(Track::new(Source::File(PathBuf::from(path))))

@@ -96,6 +96,14 @@ pub(crate) enum Command {
         directory: PathBuf,
     },
 
+    /// Put a copy of the database back, or with no copy list those there are. The database it
+    /// replaces is kept among them.
+    Restore {
+        /// A name from the list, or the path of a copy.
+        #[arg(value_name = "COPY")]
+        copy: Option<PathBuf>,
+    },
+
     /// Make a playlist from an `.m3u` or `.m3u8` file, named after the file.
     Import {
         /// The playlist file.

@@ -104,6 +104,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Scan { directory } => {
             commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
         }
+        Command::Restore { copy } => commands::restore(&database_or_default(cli.database)?, copy),
         Command::Import { file } => {
             commands::import(&open(cli.database, cli.config.clone())?, &file).await
         }
@@ -123,10 +124,8 @@ async fn run(cli: Cli) -> Result<()> {
 /// A player on the library at `database` with the settings at `config`, each at its default place
 /// when not given.
 fn open(database: Option<PathBuf>, config: Option<PathBuf>) -> Result<Player> {
-    let database = match database {
-        Some(path) => path,
-        None => aeri_player::default_database()?,
-    };
+    let named = database.clone();
+    let database = database_or_default(database)?;
     let config = match config {
         Some(path) => path,
         None => aeri_player::default_settings()?,
@@ -135,7 +134,26 @@ fn open(database: Option<PathBuf>, config: Option<PathBuf>) -> Result<Player> {
         aeri_player::prepare_database(database)?,
         config,
     ))
-    .context("cannot start the player")
+    .map_err(|error| {
+        let hint = error.restore_may_help().then(|| {
+            format!(
+                "; `{}` lists the copies of the database that can be put back",
+                output::restore_command(named.as_deref())
+            )
+        });
+        anyhow::Error::new(error).context(format!(
+            "cannot start the player{}",
+            hint.unwrap_or_default()
+        ))
+    })
+}
+
+/// The database named on the command line, or the one at its default place.
+fn database_or_default(database: Option<PathBuf>) -> Result<PathBuf> {
+    match database {
+        Some(path) => Ok(path),
+        None => Ok(aeri_player::default_database()?),
+    }
 }
 
 /// Playback is over when the engine is stopped and the player has nothing current. The engine
