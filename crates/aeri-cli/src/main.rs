@@ -39,8 +39,10 @@ async fn main() -> ExitCode {
         .with(tracing_subscriber::fmt::layer().with_writer(log::LogWriter))
         .with(shown)
         .init();
-    match run(Cli::parse()).await {
-        Ok(()) => ExitCode::SUCCESS,
+    let cli = Cli::parse();
+    let failure = cli.command.failure();
+    match run(cli).await {
+        Ok(code) => code,
         Err(error) => {
             // A mistake in a format or query is laid out already; anything else gets the usual
             // prefix and its causes.
@@ -49,13 +51,14 @@ async fn main() -> ExitCode {
                 .map_or_else(|| format!("Error: {error:?}"), ToString::to_string);
             // Nowhere to say it if stderr is closed.
             writeln!(io::stderr(), "{report}").ok();
-            ExitCode::FAILURE
+            failure
         }
     }
 }
 
-async fn run(cli: Cli) -> Result<()> {
+async fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
+        Command::Health => return commands::health(&open(cli.database, cli.config.clone())?),
         Command::Play {
             paths,
             order,
@@ -142,7 +145,8 @@ async fn run(cli: Cli) -> Result<()> {
             &file,
             force,
         ),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// A player on the library at `database` with the settings at `config`, each at its default place
