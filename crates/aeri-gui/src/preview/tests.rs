@@ -272,6 +272,23 @@ fn each_file_has_a_row_and_each_changed_field_one_below_it(app: &TestAppContext)
 }
 
 #[gpui_kit::test]
+fn a_moved_file_shows_its_old_and_new_path(app: &TestAppContext) {
+    let stamp = FileStamp {
+        size: 1,
+        modified: SystemTime::UNIX_EPOCH,
+    };
+    let moved =
+        FileChange::moved("/m/a.flac".into(), stamp, "/n/a\nb.flac".into()).expect("another path");
+
+    let (_calls, cx) = harness(app, changes([moved]), Answers::default());
+
+    assert_eq!(
+        labels(cx),
+        ["Preview changes to 1 file", "/m/a.flac", r"→ /n/a\nb.flac",]
+    );
+}
+
+#[gpui_kit::test]
 fn opening_asks_for_one_check_and_writes_nothing(app: &TestAppContext) {
     let (calls, cx) = harness(app, two_files(), Answers::default());
 
