@@ -7,6 +7,7 @@ mod failure;
 mod keys;
 mod load;
 mod models;
+mod moved;
 mod presentation;
 mod preview;
 mod shell;

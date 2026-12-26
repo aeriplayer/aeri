@@ -379,7 +379,7 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
 }
 
 /// `line`, showing `whole` while the pointer rests on it: what is cut off must still be readable.
-fn with_tooltip(line: Stateful<Div>, whole: SharedString) -> Stateful<Div> {
+pub(crate) fn with_tooltip(line: Stateful<Div>, whole: SharedString) -> Stateful<Div> {
     line.tooltip(move |window, cx| {
         let whole = whole.clone();
         // A tooltip is one line unless something bounds its width.

@@ -429,6 +429,16 @@ impl Player {
         Ok(self.library.doubtful_matches().await?)
     }
 
+    /// Marks the tracks at `paths` as [`dismissed`](DoubtfulMatch::dismissed), as
+    /// [`Library::dismiss_matches`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] when the database cannot be written.
+    pub async fn dismiss_matches(&self, paths: Vec<PathBuf>) -> Result<(), PlayerError> {
+        Ok(self.library.dismiss_matches(paths).await?)
+    }
+
     /// Accepts some of the [`doubtful matches`](Self::doubtful_matches), each as the track's
     /// path and one of its candidates', as [`Library::accept_matches`] does, and returns those
     /// it moved. Each takes its entries along as [`reconnect`](Self::reconnect) does.

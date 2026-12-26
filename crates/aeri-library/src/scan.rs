@@ -786,6 +786,25 @@ impl<'r> Columns<'r> {
     }
 }
 
+/// Clears [`dismissed`](crate::DoubtfulMatch::dismissed) for the tracks under `root` whose files
+/// the walk saw, and returns how many it did.
+fn found_again(
+    connection: &Connection,
+    root: &Path,
+    unseen: &HashMap<i64, bool>,
+) -> rusqlite::Result<usize> {
+    let dismissed: Vec<i64> = connection
+        .prepare("SELECT id FROM track WHERE dismissed AND path >= ?1 AND path < ?2")?
+        .query_map(under(root), |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut clear = connection.prepare("UPDATE track SET dismissed = 0 WHERE id = ?1")?;
+    let mut cleared = 0;
+    for id in dismissed.iter().filter(|id| !unseen.contains_key(id)) {
+        cleared += clear.execute([id])?;
+    }
+    Ok(cleared)
+}
+
 /// Marks the rows the walk did not see, reconnects those whose files have moved, and counts
 /// both. A walk that could not read the whole tree does neither.
 fn finish(
@@ -814,8 +833,9 @@ fn finish(
     }
     let moved = matching::after_scan(&transaction, &roots, root, &finished.unseen, arrived)
         .map_err(database)?;
+    let found = found_again(&transaction, root, &finished.unseen).map_err(database)?;
     // Dropped uncommitted otherwise: a scan with nothing to do writes nothing.
-    if vanished.is_empty() && moved.is_empty() {
+    if vanished.is_empty() && moved.is_empty() && found == 0 {
         return Ok(*report);
     }
     transaction.commit().map_err(database)?;
