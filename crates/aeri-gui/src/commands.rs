@@ -33,6 +33,11 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         entries: Vec<EntryId>,
     },
+    /// Add these entries to the back of the queue.
+    Enqueue {
+        playlist: PlaylistId,
+        entries: Vec<EntryId>,
+    },
     /// Move these entries together to just before `before`, or to the end.
     MoveEntriesBefore {
         playlist: PlaylistId,
@@ -422,6 +427,7 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
     match command {
         Command::PlayEntry { playlist, entry } => player.play_entry(playlist, entry).await,
         Command::Remove { playlist, entries } => player.remove(playlist, entries).await,
+        Command::Enqueue { playlist, entries } => player.enqueue(playlist, entries).await,
         Command::MoveEntriesBefore {
             playlist,
             entries,

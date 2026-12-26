@@ -66,6 +66,11 @@ action  = "remove-selected"
 context = "playlist"
 
 [[binding]]
+key     = "q"
+action  = "add-to-queue"
+context = "playlist"
+
+[[binding]]
 key     = "secondary-a"
 action  = "select-all"
 context = "playlist"

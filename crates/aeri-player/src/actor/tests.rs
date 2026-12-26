@@ -162,7 +162,7 @@ fn a_changed_answer_is_offered_and_clearing_it_empties_the_slot() {
     harness
         .ask(|reply| Command::Enqueue {
             playlist,
-            entry,
+            entries: vec![entry],
             reply,
         })
         .expect("exists");
@@ -184,7 +184,11 @@ fn unreported_offers_are_kept_up_to_a_limit_and_the_oldest_go_first() {
 
     for round in 0..(UNREPORTED_OFFERS + 4) {
         let entry = if round % 2 == 0 { y } else { x };
-        harness.actor.sequence.enqueue(entry).expect("exists");
+        harness
+            .actor
+            .sequence
+            .enqueue(entry.playlist, &[entry.entry])
+            .expect("exists");
         harness.actor.refill();
         harness.actor.sequence.take(entry);
         assert_eq!(
@@ -344,7 +348,7 @@ fn an_output_failure_stops_even_with_a_next_track_and_a_queue() {
     harness
         .actor
         .sequence
-        .enqueue(harness.at(1))
+        .enqueue(harness.list, &[harness.ids[1]])
         .expect("exists");
     let playing = Arc::clone(&harness.actor.playing.as_ref().expect("plays").track);
 
@@ -429,7 +433,7 @@ fn next_after_an_interrupted_queued_entry_follows_the_order_from_before_it() {
     harness
         .actor
         .sequence
-        .enqueue(harness.at(2))
+        .enqueue(harness.list, &[harness.ids[2]])
         .expect("exists");
     harness.play();
     let playing = heard(&harness);
@@ -508,7 +512,7 @@ fn a_jump_does_not_consume_the_queue_but_an_ordinary_start_does() {
     harness
         .actor
         .sequence
-        .enqueue(harness.at(0))
+        .enqueue(harness.list, &[harness.ids[0]])
         .expect("exists");
 
     harness.actor.begin(harness.at(0), true).expect("plays");
@@ -644,7 +648,7 @@ fn a_search_over_the_library_from_before_a_move_leaves_the_entry_its_id_and_queu
     harness
         .actor
         .sequence
-        .enqueue(position)
+        .enqueue(position.playlist, &[position.entry])
         .expect("the entry exists");
     let moved = vec![(id, Source::File("new.flac".into()))];
 

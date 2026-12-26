@@ -23,8 +23,8 @@ use serde::Deserialize;
 
 use super::add_to::{self, Destination};
 use crate::actions::{
-    Activate, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, ScanReplayGain, SeekBack,
-    SeekForward, SelectAll, SelectNext, SelectPrevious,
+    Activate, AddToQueue, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, ScanReplayGain,
+    SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
 };
 use crate::browse::Browse;
 use crate::commands::{Command, Commands, LastError};
@@ -464,6 +464,18 @@ impl PlaylistView {
         }
     }
 
+    fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let entries = self.selected_entries();
+        if let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist)
+            && !entries.is_empty()
+        {
+            let playlist = playlist.id();
+            self.commands
+                .send(Command::Enqueue { playlist, entries }, cx);
+        }
+    }
+
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.sync(cx);
         self.selection.all(self.len());
@@ -757,14 +769,19 @@ impl PlaylistView {
             });
         }
         let (view, session) = (cx.entity().downgrade(), self.session.clone());
+        // Only a playlist's entries can be queued, so the library's rows are not offered it.
+        let queueable = source.playlist().is_some();
         Self::drop_zone(row, at, cx)
             .context_menu(move |menu, window, cx| {
                 let view = view.clone();
-                add_to::submenu(menu, &session, window, cx, move |to, cx| {
+                let mut menu = add_to::submenu(menu, &session, window, cx, move |to, cx| {
                     view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
-                })
-                .menu("Edit tags…", Box::new(EditTags))
-                .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
+                });
+                if queueable {
+                    menu = menu.menu("Add to queue", Box::new(AddToQueue));
+                }
+                menu.menu("Edit tags…", Box::new(EditTags))
+                    .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
             })
             .into_any_element()
     }
@@ -844,6 +861,7 @@ impl Render for PlaylistView {
             .on_action(cx.listener(Self::seek_forward))
             .on_action(cx.listener(Self::seek_back))
             .on_action(cx.listener(Self::remove_selected))
+            .on_action(cx.listener(Self::add_to_queue))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))

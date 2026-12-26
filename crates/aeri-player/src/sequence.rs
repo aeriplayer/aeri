@@ -877,14 +877,24 @@ impl Sequence {
         Ok(())
     }
 
-    /// Adds the entry to the back of the queue. It may be queued more than once.
+    /// Adds the entries to the back of the queue, in the order given. One may be queued more
+    /// than once.
     ///
     /// # Errors
     ///
-    /// [`SequenceError`] when the playlist or entry does not exist.
-    pub fn enqueue(&mut self, position: Position) -> Result<(), SequenceError> {
-        self.require_entry(position)?;
-        self.queue.push_back(position);
+    /// [`SequenceError`] when the playlist or an entry does not exist; nothing is queued.
+    pub fn enqueue(
+        &mut self,
+        playlist: PlaylistId,
+        entries: &[EntryId],
+    ) -> Result<(), SequenceError> {
+        let list = self.require(playlist)?;
+        let held: HashSet<EntryId> = list.entries().iter().map(|entry| entry.id).collect();
+        if let Some(&unknown) = entries.iter().find(|&entry| !held.contains(entry)) {
+            return Err(SequenceError::UnknownEntry(unknown));
+        }
+        self.queue
+            .extend(entries.iter().map(|&entry| Position { playlist, entry }));
         Ok(())
     }
 
