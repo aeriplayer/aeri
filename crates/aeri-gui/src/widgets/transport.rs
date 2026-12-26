@@ -1,7 +1,7 @@
 //! `transport`: previous, play or pause, stop and next, with playback order and stop-after-current
-//! in a menu.
+//! in one menu and the `ReplayGain` mode in another.
 
-use aeri_core::{PlaybackState, Transport as Motion};
+use aeri_core::{PlaybackState, ReplayGainMode, Transport as Motion};
 use aeri_player::{PlaybackOrder, PlayerState};
 use aeri_script::Fallbacks;
 use gpui_kit::component::button::Button;
@@ -108,6 +108,25 @@ fn menu_choices(order: PlaybackOrder, stop_after_current: bool) -> ([Choice; 4],
     )
 }
 
+/// What a `ReplayGain` mode is called in the menu.
+const fn gain_label(mode: ReplayGainMode) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => "Off",
+        ReplayGainMode::Track => "Track",
+        ReplayGainMode::Album => "Album",
+        _ => "Other",
+    }
+}
+
+/// The `ReplayGain` menu's lines: one per mode with the current one ticked.
+fn gain_choices(mode: ReplayGainMode) -> [Choice; 3] {
+    GAIN_MODES.map(|choice| Choice {
+        label: gain_label(choice),
+        checked: mode == choice,
+        command: Command::SetReplayGain(choice),
+    })
+}
+
 fn menu_item(choice: &Choice, commands: &Commands) -> PopupMenuItem {
     let commands = commands.clone();
     let command = choice.command.clone();
@@ -121,6 +140,12 @@ const ORDERS: [PlaybackOrder; 4] = [
     PlaybackOrder::RepeatTrack,
     PlaybackOrder::RepeatPlaylist,
     PlaybackOrder::Shuffle,
+];
+
+const GAIN_MODES: [ReplayGainMode; 3] = [
+    ReplayGainMode::Off,
+    ReplayGainMode::Track,
+    ReplayGainMode::Album,
 ];
 
 impl Render for Transport {
@@ -139,6 +164,13 @@ impl Render for Transport {
         let session = self.session.clone();
         let commands = self.commands.clone();
         let order = session.read(cx).order;
+        let gain = format!("ReplayGain: {}", gain_label(session.read(cx).replay_gain));
+        let gain_session = self.session.clone();
+        let gain_commands = self.commands.clone();
+        let gain_slot = div();
+        #[cfg(test)]
+        // Selected by what it says, so that a test can read it.
+        let gain_slot = gpui_kit::InteractiveElement::debug_selector(gain_slot, || gain.clone());
         div()
             .size_full()
             .flex()
@@ -163,6 +195,17 @@ impl Render for Transport {
                         }
                         menu.separator().item(menu_item(&stop, &commands))
                     }),
+            )
+            .child(
+                gain_slot.child(Button::new("replay-gain").label(gain).dropdown_menu(
+                    move |menu, _, cx| {
+                        gain_choices(gain_session.read(cx).replay_gain)
+                            .iter()
+                            .fold(menu, |menu, choice| {
+                                menu.item(menu_item(choice, &gain_commands))
+                            })
+                    },
+                )),
             )
     }
 }

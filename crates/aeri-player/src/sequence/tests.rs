@@ -1927,3 +1927,64 @@ proptest! {
         check(&sequence);
     }
 }
+
+/// An autoplaylist of `old`, `other` and `new`, with `cursor` the current entry; then the file
+/// of `old` moves to `new`. Returns the ids and the sequence.
+fn moved_onto_a_duplicate(cursor: usize) -> (Sequence, PlaylistId, Vec<EntryId>) {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["old", "other", "new"]);
+    sequence
+        .set_fill(list, Some(Fill::Stale("new".to_owned())))
+        .expect("the playlist exists");
+    sequence
+        .jump_to(at(list, ids[cursor]))
+        .expect("the entry exists");
+    let new = track("new");
+    let dropped =
+        sequence.relocate(|held| (held.tags.title() == Some("old")).then(|| Arc::clone(&new)));
+    assert_eq!(
+        dropped,
+        [Dropped {
+            playlist: list,
+            entry: ids[2],
+            kept: ids[0],
+        }]
+    );
+    (sequence, list, ids)
+}
+
+#[test]
+fn the_order_carries_on_from_the_entry_that_stays_for_a_dropped_one() {
+    let (sequence, list, ids) = moved_onto_a_duplicate(2);
+
+    assert_eq!(sequence.current(), Some(at(list, ids[0])));
+    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
+}
+
+#[test]
+fn dropping_an_entry_the_order_is_not_at_leaves_it_where_it_was() {
+    let (sequence, list, ids) = moved_onto_a_duplicate(1);
+
+    assert_eq!(sequence.current(), Some(at(list, ids[1])));
+    assert_eq!(sequence.peek_next(), None);
+}
+
+#[test]
+fn a_drop_in_a_playlist_the_order_is_not_in_leaves_the_order_alone() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["old", "new"]);
+    sequence
+        .set_fill(list, Some(Fill::Stale("new".to_owned())))
+        .expect("the playlist exists");
+    let other = sequence.create_playlist("other".to_owned());
+    let added = sequence
+        .append(other, tracks(&["a", "b"]))
+        .expect("the playlist exists");
+    sequence
+        .jump_to(at(other, added[0]))
+        .expect("the entry exists");
+    let new = track("new");
+
+    sequence.relocate(|held| (held.tags.title() == Some("old")).then(|| Arc::clone(&new)));
+
+    assert_eq!(ids_of(&sequence, list), [ids[0]]);
+    assert_eq!(sequence.peek_next(), Some(at(other, added[1])));
+}

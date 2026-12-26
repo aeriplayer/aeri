@@ -43,6 +43,7 @@ aeri keeps what it has read, your playlists, the queue and where you were in a d
 ```sh
 aeri scan ~/Music                       # read the tags of what is new or has changed
 aeri play                               # carry on where the last session left off
+aeri reconnect old.flac new.flac        # a file another program moved: keep its place
 aeri import mix.m3u8                    # a playlist named after the file
 aeri export "mix" out.m3u8 [--force]    # never replaces a file unless told to
 aeri --database ~/aeri.db play          # use another database
@@ -57,6 +58,8 @@ aeri restore <name or path of a copy>   # put one back
 ```
 
 A restore keeps the database it replaces among the copies, even a damaged one, and says under what name, so restoring that one undoes it. It refuses a copy that is damaged, made by a newer aeri or not aeri's, and will not run while aeri has the database open. A damaged one is kept as its files are, with its `-wal` and `-journal` beside it. A copy from an older aeri is migrated when aeri next opens it; `aeri scan` then brings the tracks up to date.
+
+A track is its path, so a file that another program moves or renames becomes a new track, and the old one is marked missing. `aeri reconnect OLD NEW` says where the file at OLD is now: the track takes that path and is back in every playlist and the queue. No file is touched, only aeri's database.
 
 `aeri tag <query>` edits the tags of the tracks the query matches, and `""` matches the whole library. `--set FIELD=VALUE` replaces a field's values, `--add FIELD=VALUE` appends one, and `--remove FIELD` drops the field; each can be repeated. It shows each change and checks that each file can be written, and **nothing is written without `--write`**:
 
@@ -91,7 +94,7 @@ With input piped in, there are no keys and `aeri` plays through and exits.
 
 ## Status
 
-Playback, the library, scripting and a first GUI are built. The database is copied before it is migrated, and `aeri restore` puts a copy back; there is no daily copy yet. The library can write FLAC and MP3 tags, replacing each file atomically. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel. The GUI's status bar shows each scan, check and write that has run for a second with its progress, the rescans that follow a change under a scanned folder included. A scan, check or write that a caller started has a Stop button there; a stopped scan keeps what it read and reports that it was stopped, while an automatic rescan has none. Nothing in the GUI starts a scan yet. The tag preview shows how many files its own check or write has done, and a write can be stopped from it: the files already written stay written, and the report lists them and those not attempted.
+Playback, the library, scripting and a first GUI are built. The database is copied before it is migrated, and `aeri restore` puts a copy back; there is no daily copy yet. The library can write FLAC and MP3 tags, replacing each file atomically. Tags can be edited from the command line with `aeri tag`, and the GUI's tag editor saves through a preview of each field before and after, which you accept or cancel. The GUI's status bar shows each scan, check and write that has run for a second with its progress, the rescans that follow a change under a scanned folder included. A scan, check or write that a caller started has a Stop button there; a stopped scan keeps what it read and reports that it was stopped, while an automatic rescan has none. Nothing in the GUI starts a scan yet. A `ReplayGain` menu beside the play controls shows whether off, track or album is chosen and changes it; the choice is kept after a restart. The tag preview shows how many files its own check or write has done, and a write can be stopped from it: the files already written stay written, and the report lists them and those not attempted.
 
 ## Building from source
 

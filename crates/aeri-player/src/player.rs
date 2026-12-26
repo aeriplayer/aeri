@@ -367,6 +367,20 @@ impl Player {
         Ok(self.library.scan(root).await?)
     }
 
+    /// Says that the file of the track at `old` is now the one at `new`, as
+    /// [`Library::reconnect`] does: every entry of the track keeps its id and takes the new
+    /// path, in the playlists, the queue and where playback is, and what is playing plays on.
+    /// An autoplaylist that then holds the file twice keeps the older entry.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] when the library refuses: the file at `old` is still there, it
+    /// has no track at `old`, or `new` cannot be read.
+    pub async fn reconnect(&self, old: PathBuf, new: PathBuf) -> Result<(), PlayerError> {
+        self.library.reconnect(old, new).await?;
+        self.request(Command::Settle).await
+    }
+
     /// The jobs that are running, in the order they started, those nothing here asked for
     /// included: a scan the library starts when a folder changes. A job leaves the list however
     /// it ends, which may be shortly after its own call has answered.

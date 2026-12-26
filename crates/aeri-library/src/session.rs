@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{PlaybackOrder, ReplayGainMode, Track, Volume};
+use aeri_core::{Moves, PlaybackOrder, ReplayGainMode, Track, Volume};
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
+use crate::reconnect;
 use crate::store::Store;
 
 /// One change to what is stored.
@@ -182,7 +183,9 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
         Edit::MovePlaylistBefore { playlist, before } => {
             move_playlist_before(&transaction, row(*playlist)?, before.map(row).transpose()?)?;
         }
-        Edit::Append { playlist, entries } => append(&transaction, row(*playlist)?, entries)?,
+        Edit::Append { playlist, entries } => {
+            append(&transaction, &store.moves, row(*playlist)?, entries)?;
+        }
         Edit::Remove { playlist, entries } => {
             let mut delete = transaction
                 .prepare("DELETE FROM playlist_entry WHERE id = ?1 AND playlist_id = ?2")?;
@@ -236,6 +239,7 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
 
 fn append(
     transaction: &Transaction<'_>,
+    moves: &Moves,
     playlist: i64,
     entries: &[(u64, PathBuf)],
 ) -> rusqlite::Result<()> {
@@ -248,6 +252,7 @@ fn append(
         "INSERT INTO playlist_entry (id, playlist_id, position, track_id) VALUES (?1, ?2, ?3, ?4)",
     )?;
     for (offset, (id, path)) in entries.iter().enumerate() {
+        let path = reconnect::moved_to(transaction, moves, path)?.unwrap_or(path);
         let track = track_row(transaction, path)?;
         let position = first.saturating_add(i64::try_from(offset).unwrap_or(i64::MAX));
         insert.execute(params![row(*id)?, playlist, position, track])?;

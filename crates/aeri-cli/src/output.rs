@@ -146,6 +146,11 @@ pub(crate) fn scan_report(report: &aeri_player::ScanReport) -> String {
     )
 }
 
+/// What a reconnect did.
+pub(crate) fn reconnected(old: &Path, new: &Path) -> String {
+    format!("reconnected {} to {}", old.display(), new.display())
+}
+
 /// What an import made.
 pub(crate) fn imported(count: usize, playlist: &str) -> String {
     format!("imported {} into the playlist {playlist:?}", tracks(count))

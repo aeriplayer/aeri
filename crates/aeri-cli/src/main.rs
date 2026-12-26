@@ -105,6 +105,9 @@ async fn run(cli: Cli) -> Result<()> {
             commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
         }
         Command::Restore { copy } => commands::restore(&database_or_default(cli.database)?, copy),
+        Command::Reconnect { old, new } => {
+            commands::reconnect(&open(cli.database, cli.config.clone())?, &old, &new).await
+        }
         Command::Import { file } => {
             commands::import(&open(cli.database, cli.config.clone())?, &file).await
         }
