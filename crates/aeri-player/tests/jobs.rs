@@ -425,11 +425,12 @@ mod tests {
             let (player, changes) = (player.clone(), Arc::clone(&changes));
             async move { player.check(changes).await }
         });
+        let held = hold(&pipe).await;
         let jobs = jobs_when(&player, "the first file", |jobs| {
             jobs.iter().any(|job| job.done == 1)
         })
         .await;
-        hold(&pipe).await.release();
+        held.release();
 
         assert_eq!(jobs.len(), 1);
         assert!(is_check_of(&jobs[0], &changes), "{jobs:?}");
@@ -452,11 +453,11 @@ mod tests {
             let player = player.clone();
             async move { player.check(changes).await }
         });
+        let held = hold(&pipe).await;
         jobs_when(&player, "the first file", |jobs| {
             jobs.iter().any(|job| job.done == 1)
         })
         .await;
-        let held = hold(&pipe).await;
         running.abort();
         assert!(
             answer(running)
@@ -541,11 +542,11 @@ mod tests {
             let (player, changes) = (player.clone(), Arc::clone(&changes));
             async move { player.check(changes).await }
         });
+        let held = hold(&pipe).await;
         let jobs = jobs_when(&player, "the first file", |jobs| {
             jobs.iter().any(|job| job.done == 1)
         })
         .await;
-        let held = hold(&pipe).await;
         ask_to_stop(&jobs[0]);
         held.release();
 
