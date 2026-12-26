@@ -218,6 +218,15 @@ mod tests {
         assert_ne!(id(&short), id(&short[1..]));
     }
 
+    #[test]
+    fn the_end_of_the_audio_is_not_a_tag_without_its_mark() {
+        let audio = [[3; 100].as_slice(), &[0; 4]].concat();
+        let mut other = audio.clone();
+        other[95] = 4;
+
+        assert_ne!(id(&audio), id(&other));
+    }
+
     proptest! {
         #[test]
         fn tags_and_padding_around_the_audio_do_not_change_its_identity(

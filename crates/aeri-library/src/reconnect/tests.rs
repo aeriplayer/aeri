@@ -676,3 +676,58 @@ async fn a_database_from_before_audio_was_stored_is_filled_by_the_next_scan() {
     assert_eq!(scan(&world, &world.music()).await.moved, 1);
     followed(&world, &new);
 }
+
+/// Moves the listed track's file to `new.mp3`, lets `stand_in` put something where it was, and
+/// names the new file.
+async fn named_after_a_move(stand_in: impl FnOnce(&Path, &Path)) -> (World, PathBuf, PathBuf) {
+    let (world, old) = listed("song.mp3").await;
+    let new = world.music().join("new.mp3");
+    fs_err::rename(&old, &new).expect("renamed");
+    stand_in(&old, &new);
+    world.library.tracks(vec![new.clone()]).await.expect("read");
+    (world, old, new)
+}
+
+#[tokio::test]
+async fn a_folder_or_a_link_to_the_new_file_where_the_old_one_was_is_not_the_old_file() {
+    let (world, _, new) = named_after_a_move(|old, _| {
+        fs_err::create_dir(old).expect("made");
+    })
+    .await;
+    followed(&world, &new);
+
+    let (world, _, new) = named_after_a_move(|old, new| {
+        fs_err::os::unix::fs::symlink(new, old).expect("linked");
+    })
+    .await;
+    followed(&world, &new);
+}
+
+#[tokio::test]
+async fn a_link_to_another_file_where_the_old_one_was_keeps_the_track() {
+    let (world, old, _) = named_after_a_move(|old, _| {
+        let other = old.with_file_name("bystander.flac");
+        fs_err::os::unix::fs::symlink(other, old).expect("linked");
+    })
+    .await;
+
+    assert_eq!(entry_paths(&world.library), [Source::File(old)]);
+}
+
+#[tokio::test]
+async fn a_track_that_cannot_be_looked_for_keeps_its_place_when_a_copy_is_named() {
+    let (world, old) = listed("shut/song.mp3").await;
+    let copy = world.put("id3v24-multi-artist.mp3", "copy.mp3");
+    let shut = world.music().join("shut");
+    let mode = |mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        fs_err::set_permissions(&shut, permissions).expect("the folder's mode is set");
+    };
+
+    mode(0o000);
+    let named = world.library.tracks(vec![copy]).await;
+    mode(0o755);
+
+    named.expect("read");
+    assert_eq!(entry_paths(&world.library), [Source::File(old)]);
+}

@@ -61,6 +61,17 @@ fn several_of_one_audio_are_paired_by_name_and_then_by_tags() {
 }
 
 #[test]
+fn several_of_one_audio_under_new_names_are_paired_by_their_tags() {
+    let tracks = [side("01", "one", false), side("02", "two", false)];
+    let files = [side("b", "two", true), side("a", "one", true)];
+
+    let mut matched = pairs(&tracks, &files);
+    matched.sort_unstable();
+
+    assert_eq!(matched, [(0, 1), (1, 0)]);
+}
+
+#[test]
 fn a_match_that_is_not_one_to_one_is_not_made() {
     let two = [side("a", "one", false), side("a", "one", false)];
     let one = [side("b", "other", true)];
