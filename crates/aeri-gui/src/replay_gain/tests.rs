@@ -172,6 +172,14 @@ impl Bench<'_> {
         button(self.cx, button_id).is_some()
     }
 
+    /// What the pointer is told over the line in `status`.
+    fn detail(&self) -> Option<String> {
+        self.cx.read(|cx| {
+            let (said, _) = self.models.replay_gain.read(cx).ended()?;
+            said.detail.clone()
+        })
+    }
+
     fn blocked(&self) -> Option<&'static str> {
         self.cx
             .read(|cx| self.models.replay_gain.read(cx).blocked())
@@ -281,6 +289,20 @@ fn a_file_that_cannot_be_measured_is_named(app: &TestAppContext) {
     bench.wait_for("the scan ends", |bench| bench.has("dismiss-replay-gain"));
 
     assert!(labels(bench.cx).contains(&"Measured 1 track; 1 failed: b.flac".to_owned()));
+    let detail = bench.detail().expect("why it failed");
+    let failed = format!("{}: ", bench.paths[1].display());
+    assert!(detail.starts_with(&failed), "{detail}");
+}
+
+#[gpui_kit::test]
+fn a_scan_that_measured_nothing_says_that_and_not_that_nothing_would_change(app: &TestAppContext) {
+    let mut bench = bench(app, measurable(&[("a.flac", SONG)]), &["a.flac"]);
+    fs_err::write(&bench.paths[0], b"not audio").expect("written");
+
+    bench.scan();
+    bench.wait_for("the scan ends", |bench| bench.has("dismiss-replay-gain"));
+
+    assert!(labels(bench.cx).contains(&"Measured 0 tracks; 1 failed: a.flac".to_owned()));
 }
 
 #[gpui_kit::test]
@@ -343,13 +365,17 @@ fn endless_opener(held: Arc<()>) -> impl Fn(&Source) -> Opened + Send + Sync + '
 }
 
 /// A scan of one album of two files, the second of which never ends, once the first is measured.
-fn scanning_forever<'a>(app: &'a TestAppContext, held: &Arc<()>) -> Bench<'a> {
+fn scanning_forever<'a>(
+    app: &'a TestAppContext,
+    held: &Arc<()>,
+    tags: &[(&str, &str)],
+) -> Bench<'a> {
     let names = ["a.flac", "endless.flac"];
     let library = Library::opening(
         &names.map(|name| (name, SONG)),
         endless_opener(Arc::clone(held)),
     );
-    let changes = library.edit(&names, &[("ALBUM", "Live")]);
+    let changes = library.edit(&names, tags);
     library.apply(&changes);
     let mut bench = bench(app, library, &names);
     bench.scan();
@@ -364,7 +390,7 @@ fn scanning_forever<'a>(app: &'a TestAppContext, held: &Arc<()>) -> Bench<'a> {
 #[gpui_kit::test]
 fn a_running_scan_lets_no_other_start(app: &TestAppContext) {
     let held = Arc::new(());
-    let mut bench = scanning_forever(app, &held);
+    let mut bench = scanning_forever(app, &held, &[("ALBUM", "Live")]);
 
     bench.open_dialog();
 
@@ -379,7 +405,7 @@ fn a_running_scan_lets_no_other_start(app: &TestAppContext) {
 #[gpui_kit::test]
 fn a_stopped_scan_can_be_reviewed(app: &TestAppContext) {
     let held = Arc::new(());
-    let mut bench = scanning_forever(app, &held);
+    let mut bench = scanning_forever(app, &held, &[("ALBUM", "Live")]);
 
     let jobs = bench.cx.read(|cx| Arc::clone(bench.models.jobs.read(cx)));
     let stopper = jobs.iter().find_map(|job| job.stopper.clone());
@@ -390,13 +416,39 @@ fn a_stopped_scan_can_be_reviewed(app: &TestAppContext) {
         labels(bench.cx)
             .contains(&"Scan stopped. Measured 1 track; no album values: Live".to_owned())
     );
+    let folder = bench.paths[0]
+        .parent()
+        .expect("a folder")
+        .display()
+        .to_string();
+    assert_eq!(
+        bench.detail(),
+        Some(format!("No album values: Live ({folder})"))
+    );
     bench.review();
+}
+
+#[gpui_kit::test]
+fn an_album_left_without_values_is_told_apart_by_its_artist(app: &TestAppContext) {
+    let held = Arc::new(());
+    let tags = [("ALBUM", "Live"), ("ALBUMARTIST", "Band")];
+    let mut bench = scanning_forever(app, &held, &tags);
+
+    let jobs = bench.cx.read(|cx| Arc::clone(bench.models.jobs.read(cx)));
+    let stopper = jobs.iter().find_map(|job| job.stopper.clone());
+    stopper.expect("a caller started it").stop();
+    bench.wait_for("the scan ends", |bench| bench.has("review-replay-gain"));
+
+    assert_eq!(
+        bench.detail(),
+        Some("No album values: Live (Band)".to_owned())
+    );
 }
 
 #[gpui_kit::test]
 fn quitting_during_a_scan_ends_it_and_releases_the_player(app: &TestAppContext) {
     let held = Arc::new(());
-    let bench = scanning_forever(app, &held);
+    let bench = scanning_forever(app, &held, &[("ALBUM", "Live")]);
 
     bench.models.commands.release();
 
