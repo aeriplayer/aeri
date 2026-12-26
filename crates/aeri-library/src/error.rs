@@ -31,6 +31,22 @@ pub enum LibraryError {
         source: DatabaseError,
     },
 
+    /// The database could not be copied before it was to be migrated, so it was neither migrated
+    /// nor opened.
+    #[error(
+        "cannot copy the database to {} before migrating it, so it was left as it is; make sure \
+         that folder is writable and its disk has room, or, if the database is damaged, move it \
+         away, then start aeri again",
+        path.display()
+    )]
+    Backup {
+        /// The copy that was to be made.
+        path: PathBuf,
+        /// Why it could not be.
+        #[source]
+        source: BackupError,
+    },
+
     /// The directory to scan cannot be resolved.
     #[error("cannot scan {}", path.display())]
     Root {
@@ -63,6 +79,21 @@ enum Cause {
     Sqlite(rusqlite::Error),
     #[error(transparent)]
     Migration(rusqlite_migration::Error),
+}
+
+/// Why a copy of the database could not be made.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct BackupError(#[from] pub(crate) CopyFault);
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CopyFault {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("the copy failed SQLite's check: {0}")]
+    Damaged(String),
 }
 
 impl LibraryError {

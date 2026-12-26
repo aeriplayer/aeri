@@ -5,10 +5,11 @@ use std::path::Path;
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations, SchemaVersion};
 
+use crate::backup::{self, Reason};
 use crate::error::LibraryError;
 
 /// Applied in order; the schema's version is how many have run (`PRAGMA user_version`).
-const STEPS: &[M<'static>] = &[
+pub(crate) const STEPS: &[M<'static>] = &[
     M::up(include_str!("migrations/0001_tracks_and_playlists.sql")),
     M::up(include_str!("migrations/0002_player_state.sql")),
     M::up(include_str!("migrations/0003_autoplaylists.sql")),
@@ -16,7 +17,7 @@ const STEPS: &[M<'static>] = &[
     M::up(include_str!("migrations/0005_reread_flac.sql")),
 ];
 
-const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
+pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
 
 /// Opens `path` with the library's settings and a schema at the current version.
 pub(crate) fn connect(path: &Path) -> Result<Connection, LibraryError> {
@@ -48,6 +49,16 @@ fn migrate(connection: &mut Connection, path: &Path) -> Result<(), LibraryError>
             found: u32::try_from(found.get()).unwrap_or(u32::MAX),
             supported: u32::try_from(STEPS.len()).unwrap_or(u32::MAX),
         });
+    }
+    if let SchemaVersion::Inside(found) = version
+        && found.get() < STEPS.len()
+    {
+        backup::copy(connection, path, Reason::Migration).map_err(|failed| {
+            LibraryError::Backup {
+                path: failed.path,
+                source: failed.source,
+            }
+        })?;
     }
     MIGRATIONS
         .to_latest(connection)

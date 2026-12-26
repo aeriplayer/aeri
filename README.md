@@ -49,6 +49,8 @@ aeri --database ~/aeri.db play          # use another database
 aeri tag "bjork" --set GENRE=Pop        # show what would change in the tracks a query matches
 ```
 
+The database is `~/Library/Application Support/aeri/library.db` on macOS and `~/.local/share/aeri/library.db` (or `$XDG_DATA_HOME/aeri/library.db`) on Linux. Before a new version of aeri changes its format, a copy is made in `library.db.backups/` beside it, and the last three are kept. A database named with `--database` has its copies in a directory of its own, `<database>.backups/`. Each copy is an ordinary SQLite file, named for the UTC time it was made.
+
 `aeri tag <query>` edits the tags of the tracks the query matches, and `""` matches the whole library. `--set FIELD=VALUE` replaces a field's values, `--add FIELD=VALUE` appends one, and `--remove FIELD` drops the field; each can be repeated. It shows each change and checks that each file can be written, and **nothing is written without `--write`**:
 
 ```sh

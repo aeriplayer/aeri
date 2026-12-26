@@ -7,6 +7,7 @@
 //! every frontend.
 
 mod apply;
+mod backup;
 mod caught;
 mod cover;
 mod error;
@@ -27,7 +28,7 @@ mod write;
 
 pub use apply::{Applied, ApplyError, ApplyReport, CheckReport, Checked, Failed};
 pub use cover::{Cover, CoverError, CoverFormat, MAX_COVER_BYTES, cover};
-pub use error::{DatabaseError, LibraryError};
+pub use error::{BackupError, DatabaseError, LibraryError};
 pub use library::{Library, LibraryEvent};
 #[cfg(fuzzing)]
 pub use read::read_bytes;
