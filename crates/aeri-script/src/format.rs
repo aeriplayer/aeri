@@ -52,13 +52,13 @@ fn write_nodes(f: &mut fmt::Formatter<'_>, nodes: &[Node]) -> fmt::Result {
     Ok(())
 }
 
-/// A delimiter in text is written doubled.
+/// A delimiter or a backslash in text is written after a backslash.
 fn write_text(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
     for character in text.chars() {
-        f.write_char(character)?;
-        if matches!(character, '{' | '}' | '[' | ']') {
-            f.write_char(character)?;
+        if matches!(character, '{' | '}' | '[' | ']' | '\\') {
+            f.write_char('\\')?;
         }
+        f.write_char(character)?;
     }
     Ok(())
 }

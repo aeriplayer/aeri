@@ -21,12 +21,12 @@ Text is literal. Anything in braces is an expression.
 | `[ … ]` | The enclosed text, only when every `{…}` directly inside it is present |
 | `name(arg, …)` inside braces | A function call |
 | `"text"` inside braces | A string |
-| `{{` `}}` | A literal `{` or `}`, anywhere |
-| `[[` `]]` | A literal `[` or `]`, outside every section |
+| `\{` `\}` `\[` `\]` `\\` outside braces | A literal `{`, `}`, `[`, `]` or `\` |
 
 - **A field that is missing** renders as nothing. In `[{album} - ]{title}`, the album and the dash appear only when the track has an album.
 - **A section must contain at least one `{…}` of its own**, because otherwise it could never be hidden. A section inside another never hides the one around it.
-- **Inside a section, a bracket always opens or closes a section.** Write a literal one as a string: `[{artist}{"]"}]`. Outside every section, a lone `]` is a mistake, and `]]` and `[[` are literal.
+- **A literal bracket or brace takes a backslash,** inside a section and outside: `[ \[{country}\]]` gives ` [US]` when there is a country, and `\[{codec}\]` gives `[FLAC]`. Without one, a bracket opens or closes a section. A backslash before anything else is a mistake, so a backslash in your text is written twice.
+- **Quote a format in single quotes,** in TOML (`format = '\[{codec}\]'`) and in the shell, so the backslashes arrive as you typed them.
 - **A field with several values** displays them joined with `", "`. `join`, `first`, `nth` and `count` choose otherwise.
 - **Spaces inside braces** do not matter. Spaces and line breaks outside them are text.
 - **A mistake is an error, not output.** An unknown function, or the wrong number of arguments, is reported with the offending text underlined, and the format is not used.

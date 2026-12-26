@@ -138,13 +138,16 @@ fn a_quoted_name_resolves_like_a_bare_one() {
 }
 
 #[test]
-fn doubled_delimiters_are_literal_and_join_the_text_around_them() {
-    assert_eq!(nodes("a{{b}}c[[d]]e"), [text("a{b}c[d]e")]);
+fn escaped_delimiters_are_literal_and_join_the_text_around_them() {
+    assert_eq!(nodes(r"a\{b\}c\[d\]e\\f"), [text(r"a{b}c[d]e\f")]);
     assert_eq!(
-        nodes("{{{x}}}"),
+        nodes(r"\{{x}\}"),
         [text("{"), Node::Expr(tag("X")), text("}")]
     );
-    assert_eq!(nodes("[[[[]]]]"), [text("[[]]")]);
+    assert_eq!(
+        nodes(r"[\[{x}\]]"),
+        [section(vec![text("["), Node::Expr(tag("X")), text("]")])]
+    );
 }
 
 #[test]
@@ -184,18 +187,6 @@ fn inside_a_section_brackets_always_nest() {
 }
 
 #[test]
-fn once_every_section_is_closed_doubled_brackets_are_literal_again() {
-    assert_eq!(
-        nodes("[{a}]]]"),
-        [section(vec![Node::Expr(tag("A"))]), text("]")]
-    );
-    assert_eq!(
-        nodes("[[[{a}]"),
-        [text("["), section(vec![Node::Expr(tag("A"))])]
-    );
-}
-
-#[test]
 fn a_literal_bracket_inside_a_section_is_written_as_a_string() {
     assert_eq!(
         nodes(r#"[{artist}{"]"}]"#),
@@ -220,7 +211,7 @@ fn several_sections_in_a_row_stay_separate() {
 #[test]
 fn an_error_names_the_bytes_it_is_about() {
     use ParseErrorKind::*;
-    let cases: [(&str, Range<usize>, ParseErrorKind); 46] = [
+    let cases: [(&str, Range<usize>, ParseErrorKind); 57] = [
         ("a {b", 2..3, UnclosedBrace),
         ("{a ??", 0..1, UnclosedBrace),
         ("{", 0..1, UnclosedBrace),
@@ -228,6 +219,17 @@ fn an_error_names_the_bytes_it_is_about() {
         ("[{a}", 0..1, UnclosedSection),
         ("[{a}[{b}", 4..5, UnclosedSection),
         ("]", 0..1, UnmatchedCloseBracket),
+        ("[{a}]]]", 5..6, UnmatchedCloseBracket),
+        ("a]]", 1..2, UnmatchedCloseBracket),
+        ("a}}", 1..2, UnmatchedCloseBrace),
+        ("[[a", 1..2, UnclosedSection),
+        ("[[a]]", 1..4, SectionWithoutExpression),
+        ("[[{a}]]", 0..7, SectionWithoutExpression),
+        ("{{a}}", 1..2, Expected("a field, a string or a number")),
+        (r"a\b", 1..3, InvalidTextEscape),
+        (r"é\é", 2..5, InvalidTextEscape),
+        (r"[{a}\ ]", 4..6, InvalidTextEscape),
+        (r"a\", 1..2, InvalidTextEscape),
         ("é]", 2..3, UnmatchedCloseBracket),
         ("[]", 0..2, SectionWithoutExpression),
         ("a[ text ]b", 1..9, SectionWithoutExpression),
@@ -391,7 +393,7 @@ fn the_canonical_form_spells_every_construct_one_way() {
         ("{`a``b`}", "{raw(`A``B`)}"),
         (r#"{"a\"b\\c"}"#, r#"{"a\"b\\c"}"#),
         ("{007} {-0}", "{7} {0}"),
-        ("a{{b}}[[c]]", "a{{b}}[[c]]"),
+        (r"a\{b\}\[c\]\\", r"a\{b\}\[c\]\\"),
         ("[{a}[ ({b})]]", "[{raw(A)}[ ({raw(B)})]]"),
         ("", ""),
     ];
@@ -435,9 +437,24 @@ proptest! {
     }
 
     #[test]
-    fn text_without_delimiters_parses_to_itself(source in "[^{}\\[\\]]{0,48}") {
+    fn text_without_delimiters_parses_to_itself(source in "[^{}\\[\\]\\\\]{0,48}") {
         let format = Format::parse(&source, &Fallbacks::default()).expect("text parses");
         prop_assert_eq!(format.to_string(), source);
+    }
+
+    #[test]
+    fn escaped_text_renders_as_itself_and_survives_its_canonical_text(
+        source in prop_oneof![delimited(), "\\PC{0,24}"],
+    ) {
+        let escaped: String = source
+            .chars()
+            .flat_map(|c| matches!(c, '{' | '}' | '[' | ']' | '\\').then_some('\\').into_iter().chain([c]))
+            .collect();
+        let format = Format::parse(&escaped, &Fallbacks::default()).expect("escaped text parses");
+        let expected = if source.is_empty() { vec![] } else { vec![text(&source)] };
+
+        prop_assert_eq!(&*format.nodes, expected);
+        prop_assert_eq!(format.to_string(), escaped);
     }
 
     #[test]
