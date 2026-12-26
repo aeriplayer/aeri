@@ -541,6 +541,56 @@ fn quitting_while_a_queued_file_is_only_decoded_keeps_it_queued() {
 }
 
 #[test]
+fn an_entry_passed_over_while_nothing_is_decoded_ahead_counts_in_the_saved_place() {
+    let mut harness = harness(&["sine.flac", "missing.flac", "sine.flac"]);
+    harness.play();
+    let slot = offered(&harness, 0);
+
+    harness.actor.on_event(EngineEvent::Failed(slot));
+
+    assert_eq!(harness.actor.kept(None).cursor, Some(harness.ids[1]));
+}
+
+/// The entry of an autoplaylist being heard, dropped because an older one takes its file.
+#[test]
+fn a_place_behind_a_dropped_entry_moves_to_the_one_kept() {
+    let mut harness = harness(&[]);
+    let list = harness.list;
+    let query = Query::parse("", &aeri_script::Fallbacks::default()).expect("parses");
+    harness.actor.fill(list, query);
+    harness.actor.searched(Found {
+        playlist: list,
+        version: 0,
+        tracks: vec![
+            track("sine.flac", "kept"),
+            track("sine.mp3", "between"),
+            track("sine-48k.flac", "dropped"),
+        ],
+    });
+    let ids: Vec<EntryId> = harness
+        .actor
+        .sequence
+        .playlist(list)
+        .expect("exists")
+        .entries()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    harness.play();
+    harness.ask(Command::Next).expect("skips to the second");
+    harness.ask(Command::Next).expect("skips to the third");
+    harness.actor.publish();
+
+    harness.actor.on_library(LibraryEvent::Moved(vec![(
+        "sine-48k.flac".into(),
+        "sine.flac".into(),
+    )]));
+
+    let playing = harness.actor.playing.as_ref().expect("plays");
+    assert_eq!(playing.place, Some(ids[0]));
+}
+
+#[test]
 fn an_output_failure_naming_a_taken_track_carries_on_with_it() {
     let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
     harness.play();

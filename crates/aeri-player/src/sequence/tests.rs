@@ -1996,3 +1996,39 @@ fn a_drop_in_a_playlist_the_order_is_not_in_leaves_the_order_alone() {
     assert_eq!(ids_of(&sequence, list), [ids[0]]);
     assert_eq!(sequence.peek_next(), Some(at(other, added[1])));
 }
+
+/// The track `title` again, its tags read anew.
+fn retagged(track: &Track) -> Arc<Track> {
+    Arc::new(Track {
+        tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from("new"))]),
+        ..track.clone()
+    })
+}
+
+#[test]
+fn retracking_a_queued_file_says_that_it_changed() {
+    let mut sequence = Sequence::new(7);
+    sequence.enqueue_tracks(tracks(&["a"]));
+
+    assert!(sequence.retrack(|track| Some(retagged(track))));
+}
+
+#[test]
+fn a_queued_file_read_again_unchanged_is_not_a_change() {
+    let mut sequence = Sequence::new(7);
+    sequence.enqueue_tracks(tracks(&["a"]));
+
+    assert!(!sequence.retrack(|track| Some(Arc::new(track.clone()))));
+}
+
+#[test]
+fn a_removed_entry_of_a_shuffled_playlist_gives_the_one_taken_before_it() {
+    let (mut sequence, list, _) = with(PlaybackOrder::Shuffle, &["a", "b", "c"]);
+    let first = entry_of(&sequence.advance().expect("an entry"));
+    let second = entry_of(&sequence.advance().expect("an entry"));
+    sequence.take_removed();
+
+    sequence.remove(list, &[second]).expect("removed");
+
+    assert_eq!(sequence.take_removed(), [(second, Some(first))]);
+}

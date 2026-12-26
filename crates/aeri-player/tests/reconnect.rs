@@ -224,6 +224,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_queued_file_shows_the_tags_a_scan_reads_again() {
+        let world = World::new();
+        let entry = world.put("alpha/sine.mp3");
+        let queued = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&entry]).await;
+        world.player.play_entry(list, ids[0]).await.expect("plays");
+        world
+            .player
+            .enqueue_files(vec![queued.clone()])
+            .await
+            .expect("queued");
+
+        fs_err::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aeri-library/tests/fixtures/flac-picard-totals.flac"),
+            &queued,
+        )
+        .expect("the fixture is copied");
+        world.player.scan(world.music()).await.expect("scans");
+
+        world
+            .until("the queued file's new tags", |state| {
+                let track = state.queue.first().and_then(|item| state.track(item));
+                track.is_some_and(|track| track.tags.iter().next().is_some())
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn an_accepted_match_takes_its_entries_and_its_place_in_the_queue_along() {
         let world = World::new();
         let old = world.put("before/sine.flac");

@@ -321,6 +321,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_state_gives_the_track_of_an_entry() {
+        let rig = rig(vec![good("a"), good("b")]).await;
+
+        let state = rig.state.borrow().clone();
+        let second = rig.at(1);
+        let found = state.track(&second).expect("the entry is there");
+
+        assert_eq!(found.tags.title(), Some("b"));
+    }
+
+    #[tokio::test]
     async fn a_queued_file_plays_next_and_then_the_order_resumes() {
         let mut rig = rig(vec![good("a"), good("b")]).await;
         rig.player.play().await.expect("the fixture plays");
