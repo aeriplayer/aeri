@@ -1,6 +1,7 @@
 //! The jobs a player publishes. A test holds the database's write lock to keep the writer at
 //! one point of a job for as long as it looks: released within SQLite's five-second wait. To
-//! keep a check at one file, it names a pipe, which the check reads until something writes to it.
+//! keep a check at one file, it names a pipe, which the check reads until its write end is
+//! closed.
 
 #[cfg(test)]
 mod tests {
@@ -8,15 +9,19 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use aeri_core::{FieldName, FileChange, Tags};
     use aeri_engine::FakeSink;
     use aeri_library::read_track;
     use aeri_player::{ChangeSet, FileStamp, Job, JobKind, Player, PlayerError, ScanReport};
+    use fs_err::os::unix::fs::OpenOptionsExt as _;
     use rusqlite::Connection;
+    use rustix::fs::OFlags;
+    use rustix::io::Errno;
     use tempfile::TempDir;
-    use tokio::task::JoinHandle;
+    use tokio::sync::oneshot;
+    use tokio::task::{JoinError, JoinHandle};
     use tokio::time::timeout;
 
     const PATIENCE: Duration = Duration::from_secs(10);
@@ -319,14 +324,83 @@ mod tests {
         (changes, pipe)
     }
 
-    /// Lets what reads the pipe find it empty.
-    fn release(pipe: &Path) {
-        drop(
-            fs_err::OpenOptions::new()
-                .write(true)
-                .open(pipe)
-                .expect("something reads it"),
-        );
+    /// The write end of a pipe a check is reading. Until it is released, or dropped, the check
+    /// is at that file.
+    struct Held {
+        writer: Option<fs_err::File>,
+        pipe: PathBuf,
+    }
+
+    /// Waits for the check to open `pipe`. A job's count of files done does not say that the
+    /// next one is open: a check that is stopped or dropped before that never opens it.
+    async fn hold(pipe: &Path) -> Held {
+        let (opened, writer) = oneshot::channel();
+        let path = pipe.to_owned();
+        // Opening for writing blocks until there is a reader. It has a thread of its own, which
+        // the end of a failed test does not wait for.
+        std::thread::Builder::new()
+            .name("test-pipe-writer".to_owned())
+            .spawn(move || {
+                let file = fs_err::OpenOptions::new().write(true).open(path);
+                drop(opened.send(file));
+            })
+            .expect("the thread starts");
+        let writer = timeout(PATIENCE, writer)
+            .await
+            .expect("timed out waiting for the check to open the pipe")
+            .expect("the pipe's thread answers")
+            .expect("the pipe opens");
+        Held {
+            writer: Some(writer),
+            pipe: pipe.to_owned(),
+        }
+    }
+
+    impl Held {
+        /// Lets the check find the pipe empty, and returns once it has stopped reading it.
+        fn release(self) {
+            drop(self);
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            drop(self.writer.take());
+            // macOS can lose the end of file: a reader that is on its way to sleep as the last
+            // writer closes sleeps for good. Closing a later writer wakes it. Opening without
+            // blocking is refused once nothing reads the pipe.
+            let deadline = Instant::now() + PATIENCE;
+            loop {
+                std::thread::sleep(Duration::from_millis(1));
+                // The standard library's own open: an error of `fs_err` hides the system's number.
+                let again = fs_err::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(OFlags::NONBLOCK.bits().cast_signed())
+                    .options()
+                    .open(&self.pipe);
+                match again {
+                    Err(error) if error.raw_os_error() == Some(Errno::NXIO.raw_os_error()) => {
+                        return;
+                    }
+                    Ok(writer) if Instant::now() < deadline => drop(writer),
+                    // A second panic would abort the run and lose the first one's message.
+                    _ if std::thread::panicking() => return,
+                    outcome => {
+                        panic!(
+                            "timed out waiting for the check to leave {}: {outcome:?}",
+                            self.pipe.display()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a check's task ends with.
+    async fn answer<T>(running: JoinHandle<T>) -> Result<T, JoinError> {
+        timeout(PATIENCE, running)
+            .await
+            .expect("timed out waiting for the check to answer")
     }
 
     fn progress(job: &Job) -> (u64, Option<u64>) {
@@ -355,12 +429,15 @@ mod tests {
             jobs.iter().any(|job| job.done == 1)
         })
         .await;
-        release(&pipe);
+        hold(&pipe).await.release();
 
         assert_eq!(jobs.len(), 1);
         assert!(is_check_of(&jobs[0], &changes), "{jobs:?}");
         assert_eq!(progress(&jobs[0]), (1, Some(3)));
-        let report = running.await.expect("joined").expect("it is checked");
+        let report = answer(running)
+            .await
+            .expect("joined")
+            .expect("it is checked");
         assert!(!report.passed(), "a pipe is no music file");
         jobs_when(&player, "the check to leave", <[Job]>::is_empty).await;
     }
@@ -379,9 +456,15 @@ mod tests {
             jobs.iter().any(|job| job.done == 1)
         })
         .await;
+        let held = hold(&pipe).await;
         running.abort();
-        assert!(running.await.expect_err("it was dropped").is_cancelled());
-        release(&pipe);
+        assert!(
+            answer(running)
+                .await
+                .expect_err("it was dropped")
+                .is_cancelled()
+        );
+        held.release();
 
         jobs_when(&player, "the check to leave", <[Job]>::is_empty).await;
     }
@@ -462,10 +545,11 @@ mod tests {
             jobs.iter().any(|job| job.done == 1)
         })
         .await;
+        let held = hold(&pipe).await;
         ask_to_stop(&jobs[0]);
-        release(&pipe);
+        held.release();
 
-        let report = running.await.expect("joined").expect("it answers");
+        let report = answer(running).await.expect("joined").expect("it answers");
         assert_eq!(report.files.len(), 2, "{report:?}");
         assert_eq!(
             *report.not_attempted,
