@@ -10,6 +10,7 @@
 //! [`Analyzer::measure`] ends its scan after the blocks then being decoded.
 
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -126,9 +127,9 @@ impl Analyzer {
             .acquire_owned()
             .await
             .expect("the semaphore is never closed");
-        let cores = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
         let pool = ThreadPoolBuilder::new()
-            .num_threads((cores / 2).max(1))
+            .num_threads(threads_for(cores))
             .thread_name(|index| format!("aeri-analysis-{index}"))
             .build()
             .map_err(|error| ScanError::Threads {
@@ -150,6 +151,11 @@ impl Analyzer {
         });
         answered.await.map_err(|_| ScanError::Lost)
     }
+}
+
+/// Half of `cores`, and at least one, so that playing and drawing go on undisturbed.
+fn threads_for(cores: usize) -> usize {
+    (cores / 2).max(1)
 }
 
 /// What the file at `path` measures, or `None` when `abandoned` said nobody wants to know.
@@ -176,7 +182,7 @@ fn loudness(
     let (channels, rate) = (spec.channels.get(), spec.sample_rate.get());
     let shape = |_| MeasureError::Shape { channels, rate };
     let mut meter =
-        EbuR128::new(channels.into(), rate, Mode::I | Mode::SAMPLE_PEAK).map_err(shape)?;
+        EbuR128::new(channels.into(), rate, Mode::I.union(Mode::SAMPLE_PEAK)).map_err(shape)?;
     for (index, channel) in (0..).zip(layout(channels)) {
         meter.set_channel(index, *channel).map_err(shape)?;
     }
@@ -274,6 +280,18 @@ mod tests {
             .expect("nobody abandoned it")
             .expect("it is measured")
             .gain_db
+    }
+
+    #[test]
+    fn a_scan_takes_half_the_cores_and_at_least_one() {
+        let taken: Vec<_> = [1, 2, 3, 8, 11].map(threads_for).into();
+
+        assert_eq!(taken, [1, 1, 1, 4, 5]);
+    }
+
+    #[test]
+    fn an_analyzer_says_what_it_is() {
+        assert_eq!(format!("{:?}", Analyzer::new()), "Analyzer { .. }");
     }
 
     #[test]

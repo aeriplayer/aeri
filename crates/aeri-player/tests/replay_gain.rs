@@ -148,6 +148,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_plan_and_its_report_count_the_tracks_each_once() {
+        let world = World::new();
+        let first = world.put("a.flac");
+        let second = world.put("b.flac");
+        let (player, ..) = world.open().await;
+
+        let planned = plan(&player, &[&first, &second, &first], false);
+
+        assert_eq!((planned.len(), planned.is_empty()), (2, false));
+        assert_eq!(measure(&player, planned).await.measured(), 2);
+    }
+
+    #[tokio::test]
     async fn a_file_that_cannot_be_read_or_panics_is_reported_and_the_rest_are_measured() {
         let world = World::new();
         let good = world.put("good.flac");
