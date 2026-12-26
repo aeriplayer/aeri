@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use aeri_script::{Fallbacks, Query};
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{
+    AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+};
 
 use super::{Filter, is_chosen};
 use crate::browse::Part;
@@ -209,4 +211,25 @@ fn the_menu_adds_a_value_to_the_playlist_picked_and_chooses_nothing(app: &mut Te
     assert_eq!(*playlist, other, "the autoplaylist is not offered");
     assert_eq!(tracks.len(), 2);
     assert_eq!(chosen_len(cx, &rig), 3, "Pop stays chosen");
+}
+
+#[gpui_kit::test]
+fn the_menu_queues_a_values_tracks(app: &mut TestAppContext) {
+    let (rig, _view, cx) = harness(app);
+    redraw(cx);
+    let at = point(px(100.0), tokens::ROW_HEIGHT * 3.5);
+
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in ["down", "down", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
+
+    let sent = rig.sent();
+    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+        panic!("one enqueue, got {sent:?}");
+    };
+    assert_eq!(tracks.len(), 2);
 }

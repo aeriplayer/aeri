@@ -574,13 +574,17 @@ fn the_menu_and_the_key_queue_the_selected_entries(app: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn rows_of_the_library_cannot_be_queued(app: &mut TestAppContext) {
+fn rows_of_the_library_are_queued_as_tracks(app: &mut TestAppContext) {
     let (harness, cx) = selection_harness(app);
 
     click(cx, row(entry_row(0)));
     cx.simulate_keystrokes("q");
 
-    assert_eq!(harness.sent(), []);
+    let sent = harness.sent();
+    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+        panic!("one enqueue, got {sent:?}");
+    };
+    assert_eq!(tracks.len(), 1);
 }
 
 #[gpui_kit::test]

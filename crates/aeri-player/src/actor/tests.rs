@@ -28,11 +28,11 @@ struct Harness {
 }
 
 impl Harness {
-    fn at(&self, index: usize) -> Position {
-        Position {
+    fn at(&self, index: usize) -> Item {
+        Item::Entry(Position {
             playlist: self.list,
             entry: self.ids[index],
-        }
+        })
     }
 
     fn ask<T>(&mut self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, PlayerError> {
@@ -128,8 +128,8 @@ fn a_stopped_player_is_not_active_and_does_not_fill_the_slot() {
 #[test]
 fn a_player_is_active_when_something_plays_or_has_been_taken() {
     let mut harness = harness(&["sine.flac", "sine.flac"]);
-    let offer = |position| Offer {
-        position,
+    let offer = |item| Offer {
+        item,
         track: stranger(),
     };
 
@@ -180,17 +180,20 @@ fn a_changed_answer_is_offered_and_clearing_it_empties_the_slot() {
 fn unreported_offers_are_kept_up_to_a_limit_and_the_oldest_go_first() {
     let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
     harness.play();
-    let (x, y) = (harness.at(1), harness.at(2));
+    let (list, x, y) = (harness.list, harness.ids[1], harness.ids[2]);
 
     for round in 0..(UNREPORTED_OFFERS + 4) {
         let entry = if round % 2 == 0 { y } else { x };
         harness
             .actor
             .sequence
-            .enqueue(entry.playlist, &[entry.entry])
+            .enqueue(list, &[entry])
             .expect("exists");
         harness.actor.refill();
-        harness.actor.sequence.take(entry);
+        harness.actor.sequence.take(Item::Entry(Position {
+            playlist: list,
+            entry,
+        }));
         assert_eq!(
             harness.actor.offers.len(),
             (round + 2).min(UNREPORTED_OFFERS),
@@ -231,14 +234,14 @@ fn hearing_a_taken_track_makes_it_the_current_one_and_clears_the_failure_count()
     harness.actor.on_event(EngineEvent::NowPlaying(stranger()));
     assert_eq!(harness.actor.failures, 3);
     assert_eq!(
-        harness.actor.playing.as_ref().map(|o| o.position),
+        harness.actor.playing.as_ref().map(|o| o.item.clone()),
         Some(harness.at(0))
     );
 
     harness.actor.on_event(EngineEvent::NowPlaying(slot));
     assert_eq!(harness.actor.failures, 0);
     assert_eq!(
-        harness.actor.playing.as_ref().map(|o| o.position),
+        harness.actor.playing.as_ref().map(|o| o.item.clone()),
         Some(harness.at(1))
     );
     assert!(harness.actor.taken.is_empty());
@@ -306,7 +309,7 @@ fn an_end_event_while_the_engine_is_playing_is_stale_and_ignored() {
     harness.actor.on_event(EngineEvent::Ended);
 
     assert_eq!(
-        harness.actor.playing.as_ref().map(|o| o.position),
+        harness.actor.playing.as_ref().map(|o| o.item.clone()),
         Some(harness.at(0))
     );
     assert_eq!(harness.actor.offers.len(), 1);
@@ -321,7 +324,7 @@ fn when_playback_ended_and_the_sequence_has_a_next_it_is_started() {
     harness.actor.on_event(EngineEvent::Ended);
 
     assert_eq!(
-        harness.actor.playing.as_ref().map(|o| o.position),
+        harness.actor.playing.as_ref().map(|o| o.item.clone()),
         Some(harness.at(1))
     );
 }
@@ -374,7 +377,7 @@ fn an_output_failure_from_before_the_last_play_is_ignored() {
     });
 
     assert_eq!(
-        harness.actor.playing.as_ref().map(|o| o.position),
+        harness.actor.playing.as_ref().map(|o| o.item.clone()),
         Some(harness.at(0))
     );
     assert!(harness.actor.transport().is_some());
@@ -401,12 +404,15 @@ fn an_output_failure_after_a_take_leaves_the_order_at_the_entry_heard() {
 
     lost(&mut harness, playing, Some(HALF));
 
-    let position = harness.at(0);
+    let item = harness.at(0);
     assert_eq!(
         harness.actor.resume,
-        Some(ResumePoint { position, at: HALF })
+        Some(ResumePoint {
+            item: item.clone(),
+            at: HALF
+        })
     );
-    assert_eq!(harness.actor.sequence.current(), Some(position));
+    assert_eq!(harness.actor.sequence.current(), Some(item));
     assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
 }
 
@@ -422,7 +428,11 @@ fn an_output_failure_naming_a_taken_track_carries_on_with_it() {
     lost(&mut harness, slot, Some(Duration::ZERO));
 
     assert_eq!(
-        harness.actor.resume.map(|resume| resume.position),
+        harness
+            .actor
+            .resume
+            .as_ref()
+            .map(|resume| resume.item.clone()),
         Some(harness.at(1))
     );
 }
@@ -458,7 +468,7 @@ fn a_track_lost_once_heard_to_its_end_leaves_nothing_to_resume() {
     assert_eq!(harness.actor.resume, None);
     harness.play();
     assert_eq!(
-        harness.actor.playing.as_ref().map(|o| o.position),
+        harness.actor.playing.as_ref().map(|o| o.item.clone()),
         Some(harness.at(1))
     );
 }
@@ -485,7 +495,7 @@ fn where_an_output_failure_left_off_is_stored_at_once() {
     // The harness builds its sequence in memory; the library keeps only entries it has.
     let (list, ids) = (harness.list, harness.ids.clone());
     harness.actor.send(persist::create_playlist(list, "list"));
-    let entry = harness.actor.track_at(harness.at(0)).expect("exists");
+    let entry = harness.actor.track_at(&harness.at(0)).expect("exists");
     harness.actor.send(persist::append(list, &ids, &[entry]));
     harness.play();
     // The entry is already stored as playing, so only how far in has changed.
@@ -673,7 +683,7 @@ fn a_search_over_the_library_from_before_a_move_leaves_the_entry_its_id_and_queu
     assert_eq!(entries(&harness), moved);
     assert_eq!(
         harness.actor.sequence.queue().collect::<Vec<_>>(),
-        [position]
+        [Item::Entry(position)]
     );
 
     // The snapshot with the move is published, and the query is run over it.
@@ -687,7 +697,7 @@ fn a_search_over_the_library_from_before_a_move_leaves_the_entry_its_id_and_queu
     assert_eq!(entries(&harness), moved);
     assert_eq!(
         harness.actor.sequence.queue().collect::<Vec<_>>(),
-        [position]
+        [Item::Entry(position)]
     );
     answer
         .try_recv()

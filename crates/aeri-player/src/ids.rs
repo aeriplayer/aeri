@@ -2,6 +2,9 @@
 
 use std::fmt;
 use std::num::NonZeroU64;
+use std::sync::Arc;
+
+use aeri_core::Track;
 
 /// Names a playlist. An index names a position, and positions move under every edit; an id
 /// names the playlist itself.
@@ -58,6 +61,61 @@ pub struct Position {
     /// The entry.
     pub entry: EntryId,
 }
+
+/// What is queued or played: an entry of a playlist, or a track on its own, which is in none.
+///
+/// Two tracks on their own are the same item when they are the same file, whatever their tags
+/// say: the file is what is queued, and its tags may be read again while it waits.
+#[derive(Debug, Clone)]
+pub enum Item {
+    /// An entry of a playlist.
+    Entry(Position),
+    /// A track on its own.
+    Track(Arc<Track>),
+}
+
+impl Item {
+    /// The entry, unless this is a track on its own.
+    #[must_use]
+    pub const fn entry(&self) -> Option<Position> {
+        match self {
+            Self::Entry(position) => Some(*position),
+            Self::Track(_) => None,
+        }
+    }
+
+    /// Gives a track on its own the one `newer` answers with for it. Says whether it did.
+    pub(crate) fn retrack(&mut self, newer: impl Fn(&Track) -> Option<Arc<Track>>) -> bool {
+        let Self::Track(track) = self else {
+            return false;
+        };
+        let Some(newer) =
+            newer(track).filter(|newer| !Arc::ptr_eq(newer, track) && **newer != **track)
+        else {
+            return false;
+        };
+        *track = newer;
+        true
+    }
+}
+
+impl From<Position> for Item {
+    fn from(position: Position) -> Self {
+        Self::Entry(position)
+    }
+}
+
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Entry(one), Self::Entry(other)) => one == other,
+            (Self::Track(one), Self::Track(other)) => one.source == other.source,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Item {}
 
 /// The two counters. Starting at one keeps every id non-zero.
 #[derive(Debug)]

@@ -229,7 +229,7 @@ pub(crate) fn stored_position(directory: &Path) -> Option<Duration> {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
     let player = Player::with_fake_sink(sink, 7, &directory.join("library.db"))
         .expect("the earlier player is gone");
-    let resume = player.subscribe().borrow().resume;
+    let resume = player.subscribe().borrow().resume.clone();
     resume.map(|resume| resume.at)
 }
 

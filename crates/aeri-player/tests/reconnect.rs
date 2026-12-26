@@ -169,8 +169,14 @@ mod tests {
         assert_eq!(world.entries(list), moved);
         assert_eq!(world.entries(auto), [(auto_ids[0], new.clone())]);
         assert_eq!(world.state().queue.len(), 1);
-        assert_eq!(world.state().queue[0].entry, ids[1]);
-        assert_eq!(world.state().current.map(|at| at.entry), Some(ids[0]));
+        assert_eq!(
+            world.state().queue[0].entry().expect("an entry").entry,
+            ids[1]
+        );
+        assert_eq!(
+            world.state().current.and_then(|at| Some(at.entry()?.entry)),
+            Some(ids[0])
+        );
 
         let world = world.reopened();
         world
@@ -180,11 +186,41 @@ mod tests {
             .await;
         assert_eq!(world.entries(list), moved);
         assert_eq!(world.entries(auto), [(auto_ids[0], new)]);
-        assert_eq!(world.state().queue[0].entry, ids[1]);
         assert_eq!(
-            world.state().resume.map(|resume| resume.position.entry),
+            world.state().queue[0].entry().expect("an entry").entry,
+            ids[1]
+        );
+        assert_eq!(
+            world
+                .state()
+                .resume
+                .and_then(|resume| Some(resume.item.entry()?.entry)),
             Some(ids[0])
         );
+    }
+
+    #[tokio::test]
+    async fn a_queued_file_that_is_in_no_playlist_follows_it_when_it_moves() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        world.player.enqueue_files(vec![old]).await.expect("queued");
+        let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
+
+        world
+            .player
+            .reconnect(old, new.clone())
+            .await
+            .expect("reconnects");
+
+        let queued = |world: &World| {
+            let state = world.state();
+            let track = state.queue.first().and_then(|item| state.track(item));
+            track.map(|track| track.source.clone())
+        };
+        assert_eq!(queued(&world), Some(Source::File(new.clone())));
+        let world = world.reopened();
+        assert_eq!(queued(&world), Some(Source::File(new)));
     }
 
     #[tokio::test]
@@ -216,7 +252,10 @@ mod tests {
 
         assert_eq!(moved.expect("accepts"), asked);
         assert_eq!(world.entries(list), [(ids[0], new)]);
-        assert_eq!(world.state().queue[0].entry, ids[0]);
+        assert_eq!(
+            world.state().queue[0].entry().expect("an entry").entry,
+            ids[0]
+        );
     }
 
     #[tokio::test]
@@ -294,9 +333,16 @@ mod tests {
 
         assert_eq!(world.entries(auto), [(older, new.clone())]);
         let state = world.state();
-        assert_eq!(state.current.map(|at| at.entry), Some(older));
         assert_eq!(
-            state.queue.iter().map(|at| at.entry).collect::<Vec<_>>(),
+            state.current.and_then(|at| Some(at.entry()?.entry)),
+            Some(older)
+        );
+        assert_eq!(
+            state
+                .queue
+                .iter()
+                .filter_map(|at| Some(at.entry()?.entry))
+                .collect::<Vec<_>>(),
             [older]
         );
         let world = world.reopened();
@@ -306,12 +352,15 @@ mod tests {
                 .state()
                 .queue
                 .iter()
-                .map(|at| at.entry)
+                .filter_map(|at| Some(at.entry()?.entry))
                 .collect::<Vec<_>>(),
             [older]
         );
         assert_eq!(
-            world.state().resume.map(|resume| resume.position.entry),
+            world
+                .state()
+                .resume
+                .and_then(|resume| Some(resume.item.entry()?.entry)),
             Some(older)
         );
     }
@@ -511,8 +560,14 @@ mod tests {
         assert_eq!(world.entries(list), [(ids[0], new.clone())]);
         assert_eq!(world.entries(auto), [(in_auto, new)]);
         assert_eq!(world.state().queue.len(), 1);
-        assert_eq!(world.state().queue[0].entry, in_auto);
-        assert_eq!(world.state().current.map(|at| at.entry), Some(ids[0]));
+        assert_eq!(
+            world.state().queue[0].entry().expect("an entry").entry,
+            in_auto
+        );
+        assert_eq!(
+            world.state().current.and_then(|at| Some(at.entry()?.entry)),
+            Some(ids[0])
+        );
     }
 
     #[tokio::test]

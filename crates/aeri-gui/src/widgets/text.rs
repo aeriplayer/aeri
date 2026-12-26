@@ -57,14 +57,28 @@ impl Render for Text {
 /// `format` rendered for the track that is current, or nothing when there is none.
 pub(crate) fn current_track_text(format: &Format, state: &PlayerState) -> String {
     let mut out = String::new();
-    if let Some(position) = state.current
-        && let Some(entry) = state
-            .playlists
-            .iter()
-            .find(|playlist| playlist.id() == position.playlist)
-            .and_then(|playlist| playlist.get(position.entry))
-    {
-        format.render_into(&entry.track, &mut out);
+    if let Some(track) = state.current.as_ref().and_then(|item| state.track(item)) {
+        format.render_into(track, &mut out);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use aeri_core::{Source, Track};
+    use aeri_player::Item;
+
+    use super::*;
+
+    #[test]
+    fn a_track_that_is_in_no_playlist_is_shown_while_it_plays() {
+        let mut state = crate::testing::seed().state;
+        let track = Track::new(Source::File("loose.flac".into()));
+        state.current = Some(Item::Track(Arc::new(track)));
+        let format = Format::parse("{filename}", &Fallbacks::default()).expect("parses");
+
+        assert_eq!(current_track_text(&format, &state), "loose");
+    }
 }

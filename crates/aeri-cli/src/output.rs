@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use aeri_core::{PlaybackState, Transport, Volume};
 use aeri_player::{
-    Album, AlbumBy, ApplyError, BackupCopy, CopyReason, Normalization, PlaybackOrder, PlayerState,
-    Playlist, Position, Restored, UnmeasuredError,
+    Album, AlbumBy, ApplyError, BackupCopy, CopyReason, Item, Normalization, PlaybackOrder,
+    PlayerState, Playlist, Position, Restored, UnmeasuredError,
 };
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
@@ -49,7 +49,10 @@ pub(crate) struct Status {
 impl Status {
     pub(crate) fn of(state: &PlayerState) -> Self {
         Self {
-            place: place(&state.playlists, state.current),
+            place: place(
+                &state.playlists,
+                state.current.as_ref().and_then(Item::entry),
+            ),
             order: state.order,
             volume: state.volume,
             stop_after_current: state.stop_after_current,

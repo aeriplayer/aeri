@@ -1,13 +1,14 @@
 //! The player's state in the library's terms, and back.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackOrder, ReplayGainMode, Source, Track, Volume};
-use aeri_library::{Edit, Resume, Session, State};
+use aeri_library::{Edit, Resume, Session, State, StoredItem};
 use aeri_script::{Fallbacks, Query};
 
-use crate::ids::{EntryId, PlaylistId, Position};
+use crate::ids::{EntryId, Item, PlaylistId, Position};
 use crate::playlist::{Entry, Fill, Playlist};
 use crate::sequence::{Parts, Sequence};
 use crate::state::ResumePoint;
@@ -66,35 +67,47 @@ pub(crate) fn restore(seed: u64, session: Session, fallbacks: &Fallbacks) -> Res
             entry,
         })
     };
-    let queue = session
-        .queue
-        .iter()
-        .filter_map(|entry| position_of(*entry))
-        .collect();
+    let item_of = |stored: &StoredItem<Arc<Track>>| match stored {
+        StoredItem::Entry(entry) => position_of(*entry).map(Item::Entry),
+        StoredItem::Track(track) => Some(Item::Track(Arc::clone(track))),
+    };
+    let queue = session.queue.iter().filter_map(item_of).collect();
 
     let state = session.state;
-    let resume = state.and_then(|state| state.resume).and_then(|resume| {
-        Some(ResumePoint {
-            position: position_of(resume.entry)?,
-            at: resume.position,
-        })
-    });
+    let resume = state
+        .as_ref()
+        .and_then(|state| state.resume.as_ref())
+        .and_then(|resume| {
+            Some(ResumePoint {
+                item: item_of(&resume.item)?,
+                at: resume.position,
+            })
+        });
     let sequence = Sequence::from_parts(
         seed,
         Parts {
             playlists,
             queue,
             active: state
+                .as_ref()
                 .and_then(|state| state.active)
                 .and_then(PlaylistId::from_stored),
-            order: state.map_or_else(PlaybackOrder::default, |state| state.order),
-            current: resume.map(|resume| resume.position),
+            order: state
+                .as_ref()
+                .map_or_else(PlaybackOrder::default, |state| state.order),
+            current: resume.as_ref().map(|resume| resume.item.clone()),
+            cursor: state
+                .as_ref()
+                .and_then(|state| state.cursor)
+                .and_then(EntryId::from_stored),
         },
     );
     Restored {
         sequence,
-        volume: state.map_or(Volume::UNITY, |state| state.volume),
-        replay_gain: state.map_or_else(ReplayGainMode::default, |state| state.replay_gain),
+        volume: state.as_ref().map_or(Volume::UNITY, |state| state.volume),
+        replay_gain: state
+            .as_ref()
+            .map_or_else(ReplayGainMode::default, |state| state.replay_gain),
         resume,
     }
 }
@@ -169,14 +182,26 @@ pub(crate) fn reorder(playlist: PlaylistId, order: &[EntryId]) -> Edit {
     }
 }
 
-pub(crate) fn queue(queue: &[Position]) -> Edit {
-    Edit::SetQueue(queue.iter().map(|position| position.entry.get()).collect())
+pub(crate) fn queue(queue: &[Item]) -> Edit {
+    Edit::SetQueue(queue.iter().filter_map(stored).collect())
+}
+
+/// `item` as it is stored; a track that is not a file is not.
+fn stored(item: &Item) -> Option<StoredItem<PathBuf>> {
+    match item {
+        Item::Entry(position) => Some(StoredItem::Entry(position.entry.get())),
+        Item::Track(track) => track
+            .source
+            .file()
+            .map(|path| StoredItem::Track(path.to_owned())),
+    }
 }
 
 /// The player's state apart from playlists and queue, with where playback was.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Kept {
     pub(crate) active: Option<PlaylistId>,
+    pub(crate) cursor: Option<EntryId>,
     pub(crate) resume: Option<ResumePoint>,
     pub(crate) order: PlaybackOrder,
     pub(crate) volume: Volume,
@@ -186,9 +211,12 @@ pub(crate) struct Kept {
 impl Kept {
     /// Whether anything but how far into the track playback was has changed.
     pub(crate) fn differs_apart_from_the_offset(&self, other: &Self) -> bool {
-        let entry = |kept: &Self| kept.resume.map(|resume| resume.position);
+        fn item(kept: &Kept) -> Option<&Item> {
+            kept.resume.as_ref().map(|resume| &resume.item)
+        }
         self.active != other.active
-            || entry(self) != entry(other)
+            || self.cursor != other.cursor
+            || item(self) != item(other)
             || self.order != other.order
             || self.volume != other.volume
             || self.replay_gain != other.replay_gain
@@ -197,9 +225,12 @@ impl Kept {
     pub(crate) fn edit(&self) -> Edit {
         Edit::SetState(State {
             active: self.active.map(PlaylistId::get),
-            resume: self.resume.map(|resume| Resume {
-                entry: resume.position.entry.get(),
-                position: resume.at,
+            cursor: self.cursor.map(EntryId::get),
+            resume: self.resume.as_ref().and_then(|resume| {
+                Some(Resume {
+                    item: stored(&resume.item)?,
+                    position: resume.at,
+                })
             }),
             order: self.order,
             volume: self.volume,
@@ -219,8 +250,9 @@ mod tests {
         let playlist = PlaylistId::from_stored(2).expect("non-zero");
         Kept {
             active: Some(playlist),
+            cursor: Some(entry),
             resume: Some(ResumePoint {
-                position: Position { playlist, entry },
+                item: Item::Entry(Position { playlist, entry }),
                 at: Duration::from_secs(30),
             }),
             order: PlaybackOrder::Default,
@@ -249,10 +281,10 @@ mod tests {
     fn each_other_field_is_a_difference_on_its_own() {
         let playlist = PlaylistId::from_stored(9);
         let elsewhere = ResumePoint {
-            position: Position {
+            item: Item::Entry(Position {
                 playlist: playlist.expect("non-zero"),
                 entry: EntryId::from_stored(8).expect("non-zero"),
-            },
+            }),
             at: Duration::from_secs(30),
         };
         let changes = [
@@ -262,6 +294,10 @@ mod tests {
             },
             Kept {
                 resume: Some(elsewhere),
+                ..kept()
+            },
+            Kept {
+                cursor: None,
                 ..kept()
             },
             Kept {

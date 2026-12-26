@@ -183,8 +183,11 @@ impl Player {
         let restored = persist::restore(seed, library.session()?, &fallbacks);
         let engine = make_engine(inbox.clone())?;
         let playback = engine.subscribe();
-        let (volume, replay_gain, resume) =
-            (restored.volume, restored.replay_gain, restored.resume);
+        let (volume, replay_gain, resume) = (
+            restored.volume,
+            restored.replay_gain,
+            restored.resume.clone(),
+        );
         if volume != Volume::UNITY {
             block_on(engine.set_volume(volume))?;
         }
@@ -703,6 +706,30 @@ impl Player {
             reply,
         })
         .await
+    }
+
+    /// Adds each file to the back of the queue, in the order given, as a track on its own that
+    /// is in no playlist. Tags are read as [`append`](Self::append) reads them.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] if the library fails.
+    pub async fn enqueue_files(&self, paths: Vec<PathBuf>) -> Result<(), PlayerError> {
+        let tracks = self.library.tracks(paths).await?;
+        self.request(|reply| Command::EnqueueTracks { tracks, reply })
+            .await
+    }
+
+    /// As [`enqueue_files`](Self::enqueue_files), for tracks already built, as
+    /// [`append_tracks`](Self::append_tracks) is to [`append`](Self::append).
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Stopped`] if the player thread has exited.
+    #[cfg(feature = "test-util")]
+    pub async fn enqueue_tracks(&self, tracks: Vec<Arc<Track>>) -> Result<(), PlayerError> {
+        self.request(|reply| Command::EnqueueTracks { tracks, reply })
+            .await
     }
 
     /// Changes how the active playlist is played through.

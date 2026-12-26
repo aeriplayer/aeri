@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::block_on::block_on;
 use crate::error::{PlayerError, SequenceError};
-use crate::ids::{EntryId, PlaylistId, Position};
+use crate::ids::{EntryId, Item, PlaylistId, Position};
 use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::persist::{self, Kept, Restored};
 use crate::playlist::Fill;
@@ -38,7 +38,7 @@ const UNREPORTED_OFFERS: usize = 16;
 /// names this offer and no other, however often the same entry is offered.
 #[derive(Debug)]
 struct Offer {
-    position: Position,
+    item: Item,
     track: Arc<Track>,
 }
 
@@ -62,7 +62,7 @@ pub(crate) struct Actor {
     /// Offered to the engine's slot, with no report yet of what became of them.
     offers: VecDeque<Offer>,
     /// What the engine's slot holds, as far as this thread knows.
-    in_slot: Option<Position>,
+    in_slot: Option<Item>,
     /// Taken from the slot by the engine and not yet heard, first taken first.
     taken: VecDeque<Offer>,
     /// The entry being heard.
@@ -76,7 +76,7 @@ pub(crate) struct Actor {
     /// Where `play` starts, after a restore or an output failure.
     resume: Option<ResumePoint>,
     /// The queue as the library has it.
-    stored_queue: Vec<Position>,
+    stored_queue: Vec<Item>,
     /// The rest of the state as the library has it, apart from how far into the track.
     stored: Option<Kept>,
     /// Runs the queries of autoplaylists, off this thread.
@@ -137,7 +137,8 @@ impl Actor {
         let stored_queue = sequence.queue().collect();
         let stored = Some(Kept {
             active: sequence.active(),
-            resume,
+            cursor: sequence.cursor(),
+            resume: resume.clone(),
             order: sequence.order(),
             volume,
             replay_gain,
@@ -193,7 +194,7 @@ impl Actor {
 
     pub(crate) fn snapshot(
         sequence: &Sequence,
-        playing: Option<Position>,
+        playing: Option<Item>,
         resume: Option<ResumePoint>,
         volume: Volume,
         replay_gain: ReplayGainMode,
@@ -214,8 +215,8 @@ impl Actor {
     fn publish(&mut self) {
         self.publishers.state.send_replace(Self::snapshot(
             &self.sequence,
-            self.playing.as_ref().map(|offer| offer.position),
-            self.resume,
+            self.playing.as_ref().map(|offer| offer.item.clone()),
+            self.resume.clone(),
             self.volume,
             self.replay_gain,
         ));
@@ -236,15 +237,19 @@ impl Actor {
         let resume = self
             .playing
             .as_ref()
-            .map_or(self.resume, |offer| {
-                Some(ResumePoint {
-                    position: offer.position,
-                    at: at.unwrap_or_else(|| self.offset()),
-                })
-            })
-            .filter(|resume| self.track_at(resume.position).is_some());
+            .map_or_else(
+                || self.resume.clone(),
+                |offer| {
+                    Some(ResumePoint {
+                        item: offer.item.clone(),
+                        at: at.unwrap_or_else(|| self.offset()),
+                    })
+                },
+            )
+            .filter(|resume| self.track_at(&resume.item).is_some());
         Kept {
             active: self.sequence.active(),
+            cursor: self.sequence.cursor(),
             resume,
             order: self.sequence.order(),
             volume: self.volume,
@@ -262,7 +267,7 @@ impl Actor {
     /// Stores the queue and the state when they have changed. How far into the track is not a
     /// change: it is stored by [`save_position`](Self::save_position), on pause, seek and exit.
     fn persist(&mut self) {
-        let queue: Vec<Position> = self.sequence.queue().collect();
+        let queue: Vec<Item> = self.sequence.queue().collect();
         if queue != self.stored_queue {
             self.send(persist::queue(&queue));
             self.stored_queue = queue;
@@ -289,7 +294,8 @@ impl Actor {
     fn prune_resume(&mut self) {
         if self
             .resume
-            .is_some_and(|resume| self.track_at(resume.position).is_none())
+            .as_ref()
+            .is_some_and(|resume| self.track_at(&resume.item).is_none())
         {
             self.resume = None;
         }
@@ -494,28 +500,32 @@ impl Actor {
             kept,
         } in dropped
         {
-            let gone = Position { playlist, entry };
-            let kept = Position {
+            let gone = Item::Entry(Position { playlist, entry });
+            let kept = Item::Entry(Position {
                 playlist,
                 entry: kept,
-            };
-            let resume = self.resume.as_mut().map(|resume| &mut resume.position);
+            });
+            let resume = self.resume.as_mut().map(|resume| &mut resume.item);
             let offered = self.playing.iter_mut().chain(&mut self.taken);
-            for position in resume
+            for item in resume
                 .into_iter()
-                .chain(offered.map(|offer| &mut offer.position))
+                .chain(offered.map(|offer| &mut offer.item))
             {
-                if *position == gone {
-                    *position = kept;
+                if *item == gone {
+                    *item = kept.clone();
                 }
             }
             self.send(persist::remove(playlist, &[entry]));
         }
+        // Taken out while the tracks are changed, which borrows all of `self`.
+        let moves = std::mem::take(&mut self.moves);
+        self.retrack(|track| relocated(&moves, track, snapshot));
+        self.moves = moves;
         // The slot may hold a track by its old path, which can no longer be opened. A dropped
         // entry there needs nothing: the refill takes it out.
-        let stale = self.in_slot.is_some_and(|position| {
-            self.track_at(position).is_some_and(|track| {
-                let offered = self.offers.iter().rev().find(|o| o.position == position);
+        let stale = self.in_slot.as_ref().is_some_and(|item| {
+            self.track_at(item).is_some_and(|track| {
+                let offered = self.offers.iter().rev().find(|o| o.item == *item);
                 offered.is_some_and(|offer| offer.track.source != track.source)
             })
         });
@@ -531,9 +541,31 @@ impl Actor {
         // A new file where a moved one was is its own track.
         self.moves.forget(|path| snapshot.get(path).is_some());
         self.follow_moves(&snapshot);
-        if self.sequence.follow(|path| snapshot.get(path).cloned()) {
+        let newest = |path: &std::path::Path| snapshot.get(path).cloned();
+        let entries = self.sequence.follow(newest);
+        if self.retrack(|track| newest_of(track, newest)) || entries {
             self.publish();
         }
+    }
+
+    /// Gives every track held on its own, here and in the sequence, the one `newer` answers
+    /// with for it. Says whether there was one.
+    fn retrack(&mut self, newer: impl Fn(&Track) -> Option<Arc<Track>>) -> bool {
+        let mut changed = self.sequence.retrack(&newer);
+        let resume = self.resume.as_mut().map(|resume| &mut resume.item);
+        let offered = self
+            .playing
+            .iter_mut()
+            .chain(&mut self.taken)
+            .chain(&mut self.offers);
+        for item in resume
+            .into_iter()
+            .chain(&mut self.in_slot)
+            .chain(offered.map(|offer| &mut offer.item))
+        {
+            changed |= item.retrack(&newer);
+        }
+        changed
     }
 
     /// Asks every autoplaylist's query to be run again over the library as it is now.
@@ -614,17 +646,7 @@ impl Actor {
         if let Err(error) = self.manual(to) {
             return self.answer(reply, Err(error));
         }
-        // The library may have published since these tracks were read, and `follow_library` has
-        // then already run without them.
-        let snapshot = Arc::clone(&self.library.snapshot().borrow());
-        let tracks: Vec<Arc<Track>> = tracks
-            .into_iter()
-            .map(|track| {
-                relocated(&self.moves, &track, &snapshot)
-                    .or_else(|| newest_of(&track, |path| snapshot.get(path).cloned()))
-                    .unwrap_or(track)
-            })
-            .collect();
+        let tracks = self.current_versions(tracks);
         let kept = tracks.clone();
         let result = self.sequence.append(to, tracks);
         if let Ok(ids) = &result {
@@ -632,6 +654,20 @@ impl Actor {
         }
         self.refill();
         self.answer(reply, result.map_err(PlayerError::from));
+    }
+
+    /// The library may have published since these tracks were read, and `follow_library` has
+    /// then already run without them.
+    fn current_versions(&self, tracks: Vec<Arc<Track>>) -> Vec<Arc<Track>> {
+        let snapshot = Arc::clone(&self.library.snapshot().borrow());
+        tracks
+            .into_iter()
+            .map(|track| {
+                relocated(&self.moves, &track, &snapshot)
+                    .or_else(|| newest_of(&track, |path| snapshot.get(path).cloned()))
+                    .unwrap_or(track)
+            })
+            .collect()
     }
 
     fn remove(&mut self, from: PlaylistId, entries: &[EntryId], reply: Reply<()>) {
@@ -695,8 +731,8 @@ impl Actor {
         self.answer(reply, result.map(|_| ()).map_err(PlayerError::from));
     }
 
-    fn begin_or_nothing(&mut self, target: Option<Position>) -> Result<(), PlayerError> {
-        target.map_or(Ok(()), |position| self.begin(position, false))
+    fn begin_or_nothing(&mut self, target: Option<Item>) -> Result<(), PlayerError> {
+        target.map_or(Ok(()), |item| self.begin(item, false))
     }
 
     fn handle_playlist(&mut self, command: PlaylistCommand) {
@@ -760,6 +796,13 @@ impl Actor {
                 entries,
                 reply,
             } => self.edited(reply, |sequence| sequence.enqueue(playlist, &entries)),
+            Command::EnqueueTracks { tracks, reply } => {
+                let tracks = self.current_versions(tracks);
+                self.edited(reply, |sequence| {
+                    sequence.enqueue_tracks(tracks);
+                    Ok(())
+                });
+            }
             Command::SetOrder { order, reply } => self.edited(reply, |sequence| {
                 sequence.set_order(order);
                 Ok(())
@@ -777,7 +820,7 @@ impl Actor {
                 entry,
                 reply,
             } => {
-                let result = self.begin(Position { playlist, entry }, true);
+                let result = self.begin(Item::Entry(Position { playlist, entry }), true);
                 self.answer(reply, result);
             }
             Command::TogglePause(reply) => {
@@ -834,13 +877,13 @@ impl Actor {
             Some(_) => Ok(()),
             None => {
                 self.prune_resume();
-                if let Some(resume) = self.resume {
-                    return self.begin_at(resume.position, true, resume.at);
+                if let Some(resume) = self.resume.clone() {
+                    return self.begin_at(resume.item, true, resume.at);
                 }
                 let first = self
                     .sequence
                     .peek_skip_next()
-                    .or_else(|| self.first_of_active())
+                    .or_else(|| self.first_of_active().map(Item::Entry))
                     .ok_or(PlayerError::NothingToPlay)?;
                 self.begin(first, false)
             }
@@ -887,42 +930,55 @@ impl Actor {
 
     // ---- starting a track ----
 
-    fn track_at(&self, position: Position) -> Option<Arc<Track>> {
-        let list = self.sequence.playlist(position.playlist)?;
-        list.get(position.entry)
-            .map(|entry| Arc::clone(&entry.track))
+    fn track_at(&self, item: &Item) -> Option<Arc<Track>> {
+        match item {
+            Item::Entry(position) => {
+                let list = self.sequence.playlist(position.playlist)?;
+                list.get(position.entry)
+                    .map(|entry| Arc::clone(&entry.track))
+            }
+            Item::Track(track) => Some(Arc::clone(track)),
+        }
     }
 
-    fn failure_limit(&self) -> usize {
-        self.sequence
+    /// Whether, after this many failures in a row, another is to be tried. With no entry for
+    /// the order to repeat, only the queue is left, which ends by itself.
+    fn may_try_another(&self) -> bool {
+        let entries = self
+            .sequence
             .active()
             .and_then(|active| self.sequence.playlist(active))
-            .map_or(1, |list| list.len().max(1))
+            .map_or(0, |list| list.len());
+        entries == 0 || self.failures < entries
     }
 
     /// Starts `start` now. A track that cannot be opened is skipped for the next one the
     /// order names, until as many have failed in a row as the playlist has entries.
-    fn begin(&mut self, start: Position, jump: bool) -> Result<(), PlayerError> {
+    fn begin(&mut self, start: Item, jump: bool) -> Result<(), PlayerError> {
         self.begin_at(start, jump, Duration::ZERO)
     }
 
     /// As [`begin`](Self::begin), the first track starting `at` into it.
-    fn begin_at(&mut self, start: Position, jump: bool, at: Duration) -> Result<(), PlayerError> {
-        let mut position = start;
+    fn begin_at(&mut self, start: Item, jump: bool, at: Duration) -> Result<(), PlayerError> {
+        let mut item = start;
         let mut first = true;
         loop {
             if first && jump {
-                self.sequence.jump_to(position)?;
+                self.sequence.jump_to(item.clone())?;
             } else {
-                self.sequence.take(position);
+                self.sequence.take(item.clone());
             }
             let from = if first { at } else { Duration::ZERO };
             first = false;
-            let track = self
-                .track_at(position)
-                .ok_or(SequenceError::UnknownEntry(position.entry))?;
+            let Some(track) = self.track_at(&item) else {
+                // Only an entry can be gone.
+                let gone = item.entry().map(|position| position.entry);
+                return gone.map_or(Ok(()), |entry| {
+                    Err(SequenceError::UnknownEntry(entry).into())
+                });
+            };
             let offer = Offer {
-                position,
+                item: item.clone(),
                 track: fresh(&track),
             };
             let started = if from.is_zero() {
@@ -947,7 +1003,7 @@ impl Actor {
                     );
                     let next = self.sequence.peek_skip_next();
                     match next {
-                        Some(next) if self.failures < self.failure_limit() => position = next,
+                        Some(next) if self.may_try_another() => item = next,
                         _ => {
                             self.failures = 0;
                             return Err(error.into());
@@ -957,7 +1013,7 @@ impl Actor {
                 // The engine dropped what it was playing to try the output, or is gone.
                 Err(error @ (EngineError::Output(_) | EngineError::Stopped)) => {
                     self.forget_playback();
-                    self.resume = Some(ResumePoint { position, at: from });
+                    self.resume = Some(ResumePoint { item, at: from });
                     self.save_position(None);
                     return Err(error.into());
                 }
@@ -990,12 +1046,12 @@ impl Actor {
         if wanted == self.in_slot {
             return;
         }
-        let result = match wanted {
+        let result = match &wanted {
             None => block_on(self.engine.set_next(None)).map(|()| None),
-            Some(position) => match self.track_at(position) {
+            Some(item) => match self.track_at(item) {
                 Some(track) => {
                     let offer = Offer {
-                        position,
+                        item: item.clone(),
                         track: fresh(&track),
                     };
                     let handed = Arc::clone(&offer.track);
@@ -1048,7 +1104,7 @@ impl Actor {
         if self.offers.is_empty() {
             self.in_slot = None;
         }
-        self.sequence.take(offer.position);
+        self.sequence.take(offer.item.clone());
         self.taken.push_back(offer);
         self.refill();
     }
@@ -1067,9 +1123,9 @@ impl Actor {
             if self.offers.is_empty() {
                 self.in_slot = None;
             }
-            self.sequence.take(offer.position);
+            self.sequence.take(offer.item);
             self.failures += 1;
-            if self.failures < self.failure_limit() {
+            if self.may_try_another() {
                 self.refill();
             }
         } else if self.heard_or_taken(track).is_some() {
@@ -1108,7 +1164,7 @@ impl Actor {
     /// open whatever output is the default now, such as the speakers once headphones are
     /// unplugged. Unlike after a stop, `play` then continues with `track` from `at`.
     fn output_failed(&mut self, track: &Arc<Track>, at: Option<Duration>) {
-        let Some(position) = self.heard_or_taken(track).map(|offer| offer.position) else {
+        let Some(item) = self.heard_or_taken(track).map(|offer| offer.item.clone()) else {
             tracing::debug!("ignoring a stale output failure");
             return;
         };
@@ -1116,8 +1172,8 @@ impl Actor {
             tracing::warn!(%error, "cannot stop after the output failed");
         }
         // The order moves on from the track heard, not from one only decoded.
-        if self.sequence.current() != Some(position)
-            && let Err(error) = self.sequence.jump_to(position)
+        if self.sequence.current().as_ref() != Some(&item)
+            && let Err(error) = self.sequence.jump_to(item.clone())
         {
             tracing::debug!(%error, "the interrupted entry has been removed");
         }
@@ -1125,7 +1181,7 @@ impl Actor {
         if at.is_none() {
             self.sequence.stopped();
         }
-        self.resume = at.map(|at| ResumePoint { position, at });
+        self.resume = at.map(|at| ResumePoint { item, at });
         self.prune_resume();
         self.save_position(None);
     }

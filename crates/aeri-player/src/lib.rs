@@ -51,7 +51,7 @@ pub use aeri_library::{
 };
 pub use aeri_script::{Fallbacks, Query};
 pub use error::{PlayerError, SequenceError};
-pub use ids::{EntryId, PlaylistId, Position};
+pub use ids::{EntryId, Item, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
 pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};
 pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, read_paths};

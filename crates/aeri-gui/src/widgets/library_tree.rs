@@ -257,7 +257,7 @@ impl LibraryTree {
             }))
             .context_menu(move |menu, window, cx| {
                 let (view, path) = (view.clone(), for_menu.clone());
-                add_to::submenu(menu, &session, window, cx, move |to, cx| {
+                add_to::items(menu, &session, window, cx, move |to, cx| {
                     view.update(cx, |this, cx| this.add(&path, to, cx)).ok();
                 })
             })

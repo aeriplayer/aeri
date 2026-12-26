@@ -27,15 +27,19 @@ fn with(order: PlaybackOrder, titles: &[&str]) -> (Sequence, PlaylistId, Vec<Ent
     (sequence, list, ids)
 }
 
-fn at(list: PlaylistId, entry: EntryId) -> Position {
-    Position {
+fn at(list: PlaylistId, entry: EntryId) -> Item {
+    Item::Entry(Position {
         playlist: list,
         entry,
-    }
+    })
 }
 
-fn title(sequence: &Sequence, position: Option<Position>) -> Option<String> {
-    let position = position?;
+fn entry_of(item: &Item) -> EntryId {
+    item.entry().expect("an entry").entry
+}
+
+fn title(sequence: &Sequence, item: Option<Item>) -> Option<String> {
+    let position = item?.entry()?;
     sequence
         .playlist(position.playlist)?
         .get(position.entry)?
@@ -81,15 +85,17 @@ fn check(sequence: &Sequence) {
             assert!(entries.insert(entry.id), "an entry id repeats");
         }
     }
-    let exists = |position: Position| {
-        sequence
-            .playlist(position.playlist)
-            .is_some_and(|list| list.contains(position.entry))
+    let exists = |item: &Item| {
+        item.entry().is_none_or(|position| {
+            sequence
+                .playlist(position.playlist)
+                .is_some_and(|list| list.contains(position.entry))
+        })
     };
     let active = sequence.active.and_then(|id| sequence.playlist(id));
     assert_eq!(sequence.active.is_some(), active.is_some());
     for queued in &sequence.queue {
-        assert!(exists(*queued), "a queued entry is gone");
+        assert!(exists(queued), "a queued entry is gone");
     }
     if let (Some(cursor), Some(active)) = (sequence.cursor, active) {
         assert!(
@@ -128,12 +134,12 @@ fn check(sequence: &Sequence) {
     .into_iter()
     .flatten()
     {
-        assert!(exists(next), "a query names an entry that is gone");
+        assert!(exists(&next), "a query names an entry that is gone");
     }
     if sequence.stop_after_current {
         assert_eq!(sequence.peek_next(), None);
     } else if let Some(front) = sequence.queue.front() {
-        assert_eq!(sequence.peek_next(), Some(*front));
+        assert_eq!(sequence.peek_next().as_ref(), Some(front));
     }
 }
 
@@ -673,7 +679,7 @@ fn shuffled(seed: u64, count: usize) -> (Sequence, PlaylistId, Vec<EntryId>) {
 
 fn take_entries(sequence: &mut Sequence, count: usize) -> Vec<EntryId> {
     (0..count)
-        .map(|_| sequence.advance().expect("shuffle never ends").entry)
+        .map(|_| entry_of(&sequence.advance().expect("shuffle never ends")))
         .collect()
 }
 
@@ -1124,7 +1130,7 @@ proptest! {
 
         for step in 0..steps {
             let next = sequence.advance();
-            prop_assert_eq!(next.map(|p| p.entry), Some(ids[step % count]));
+            prop_assert_eq!(next.as_ref().map(entry_of), Some(ids[step % count]));
         }
     }
 
@@ -1163,10 +1169,11 @@ proptest! {
             if unplayed.is_empty() {
                 unplayed = ids_of(&sequence, list).into_iter().collect();
             }
-            let next = sequence
-                .advance()
-                .expect("shuffle never ends on a non-empty playlist")
-                .entry;
+            let next = entry_of(
+                &sequence
+                    .advance()
+                    .expect("shuffle never ends on a non-empty playlist"),
+            );
             prop_assert!(unplayed.remove(&next), "played an entry that was not due in this pass");
 
             if add {
@@ -1217,6 +1224,7 @@ fn a_sequence_made_from_parts_carries_on_after_its_current_entry() {
             playlists: vec![list],
             active: Some(list_id),
             current: Some(at(list_id, ids[1])),
+            cursor: Some(ids[1]),
             ..Parts::default()
         },
     );
@@ -1256,7 +1264,7 @@ fn what_does_not_hold_together_is_dropped_and_ids_continue_above_the_highest() {
         1,
         Parts {
             playlists: vec![list],
-            queue: vec![at(list_id, ids[1]), stranger],
+            queue: vec![at(list_id, ids[1]), stranger.clone()],
             active: PlaylistId::from_stored(55),
             current: Some(stranger),
             ..Parts::default()
@@ -1291,7 +1299,7 @@ fn a_sequence_made_from_parts_in_shuffle_order_has_a_pass_that_counts_the_curren
 
     let rest: Vec<_> = (0..2).filter_map(|_| sequence.advance()).collect();
     assert_eq!(rest.len(), 2);
-    assert!(rest.iter().all(|position| position.entry != ids[1]));
+    assert!(rest.iter().all(|item| entry_of(item) != ids[1]));
     check(&sequence);
 }
 
