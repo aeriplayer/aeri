@@ -178,7 +178,7 @@ pub enum ApplyError {
         to: PathBuf,
     },
 
-    /// Two moves have one destination, compared without regard to case.
+    /// Two moves have one destination, compared without regard to case or Unicode form.
     #[error(
         "{} and {} would both be {}; give them different paths",
         .path.display(), .other.display(), .to.display()

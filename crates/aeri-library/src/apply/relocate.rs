@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Component, Path, PathBuf};
 
-use aeri_core::{Change, ChangeSet, FileChange, FileStamp};
+use aeri_core::{Change, ChangeSet, FileChange, FileStamp, name_key};
 use rustix::fs::{Access, CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 
@@ -118,14 +118,14 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// A destination as many disks compare it: without regard to case.
+/// A destination as many disks compare it: without regard to case or Unicode form.
 fn key(to: &Path) -> OsString {
     let to = match (to.parent(), to.file_name()) {
         (Some(folder), Some(name)) => resolved(folder).join(name),
         _ => to.to_owned(),
     };
     to.to_str()
-        .map_or_else(|| to.clone().into(), |to| to.to_lowercase().into())
+        .map_or_else(|| to.clone().into(), |to| name_key(to).into())
 }
 
 /// Every index, each after the one that holds it back, and otherwise in order; and the indices
@@ -248,7 +248,8 @@ pub(super) fn prepare(
     }
 }
 
-/// Moves the file at `path` to `to`, making the folders it needs, and replaces nothing. Returns
+/// Moves the file at `path` to `to`, making the folders it needs, and replaces nothing. A move
+/// that fails leaves none of those folders, unless something else is in them by then. Returns
 /// the path the file has now, with the symlinks of its folders resolved, as a scan would store it.
 pub(super) fn perform(path: &Path, to: &Path) -> Result<PathBuf, ApplyError> {
     let failed = |source: io::Error| match source.kind() {
@@ -267,10 +268,43 @@ pub(super) fn perform(path: &Path, to: &Path) -> Result<PathBuf, ApplyError> {
             to: to.to_owned(),
         });
     };
-    fs_err::create_dir_all(folder).map_err(failed)?;
-    let now = fs_err::canonicalize(folder).map_err(failed)?.join(name);
-    rename(path, &now).map_err(failed)?;
-    Ok(now)
+    let mut made = Vec::new();
+    let moved = make_folders(folder, &mut made).and_then(|()| {
+        let now = fs_err::canonicalize(folder)?.join(name);
+        rename(path, &now)?;
+        Ok(now)
+    });
+    moved.map_err(|error| {
+        remove_folders(&made);
+        failed(error)
+    })
+}
+
+/// Makes `folder` and those above it that are not there, and adds each one it makes to `made`,
+/// outermost first.
+fn make_folders(folder: &Path, made: &mut Vec<PathBuf>) -> io::Result<()> {
+    if folder.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = folder.parent() {
+        make_folders(parent, made)?;
+    }
+    match fs_err::create_dir(folder) {
+        Ok(()) => made.push(folder.to_owned()),
+        // Made meanwhile by another program, so not this move's to remove.
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && folder.is_dir() => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+/// Removes the folders a move made and did not use. One that has something in it stays.
+fn remove_folders(made: &[PathBuf]) {
+    for folder in made.iter().rev() {
+        if let Err(error) = fs_err::remove_dir(folder) {
+            tracing::warn!(%error, "a folder made for a move that failed stays");
+        }
+    }
 }
 
 fn rename(from: &Path, to: &Path) -> io::Result<()> {

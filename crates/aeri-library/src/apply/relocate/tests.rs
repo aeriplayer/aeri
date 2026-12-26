@@ -245,3 +245,32 @@ fn a_move_lands_at_the_path_of_the_folder_a_link_leads_to() {
 
     assert_eq!(now.expect("moved"), root.join("folder/deeper/b"));
 }
+
+#[test]
+fn a_rename_that_fails_removes_the_folders_made_for_it_and_no_others() {
+    let (_directory, root) = directory();
+    fs_err::create_dir(root.join("kept")).expect("made");
+
+    let performed = perform(&root.join("gone"), &root.join("kept/new/deeper/b"));
+
+    assert!(
+        matches!(performed, Err(ApplyError::Move { .. })),
+        "{performed:?}"
+    );
+    assert_eq!(names(&root), ["kept"]);
+    assert_eq!(names(&root.join("kept")), [] as [OsString; 0]);
+}
+
+#[test]
+fn a_folder_that_cannot_be_made_takes_those_made_above_it_along() {
+    let (_directory, root) = directory();
+    let path = root.join("a");
+    file(&path);
+    // Longer than any file system takes.
+    let to = root.join("new").join("x".repeat(300)).join("a");
+
+    let performed = perform(&path, &to);
+
+    assert!(performed.is_err(), "{performed:?}");
+    assert_eq!(names(&root), ["a"]);
+}

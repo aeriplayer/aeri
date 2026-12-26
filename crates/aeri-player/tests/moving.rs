@@ -437,6 +437,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn destinations_that_differ_only_in_unicode_form_are_one() {
+        let world = World::new();
+        let a = world.put("a.flac");
+        let b = world.put("b.flac");
+        let composed = world.path("new/Mot\u{f6}rhead.flac");
+        let decomposed = world.path("new/moto\u{308}rhead.flac");
+
+        let refused = world
+            .refusals(moves([(&a, &composed), (&b, &decomposed)]))
+            .await;
+
+        let [
+            Some(ApplyError::SameDestination { other: of_a, .. }),
+            Some(ApplyError::SameDestination { other: of_b, .. }),
+        ] = refused.as_slice()
+        else {
+            panic!("{refused:?}");
+        };
+        assert_eq!((of_a, of_b), (&b, &a));
+    }
+
+    #[tokio::test]
+    async fn an_accent_keeps_two_destinations_apart() {
+        let world = World::new();
+        let a = world.put("a.flac");
+        let b = world.put("b.flac");
+        let with = world.path("new/Mot\u{f6}rhead.flac");
+        let without = world.path("new/Motorhead.flac");
+
+        let refused = world.refusals(moves([(&a, &with), (&b, &without)])).await;
+
+        assert!(refused.iter().all(Option::is_none), "{refused:?}");
+    }
+
+    #[tokio::test]
     async fn a_move_that_fails_part_way_has_stored_every_file_it_moved() {
         let world = World::new();
         let a = world.put("a.flac");
