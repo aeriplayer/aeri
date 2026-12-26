@@ -1,4 +1,6 @@
 use std::error::Error as _;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
@@ -143,6 +145,27 @@ fn a_database_is_not_migrated_when_it_cannot_be_copied() {
     );
     assert_eq!(user_version(&tree.database()), current() - 1);
     assert_eq!(playlists(&tree.database()), ["mine"]);
+}
+
+#[test]
+fn a_copy_whose_name_cannot_be_made_durable_is_not_kept() {
+    let tree = Tree::new();
+    drop(old_database(&tree.database()));
+    fs_err::create_dir(tree.backups()).expect("the directory is made");
+    // Written to and searched but not listed: the directory cannot be opened to flush it.
+    let permissions = |mode| {
+        fs_err::set_permissions(tree.0.path(), Permissions::from_mode(mode))
+            .expect("the permissions are set");
+    };
+    permissions(0o300);
+
+    let opened = Library::open(&tree.database(), silent());
+
+    permissions(0o700);
+    let error = opened.expect_err("the copy may not survive a power cut");
+    assert!(matches!(&error, LibraryError::Backup { .. }), "{error:?}");
+    assert_eq!(tree.files(), [""; 0]);
+    assert_eq!(user_version(&tree.database()), current() - 1);
 }
 
 /// Overwrites the last page of the database with noise: a table or an index that can no longer be
