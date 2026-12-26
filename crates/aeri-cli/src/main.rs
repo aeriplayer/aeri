@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
-use aeri_player::{Player, PlayerConfig, PlaylistId};
+use aeri_player::{Player, PlayerConfig, PlaylistId, ReplayGainOptions};
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
 use crossterm::event::KeyEvent;
@@ -103,13 +103,14 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Replaygain {
             query,
             again,
+            track_only,
             write,
             skip_unwritable,
         } => {
             commands::replaygain(
                 &open(cli.database, cli.config.clone())?,
                 &query,
-                again,
+                ReplayGainOptions { again, track_only },
                 write,
                 skip_unwritable,
             )

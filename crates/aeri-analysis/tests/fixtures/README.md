@@ -12,6 +12,7 @@ gen "aevalsrc=0.2*sin(2*PI*997*t)|0.1*sin(2*PI*440*t)|0.15*sin(2*PI*1500*t)|0.5*
   -sample_fmt s16 -c:a flac surround.flac
 gen "aevalsrc=0.25*sin(2*PI*997*t)|0.25*sin(2*PI*997*t):s=44100:d=0.3" -sample_fmt s16 -c:a flac short.flac
 gen "anullsrc=r=44100:cl=stereo" -t 1 -sample_fmt s16 -c:a flac silence.flac
+gen "aevalsrc=0.12*sin(2*PI*997*t)|0.05*sin(2*PI*440*t):s=96000:d=2" -sample_fmt s16 -c:a flac quiet96.flac
 ```
 
 `surround.flac` has its loudest channel on the LFE, which loudness leaves out and the peak does not.
@@ -33,3 +34,10 @@ Each prints a line per frame; the last is the file's. `dualmono=true` hears a mo
 | `stereo.mp3` | -14.940 | -12.426239 |
 | `mono.flac` | -12.041 | -12.040935 |
 | `surround.flac` | -13.250 | -6.020335 |
+| `quiet96.flac` | -20.850 | -18.416463 |
+
+`stereo.flac` and `quiet96.flac` joined, as an album of the two, measure -16.621:
+
+```bash
+ffmpeg -i stereo.flac -i quiet96.flac -filter_complex "[0]aresample=96000[a];[a][1]concat=n=2:v=0:a=1,ebur128=metadata=1,ametadata=mode=print:key=lavfi.r128.I:file=-" -f null -
+```

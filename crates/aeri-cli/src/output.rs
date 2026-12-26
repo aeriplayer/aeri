@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use aeri_core::{PlaybackState, Transport, Volume};
 use aeri_player::{
-    ApplyError, BackupCopy, CopyReason, Normalization, PlaybackOrder, PlayerState, Playlist,
-    Position, Restored, UnmeasuredError,
+    Album, AlbumBy, ApplyError, BackupCopy, CopyReason, Normalization, PlaybackOrder, PlayerState,
+    Playlist, Position, Restored, UnmeasuredError,
 };
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
@@ -294,6 +294,19 @@ pub(crate) fn unmeasured(path: &Path, error: &UnmeasuredError) -> String {
         "not measured: {}: {}",
         Quoted(path),
         Printable(&causes.join(": "))
+    )
+}
+
+/// An album a `ReplayGain` scan gives no album values, not all its tracks being measured.
+pub(crate) fn without_album_values(album: &Album) -> String {
+    let by = match &album.by {
+        AlbumBy::Artist(artist) => format!("by {artist:?}"),
+        AlbumBy::Folder(folder) => format!("in {}", Quoted(folder)),
+        _ => String::new(),
+    };
+    format!(
+        "no album values: {:?} {by}: not every track of it could be measured",
+        album.title
     )
 }
 

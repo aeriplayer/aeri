@@ -92,18 +92,34 @@ pub(crate) enum Command {
         skip_unwritable: bool,
     },
 
-    /// Measure how loud the tracks of the library that a query matches are, those without a
-    /// `ReplayGain` track gain, and show the gain and peak each would get. Nothing is written
-    /// without `--write`, and a later run measures again.
+    /// Measure how loud the tracks and albums of the library that a query matches are, and show
+    /// the `ReplayGain` values each track would get. Nothing is written without `--write`, and a
+    /// later run measures again.
+    ///
+    /// Loudness is EBU R128, brought to -18 LUFS as `ReplayGain` 2.0 does, and the peak is the
+    /// largest sample. A mono track is measured as heard from both speakers, and one too short or
+    /// quiet to measure gets `0.00 dB`.
+    ///
+    /// An album is the tracks with the same `ALBUM` and `ALBUMARTIST`, ignoring case and accents;
+    /// without an `ALBUMARTIST` they must also be in one folder, and a track without an `ALBUM`
+    /// gets track values only. A matched track brings in its whole album. If one of its tracks
+    /// cannot be measured, the album gets track values only and keeps what album values it had.
+    ///
+    /// A track outside an album is skipped when it has a track gain, and an album when all its
+    /// tracks have all four values.
     Replaygain {
         /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
         /// One that starts with `-` must follow `--`.
         #[arg(value_name = "QUERY")]
         query: String,
 
-        /// Measure the tracks that already have a gain too.
+        /// Measure what already has values too.
         #[arg(long)]
         again: bool,
+
+        /// Measure only the matched tracks, and leave album values as they are.
+        #[arg(long)]
+        track_only: bool,
 
         /// Write the values to the files.
         #[arg(long)]

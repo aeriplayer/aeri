@@ -1,4 +1,4 @@
-//! Measuring track gain through the player, and writing what it measured.
+//! Measuring track and album gain through the player, and writing what it measured.
 
 #[cfg(test)]
 mod tests {
@@ -13,7 +13,10 @@ mod tests {
     };
     use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver};
     use aeri_library::read_track;
-    use aeri_player::{Player, ReplayGainPlan, ReplayGainReport};
+    use aeri_player::{
+        AlbumBy, Player, ReplayGainOptions, ReplayGainPlan, ReplayGainReport, TagEdits,
+        TagSelection,
+    };
     use tokio::time::timeout;
 
     const PATIENCE: Duration = Duration::from_secs(20);
@@ -79,9 +82,36 @@ mod tests {
     }
 
     fn plan(player: &Player, paths: &[&PathBuf], again: bool) -> ReplayGainPlan {
+        let options = ReplayGainOptions {
+            again,
+            ..ReplayGainOptions::default()
+        };
+        plan_with(player, paths, options)
+    }
+
+    fn plan_with(
+        player: &Player,
+        paths: &[&PathBuf],
+        options: ReplayGainOptions,
+    ) -> ReplayGainPlan {
         let snapshot = player.library().borrow().clone();
-        ReplayGainPlan::new(&snapshot, paths.iter().map(|&path| path.clone()), again)
+        ReplayGainPlan::new(&snapshot, paths.iter().map(|&path| path.clone()), options)
             .expect("the library has the files")
+    }
+
+    /// Puts `paths` on the album `Live` by `Band`.
+    async fn on_one_album(player: &Player, paths: &[&PathBuf]) {
+        let mut edits = TagEdits::default();
+        edits.set("ALBUM".into(), vec![Arc::from("Live")]);
+        edits.set("ALBUMARTIST".into(), vec![Arc::from("Band")]);
+        let snapshot = player.library().borrow().clone();
+        let selection = TagSelection::new(&snapshot, paths.iter().map(|&path| path.clone()))
+            .expect("the library has the files");
+        let written = player
+            .apply(Arc::new(selection.plan(&edits)))
+            .await
+            .expect("the library runs");
+        assert!(written.failed.is_none(), "{:?}", written.failed);
     }
 
     async fn measure(player: &Player, plan: ReplayGainPlan) -> ReplayGainReport {
@@ -204,6 +234,76 @@ mod tests {
         assert_eq!(report.measured(), 1);
         let failed: Vec<_> = report.failed().iter().map(|failed| &failed.path).collect();
         assert_eq!(failed, [&unread]);
+    }
+
+    #[tokio::test]
+    async fn one_track_chosen_from_an_album_writes_its_values_to_all_its_tracks() {
+        let world = World::new();
+        let first = world.put("a.flac");
+        let second = world.put("b.mp3");
+        let (player, ..) = world.open().await;
+        on_one_album(&player, &[&first, &second]).await;
+
+        let report = measure(&player, plan(&player, &[&first], false)).await;
+        write(&player, &report).await;
+
+        assert_eq!(report.albums_without_values(), []);
+        for field in ["REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK"] {
+            assert_eq!(values(&first, field), values(&second, field), "{field}");
+            assert_eq!(values(&first, field).len(), 1, "{field}");
+        }
+        assert!((gain(&first) - -3.5).abs() <= 0.1, "{}", gain(&first));
+        assert!((gain(&second) - -3.06).abs() <= 0.1, "{}", gain(&second));
+        assert!(plan(&player, &[&first, &second], false).is_empty());
+    }
+
+    #[tokio::test]
+    async fn track_gain_only_changes_the_chosen_track_and_leaves_album_values() {
+        let world = World::new();
+        let first = world.put("a.flac");
+        let second = world.put("b.flac");
+        let (player, ..) = world.open().await;
+        on_one_album(&player, &[&first, &second]).await;
+        write(
+            &player,
+            &measure(&player, plan(&player, &[&first], false)).await,
+        )
+        .await;
+        let album = values(&first, "REPLAYGAIN_ALBUM_GAIN");
+        let untouched = fs_err::read(&second).expect("it reads");
+        let options = ReplayGainOptions {
+            again: true,
+            track_only: true,
+        };
+
+        let report = measure(&player, plan_with(&player, &[&first], options)).await;
+
+        assert_eq!(report.measured(), 1);
+        write(&player, &report).await;
+        assert_eq!(values(&first, "REPLAYGAIN_ALBUM_GAIN"), album);
+        assert_eq!(fs_err::read(&second).expect("it reads"), untouched);
+    }
+
+    #[tokio::test]
+    async fn an_album_with_a_track_that_cannot_be_read_gets_track_values_only() {
+        let world = World::new();
+        let good = world.put("good.flac");
+        let broken = world.put("broken.flac");
+        let (player, ..) = world.open().await;
+        on_one_album(&player, &[&good, &broken]).await;
+        let plan = plan(&player, &[&good], false);
+        fs_err::write(&broken, "not audio").expect("it is overwritten");
+
+        let report = measure(&player, plan).await;
+        write(&player, &report).await;
+
+        let without = report.albums_without_values();
+        assert_eq!(without.len(), 1);
+        assert_eq!(&*without[0].title, "Live");
+        assert_eq!(without[0].by, AlbumBy::Artist(Arc::from("Band")));
+        assert_eq!(values(&good, GAIN).len(), 1);
+        assert_eq!(values(&good, "REPLAYGAIN_ALBUM_GAIN"), Vec::<String>::new());
+        assert_eq!(values(&good, "REPLAYGAIN_ALBUM_PEAK"), Vec::<String>::new());
     }
 
     #[tokio::test]
