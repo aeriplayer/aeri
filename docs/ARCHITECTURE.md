@@ -5,7 +5,7 @@ The map and the invariants. Each crate's own design is in its rustdoc (`cargo do
 ## Codemap
 
 ```text
-aeri-core       playback and track types, tag names, text folding, planned file changes, running jobs; no workspace dependencies
+aeri-core       playback and track types, tag names, text folding, planned file changes, running jobs, ReplayGain tag text, the panic guard; no workspace dependencies
 aeri-script     formats and queries over a track; no I/O (the language: SCRIPTING.md)
 aeri-layout     the layout and keys files, parsed without a toolkit
 aeri-analysis   ReplayGain loudness and peak by ebur128, on threads of its own; writes nothing

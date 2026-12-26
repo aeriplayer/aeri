@@ -13,9 +13,10 @@
 //! The player also owns the library and keeps its playlists, queue and state in it
 //!.
 //!
-//! The `test-util` feature adds [`Player::with_fake_sink`] and [`Player::append_tracks`], and
-//! re-exports the fake sink the first takes, so frontends can test against a real player. It is
-//! for dev-dependencies only.
+//! The `test-util` feature adds [`Player::with_fake_sink`],
+//! [`Player::with_fake_sink_opening`] and [`Player::append_tracks`], and re-exports the fake sink
+//! the first two take, so frontends can test against a real player. It is for dev-dependencies
+//! only.
 
 mod actor;
 mod block_on;

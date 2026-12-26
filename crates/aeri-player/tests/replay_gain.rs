@@ -35,10 +35,12 @@ mod tests {
             fs_err::canonicalize(self.directory.path().join("music")).expect("it exists")
         }
 
-        /// A stereo tone, at -14.5 LUFS and a peak of 0.25.
+        /// A stereo tone, at about -14.5 LUFS and a peak of 0.25, in the format `name` says.
         fn put(&self, name: &str) -> PathBuf {
+            let extension = Path::new(name).extension().expect("it has a format");
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../aeri-analysis/tests/fixtures/stereo.flac");
+                .join("../aeri-analysis/tests/fixtures/stereo")
+                .with_extension(extension);
             let path = self.music().join(name);
             fs_err::copy(fixture, &path).expect("the fixture is copied");
             path
@@ -228,9 +230,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn after_a_write_track_mode_plays_at_the_new_gain() {
+    async fn after_a_write_track_mode_plays_a_flac_at_the_new_gain() {
+        plays_at_the_new_gain("a.flac").await;
+    }
+
+    #[tokio::test]
+    async fn after_a_write_track_mode_plays_an_mp3_at_the_new_gain() {
+        plays_at_the_new_gain("a.mp3").await;
+    }
+
+    async fn plays_at_the_new_gain(name: &str) {
         let world = World::new();
-        let file = world.put("a.flac");
+        let file = world.put(name);
         let (player, observer, _) = world.open().await;
         write(
             &player,
