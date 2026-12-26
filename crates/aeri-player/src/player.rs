@@ -690,15 +690,20 @@ impl Player {
         self.request(|reply| Command::Seek { seek, reply }).await
     }
 
-    /// Adds an entry to the back of the queue. It may be queued more than once.
+    /// Adds entries to the back of the queue, in the order given. One may be queued more than
+    /// once.
     ///
     /// # Errors
     ///
-    /// [`PlayerError::Sequence`] if the playlist or entry does not exist.
-    pub async fn enqueue(&self, playlist: PlaylistId, entry: EntryId) -> Result<(), PlayerError> {
+    /// [`PlayerError::Sequence`] if the playlist or an entry does not exist; nothing is queued.
+    pub async fn enqueue(
+        &self,
+        playlist: PlaylistId,
+        entries: Vec<EntryId>,
+    ) -> Result<(), PlayerError> {
         self.request(|reply| Command::Enqueue {
             playlist,
-            entry,
+            entries,
             reply,
         })
         .await

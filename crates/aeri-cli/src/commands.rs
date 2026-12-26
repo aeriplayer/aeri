@@ -1,9 +1,10 @@
 //! The commands that read or change the library and play nothing: `scan`, `tag`, `replaygain`,
-//! `reconnect`, `import`, `export`, and reading the paths `play` is given.
+//! `health`, `reconnect`, `import`, `export`, and reading the paths `play` is given.
 
 use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_player::{
@@ -135,6 +136,22 @@ pub(crate) fn search(
         writeln!(stdout, "{}", format.render(&track))?;
     }
     Ok(())
+}
+
+/// Prints what is wrong in the tags of the library, and exits with 1 when anything is.
+pub(crate) fn health(player: &aeri_player::Player) -> Result<ExitCode> {
+    let snapshot = player.library().borrow().clone();
+    let findings = aeri_player::tag_findings(&snapshot);
+    let mut stdout = io::stdout().lock();
+    for finding in &findings {
+        write!(stdout, "{}", output::finding(finding))?;
+    }
+    writeln!(stdout, "{}", output::findings_in_all(findings.len()))?;
+    Ok(if findings.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// Shows what `edits` would change in the tracks `query` matches, checks each file that would

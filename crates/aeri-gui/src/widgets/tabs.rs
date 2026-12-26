@@ -1,14 +1,15 @@
 //! `playlist-tabs`: one tab per playlist, in the player's order.
 //!
 //! Clicking a tab chooses which playlist the playlist view shows and leaves the active one, the
-//! one whose order plays next, alone.
+//! one whose order plays next, alone. `+` opens a menu of the playlists that can be made.
 
 use aeri_layout::{Drop, Selection};
 use aeri_player::{PlayerState, PlaylistId};
 use aeri_script::{Fallbacks, Query};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _,
@@ -16,27 +17,37 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 
-use crate::commands::{Command, Commands};
+use crate::commands::{Command, Commands, NEW_AUTOPLAYLIST, NEW_PLAYLIST};
 use crate::models::{Models, Request, Viewed, shown_playlist};
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
 
-/// What a new playlist is called until it is renamed.
-const NEW_NAME: &str = "New playlist";
-
 /// What is being typed into a tab.
 struct Editing {
-    playlist: PlaylistId,
-    what: What,
+    target: Target,
     input: Entity<InputState>,
     /// Why the text cannot be used, until it changes.
     error: Option<SharedString>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum What {
-    Name,
-    Query,
+enum Target {
+    /// A playlist's name.
+    Name(PlaylistId),
+    /// The query of an autoplaylist.
+    Query(PlaylistId),
+    /// The query of an autoplaylist that is not made yet, in a tab of its own after the others.
+    NewQuery,
+}
+
+impl Target {
+    /// The playlist being edited, when it exists.
+    const fn playlist(self) -> Option<PlaylistId> {
+        match self {
+            Self::Name(playlist) | Self::Query(playlist) => Some(playlist),
+            Self::NewQuery => None,
+        }
+    }
 }
 
 /// A tab being dragged.
@@ -70,8 +81,8 @@ pub(crate) struct PlaylistTabs {
     fallbacks: Fallbacks,
     editing: Option<Editing>,
     confirming: Option<PlaylistId>,
-    /// The playlists there were when `+` was pressed, while the new one is awaited.
-    creating: Option<Vec<PlaylistId>>,
+    /// A playlist that was made, until the state has it and its name can be edited.
+    unnamed: Option<PlaylistId>,
 }
 
 impl Widget for PlaylistTabs {
@@ -88,6 +99,11 @@ impl Widget for PlaylistTabs {
             this.session_changed(window, cx);
         })
         .detach();
+        cx.observe_in(&models.made, window, |this, made, window, cx| {
+            this.unnamed = *made.read(cx);
+            this.name_made(window, cx);
+        })
+        .detach();
         cx.observe(&models.requests, |this, requests, cx| {
             if requests.read(cx).0 == Some(Request::NewPlaylist) {
                 this.add(cx);
@@ -101,7 +117,7 @@ impl Widget for PlaylistTabs {
             fallbacks: models.fallbacks.clone(),
             editing: None,
             confirming: None,
-            creating: None,
+            unnamed: None,
         }
     }
 }
@@ -117,45 +133,44 @@ impl PlaylistTabs {
             .collect()
     }
 
-    /// Shows the playlist that `+` made once it arrives, ready to be named, and drops what was
-    /// being done to a playlist that is gone.
+    /// Opens the name of the playlist that was made, once the state has it.
+    fn name_made(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(made) = self.unnamed
+            && self.ids(cx).contains(&made)
+        {
+            self.unnamed = None;
+            self.start_editing(Target::Name(made), window, cx);
+        }
+    }
+
+    /// Drops what was being done to a playlist that is gone, and names one that has arrived.
     fn session_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.ids(cx);
-        if let Some(known) = &self.creating
-            && let Some(new) = ids.iter().find(|id| !known.contains(id)).copied()
-        {
-            self.creating = None;
-            self.viewed
-                .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(new)));
-            self.start_editing(new, What::Name, window, cx);
-        }
         if self
             .editing
             .as_ref()
-            .is_some_and(|e| !ids.contains(&e.playlist))
+            .and_then(|e| e.target.playlist())
+            .is_some_and(|id| !ids.contains(&id))
         {
             self.editing = None;
         }
         if self.confirming.is_some_and(|id| !ids.contains(&id)) {
             self.confirming = None;
         }
+        self.name_made(window, cx);
         cx.notify();
     }
 
-    fn start_editing(
-        &mut self,
-        playlist: PlaylistId,
-        what: What,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let state = self.session.read(cx);
-        let Some(list) = state.playlists.iter().find(|list| list.id() == playlist) else {
-            return;
-        };
-        let text = match what {
-            What::Name => list.name().to_owned(),
-            What::Query => list.query_source().unwrap_or_default().to_owned(),
+    fn start_editing(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let playlists = &self.session.read(cx).playlists;
+        let list = target
+            .playlist()
+            .and_then(|id| playlists.iter().find(|list| list.id() == id));
+        let text = match (target, list) {
+            (Target::Name(_), Some(list)) => list.name().to_owned(),
+            (Target::Query(_), Some(list)) => list.query_source().unwrap_or_default().to_owned(),
+            (Target::NewQuery, _) => String::new(),
+            (Target::Name(_) | Target::Query(_), None) => return,
         };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
         cx.subscribe_in(
@@ -163,7 +178,7 @@ impl PlaylistTabs {
             window,
             move |this, _, event: &InputEvent, _, cx| match event {
                 InputEvent::PressEnter { .. } => this.commit(cx),
-                InputEvent::Blur => this.cancel(playlist, cx),
+                InputEvent::Blur => this.cancel(target, cx),
                 _ => {}
             },
         )
@@ -173,20 +188,15 @@ impl PlaylistTabs {
             input.select_all(window, cx);
         });
         self.editing = Some(Editing {
-            playlist,
-            what,
+            target,
             input,
             error: None,
         });
         cx.notify();
     }
 
-    fn cancel(&mut self, playlist: PlaylistId, cx: &mut Context<Self>) {
-        if self
-            .editing
-            .as_ref()
-            .is_some_and(|e| e.playlist == playlist)
-        {
+    fn cancel(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.editing.as_ref().is_some_and(|e| e.target == target) {
             self.editing = None;
             cx.notify();
         }
@@ -198,40 +208,36 @@ impl PlaylistTabs {
             return;
         };
         let text = editing.input.read(cx).value().trim().to_owned();
-        let playlist = editing.playlist;
-        match editing.what {
-            What::Name if text.is_empty() => {
-                editing.error = Some("a playlist needs a name".into());
-                cx.notify();
-                return;
+        let command = match editing.target {
+            Target::Name(_) if text.is_empty() => Err("a playlist needs a name".into()),
+            Target::Name(playlist) => Ok(Command::RenamePlaylist {
+                playlist,
+                name: text,
+            }),
+            Target::Query(playlist) => Query::parse(&text, &self.fallbacks)
+                .map(|query| Command::SetQuery { playlist, query })
+                .map_err(|error| error.to_string().into()),
+            Target::NewQuery => Query::parse(&text, &self.fallbacks)
+                .map(|query| Command::CreateAutoplaylist {
+                    name: NEW_AUTOPLAYLIST.to_owned(),
+                    query,
+                })
+                .map_err(|error| error.to_string().into()),
+        };
+        match command {
+            Ok(command) => {
+                self.commands.send(command, cx);
+                self.editing = None;
             }
-            What::Name => self.commands.send(
-                Command::RenamePlaylist {
-                    playlist,
-                    name: text,
-                },
-                cx,
-            ),
-            What::Query => match Query::parse(&text, &self.fallbacks) {
-                Ok(query) => self
-                    .commands
-                    .send(Command::SetQuery { playlist, query }, cx),
-                Err(error) => {
-                    editing.error = Some(error.to_string().into());
-                    cx.notify();
-                    return;
-                }
-            },
+            Err(error) => editing.error = Some(error),
         }
-        self.editing = None;
         cx.notify();
     }
 
-    fn add(&mut self, cx: &mut Context<Self>) {
-        self.creating = Some(self.ids(cx));
+    fn add(&self, cx: &mut Context<Self>) {
         self.commands.send(
             Command::CreatePlaylist {
-                name: NEW_NAME.to_owned(),
+                name: NEW_PLAYLIST.to_owned(),
             },
             cx,
         );
@@ -274,7 +280,7 @@ impl PlaylistTabs {
         cx: &mut Context<Self>,
     ) {
         if event.click_count() == 2 {
-            self.start_editing(playlist, What::Name, window, cx);
+            self.start_editing(Target::Name(playlist), window, cx);
         } else {
             self.viewed
                 .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(playlist)));
@@ -301,7 +307,11 @@ impl PlaylistTabs {
         #[cfg(test)]
         let base = base.debug_selector(|| format!("tab-{}", tab.index));
         let id = playlist.id();
-        if let Some(editing) = self.editing.as_ref().filter(|e| e.playlist == id) {
+        if let Some(editing) = self
+            .editing
+            .as_ref()
+            .filter(|e| e.target.playlist() == Some(id))
+        {
             Self::editing_tab(base, editing, cx)
         } else if self.confirming == Some(id) {
             Self::confirming_tab(base, tab.index, playlist.name(), cx)
@@ -437,7 +447,7 @@ fn tab_menu(
         };
     let menu = menu
         .item(item("Rename", |this, id, window, cx| {
-            this.start_editing(id, What::Name, window, cx);
+            this.start_editing(Target::Name(id), window, cx);
         }))
         .item(item("Delete…", |this, id, _, cx| {
             this.confirming = Some(id);
@@ -445,11 +455,27 @@ fn tab_menu(
         }));
     if auto {
         menu.item(item("Edit query…", |this, id, window, cx| {
-            this.start_editing(id, What::Query, window, cx);
+            this.start_editing(Target::Query(id), window, cx);
         }))
     } else {
         menu
     }
+}
+
+/// The menu of `+`.
+fn add_menu(menu: PopupMenu, view: &WeakEntity<PlaylistTabs>) -> PopupMenu {
+    let item =
+        |label: &'static str,
+         what: fn(&mut PlaylistTabs, &mut Window, &mut Context<PlaylistTabs>)| {
+            let view = view.clone();
+            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| what(this, window, cx)).ok();
+            })
+        };
+    menu.item(item("New playlist", |this, _, cx| this.add(cx)))
+        .item(item("New autoplaylist…", |this, window, cx| {
+            this.start_editing(Target::NewQuery, window, cx);
+        }))
 }
 
 impl Render for PlaylistTabs {
@@ -462,6 +488,30 @@ impl Render for PlaylistTabs {
             .zip(tab_states(&state, shown))
             .map(|(playlist, tab)| self.tab(tab, playlist, cx))
             .collect();
+        let new_query = self
+            .editing
+            .as_ref()
+            .filter(|editing| editing.target == Target::NewQuery)
+            .map(|editing| {
+                let base = div()
+                    .id("new-autoplaylist")
+                    .h_full()
+                    .px(tokens::SPACE_2)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0));
+                Self::editing_tab(base, editing, cx)
+            });
+        let view = cx.entity().downgrade();
+        let menu = div().flex_none();
+        #[cfg(test)]
+        let menu = menu.debug_selector(|| "add-menu".to_owned());
+        let menu = menu.child(
+            Button::new("add-menu")
+                .label("+")
+                .ghost()
+                .dropdown_menu(move |menu, _, _| add_menu(menu, &view)),
+        );
         let theme = cx.theme();
         let count = tabs.len();
         let add = div().id("add-playlist");
@@ -475,14 +525,11 @@ impl Render for PlaylistTabs {
             .border_b_1()
             .border_color(theme.border)
             .children(tabs)
+            .children(new_query)
+            .child(menu)
             .child(
                 add.h_full()
-                    .px(tokens::SPACE_3)
-                    .flex()
-                    .items_center()
                     .flex_1()
-                    .child("+")
-                    .on_click(cx.listener(|this, _, _, cx| this.add(cx)))
                     .drag_over::<DragTab>(|style, _, _, cx| {
                         style.border_l_2().border_color(cx.theme().primary)
                     })

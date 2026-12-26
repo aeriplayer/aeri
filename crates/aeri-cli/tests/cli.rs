@@ -104,6 +104,44 @@ mod tests {
     }
 
     #[test]
+    fn health_prints_each_finding_with_its_files_and_exits_with_1() {
+        let world = World::new();
+        let path = world.put("no-tags.flac", "a.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+
+        let output = world.aeri(&["health"]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{stdout}");
+        let file = format!("  \"{}\"", path.display());
+        assert!(
+            stdout.starts_with(&format!("missing TITLE\n{file}\n")),
+            "{stdout}"
+        );
+        assert!(stdout.ends_with("\n5 findings\n"), "{stdout}");
+    }
+
+    #[test]
+    fn health_of_a_library_with_nothing_wrong_exits_with_0() {
+        let world = World::new();
+
+        assert_eq!(world.stdout(&["health"]), "nothing to report\n");
+    }
+
+    #[test]
+    fn health_of_a_library_that_cannot_be_opened_exits_with_2() {
+        let world = World::new();
+        fs_err::create_dir(world.directory.path().join("library.db"))
+            .expect("a directory where the database goes");
+
+        let output = world.aeri(&["health"]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.starts_with("Error:"), "{stderr}");
+    }
+
+    #[test]
     fn scanning_reports_what_it_found_and_a_second_scan_finds_nothing_new() {
         let world = World::new();
         world.put("no-tags.flac", "a.flac");

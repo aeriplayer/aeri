@@ -219,3 +219,57 @@ fn a_changed_library_chooses_again(app: &mut TestAppContext) {
 
     assert_eq!(chosen_len(app, &rig.browse), 1);
 }
+
+/// Publishes a library of the first `len` tracks of the catalog, without letting the search run.
+fn keep(app: &mut TestAppContext, library: &gpui_kit::Entity<Arc<Snapshot>>, len: usize) {
+    let mut tracks = catalog();
+    tracks.truncate(len);
+    library.update(app, |library, cx| {
+        *library = Arc::new(Snapshot::from_tracks(tracks));
+        cx.notify();
+    });
+}
+
+#[gpui_kit::test]
+fn a_changed_library_leaves_the_playlist_on_screen(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Tree, album("Believe"), cx);
+    });
+    app.run_until_parked();
+    let playlist = Viewed::Playlist(rig.session.read_with(app, |state, _| state.active));
+    rig.viewed.update(app, |viewed, _| *viewed = playlist);
+
+    keep(app, &rig.library, 1);
+    app.run_until_parked();
+
+    assert_eq!(app.read_entity(&rig.viewed, |viewed, _| *viewed), playlist);
+    assert_eq!(chosen_len(app, &rig.browse), 1);
+
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Tree, album("Believe"), cx);
+    });
+    app.run_until_parked();
+
+    assert_eq!(
+        app.read_entity(&rig.viewed, |viewed, _| *viewed),
+        Viewed::Selection
+    );
+}
+
+#[gpui_kit::test]
+fn a_choice_is_shown_when_the_library_changes_while_it_is_being_found(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Tree, album("Believe"), cx);
+    });
+    keep(app, &rig.library, 1);
+    app.run_until_parked();
+
+    assert_eq!(chosen_len(app, &rig.browse), 1);
+    assert_eq!(
+        app.read_entity(&rig.viewed, |viewed, _| *viewed),
+        Viewed::Selection
+    );
+}

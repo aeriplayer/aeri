@@ -23,17 +23,24 @@ pub enum ParseErrorKind {
     #[error("`{{` is never closed")]
     UnclosedBrace,
     /// A `}` with no `{` before it.
-    #[error("`}}` has no `{{` before it; write `}}}}` for a literal `}}`")]
+    #[error("`}}` has no `{{` before it; write `\\}}` for a literal `}}`")]
     UnmatchedCloseBrace,
     /// A `[` with no `]` after it.
-    #[error("`[` is never closed")]
+    #[error("`[` is never closed; write `\\[` for a literal `[`")]
     UnclosedSection,
     /// A `]` outside any section.
-    #[error("`]` has no `[` before it; write `]]` for a literal `]`")]
+    #[error("`]` has no `[` before it; write `\\]` for a literal `]`")]
     UnmatchedCloseBracket,
     /// A section with no `{…}` of its own, which could never be hidden.
-    #[error("a section needs a `{{…}}` of its own, or it can never be hidden")]
+    #[error(
+        "a section needs a `{{…}}` of its own, or it can never be hidden; write `\\[` for a literal `[`"
+    )]
     SectionWithoutExpression,
+    /// A backslash outside braces that is not before a delimiter or another backslash.
+    #[error(
+        "`\\` outside braces goes only before `[`, `]`, `{{`, `}}` or `\\`; write `\\\\` for a backslash"
+    )]
+    InvalidTextEscape,
     /// A `{}` with nothing in it.
     #[error("nothing between the braces")]
     EmptyExpression,

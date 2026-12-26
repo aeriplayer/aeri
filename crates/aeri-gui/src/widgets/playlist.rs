@@ -23,8 +23,8 @@ use serde::Deserialize;
 
 use super::add_to::{self, Destination};
 use crate::actions::{
-    Activate, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, ScanReplayGain, SeekBack,
-    SeekForward, SelectAll, SelectNext, SelectPrevious,
+    Activate, AddToQueue, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, ScanReplayGain,
+    SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
 };
 use crate::browse::Browse;
 use crate::commands::{Command, Commands, LastError};
@@ -204,6 +204,8 @@ pub(crate) struct PlaylistView {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     shown: Option<Shown>,
+    /// The browser's choice the selection of the library's tracks was last shown for.
+    choice: Option<u64>,
     selection: Selection,
     sorted: Option<(usize, Direction)>,
     scratch: String,
@@ -262,6 +264,7 @@ impl Widget for PlaylistView {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             shown: None,
+            choice: None,
             selection: Selection::default(),
             sorted: None,
             scratch: String::new(),
@@ -292,12 +295,15 @@ impl PlaylistView {
     }
 
     /// Makes what is shown what there is to show, grouping it again only when it is not the same
-    /// `Arc` as before, and keeping the selection on the entries it was on.
+    /// `Arc` as before, and keeping the selection on the entries it was on, or for the library's
+    /// tracks on the files it was on.
     fn sync(&mut self, cx: &App) {
         let now = self.source_to_show(cx);
         if unchanged(self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
             return;
         }
+        let choice = self.browse.read(cx).choice();
+        let same_choice = std::mem::replace(&mut self.choice, choice) == choice;
         match (self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
             (Some(Source::Playlist(was)), Some(Source::Playlist(now))) if was.id() == now.id() => {
                 let places: HashMap<EntryId, usize> = now
@@ -310,6 +316,15 @@ impl PlaylistView {
                     let entry = was.entries().get(at)?;
                     places.get(&entry.id).copied()
                 });
+            }
+            (Some(Source::Selection(was)), Some(Source::Selection(now))) if same_choice => {
+                let places: HashMap<&aeri_core::Source, usize> = now
+                    .iter()
+                    .enumerate()
+                    .map(|(at, track)| (&track.source, at))
+                    .collect();
+                self.selection
+                    .remap(|at| places.get(&was.get(at)?.source).copied());
             }
             _ => {
                 self.selection.clear();
@@ -461,6 +476,18 @@ impl PlaylistView {
             let playlist = playlist.id();
             self.commands
                 .send(Command::Remove { playlist, entries }, cx);
+        }
+    }
+
+    fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let entries = self.selected_entries();
+        if let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist)
+            && !entries.is_empty()
+        {
+            let playlist = playlist.id();
+            self.commands
+                .send(Command::Enqueue { playlist, entries }, cx);
         }
     }
 
@@ -757,14 +784,18 @@ impl PlaylistView {
             });
         }
         let (view, session) = (cx.entity().downgrade(), self.session.clone());
+        let queueable = source.playlist().is_some();
         Self::drop_zone(row, at, cx)
             .context_menu(move |menu, window, cx| {
                 let view = view.clone();
-                add_to::submenu(menu, &session, window, cx, move |to, cx| {
+                let mut menu = add_to::submenu(menu, &session, window, cx, move |to, cx| {
                     view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
-                })
-                .menu("Edit tags…", Box::new(EditTags))
-                .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
+                });
+                if queueable {
+                    menu = menu.menu("Add to queue", Box::new(AddToQueue));
+                }
+                menu.menu("Edit tags…", Box::new(EditTags))
+                    .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
             })
             .into_any_element()
     }
@@ -844,6 +875,7 @@ impl Render for PlaylistView {
             .on_action(cx.listener(Self::seek_forward))
             .on_action(cx.listener(Self::seek_back))
             .on_action(cx.listener(Self::remove_selected))
+            .on_action(cx.listener(Self::add_to_queue))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))

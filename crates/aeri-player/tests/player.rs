@@ -281,7 +281,7 @@ mod tests {
         let mut rig = rig(vec![good("a"), good("b"), good("c"), good("d")]).await;
         rig.player.play().await.expect("the fixture plays");
         rig.player
-            .enqueue(rig.list, rig.ids[3])
+            .enqueue(rig.list, vec![rig.ids[3]])
             .await
             .expect("the entry exists");
         assert_eq!(rig.state.borrow().queue.len(), 1);
@@ -357,7 +357,7 @@ mod tests {
         rig.player.play().await.expect("the fixture plays");
 
         rig.player
-            .enqueue(rig.list, rig.ids[1])
+            .enqueue(rig.list, vec![rig.ids[1]])
             .await
             .expect("the entry exists");
         rig.observer.release();
@@ -504,7 +504,7 @@ mod tests {
     async fn starting_from_stopped_plays_the_queue_first_and_uses_it_up() {
         let mut rig = rig(vec![good("a"), good("b")]).await;
         rig.player
-            .enqueue(rig.list, rig.ids[1])
+            .enqueue(rig.list, vec![rig.ids[1]])
             .await
             .expect("it exists");
 
@@ -529,9 +529,12 @@ mod tests {
             .await
             .expect("it exists")[0];
         for entry in [rig.ids[0], rig.ids[1]] {
-            rig.player.enqueue(rig.list, entry).await.expect("exists");
+            rig.player
+                .enqueue(rig.list, vec![entry])
+                .await
+                .expect("exists");
         }
-        rig.player.enqueue(other, fine).await.expect("exists");
+        rig.player.enqueue(other, vec![fine]).await.expect("exists");
 
         let result = rig.player.play().await;
 
@@ -543,6 +546,30 @@ mod tests {
             "the good entry was tried"
         );
         assert!(matches!(*rig.playback.borrow(), PlaybackState::Stopped));
+    }
+
+    #[tokio::test]
+    async fn entries_queued_together_keep_their_order_and_one_that_is_gone_queues_none() {
+        let rig = rig(vec![good("a"), good("b"), good("c")]).await;
+
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[2], rig.ids[0]])
+            .await
+            .expect("both exist");
+        rig.player
+            .remove(rig.list, vec![rig.ids[1]])
+            .await
+            .expect("it exists");
+        let refused = rig
+            .player
+            .enqueue(rig.list, vec![rig.ids[0], rig.ids[1]])
+            .await;
+
+        assert!(
+            matches!(refused, Err(PlayerError::Sequence(_))),
+            "{refused:?}"
+        );
+        assert_eq!(rig.state.borrow().queue[..], [rig.at(2), rig.at(0)]);
     }
 
     // ---- 8: pause and seek ----
@@ -646,7 +673,7 @@ mod tests {
         rig.player.play().await.expect("the fixture plays");
         // Queued, so that the state shows when the engine takes it.
         rig.player
-            .enqueue(rig.list, rig.ids[1])
+            .enqueue(rig.list, vec![rig.ids[1]])
             .await
             .expect("it exists");
         heard(&mut rig, FRAMES - 100).await;
@@ -967,7 +994,7 @@ mod tests {
             .await
             .expect("it exists");
 
-        let enqueue = rig.player.enqueue(rig.list, rig.ids[0]).await;
+        let enqueue = rig.player.enqueue(rig.list, vec![rig.ids[0]]).await;
         let play = rig.player.play_entry(rig.list, rig.ids[0]).await;
         let append = rig
             .player
@@ -1032,7 +1059,7 @@ mod tests {
         let rig = rig(vec![good("a"), good("b")]).await;
         rig.player.play().await.expect("the fixture plays");
         rig.player
-            .enqueue(rig.list, rig.ids[1])
+            .enqueue(rig.list, vec![rig.ids[1]])
             .await
             .expect("it exists");
 

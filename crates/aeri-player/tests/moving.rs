@@ -196,7 +196,11 @@ mod tests {
         let (list, ids) = world.playlist("mine", &[&old, &old]).await;
         let auto = world.autoplaylist("auto", "sine").await;
         let in_auto = world.entries(auto)[0].0;
-        world.player.enqueue(list, ids[1]).await.expect("queued");
+        world
+            .player
+            .enqueue(list, vec![ids[1]])
+            .await
+            .expect("queued");
         world.player.play_entry(list, ids[0]).await.expect("plays");
         let new = world.path("beta/deeper/sine.flac");
 

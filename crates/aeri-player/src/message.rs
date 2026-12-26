@@ -73,7 +73,7 @@ pub(crate) enum Command {
     },
     Enqueue {
         playlist: PlaylistId,
-        entry: EntryId,
+        entries: Vec<EntryId>,
         reply: Reply<()>,
     },
     SetOrder {

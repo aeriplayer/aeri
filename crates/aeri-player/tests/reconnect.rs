@@ -151,7 +151,11 @@ mod tests {
         let (list, ids) = world.playlist("mine", &[&old, &old]).await;
         let auto = world.autoplaylist("auto", "sine").await;
         let auto_ids: Vec<EntryId> = world.entries(auto).iter().map(|entry| entry.0).collect();
-        world.player.enqueue(list, ids[1]).await.expect("queued");
+        world
+            .player
+            .enqueue(list, vec![ids[1]])
+            .await
+            .expect("queued");
         world.player.play_entry(list, ids[0]).await.expect("plays");
         let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
 
@@ -193,7 +197,11 @@ mod tests {
             .await
             .expect("scans");
         let (list, ids) = world.playlist("mine", &[&old]).await;
-        world.player.enqueue(list, ids[0]).await.expect("queued");
+        world
+            .player
+            .enqueue(list, vec![ids[0]])
+            .await
+            .expect("queued");
         // The library folder itself is renamed, so no scan can tell that it is not a disk
         // that was unplugged.
         fs_err::rename(world.path("before"), world.path("after")).expect("renamed");
@@ -270,7 +278,11 @@ mod tests {
             .until("the second match", |state| state.playlists[0].len() == 2)
             .await;
         let newer = world.entries(auto)[1].0;
-        world.player.enqueue(auto, newer).await.expect("queued");
+        world
+            .player
+            .enqueue(auto, vec![newer])
+            .await
+            .expect("queued");
         world.player.play_entry(auto, newer).await.expect("plays");
         fs_err::remove_file(&old).expect("removed");
 
@@ -475,7 +487,11 @@ mod tests {
         let (list, ids) = world.playlist("mine", &[&old]).await;
         let auto = world.autoplaylist("auto", "sine").await;
         let in_auto = world.entries(auto)[0].0;
-        world.player.enqueue(auto, in_auto).await.expect("queued");
+        world
+            .player
+            .enqueue(auto, vec![in_auto])
+            .await
+            .expect("queued");
         world.player.play_entry(list, ids[0]).await.expect("plays");
         let new = world.path("beta/sine.flac");
         fs_err::rename(world.path("alpha"), world.path("beta")).expect("renamed");

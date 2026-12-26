@@ -137,9 +137,18 @@ mod tests {
         let directory = tempfile::tempdir().expect("a directory");
         let (session, lists, entries) = furnished(&database(&directory)).await;
         let player = &session.player;
-        player.enqueue(lists[0], entries[2]).await.expect("exists");
-        player.enqueue(lists[1], entries[3]).await.expect("exists");
-        player.enqueue(lists[0], entries[2]).await.expect("exists");
+        player
+            .enqueue(lists[0], vec![entries[2]])
+            .await
+            .expect("exists");
+        player
+            .enqueue(lists[1], vec![entries[3]])
+            .await
+            .expect("exists");
+        player
+            .enqueue(lists[0], vec![entries[2]])
+            .await
+            .expect("exists");
         player
             .move_before(lists[0], entries[2], Some(entries[0]))
             .await
@@ -206,7 +215,7 @@ mod tests {
         let (session, lists, entries) = furnished(&database(&directory)).await;
         session
             .player
-            .enqueue(lists[0], entries[1])
+            .enqueue(lists[0], vec![entries[1]])
             .await
             .expect("exists");
         session
@@ -477,8 +486,14 @@ mod tests {
         let directory = tempfile::tempdir().expect("a directory");
         let (session, lists, entries) = furnished(&database(&directory)).await;
         let player = &session.player;
-        player.enqueue(lists[0], entries[1]).await.expect("exists");
-        player.enqueue(lists[1], entries[3]).await.expect("exists");
+        player
+            .enqueue(lists[0], vec![entries[1]])
+            .await
+            .expect("exists");
+        player
+            .enqueue(lists[1], vec![entries[3]])
+            .await
+            .expect("exists");
 
         player.delete_playlist(lists[0]).await.expect("exists");
 

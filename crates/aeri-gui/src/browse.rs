@@ -6,13 +6,28 @@ use std::sync::Arc;
 use aeri_core::Track;
 use aeri_layout::combine;
 use aeri_player::Snapshot;
-use aeri_script::{Fallbacks, Query, search};
+use aeri_script::{Fallbacks, ParseError, Query, search};
 use gpui_kit::{App, AppContext as _, Context, Entity, EntityId, Task};
 
 use crate::models::Viewed;
 
 /// How the chosen tracks are ordered: by artist, album, disc and track, as an album is heard.
 const ORDER: &str = "sort:albumartist sort:album sort:discnumber sort:tracknumber";
+
+/// The query that keeps what searching for `typed` shows: `typed` itself when it has a `sort:`,
+/// else with the order of what is shown added. What the tree and the filters choose is left out.
+///
+/// # Errors
+///
+/// [`ParseError`] when `typed` is not a query.
+pub(crate) fn saved_query(typed: &str, fallbacks: &Fallbacks) -> Result<Query, ParseError> {
+    let query = Query::parse(typed, fallbacks)?;
+    if query.is_sorted() {
+        Ok(query)
+    } else {
+        Query::parse(&format!("{typed} {ORDER}"), fallbacks)
+    }
+}
 
 /// Who chose a part: the tree, a filter panel (by its view) or the search box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +42,10 @@ pub(crate) struct Browse {
     viewed: Entity<Viewed>,
     order: Option<Query>,
     parts: Vec<(Part, Query)>,
-    chosen: Option<Arc<[Arc<Track>]>>,
+    chosen: Option<(u64, Arc<[Arc<Track>]>)>,
+    /// How many times a part has chosen. `chosen` holds it too, so that the tracks of a new
+    /// choice are told apart from the same choice found again in a changed library.
+    choices: u64,
     /// The search that is running; replacing it cancels the one before, so the newest answer
     /// wins.
     running: Option<Task<()>>,
@@ -48,13 +66,20 @@ impl Browse {
             order: Query::parse(ORDER, fallbacks).ok(),
             parts: Vec::new(),
             chosen: None,
+            choices: 0,
             running: None,
         }
     }
 
     /// The tracks chosen, or `None` when nothing is.
     pub(crate) fn chosen(&self) -> Option<&Arc<[Arc<Track>]>> {
-        self.chosen.as_ref()
+        self.chosen.as_ref().map(|(_, tracks)| tracks)
+    }
+
+    /// Which choice the chosen tracks answer: it changes when a part chooses, and not when the
+    /// library does.
+    pub(crate) fn choice(&self) -> Option<u64> {
+        self.chosen.as_ref().map(|(choice, _)| *choice)
     }
 
     /// What every part but `except` chooses together: the scope a filter panel counts in.
@@ -95,6 +120,7 @@ impl Browse {
         if let Some(query) = query {
             self.parts.push((part, query));
         }
+        self.choices += 1;
         self.refresh(cx);
     }
 
@@ -111,12 +137,16 @@ impl Browse {
             cx.notify();
             return;
         };
+        let choice = self.choices;
         self.running = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| {
-                this.chosen = Some(found);
-                this.viewed
-                    .update(cx, |viewed, _| *viewed = Viewed::Selection);
+                // A new choice is shown; a changed library leaves the view where it is.
+                if this.choice() != Some(choice) {
+                    this.viewed
+                        .update(cx, |viewed, _| *viewed = Viewed::Selection);
+                }
+                this.chosen = Some((choice, found));
                 cx.notify();
             })
             .ok();

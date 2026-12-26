@@ -536,6 +536,54 @@ fn the_menu_adds_the_selected_rows_to_the_playlist_picked(app: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_menu_and_the_key_queue_the_selected_entries(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, seed().state, SETTINGS);
+    click(cx, row(entry_row(0)));
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    press(cx, row(entry_row(3)), secondary, 1);
+    let at = row(entry_row(3));
+
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in ["down", "down", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
+    cx.simulate_keystrokes("q");
+
+    let sent = harness.sent();
+    let [
+        Command::Enqueue { playlist, entries },
+        Command::Enqueue {
+            entries: by_key, ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("two enqueues, got {sent:?}");
+    };
+    let shown = cx.read_entity(&harness.view, |view, _| {
+        (view.entry_at(0), view.entry_at(3))
+    });
+    let (Some((list, first)), Some((_, second))) = shown else {
+        panic!("the playlist is shown");
+    };
+    assert_eq!(*playlist, list);
+    assert_eq!(*entries, [first, second]);
+    assert_eq!(by_key, entries);
+}
+
+#[gpui_kit::test]
+fn rows_of_the_library_cannot_be_queued(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+
+    click(cx, row(entry_row(0)));
+    cx.simulate_keystrokes("q");
+
+    assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
 fn the_menu_adds_rows_of_the_library_to_the_playlist_picked(app: &mut TestAppContext) {
     let (harness, cx) = selection_harness(app);
     let (state, other) = playlists();
@@ -791,4 +839,51 @@ fn the_view_is_editable_only_while_it_shows_a_playlist_that_is_not_an_autoplayli
     redraw(cx);
 
     assert!(!editable(cx));
+}
+
+/// Publishes `tracks` as the library and lets the view catch up.
+fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<std::sync::Arc<aeri_core::Track>>) {
+    rig.library.update(cx, |library, cx| {
+        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(tracks));
+        cx.notify();
+    });
+    redraw(cx);
+}
+
+#[gpui_kit::test]
+fn selected_rows_of_the_library_follow_their_files_and_a_gone_one_is_dropped(
+    app: &mut TestAppContext,
+) {
+    let (harness, cx) = selection_harness(app);
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    // Cher's rows are a header, Believe, Love, a header and Hate.
+    click(cx, row(2));
+    press(cx, row(4), secondary, 1);
+    assert_eq!(harness.selected(cx), [1, 2]);
+
+    let mut changed = crate::testing::catalog();
+    changed.remove(0);
+    publish(cx, &harness, changed);
+
+    assert_eq!(harness.selected(cx), [0, 1], "Love and Hate moved up");
+
+    let mut changed = crate::testing::catalog();
+    changed.remove(1);
+    publish(cx, &harness, changed);
+
+    assert_eq!(harness.selected(cx), [1], "Love is gone, Hate is left");
+}
+
+#[gpui_kit::test]
+fn choosing_other_tracks_selects_none_of_them(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+    click(cx, row(2));
+
+    harness.rig.browse.update(cx, |browse, cx| {
+        let query = aeri_script::Query::parse("title:love", &Fallbacks::default()).expect("parses");
+        browse.set(crate::browse::Part::Search, Some(query), cx);
+    });
+    redraw(cx);
+
+    assert_eq!(harness.selected(cx), [0_usize; 0]);
 }

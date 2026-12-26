@@ -18,6 +18,7 @@ pub(crate) const STEPS: &[M<'static>] = &[
     M::up(include_str!("migrations/0005_reread_flac.sql")),
     M::up(include_str!("migrations/0006_audio_identity.sql")),
     M::up(include_str!("migrations/0007_dismissed_matches.sql")),
+    M::up(include_str!("migrations/0008_reread_mp3_lengths.sql")),
 ];
 
 pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
@@ -103,7 +104,7 @@ mod tests {
 
     #[test]
     fn the_schema_version_is_the_number_of_migrations() {
-        assert_eq!(STEPS.len(), 7);
+        assert_eq!(STEPS.len(), 8);
     }
 
     #[test]
@@ -146,8 +147,8 @@ mod tests {
             .expect("the rows are inserted");
 
         MIGRATIONS
-            .to_latest(&mut connection)
-            .expect("the rest apply");
+            .to_version(&mut connection, 5)
+            .expect("the fifth applies");
 
         let tracks: Vec<(i64, i64)> = connection
             .prepare("SELECT id, mtime_ns FROM track ORDER BY id")

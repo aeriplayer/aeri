@@ -1,12 +1,11 @@
 //! What opening aeri needs before a window: where its files are, the player, the layout.
 
-use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use aeri_layout::{DEFAULT_KEYS, DEFAULT_LAYOUT, Keymap};
 use aeri_player::{
-    LocationError, Player, PlayerConfig, PlayerError, default_database, default_settings,
-    prepare_database,
+    ConfigFile, LocationError, Player, PlayerConfig, PlayerError, default_database,
+    default_settings, prepare_database,
 };
 use aeri_script::Fallbacks;
 
@@ -70,47 +69,18 @@ pub(crate) fn read_layout(
     registry: &[WidgetEntry],
     fallbacks: &Fallbacks,
 ) -> Result<Loaded, Failure> {
-    let source = ensure_file(path, DEFAULT_LAYOUT).map_err(|error| {
-        Failure::new(
-            "The layout file cannot be read",
-            format!("{}: {error}", path.display()),
-        )
-    })?;
-    load(&source, registry, fallbacks).map_err(|error| layout_failure(path, &error))
+    let file = ConfigFile::open(path, DEFAULT_LAYOUT)
+        .map_err(|error| Failure::new("The layout file cannot be read", chain(&error)))?;
+    load(file.text(), registry, fallbacks).map_err(|error| layout_failure(path, &error))
 }
 
 /// Reads the keymap file at `path`, writing the default there first when there is none, and checks
 /// that every action and context in it is one aeri has.
 pub(crate) fn read_keymap(path: &Path) -> Result<Keymap, Failure> {
-    let source = ensure_file(path, DEFAULT_KEYS).map_err(|error| {
-        Failure::new(
-            "The keys file cannot be read",
-            format!("{}: {error}", path.display()),
-        )
-    })?;
-    Keymap::parse(&source, &crate::actions::ids(), &crate::keys::CONTEXTS)
+    let file = ConfigFile::open(path, DEFAULT_KEYS)
+        .map_err(|error| Failure::new("The keys file cannot be read", chain(&error)))?;
+    Keymap::parse(file.text(), &crate::actions::ids(), &crate::keys::CONTEXTS)
         .map_err(|error| keys_failure(path, error.line, error.column, &error.message))
-}
-
-/// The text of the file at `path`, which is written first, once, with `default` when it does not
-/// exist. aeri never writes it again.
-fn ensure_file(path: &Path, default: &str) -> io::Result<String> {
-    if let Some(directory) = path.parent() {
-        fs_err::create_dir_all(directory)?;
-    }
-    match fs_err::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(mut file) => file.write_all(default.as_bytes())?,
-        Err(error) => {
-            if error.kind() != io::ErrorKind::AlreadyExists {
-                return Err(error);
-            }
-        }
-    }
-    fs_err::read_to_string(path)
 }
 
 fn layout_failure(path: &Path, error: &LoadError) -> Failure {

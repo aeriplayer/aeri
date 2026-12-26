@@ -7,7 +7,7 @@ One format or query per file (`.format`, `.query`), each ending in a newline tha
 | `columns.format` | A section and an alternative, as a playlist column would use |
 | `track-line.format` | Plain fields, a property and surrounding text |
 | `nested-sections.format` | A section inside a section |
-| `escapes.format` | Doubled braces and brackets, and a string with an escaped quote |
+| `escapes.format` | Braces, brackets and a backslash written with a backslash, and a string with an escaped quote |
 | `quoted-and-numbers.format` | A backtick-quoted name, a negative number, and a property in upper case |
 | `unicode.format` | A quoted non-ASCII name, and non-ASCII text and strings |
 | `functions.format` | Nested calls, an alternative as an argument, and a call inside a section |

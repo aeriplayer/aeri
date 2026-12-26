@@ -245,7 +245,7 @@ fn removing_the_same_entry_twice_in_one_call_removes_it_once() {
 #[test]
 fn clear_empties_the_playlist_and_the_queue_of_its_entries() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.enqueue(at(list, ids[1])).expect("exists");
+    sequence.enqueue(list, &[ids[1]]).expect("exists");
 
     sequence.clear(list).expect("exists");
 
@@ -383,8 +383,8 @@ fn repeat_playlist_with_one_entry_repeats_it() {
 fn a_queued_entry_plays_before_the_order_and_the_order_then_resumes() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c", "d"]);
     sequence.take(at(list, ids[0]));
-    sequence.enqueue(at(list, ids[3])).expect("exists");
-    sequence.enqueue(at(list, ids[2])).expect("exists");
+    sequence.enqueue(list, &[ids[3]]).expect("exists");
+    sequence.enqueue(list, &[ids[2]]).expect("exists");
 
     assert_eq!(play(&mut sequence, 4), some(&["d", "c", "b", "c"]));
 }
@@ -393,7 +393,7 @@ fn a_queued_entry_plays_before_the_order_and_the_order_then_resumes() {
 fn after_queued_tracks_repeat_track_repeats_the_entry_from_before_the_queue() {
     let (mut sequence, list, ids) = with(PlaybackOrder::RepeatTrack, &["a", "b", "c"]);
     sequence.take(at(list, ids[1]));
-    sequence.enqueue(at(list, ids[2])).expect("exists");
+    sequence.enqueue(list, &[ids[2]]).expect("exists");
 
     assert_eq!(play(&mut sequence, 3), some(&["c", "b", "b"]));
 }
@@ -401,8 +401,8 @@ fn after_queued_tracks_repeat_track_repeats_the_entry_from_before_the_queue() {
 #[test]
 fn an_entry_can_be_queued_twice() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.enqueue(at(list, ids[1])).expect("exists");
-    sequence.enqueue(at(list, ids[1])).expect("exists");
+    sequence.enqueue(list, &[ids[1]]).expect("exists");
+    sequence.enqueue(list, &[ids[1]]).expect("exists");
 
     assert_eq!(play(&mut sequence, 3), some(&["b", "b", "a"]));
 }
@@ -413,7 +413,7 @@ fn queuing_works_across_playlists_and_the_order_stays_in_the_active_one() {
     let other = sequence.create_playlist("other".to_owned());
     let foreign = sequence.append(other, tracks(&["x"])).expect("exists")[0];
     sequence.take(at(list, ids[0]));
-    sequence.enqueue(at(other, foreign)).expect("exists");
+    sequence.enqueue(other, &[foreign]).expect("exists");
 
     assert_eq!(sequence.advance(), Some(at(other, foreign)));
     assert_eq!(sequence.active(), Some(list));
@@ -423,8 +423,8 @@ fn queuing_works_across_playlists_and_the_order_stays_in_the_active_one() {
 #[test]
 fn removing_a_queued_entry_from_its_playlist_removes_it_from_the_queue() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
-    sequence.enqueue(at(list, ids[1])).expect("exists");
-    sequence.enqueue(at(list, ids[2])).expect("exists");
+    sequence.enqueue(list, &[ids[1]]).expect("exists");
+    sequence.enqueue(list, &[ids[2]]).expect("exists");
 
     sequence.remove(list, &[ids[1]]).expect("exists");
 
@@ -437,7 +437,7 @@ fn queuing_an_unknown_entry_is_an_error() {
     sequence.remove(list, &ids).expect("exists");
 
     assert_eq!(
-        sequence.enqueue(at(list, ids[0])),
+        sequence.enqueue(list, &[ids[0]]),
         Err(SequenceError::UnknownEntry(ids[0]))
     );
     assert_eq!(sequence.queue().len(), 0);
@@ -474,7 +474,7 @@ fn stop_after_current_ends_the_natural_advance_and_then_clears() {
 fn stop_after_current_beats_the_queue_but_not_a_skip() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
     sequence.take(at(list, ids[0]));
-    sequence.enqueue(at(list, ids[1])).expect("exists");
+    sequence.enqueue(list, &[ids[1]]).expect("exists");
     sequence.set_stop_after_current(true);
 
     assert_eq!(sequence.peek_next(), None);
@@ -529,7 +529,7 @@ fn previous_under_repeat_playlist_wraps_to_the_last_entry() {
 fn previous_from_a_queued_entry_goes_to_the_entry_it_interrupted() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
     sequence.take(at(list, ids[1]));
-    sequence.enqueue(at(list, ids[2])).expect("exists");
+    sequence.enqueue(list, &[ids[2]]).expect("exists");
     sequence.advance();
 
     assert_eq!(sequence.peek_previous(), Some(at(list, ids[1])));
@@ -640,7 +640,7 @@ fn jumping_plays_that_entry_and_the_order_continues_after_it() {
 #[test]
 fn jumping_to_the_front_of_the_queue_does_not_consume_it() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.enqueue(at(list, ids[0])).expect("exists");
+    sequence.enqueue(list, &[ids[0]]).expect("exists");
 
     sequence.jump_to(at(list, ids[0])).expect("exists");
 
@@ -1046,7 +1046,7 @@ fn apply(sequence: &mut Sequence, op: &Op) {
             if let Some(list) = pick_list(sequence, *list)
                 && let Some(entry) = pick_entry(sequence, list, *entry)
             {
-                sequence.enqueue(at(list, entry)).expect("exists");
+                sequence.enqueue(list, &[entry]).expect("exists");
             }
         }
         Op::SetOrder(index) => sequence.set_order(
@@ -1477,8 +1477,8 @@ fn deleting_the_active_playlist_clears_the_queue_of_its_entries_and_leaves_none_
             .append(other, tracks(&["x"]))
             .expect("it exists")
             .remove(0);
-        sequence.enqueue(at(list, ids[1])).expect("it exists");
-        sequence.enqueue(at(other, kept)).expect("it exists");
+        sequence.enqueue(list, &[ids[1]]).expect("it exists");
+        sequence.enqueue(other, &[kept]).expect("it exists");
         sequence.advance();
 
         sequence.delete_playlist(list).expect("it exists");
@@ -1879,7 +1879,7 @@ proptest! {
             if let Some(list) = pick_list(&sequence, list)
                 && let Some(entry) = pick_entry(&sequence, list, entry)
             {
-                sequence.enqueue(at(list, entry)).expect("exists");
+                sequence.enqueue(list, &[entry]).expect("exists");
             }
         }
         sequence.advance();
