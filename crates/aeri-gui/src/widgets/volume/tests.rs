@@ -79,7 +79,7 @@ fn the_readout_says_silent_or_the_decibels() {
 #[test]
 fn the_volume_slider_has_no_settings() {
     let fallbacks = aeri_script::Fallbacks::default();
-    let with_key: toml::Table = "colour = 1".parse().expect("a table");
+    let with_key: toml::Table = "color = 1".parse().expect("a table");
 
     assert!(VolumeSlider::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(VolumeSlider::settings(&with_key, &fallbacks).is_err());

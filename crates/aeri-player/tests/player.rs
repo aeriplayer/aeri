@@ -351,8 +351,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queueing_the_entry_that_is_next_anyway_plays_it_from_the_queue_and_then_from_the_order()
-     {
+    async fn queuing_the_entry_that_is_next_anyway_plays_it_from_the_queue_and_then_from_the_order()
+    {
         let mut rig = rig(vec![good("a"), good("b")]).await;
         rig.player.play().await.expect("the fixture plays");
 
@@ -407,7 +407,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repeat_track_skips_to_neighbours_but_does_not_wrap() {
+    async fn repeat_track_skips_to_neighbors_but_does_not_wrap() {
         let mut rig = playing(PlaybackOrder::RepeatTrack).await;
 
         rig.player.previous().await.expect("nothing to do is fine");
@@ -591,7 +591,7 @@ mod tests {
         rig.stopped().await;
 
         assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
-        let resume = rig.state.borrow().resume.expect("somewhere to carry on");
+        let resume = rig.state.borrow().resume.expect("somewhere to continue");
         assert_eq!((resume.position, resume.at), (rig.at(0), at));
 
         rig.player.play().await.expect("the fixture plays");
@@ -632,7 +632,7 @@ mod tests {
         rig.stopped().await;
 
         assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
-        let resume = rig.state.borrow().resume.expect("somewhere to carry on");
+        let resume = rig.state.borrow().resume.expect("somewhere to continue");
         assert_eq!((resume.position, resume.at), (rig.at(0), at));
         rig.player.play().await.expect("the fixture plays");
         rig.observer.release();
@@ -658,7 +658,7 @@ mod tests {
         rig.observer.lose();
         rig.stopped().await;
 
-        let resume = rig.state.borrow().resume.expect("somewhere to carry on");
+        let resume = rig.state.borrow().resume.expect("somewhere to continue");
         assert_eq!(resume.position, rig.at(0));
         rig.player.play().await.expect("the fixture plays");
         rig.current_is(0).await;
@@ -764,7 +764,7 @@ mod tests {
         let mut rig = rig(vec![good("a"), good("b")]).await;
         rig.observer.refuse();
         cannot_open_the_output(&rig.player.play().await);
-        let resume = rig.state.borrow().resume.expect("somewhere to carry on");
+        let resume = rig.state.borrow().resume.expect("somewhere to continue");
         assert_eq!((resume.position, resume.at), (rig.at(0), Duration::ZERO));
 
         rig.observer.accept();

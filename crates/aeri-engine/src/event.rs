@@ -41,11 +41,11 @@ pub enum EngineEvent {
     /// The output failed, for instance because its device went away, and playback stopped. The
     /// slot is empty.
     ///
-    /// This is not [`Ended`](Self::Ended): the owner must not carry on with another track
+    /// This is not [`Ended`](Self::Ended): the owner must not continue with another track
     /// until the user asks. The next `play` opens the default output of that moment. The
     /// state already reads stopped when this arrives, so the event says where playback was.
     OutputFailed {
-        /// The track to carry on with: the one being heard, which is the one before the
+        /// The track to continue with: the one being heard, which is the one before the
         /// decoder's while a change is still on its way through the output. A track heard to
         /// its end gives way to the one already taken to follow it.
         track: Arc<Track>,

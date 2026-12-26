@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use crate::fold::fold;
 
-/// A field name, normalised to ASCII upper case. Compared and ordered in that form.
+/// A field name, normalized to ASCII upper case. Compared and ordered in that form.
 ///
 /// Non-ASCII letters are left as they are.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FieldName(Arc<str>);
 
 impl FieldName {
-    /// The name in its normalised form.
+    /// The name in its normalized form.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -214,15 +214,15 @@ mod tests {
     }
 
     #[test]
-    fn an_upper_case_shared_name_is_reused_and_any_other_is_normalised() {
+    fn an_upper_case_shared_name_is_reused_and_any_other_is_normalized() {
         let shared: Arc<str> = Arc::from("TITLE");
 
         let reused = FieldName::from(Arc::clone(&shared));
-        let normalised = FieldName::from(Arc::<str>::from("Title"));
+        let normalized = FieldName::from(Arc::<str>::from("Title"));
 
         assert!(Arc::ptr_eq(&reused.0, &shared));
-        assert_eq!(normalised, reused);
-        assert!(!Arc::ptr_eq(&normalised.0, &shared));
+        assert_eq!(normalized, reused);
+        assert!(!Arc::ptr_eq(&normalized.0, &shared));
     }
 
     #[test]

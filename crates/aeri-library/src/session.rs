@@ -357,7 +357,7 @@ fn set_state(transaction: &Transaction<'_>, state: &State) -> rusqlite::Result<(
     Ok(())
 }
 
-/// Everything stored. A track is the catalogue's own `Arc` when its file is present, so a
+/// Everything stored. A track is the catalog's own `Arc` when its file is present, so a
 /// playlist costs no second copy of it.
 pub(crate) fn load(store: &mut Store) -> rusqlite::Result<Session> {
     let mut by_track: HashMap<i64, Arc<Track>> = HashMap::new();

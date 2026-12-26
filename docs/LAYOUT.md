@@ -1,8 +1,6 @@
 # aeri's window and keys
 
-The window is a tree of splits, tab stacks and widgets that `layout.toml` describes, and the keys are a table in `keys.toml`. Both sit in the directory of `config.toml` (`~/.config/aeri` on Linux and macOS unless `XDG_CONFIG_HOME` says otherwise). aeri writes each once, with its default, the first time it starts, and never writes it again: edit it freely, and delete it to get the default back.
-
-> **Status:** these files are read when aeri starts. Dragging a divider in the window is not saved, and the file is not edited from inside aeri.
+The window is a tree of splits, tab stacks and widgets that `layout.toml` describes, and the keys are a table in `keys.toml`. Both sit in the directory of `config.toml` (`~/.config/aeri` on Linux and macOS unless `XDG_CONFIG_HOME` says otherwise). aeri writes each once, with its default, the first time it starts, and never writes it again: edit it freely, and delete it to get the default back. Changes take effect at the next start.
 
 A file that cannot be used opens a window that says which file, line and column and what to change. Nothing in either file is ignored: an unknown key, widget, action or context is an error, so a misspelling cannot silently do nothing.
 

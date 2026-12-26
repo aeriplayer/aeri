@@ -54,7 +54,7 @@ fn a_field_is_a_tag_named_in_upper_case() {
 }
 
 #[test]
-fn a_property_is_recognised_whatever_its_case() {
+fn a_property_is_recognized_whatever_its_case() {
     assert_eq!(
         nodes("{Length}{LENGTH_SECONDS}{path}"),
         [

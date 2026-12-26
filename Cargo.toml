@@ -168,7 +168,7 @@ iter_over_hash_type             = "warn"
 # Faster builds; set CARGO_PROFILE_DEV_DEBUG=full to see variables in a debugger.
 debug = "line-tables-only"
 
-# Unoptimised decoding and DSP cannot keep up with playback.
+# Unoptimized decoding and DSP cannot keep up with playback.
 [profile.dev.package."*"]
 opt-level = 2
 

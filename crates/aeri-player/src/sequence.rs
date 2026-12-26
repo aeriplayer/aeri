@@ -493,7 +493,7 @@ impl Sequence {
     }
 
     /// Removes the entries from the playlist and from the queue. Removing the entry the order
-    /// is at lets it carry on with that entry's successor.
+    /// is at lets it continue with that entry's successor.
     ///
     /// # Errors
     ///
