@@ -114,6 +114,18 @@ impl Choice {
         self.candidates.get(self.file.filter(|_| self.included)?)
     }
 
+    /// The track's file name, and the one it would take, if that is certain and another.
+    fn label(&self) -> String {
+        let old = name(&self.track);
+        let new = self
+            .candidates
+            .first()
+            .filter(|_| !self.asks)
+            .map(|new| name(new))
+            .filter(|new| *new != old);
+        new.map_or_else(|| old.clone(), |new| format!("{old} → {new}"))
+    }
+
     /// The folder the track was in, and the one every candidate is in, if they agree.
     fn folders(&self) -> (PathBuf, Option<PathBuf>) {
         let folder = |path: &Path| path.parent().map_or_default(Path::to_path_buf);
@@ -121,6 +133,28 @@ impl Choice {
         let first = new.next();
         let first = first.filter(|first| new.all(|other| other == *first));
         (folder(&self.track), first)
+    }
+}
+
+/// Whether a group's box is ticked, and whether there is anything it can tick.
+#[derive(Debug, PartialEq, Eq)]
+struct GroupBox {
+    ticked: bool,
+    enabled: bool,
+}
+
+impl GroupBox {
+    /// Ticked when every track of the group that has a file is left in.
+    fn of(group: &[Choice]) -> Self {
+        let mut with_file = group
+            .iter()
+            .filter(|choice| choice.file.is_some())
+            .peekable();
+        let enabled = with_file.peek().is_some();
+        Self {
+            ticked: enabled && with_file.all(|choice| choice.included),
+            enabled,
+        }
     }
 }
 
@@ -247,19 +281,13 @@ impl Review {
             .whitespace_nowrap();
         Some(match row {
             Row::Group { heading, choices } => {
-                let group = self.choices.get(choices.clone())?;
-                let mut with_file = group
-                    .iter()
-                    .filter(|choice| choice.file.is_some())
-                    .peekable();
-                let none = with_file.peek().is_none();
-                let all = with_file.all(|choice| choice.included);
+                let state = GroupBox::of(self.choices.get(choices.clone())?);
                 let choices = choices.clone();
                 with_tooltip(line.id(("moved-row", index)), heading.clone()).child(
                     Checkbox::new(("moved-group", index))
                         .label(heading.clone())
-                        .checked(!none && all)
-                        .disabled(none)
+                        .checked(state.ticked)
+                        .disabled(!state.enabled)
                         .on_click(cx.listener(move |review, checked: &bool, _, cx| {
                             review.include(choices.clone(), *checked, cx);
                         })),
@@ -267,20 +295,12 @@ impl Review {
             }
             &Row::Track(at) => {
                 let choice = self.choices.get(at)?;
-                let old = name(&choice.track);
-                let new = choice
-                    .candidates
-                    .first()
-                    .filter(|_| !choice.asks)
-                    .map(|new| name(new))
-                    .filter(|new| *new != old);
-                let label = new.map_or_else(|| old.clone(), |new| format!("{old} → {new}"));
                 let whole = shown(&choice.track).into();
                 with_tooltip(line.id(("moved-row", index)), whole)
                     .pl(tokens::SPACE_3)
                     .child(
                         Checkbox::new(("moved-track", at))
-                            .label(label)
+                            .label(choice.label())
                             .checked(choice.taken().is_some())
                             .disabled(choice.file.is_none())
                             .on_click(cx.listener(move |review, checked: &bool, _, cx| {
@@ -350,6 +370,56 @@ mod tests {
             included: true,
             asks,
         }
+    }
+
+    #[test]
+    fn tracks_are_grouped_by_the_folder_they_left_and_the_one_they_may_be_in() {
+        let review = Review::new(vec![
+            choice("/b/one", &["/new/one"], false),
+            choice("/a/two", &["/new/x", "/other/y"], true),
+            choice("/a/three", &["/new/three", "/new/copy"], true),
+        ]);
+
+        let headings: Vec<&str> = review
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Group { heading, .. } => Some(heading.as_ref()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            headings,
+            ["/a → choose a file for each", "/a → /new", "/b → /new"]
+        );
+    }
+
+    #[test]
+    fn a_track_is_named_by_its_file_and_by_a_certain_new_name() {
+        let label = |track, candidates: &[&str], asks| choice(track, candidates, asks).label();
+
+        assert_eq!(label("/old/a", &["/new/a"], false), "a");
+        assert_eq!(label("/old/a", &["/new/b"], false), "a → b");
+        assert_eq!(label("/old/a", &["/new/b", "/new/c"], true), "a");
+        assert_eq!(label("/old/line\nbreak", &[], true), "line\\nbreak");
+    }
+
+    #[test]
+    fn a_group_box_is_ticked_when_every_track_with_a_file_is_left_in() {
+        let certain = |included| Choice {
+            included,
+            ..choice("/old/a", &["/new/a"], false)
+        };
+        let unchosen = || choice("/old/b", &["/new/b", "/new/c"], true);
+        let state = |group: &[Choice]| {
+            let GroupBox { ticked, enabled } = GroupBox::of(group);
+            (ticked, enabled)
+        };
+
+        assert_eq!(state(&[certain(true), unchosen()]), (true, true));
+        assert_eq!(state(&[certain(true), certain(false)]), (false, true));
+        assert_eq!(state(&[unchosen()]), (false, false));
     }
 
     #[gpui_kit::test]

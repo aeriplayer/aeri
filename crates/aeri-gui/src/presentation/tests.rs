@@ -1,7 +1,10 @@
 use aeri_core::{PlaybackState, Transport};
 use aeri_script::{Fallbacks, Format};
 
-use super::{DEFAULT_TITLE, loaded_track, state_word, status_text, track_text, window_title};
+use super::{
+    DEFAULT_TITLE, loaded_track, may_have_moved, moved_title, reconnect_label, state_word,
+    status_text, track_text, window_title,
+};
 use crate::testing::playing;
 
 fn format(source: &str) -> Format {
@@ -91,4 +94,14 @@ fn an_error_takes_the_title_until_the_next_command_succeeds() {
 #[test]
 fn the_default_title_format_parses() {
     assert!(Format::parse(DEFAULT_TITLE, &Fallbacks::default()).is_ok());
+}
+
+#[test]
+fn moved_tracks_are_counted_in_the_singular_and_the_plural() {
+    assert_eq!(may_have_moved(1), "1 track may have moved");
+    assert_eq!(may_have_moved(2), "2 tracks may have moved");
+    assert_eq!(moved_title(1), "Reconnect 1 moved track");
+    assert_eq!(moved_title(2), "Reconnect 2 moved tracks");
+    assert_eq!(reconnect_label(1), "Reconnect 1 track");
+    assert_eq!(reconnect_label(0), "Reconnect 0 tracks");
 }

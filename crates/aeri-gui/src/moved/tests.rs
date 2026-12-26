@@ -182,6 +182,8 @@ fn a_choice_between_several_candidates_is_kept_to(app: &TestAppContext) {
     press(cx, "accept-moved");
 
     assert_eq!(held(&library.player), [library.path("two.mp3")]);
+    let error = cx.read_entity(&rig.models.error, |error, _| error.clone());
+    assert_eq!(error, None, "every track asked for was moved");
 }
 
 #[gpui_kit::test]
@@ -318,4 +320,29 @@ fn a_track_that_leaves_every_playlist_is_no_longer_mentioned(app: &TestAppContex
     redraw(cx);
 
     assert!(!has(cx, "review-moved"));
+}
+
+#[gpui_kit::test]
+fn candidates_are_indented_under_their_track_and_a_long_list_scrolls(app: &TestAppContext) {
+    let names: Vec<String> = (0..8).map(|at| format!("{at}.flac")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), OTHER)).collect();
+    let mut library = Library::new(&files);
+    library.hold(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    library.rename_root("renamed");
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = status(app, &mut rig, &shared(&library));
+
+    press(cx, "review-moved");
+
+    let left = |cx: &mut VisualTestContext, id: (&'static str, usize)| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).map(|found| found.bounds().origin.x)
+        })
+    };
+    let track = left(cx, ("moved-track", 0)).expect("the first track");
+    let candidate = left(cx, ("moved-candidate", 2)).expect("its first candidate");
+    assert!(candidate > track);
+    // Eight tracks of eight candidates each are more rows than half a window holds.
+    assert_eq!(left(cx, ("moved-candidate", 60)), None);
 }
