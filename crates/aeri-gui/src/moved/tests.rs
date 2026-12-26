@@ -11,7 +11,7 @@ use aeri_script::{Fallbacks, Format};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, ElementId, TestAppContext, VisualTestContext, WindowOptions, open_window,
+    AppContext as _, ElementId, TestAppContext, VisualTestContext, WindowOptions, open_window, px,
 };
 
 use super::{Moved, Sources};
@@ -133,7 +133,7 @@ fn accepting_puts_the_tracks_back_and_leaves_what_was_left_out(app: &TestAppCont
     let cx = status(app, &mut rig, &shared(&library));
     press(cx, "review-moved");
 
-    // The rows are the group, then the two tracks in path order.
+    // The rows are the two folders, then the two tracks in path order.
     press(cx, ("moved-track", 1_usize));
     press(cx, "accept-moved");
 
@@ -177,8 +177,8 @@ fn a_choice_between_several_candidates_is_kept_to(app: &TestAppContext) {
     press(cx, "accept-moved");
     assert!(is_open(cx), "nothing is accepted without a choice");
 
-    // The rows are the group, the track, and then its candidates.
-    press(cx, ("moved-candidate", 3_usize));
+    // The rows are the two folder lines, the track, and then its candidates.
+    press(cx, ("moved-candidate", 4_usize));
     press(cx, "accept-moved");
 
     assert_eq!(held(&library.player), [library.path("two.mp3")]);
@@ -265,9 +265,9 @@ fn a_file_chosen_for_a_second_track_is_taken_from_the_first(app: &TestAppContext
     let cx = status(app, &mut rig, &shared(&library));
     press(cx, "review-moved");
 
-    // The rows are the group, then each track followed by its two candidates.
-    press(cx, ("moved-candidate", 2_usize));
-    press(cx, ("moved-candidate", 5_usize));
+    // The rows are the two folder lines, then each track followed by its two candidates.
+    press(cx, ("moved-candidate", 3_usize));
+    press(cx, ("moved-candidate", 6_usize));
     press(cx, "accept-moved");
 
     assert_eq!(
@@ -341,8 +341,54 @@ fn candidates_are_indented_under_their_track_and_a_long_list_scrolls(app: &TestA
         })
     };
     let track = left(cx, ("moved-track", 0)).expect("the first track");
-    let candidate = left(cx, ("moved-candidate", 2)).expect("its first candidate");
+    let candidate = left(cx, ("moved-candidate", 3)).expect("its first candidate");
     assert!(candidate > track);
     // Eight tracks of eight candidates each are more rows than half a window holds.
-    assert_eq!(left(cx, ("moved-candidate", 60)), None);
+    assert_eq!(left(cx, ("moved-candidate", 61)), None);
+}
+
+/// Whether the element `id` ends inside the dialog, however long what it shows is.
+fn fits(cx: &mut VisualTestContext, id: (&'static str, usize)) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let dialog = window.find("surface").bounds();
+        let found = window.find(id).bounds();
+        found.size.width > px(0.0) && found.right() <= dialog.right()
+    })
+}
+
+#[gpui_kit::test]
+fn a_long_folder_is_cut_to_the_width_of_the_dialog(app: &TestAppContext) {
+    let name = format!("{}/a.mp3", "shared-".repeat(20));
+    let mut library = Library::new(&[(&name, SONG)]);
+    library.hold(&[&name]);
+    library.rename_root(&"renamed-".repeat(20));
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = status(app, &mut rig, &shared(&library));
+
+    press(cx, "review-moved");
+
+    assert!(fits(cx, ("moved-group", 0)));
+}
+
+#[gpui_kit::test]
+fn a_long_candidate_path_is_cut_to_the_width_of_the_dialog(app: &TestAppContext) {
+    let folder = "shared-".repeat(20);
+    let name = |file: &str| format!("{folder}/{file}");
+    let library = Library::new(&[(&name("song.mp3"), SONG)]);
+    library.hold(&[&name("song.mp3")]);
+    for copy in ["one.mp3", "two.mp3"] {
+        fs_err::copy(library.path(&name("song.mp3")), library.path(&name(copy))).expect("copied");
+    }
+    let root = library.path("");
+    block_on(library.player.scan(root.clone())).expect("scanned");
+    fs_err::remove_file(library.path(&name("song.mp3"))).expect("removed");
+    block_on(library.player.scan(root)).expect("scanned");
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = status(app, &mut rig, &shared(&library));
+
+    press(cx, "review-moved");
+
+    // The rows are the two folder lines, the track, and then its candidates.
+    assert!(fits(cx, ("moved-candidate", 3)));
 }
