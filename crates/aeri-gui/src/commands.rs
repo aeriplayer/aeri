@@ -15,7 +15,7 @@ use std::task::Poll;
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
     ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, PlaybackOrder, Player, PlayerError,
-    PlaylistId, Seek,
+    PlaylistId, ReplayGainPlan, ReplayGainReport, Seek,
 };
 use aeri_script::{Query, SortKey};
 use gpui_kit::{App, Entity, SharedString, Task};
@@ -93,6 +93,7 @@ pub(crate) enum Command {
 /// The last command's error, or `None` when it succeeded.
 pub(crate) type LastError = Option<SharedString>;
 
+type Measure = Rc<dyn Fn(ReplayGainPlan, &mut App) -> Task<Answer<ReplayGainReport>>>;
 type Sender = Rc<dyn Fn(Command, &mut App)>;
 type Find = Rc<dyn Fn(&mut App) -> Task<Answer<Vec<DoubtfulMatch>>>>;
 type Accept = Rc<dyn Fn(Moves, &mut App) -> Task<Answer<Moves>>>;
@@ -128,6 +129,7 @@ pub(crate) struct Commands {
     find: Find,
     accept: Accept,
     dismiss: Dismiss,
+    measure: Measure,
     lender: Rc<Lender>,
 }
 
@@ -203,6 +205,7 @@ impl Commands {
         let finding = Rc::clone(&lender);
         let accepting = Rc::clone(&lender);
         let dismissing = Rc::clone(&lender);
+        let measuring = Rc::clone(&lender);
         Self {
             send: Rc::new(move |command, cx| {
                 let error = error.clone();
@@ -253,6 +256,11 @@ impl Commands {
                     Some(player.dismiss_matches(paths).await)
                 })
             }),
+            measure: Rc::new(move |plan, cx| {
+                measuring.lend(cx, |player| async move {
+                    Some(player.measure_replay_gain(plan).await)
+                })
+            }),
             lender,
         }
     }
@@ -268,6 +276,7 @@ impl Commands {
             find: Rc::new(|_| Task::ready(None)),
             accept: Rc::new(|_, _| Task::ready(None)),
             dismiss: Rc::new(|_, _| Task::ready(None)),
+            measure: Rc::new(|_, _| Task::ready(None)),
             lender: Rc::default(),
         }
     }
@@ -347,6 +356,16 @@ impl Commands {
     /// task, or releasing the player, ends the write between two files.
     pub(crate) fn apply(&self, changes: Arc<ChangeSet>, cx: &mut App) -> Task<Answer<ApplyReport>> {
         (self.apply)(changes, cx)
+    }
+
+    /// Measures `plan` as [`Player::measure_replay_gain`] does. `None` after
+    /// [`release`](Self::release). Releasing the player ends the scan.
+    pub(crate) fn measure(
+        &self,
+        plan: ReplayGainPlan,
+        cx: &mut App,
+    ) -> Task<Answer<ReplayGainReport>> {
+        (self.measure)(plan, cx)
     }
 
     /// The cover of `track`, read on a thread of its own, or `None` when it has none.

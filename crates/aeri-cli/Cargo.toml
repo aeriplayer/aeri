@@ -24,7 +24,6 @@ anyhow.workspace             = true
 clap.workspace               = true
 crossterm.workspace          = true
 fs-err.workspace             = true
-jwalk.workspace              = true
 tokio                        = { workspace = true, features = ["macros", "rt", "signal"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true

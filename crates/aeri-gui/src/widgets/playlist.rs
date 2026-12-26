@@ -23,12 +23,13 @@ use serde::Deserialize;
 
 use super::add_to::{self, Destination};
 use crate::actions::{
-    Activate, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, SeekBack, SeekForward,
-    SelectAll, SelectNext, SelectPrevious,
+    Activate, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, ScanReplayGain, SeekBack,
+    SeekForward, SelectAll, SelectNext, SelectPrevious,
 };
 use crate::browse::Browse;
 use crate::commands::{Command, Commands, LastError};
 use crate::models::{Models, Viewed, shown_playlist};
+use crate::replay_gain;
 use crate::tag_editor;
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
@@ -198,6 +199,8 @@ pub(crate) struct PlaylistView {
     commands: Commands,
     /// Handed to the tag editor, whose preview shows its own.
     jobs: Entity<Arc<[Job]>>,
+    /// Handed to the `ReplayGain` dialog.
+    models: Models,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     shown: Option<Shown>,
@@ -255,6 +258,7 @@ impl Widget for PlaylistView {
             error: models.error.clone(),
             commands: models.commands.clone(),
             jobs: models.jobs.clone(),
+            models: models.clone(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             shown: None,
@@ -386,6 +390,19 @@ impl PlaylistView {
                 jobs: &self.jobs,
             };
             tag_editor::open(files, &host, window, cx);
+        }
+    }
+
+    fn scan_replay_gain(
+        &mut self,
+        _: &ScanReplayGain,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync(cx);
+        let files = self.selected_files();
+        if !files.is_empty() {
+            replay_gain::dialog::open(files, &self.models, window, cx);
         }
     }
 
@@ -747,6 +764,7 @@ impl PlaylistView {
                     view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
                 })
                 .menu("Edit tags…", Box::new(EditTags))
+                .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
             })
             .into_any_element()
     }
@@ -832,6 +850,7 @@ impl Render for PlaylistView {
             .on_action(cx.listener(Self::extend_next))
             .on_action(cx.listener(Self::extend_previous))
             .on_action(cx.listener(Self::edit_tags))
+            .on_action(cx.listener(Self::scan_replay_gain))
             .child(self.header(cx))
             .child(
                 uniform_list(

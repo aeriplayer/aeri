@@ -10,6 +10,7 @@ mod models;
 mod moved;
 mod presentation;
 mod preview;
+mod replay_gain;
 mod shell;
 mod startup;
 mod tag_editor;

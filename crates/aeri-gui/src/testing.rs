@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use aeri_core::{ChangeSet, FileStamp, PlaybackState, Source, Track};
 use aeri_player::{
-    ApplyReport, CheckReport, EntryId, FakeSink, Job, Player, PlayerState, PlaylistId, Seek,
-    Snapshot, TagEdits, TagSelection,
+    ApplyReport, CheckReport, EntryId, FakeSink, Job, Opened, Player, PlayerError, PlayerState,
+    PlaylistId, Seek, Snapshot, TagEdits, TagSelection,
 };
 use aeri_script::Fallbacks;
 
@@ -23,9 +23,11 @@ use crate::commands::{Command, Commands};
 use crate::models::{Models, Requests, Viewed};
 use crate::moved::{Moved, Sources};
 use crate::tokens;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    AppContext as _, Empty, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, WindowOptions,
+    open_window,
 };
 
 /// A player with one playlist of five tracks in two albums, and a state that has them.
@@ -99,6 +101,25 @@ pub(crate) struct Library {
 impl Library {
     /// Each of `files` is a name and the fixture it is a copy of.
     pub(crate) fn new(files: &[(&str, &str)]) -> Self {
+        Self::over(files, |sink, database| {
+            Player::with_fake_sink(sink, 7, database)
+        })
+    }
+
+    /// As [`new`](Self::new), with a player that plays and measures what `open` opens.
+    pub(crate) fn opening(
+        files: &[(&str, &str)],
+        open: impl Fn(&Source) -> Opened + Send + Sync + 'static,
+    ) -> Self {
+        Self::over(files, |sink, database| {
+            Player::with_fake_sink_opening(sink, 7, database, open)
+        })
+    }
+
+    fn over(
+        files: &[(&str, &str)],
+        player: impl FnOnce(FakeSink, &Path) -> Result<Player, PlayerError>,
+    ) -> Self {
         let directory = tempfile::tempdir().expect("a directory");
         let root = directory
             .path()
@@ -115,8 +136,7 @@ impl Library {
         let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
         // Nothing is taken from the sink, so what plays stays where a test leaves it.
         sink.observer().hold();
-        let player = Player::with_fake_sink(sink, 7, &directory.path().join("library.db"))
-            .expect("the player opens");
+        let player = player(sink, &directory.path().join("library.db")).expect("the player opens");
         block_on(player.scan(root.clone())).expect("scanned");
         Self {
             directory,
@@ -426,7 +446,11 @@ pub(crate) fn rig_with_library(
         error: error.clone(),
     };
     let moved = app.update(|cx| cx.new(|cx| Moved::new(sources, cx)));
+    let replay_gain = app.update(|cx| {
+        cx.new(|_| crate::replay_gain::Scan::new(commands.clone(), jobs.clone(), error.clone()))
+    });
     let models = Models {
+        replay_gain,
         library: library.clone(),
         browse: browse.clone(),
         requests: requests.clone(),
@@ -478,6 +502,53 @@ pub(crate) fn bind_default_keys(app: &TestAppContext) {
     )
     .expect("the default keys parse");
     app.update(|cx| crate::keys::bind(&keymap, cx).expect("the default keys are spelled right"));
+}
+
+/// A window holding nothing but what dialogs are opened over, with the default keys bound.
+pub(crate) fn window_showing_nothing(app: &TestAppContext) -> &mut VisualTestContext {
+    bind_default_keys(app);
+    let (window, _) = app.update(|cx| {
+        open_window(WindowOptions::default(), cx, |window, cx| {
+            let view = cx.new(|_| Empty);
+            cx.new(|cx| Rooted::new(view.into(), window, cx))
+        })
+        .expect("the window opens")
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    redraw(cx);
+    cx
+}
+
+/// Clicks the middle of the element `id`.
+pub(crate) fn click_id(cx: &mut VisualTestContext, id: &'static str) {
+    let at = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds().center()
+    });
+    click(cx, at);
+    redraw(cx);
+}
+
+/// Every text drawn and visible.
+pub(crate) fn labels(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .filter(|text| text.visible())
+            .map(|text| text.text().to_owned())
+            .collect()
+    })
+}
+
+/// The label of the button `id`, if it is drawn.
+pub(crate) fn button(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .map(|button| button.label().expect("a label").to_string())
+    })
 }
 
 /// A window root with the context and the resting focus the whole window has, holding `view`.

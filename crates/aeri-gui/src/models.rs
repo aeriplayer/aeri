@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use crate::browse::Browse;
 use crate::commands::{Commands, LastError};
 use crate::moved::{Moved, Sources};
+use crate::replay_gain::Scan;
 
 /// The models fed from the player.
 #[derive(Clone)]
@@ -29,6 +30,8 @@ pub(crate) struct Models {
     pub(crate) jobs: Entity<Arc<[Job]>>,
     /// The tracks whose files may have moved.
     pub(crate) moved: Entity<Moved>,
+    /// The loudness scan and its result.
+    pub(crate) replay_gain: Entity<Scan>,
     /// What the playlist view shows.
     pub(crate) viewed: Entity<Viewed>,
     /// What the tree, the filters and the search box choose.
@@ -107,7 +110,9 @@ impl Models {
             commands: commands.clone(),
             error: error.clone(),
         };
+        let replay_gain = cx.new(|_| Scan::new(commands.clone(), jobs.clone(), error.clone()));
         Self {
+            replay_gain,
             library,
             browse,
             requests: cx.new(|_| Requests::default()),

@@ -47,6 +47,14 @@ pub enum PlayerError {
     #[error("cannot read or write the playlist file")]
     Io(#[from] std::io::Error),
 
+    /// The file to import is not named `.m3u` or `.m3u8`.
+    #[error("{} is not an M3U or M3U8 file", .0.display())]
+    NotAPlaylist(std::path::PathBuf),
+
+    /// The playlist file could not be read off the calling thread.
+    #[error(transparent)]
+    ReadPaths(#[from] crate::paths::ReadPathsError),
+
     /// The playlist file exists and was not to be overwritten.
     #[error("{} already exists", .0.display())]
     Exists(std::path::PathBuf),

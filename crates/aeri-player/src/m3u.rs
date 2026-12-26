@@ -8,24 +8,77 @@ use aeri_core::{Source, Track};
 
 use crate::playlist::Playlist;
 
-/// The sources an M3U or M3U8 playlist lists, in order.
+/// What an M3U or M3U8 playlist lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct M3u {
+    /// The files it names, in order.
+    pub sources: Vec<Source>,
+    /// The lines that name something aeri cannot take, in order.
+    pub skipped: Vec<SkippedLine>,
+}
+
+/// A line of a playlist that names a track, and was left out.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("line {number} is {reason}: {text}")]
+#[non_exhaustive]
+pub struct SkippedLine {
+    /// Its number in the file, counting from 1.
+    pub number: usize,
+    /// What it says; bytes that are not UTF-8 are replaced by `U+FFFD`.
+    pub text: String,
+    /// Why it was left out.
+    pub reason: SkipReason,
+}
+
+/// Why a line of a playlist was left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SkipReason {
+    /// It names a URL.
+    #[error("a URL, which aeri cannot play")]
+    Url,
+    /// It is not UTF-8 text: another encoding, or a NUL, which no file name can hold.
+    #[error("not UTF-8 text")]
+    NotUtf8,
+}
+
+/// Reads the bytes of an M3U or M3U8 playlist.
 ///
-/// One path per line. Blank lines and `#` lines (the `#EXTM3U` header, `#EXTINF` and other
-/// comments) are skipped, as are lines that name a URL, which aeri cannot play. A relative
-/// path is resolved against `base`, the playlist's own directory; surrounding whitespace is
-/// ignored. A UTF-8 byte-order mark and CRLF line endings are accepted.
+/// One path per line, in UTF-8. Blank lines and `#` lines (the `#EXTM3U` header, `#EXTINF` and
+/// other comments) are passed over, whatever their encoding. A line that names a URL, or that is
+/// not UTF-8, is [`skipped`](M3u::skipped). A relative path is resolved against `base`, the
+/// playlist's own directory; surrounding whitespace is ignored. A UTF-8 byte-order mark and CRLF
+/// line endings are accepted.
 ///
 /// This reads no files and checks nothing exists: a path that is not there is for the player to
-/// report when it comes to it. It never panics, whatever the text.
+/// report when it comes to it. It never panics, whatever the bytes.
 #[must_use]
-pub fn parse_m3u(text: &str, base: &Path) -> Vec<Source> {
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#') && !is_url(line))
-        .map(|line| Source::File(base.join(line)))
-        .collect()
+pub fn parse_m3u(bytes: &[u8], base: &Path) -> M3u {
+    let mut list = M3u {
+        sources: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
+    for (index, raw) in bytes.split(|&byte| byte == b'\n').enumerate() {
+        let text = str::from_utf8(raw).ok().filter(|text| !text.contains('\0'));
+        let reason = match text.map(str::trim) {
+            Some(line) if line.is_empty() || line.starts_with('#') => continue,
+            Some(line) if is_url(line) => SkipReason::Url,
+            Some(line) => {
+                list.sources.push(Source::File(base.join(line)));
+                continue;
+            }
+            None if raw.trim_ascii_start().starts_with(b"#") => continue,
+            None => SkipReason::NotUtf8,
+        };
+        list.skipped.push(SkippedLine {
+            number: index + 1,
+            text: String::from_utf8_lossy(raw).trim().to_owned(),
+            reason,
+        });
+    }
+    list
 }
 
 /// A playlist written as M3U8 text, and the entries that could not be.
@@ -34,8 +87,8 @@ pub fn parse_m3u(text: &str, base: &Path) -> Vec<Source> {
 pub struct M3uExport {
     /// The file's text: `#EXTM3U`, then for each entry an `#EXTINF` line and its path.
     pub text: String,
-    /// Entries left out, in order: a path that is not UTF-8, has a line break in it, begins or
-    /// ends with whitespace, or is empty cannot be read back from an M3U8 file.
+    /// Entries left out, in order: a path that is not UTF-8, has a line break or a NUL in it,
+    /// begins or ends with whitespace, or is empty cannot be read back from an M3U8 file.
     pub skipped: Vec<Source>,
 }
 
@@ -89,7 +142,7 @@ fn path_line(path: &Path, directory: &Path) -> Option<String> {
         path.strip_prefix(directory).unwrap_or(path)
     }
     .to_str()?;
-    if name.is_empty() || name != name.trim() || name.contains(['\n', '\r']) {
+    if name.is_empty() || name != name.trim() || name.contains(['\n', '\r', '\0']) {
         return None;
     }
     Some(if name.starts_with('#') {
@@ -129,8 +182,12 @@ mod tests {
 
     use super::*;
 
+    fn read(text: &str) -> Vec<Source> {
+        parse_m3u(text.as_bytes(), Path::new("/music")).sources
+    }
+
     fn paths(text: &str) -> Vec<PathBuf> {
-        parse_m3u(text, Path::new("/music"))
+        read(text)
             .into_iter()
             .map(|source| match source {
                 Source::File(path) => path,
@@ -160,7 +217,7 @@ mod tests {
 
     #[test]
     fn an_empty_base_leaves_a_relative_path_relative() {
-        let sources = parse_m3u("a.flac", Path::new(""));
+        let sources = parse_m3u(b"a.flac", Path::new("")).sources;
 
         assert_eq!(sources.len(), 1);
         assert!(matches!(&sources[0], Source::File(path) if path == Path::new("a.flac")));
@@ -358,7 +415,7 @@ mod tests {
 
         assert!(export.text.ends_with("\n./#1.flac\n"), "{}", export.text);
         assert_eq!(
-            parse_m3u(&export.text, Path::new("/music")),
+            read(&export.text),
             [Source::File(PathBuf::from("/music/#1.flac"))]
         );
     }
@@ -384,7 +441,7 @@ mod tests {
             bad.iter().cloned().map(Source::File).collect::<Vec<_>>()
         );
         assert_eq!(
-            parse_m3u(&export.text, Path::new("/music")),
+            read(&export.text),
             [
                 Source::File(PathBuf::from("/music/fine.flac")),
                 Source::File(PathBuf::from("/music/also fine.flac"))
@@ -404,7 +461,7 @@ mod tests {
     proptest! {
         #[test]
         fn no_text_makes_the_parser_panic_or_invent_lines(text in any::<String>()) {
-            let found = parse_m3u(&text, Path::new("/music"));
+            let found = read(&text);
 
             prop_assert!(found.len() <= text.lines().count());
         }
@@ -465,7 +522,7 @@ mod tests {
                 .cloned()
                 .map(Source::File)
                 .collect();
-            prop_assert_eq!(parse_m3u(&export.text, Path::new("/music")), expected);
+            prop_assert_eq!(read(&export.text), expected);
             prop_assert_eq!(
                 export.skipped.len(),
                 paths.iter().filter(|path| !representable(path)).count()

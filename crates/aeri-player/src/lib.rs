@@ -26,6 +26,7 @@ mod locations;
 mod lock;
 mod m3u;
 mod message;
+mod paths;
 mod persist;
 mod player;
 mod playlist;
@@ -42,7 +43,7 @@ mod volume;
 pub use aeri_analysis::{MeasureError, ScanError};
 pub use aeri_core::{ChangeSet, FileStamp, Job, JobId, JobKind, PlaybackOrder, Stopper};
 #[cfg(feature = "test-util")]
-pub use aeri_engine::{FakeSink, FakeSinkObserver};
+pub use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};
 pub use aeri_library::{
     Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyReason,
     Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, LibraryError, Normalization, OtherTag,
@@ -52,7 +53,8 @@ pub use aeri_script::{Fallbacks, Query};
 pub use error::{PlayerError, SequenceError};
 pub use ids::{EntryId, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
-pub use m3u::{M3uExport, parse_m3u, write_m3u};
+pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};
+pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, read_paths};
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
 pub use replay_gain::{
