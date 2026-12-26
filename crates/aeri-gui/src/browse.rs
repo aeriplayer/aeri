@@ -7,7 +7,7 @@ use aeri_core::Track;
 use aeri_layout::combine;
 use aeri_player::Snapshot;
 use aeri_script::{Fallbacks, Query, search};
-use gpui_kit::{AppContext as _, Context, Entity, EntityId, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EntityId, Task};
 
 use crate::models::Viewed;
 
@@ -67,6 +67,28 @@ impl Browse {
         )
     }
 
+    /// The tracks that would be chosen if `part` chose `query`, found on the background
+    /// executor. Nothing is chosen for it. `None` when nothing would be.
+    pub(crate) fn tracks_if(
+        &self,
+        part: Part,
+        query: Option<Query>,
+        cx: &App,
+    ) -> Option<Task<Arc<[Arc<Track>]>>> {
+        self.find(combine([self.scope_without(part), query]), cx)
+    }
+
+    /// The tracks `query` matches, in the order they are chosen in.
+    fn find(&self, query: Option<Query>, cx: &App) -> Option<Task<Arc<[Arc<Track>]>>> {
+        let query = query?;
+        let query = match &self.order {
+            Some(order) => query.and(order.clone()),
+            None => query,
+        };
+        let library = Arc::clone(self.library.read(cx));
+        Some(cx.background_spawn(async move { search(&query, library.tracks()).into() }))
+    }
+
     /// Makes `query` what `part` chooses, or nothing when it is `None`.
     pub(crate) fn set(&mut self, part: Part, query: Option<Query>, cx: &mut Context<Self>) {
         self.parts.retain(|(held, _)| *held != part);
@@ -77,7 +99,8 @@ impl Browse {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(query) = combine(self.parts.iter().map(|(_, query)| Some(query.clone()))) else {
+        let query = combine(self.parts.iter().map(|(_, query)| Some(query.clone())));
+        let Some(found) = self.find(query, cx) else {
             self.running = None;
             self.chosen = None;
             self.viewed.update(cx, |viewed, _| {
@@ -88,17 +111,10 @@ impl Browse {
             cx.notify();
             return;
         };
-        let query = match &self.order {
-            Some(order) => query.and(order.clone()),
-            None => query,
-        };
-        let library = Arc::clone(self.library.read(cx));
         self.running = Some(cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move { search(&query, library.tracks()) })
-                .await;
+            let found = found.await;
             this.update(cx, |this, cx| {
-                this.chosen = Some(found.into());
+                this.chosen = Some(found);
                 this.viewed
                     .update(cx, |viewed, _| *viewed = Viewed::Selection);
                 cx.notify();

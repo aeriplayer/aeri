@@ -70,6 +70,11 @@ pub(crate) enum Command {
         tracks: Arc<[Arc<Track>]>,
         play: Option<usize>,
     },
+    /// Add these tracks to the end of a playlist.
+    Append {
+        playlist: PlaylistId,
+        tracks: Arc<[Arc<Track>]>,
+    },
     /// Make an empty playlist.
     CreatePlaylist { name: String },
     /// Give a playlist another name.
@@ -435,15 +440,14 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
         Command::SetReplayGain(mode) => player.set_replay_gain(mode).await,
         Command::SendToNewPlaylist { name, tracks, play } => {
             let playlist = player.create_playlist(name).await?;
-            let paths = tracks
-                .iter()
-                .filter_map(|track| track.source.file().map(std::path::Path::to_path_buf))
-                .collect();
-            let entries = player.append(playlist, paths).await?;
+            let entries = player.append(playlist, files(&tracks)).await?;
             match play.and_then(|at| entries.get(at)) {
                 Some(entry) => player.play_entry(playlist, *entry).await,
                 None => Ok(()),
             }
+        }
+        Command::Append { playlist, tracks } => {
+            player.append(playlist, files(&tracks)).await.map(drop)
         }
         Command::CreatePlaylist { name } => player.create_playlist(name).await.map(drop),
         Command::RenamePlaylist { playlist, name } => player.rename_playlist(playlist, name).await,
@@ -453,6 +457,13 @@ async fn carry_out(player: &Player, command: Command) -> Result<(), PlayerError>
         }
         Command::SetQuery { playlist, query } => player.set_query(playlist, query).await,
     }
+}
+
+fn files(tracks: &[Arc<Track>]) -> Vec<PathBuf> {
+    tracks
+        .iter()
+        .filter_map(|track| track.source.file().map(std::path::Path::to_path_buf))
+        .collect()
 }
 
 #[cfg(test)]

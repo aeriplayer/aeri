@@ -3,19 +3,21 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use aeri_core::Track;
 use aeri_layout::{TreeNode, Values, counts, path_query, visible};
-use aeri_player::Snapshot;
+use aeri_player::{PlayerState, Snapshot};
 use aeri_script::{Fallbacks, Key};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use serde::Deserialize;
 
+use super::add_to::{self, Destination};
 use crate::browse::{Browse, Part};
 use crate::commands::{Command, Commands};
 use crate::models::Models;
@@ -34,6 +36,7 @@ pub(crate) struct LibraryTree {
     levels: Vec<Key>,
     browse: Entity<Browse>,
     library: Entity<Arc<Snapshot>>,
+    session: Entity<PlayerState>,
     commands: Commands,
     scroll: UniformListScrollHandle,
     roots: Values,
@@ -75,6 +78,7 @@ impl Widget for LibraryTree {
             levels,
             browse: models.browse.clone(),
             library: models.library.clone(),
+            session: models.session.clone(),
             commands: models.commands.clone(),
             scroll: UniformListScrollHandle::new(),
             roots: Vec::new(),
@@ -158,35 +162,39 @@ impl LibraryTree {
         cx.notify();
     }
 
-    fn send(&self, name: &str, play: bool, cx: &mut Context<Self>) {
-        if let Some(tracks) = self.browse.read(cx).chosen() {
-            let command = Command::SendToNewPlaylist {
-                name: name.to_owned(),
-                tracks: Arc::clone(tracks),
-                play: play.then_some(0),
-            };
-            self.commands.send(command, cx);
-        }
-    }
-
     fn is_chosen(&self, path: &Path) -> bool {
         self.chosen.as_ref() == Some(path)
     }
 
-    /// Sends the tracks of the node at `path` to a new playlist, choosing it first when it is not
-    /// the one chosen.
-    fn send_from(&mut self, path: &Path, name: &str, cx: &mut Context<Self>) {
-        if !self.is_chosen(path) {
-            self.choose(Some(path.clone()), cx);
-        }
-        self.send(name, false, cx);
+    /// Sends what `command` makes of the tracks of the node at `path`, once they are found. The
+    /// node is not chosen.
+    fn send_tracks_of(
+        &self,
+        path: &Path,
+        command: impl FnOnce(Arc<[Arc<Track>]>) -> Command + 'static,
+        cx: &App,
+    ) {
+        let query = path_query(&self.levels, path);
+        let found = self.browse.read(cx).tracks_if(Part::Tree, query, cx);
+        add_to::send_found(found, &self.commands, command, cx);
+    }
+
+    fn add(&self, path: &Path, to: Destination, cx: &App) {
+        let name = node_name(path);
+        self.send_tracks_of(path, move |tracks| to.take(name, tracks), cx);
     }
 
     /// A click on `node`: a double click sends it to a new playlist and plays it, a single one
     /// chooses it.
     fn clicked(&mut self, node: &TreeNode, clicks: usize, cx: &mut Context<Self>) {
         if clicks == 2 {
-            self.send(&node_name(&node.path), true, cx);
+            let name = node_name(&node.path);
+            let play = |tracks| Command::SendToNewPlaylist {
+                name,
+                tracks,
+                play: Some(0),
+            };
+            self.send_tracks_of(&node.path, play, cx);
         } else {
             self.choose(Some(node.path.clone()), cx);
         }
@@ -203,8 +211,8 @@ impl LibraryTree {
                 .last()
                 .map_or_else(String::new, ToString::to_string),
         );
-        let name = node_name(&node.path);
         let view = cx.entity().downgrade();
+        let session = self.session.clone();
         let (for_click, for_arrow, for_menu) = (node.clone(), node.path.clone(), node.path.clone());
         let arrow = arrow(node);
         div()
@@ -244,14 +252,11 @@ impl LibraryTree {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.clicked(&for_click, event.click_count(), cx);
             }))
-            .context_menu(move |menu, _, _| {
-                let (view, name, path) = (view.clone(), name.clone(), for_menu.clone());
-                menu.item(
-                    PopupMenuItem::new("Send to new playlist").on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| this.send_from(&path, &name, cx))
-                            .ok();
-                    }),
-                )
+            .context_menu(move |menu, window, cx| {
+                let (view, path) = (view.clone(), for_menu.clone());
+                add_to::submenu(menu, &session, window, cx, move |to, cx| {
+                    view.update(cx, |this, cx| this.add(&path, to, cx)).ok();
+                })
             })
             .into_any_element()
     }

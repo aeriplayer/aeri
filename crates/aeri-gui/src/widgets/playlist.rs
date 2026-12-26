@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
+use super::add_to::{self, Destination};
 use crate::actions::{
     Activate, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, ScanReplayGain, SeekBack,
     SeekForward, SelectAll, SelectNext, SelectPrevious,
@@ -33,7 +34,7 @@ use crate::tag_editor;
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
-/// What a playlist made from the selection is called.
+/// What a playlist made from the selected rows, or from the chosen tracks, is called.
 const SELECTION_NAME: &str = "Selection";
 
 /// The keymap context the playlist's bindings apply in.
@@ -359,6 +360,23 @@ impl PlaylistView {
             .positions()
             .filter_map(|at| shown.source.track(at)?.source.file().map(Path::to_path_buf))
             .collect()
+    }
+
+    /// Adds the tracks of the selected rows to `to`.
+    fn add_selected(&mut self, to: Destination, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let Some(shown) = &self.shown else {
+            return;
+        };
+        let tracks: Arc<[_]> = self
+            .selection
+            .positions()
+            .filter_map(|at| shown.source.track(at).cloned())
+            .collect();
+        if !tracks.is_empty() {
+            let command = to.take(SELECTION_NAME.to_owned(), tracks);
+            self.commands.send(command, cx);
+        }
     }
 
     fn edit_tags(&mut self, _: &EditTags, window: &mut Window, cx: &mut Context<Self>) {
@@ -738,10 +756,15 @@ impl PlaylistView {
                 cx.new(|_| DragPreview(label))
             });
         }
+        let (view, session) = (cx.entity().downgrade(), self.session.clone());
         Self::drop_zone(row, at, cx)
-            .context_menu(|menu, _, _| {
-                menu.menu("Edit tags…", Box::new(EditTags))
-                    .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
+            .context_menu(move |menu, window, cx| {
+                let view = view.clone();
+                add_to::submenu(menu, &session, window, cx, move |to, cx| {
+                    view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
+                })
+                .menu("Edit tags…", Box::new(EditTags))
+                .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
             })
             .into_any_element()
     }

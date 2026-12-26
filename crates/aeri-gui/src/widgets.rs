@@ -2,6 +2,7 @@
 
 use crate::widget::{SettingsError, WidgetEntry};
 
+mod add_to;
 mod cover;
 mod filter;
 mod library_tree;
