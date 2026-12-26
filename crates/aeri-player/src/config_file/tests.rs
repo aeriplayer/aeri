@@ -297,10 +297,11 @@ fn a_comma_in_a_comment_does_not_separate_items() {
     assert_eq!(after, "a = [\n  3 # one, uno\n  , 2,\n]\n");
 
     let after = edited("a = [\n  1 # one, uno\n  , 2,\n]\n", |table| {
-        items(table, "a").remove(0);
+        items(table, "a").remove(1);
     });
 
-    assert_eq!(after, "a = [\n  2,\n]\n");
+    // The comma that stays is the one outside the comment.
+    assert_eq!(after, "a = [\n  1 # one, uno\n  ,]\n");
 }
 
 #[test]

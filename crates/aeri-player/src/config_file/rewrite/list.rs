@@ -38,7 +38,8 @@ pub(super) fn align(old: &[Value], new: &[Value]) -> Vec<Change> {
             kept.push((i, j));
             i += 1;
             j += 1;
-        } else if common[i + 1][j] >= common[i][j + 1] {
+        } else if common[i + 1][j] == common[i][j] {
+            // Nothing is lost by passing over the old one.
             i += 1;
         } else {
             j += 1;
