@@ -621,12 +621,14 @@ async fn naming_a_moved_file_reconnects_it_before_any_scan() {
     let new = world.music().join("new.mp3");
     fs_err::rename(&old, &new).expect("renamed");
 
-    let named = world.library.tracks(vec![new.clone()]).await;
+    let bystander = world.music().join("bystander.flac");
+    let named = world.library.tracks(vec![new.clone(), bystander]).await;
 
-    assert_eq!(
-        named.expect("resolves")[0].source,
-        Source::File(new.clone())
-    );
+    // The tracks as the library has them now, tags and all.
+    let named = named.expect("resolves");
+    let shown = world.snapshot();
+    assert_eq!(named[0].source, Source::File(new.clone()));
+    assert!(named.iter().all(|track| shown.contains(track)));
     followed(&world, &new);
     let gone = Source::File(old);
     assert!(world.snapshot().iter().all(|track| track.source != gone));
