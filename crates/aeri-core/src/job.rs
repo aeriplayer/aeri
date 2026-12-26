@@ -18,8 +18,10 @@ impl JobId {
     }
 }
 
-/// Asks one job to stop. A job ends between two files once asked, and still answers its caller
-/// with a report of what it did. Asking a job that has ended does nothing.
+/// Asks one job to stop, and it still answers its caller with a report of what it did.
+///
+/// A job that writes ends between two files once asked, and one that only reads may drop the files
+/// it is in the middle of. Asking a job that has ended does nothing.
 ///
 /// Clones ask the same job, and are equal to each other and to nothing else.
 ///
@@ -69,6 +71,8 @@ pub enum JobKind {
         /// The change set as its caller gave it: [`Arc::ptr_eq`] tells a caller its own.
         changes: Arc<ChangeSet>,
     },
+    /// Tracks being measured for their `ReplayGain` values.
+    ReplayGain,
 }
 
 /// One running job and how far along it is.

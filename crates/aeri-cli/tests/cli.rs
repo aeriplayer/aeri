@@ -876,7 +876,10 @@ mod tests {
         world.stdout(&["scan", &world.music().display().to_string()]);
         let before = fs_err::read(&file).expect("it reads");
 
-        let dry = world.stdout(&["replaygain", ""]);
+        let output = world.aeri(&["replaygain", ""]);
+        // Both are pipes here, which get no progress.
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        let dry = String::from_utf8_lossy(&output.stdout).into_owned();
 
         assert!(dry.contains("REPLAYGAIN_TRACK_GAIN: (none) →"), "{dry}");
         assert!(dry.contains("REPLAYGAIN_TRACK_PEAK: (none) →"), "{dry}");

@@ -3,8 +3,10 @@
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
 
-    use aeri_analysis::{Analyzer, Group, Loudness, Measured};
+    use aeri_analysis::{Analyzer, Group, Loudness, Measured, ScanError};
+    use aeri_core::Stopper;
 
     /// How far from ffmpeg a gain, in dB, and a peak, in dB, may be.
     const TOLERANCE_DB: f64 = 0.1;
@@ -15,12 +17,16 @@ mod tests {
             .join(name)
     }
 
+    fn group(names: &[&str], together: bool) -> Group {
+        Group {
+            files: names.iter().map(|name| fixture(name)).collect(),
+            together,
+        }
+    }
+
     async fn measure_group(names: &[&str], together: bool) -> Measured {
         let mut results = Analyzer::new()
-            .measure(vec![Group {
-                files: names.iter().map(|name| fixture(name)).collect(),
-                together,
-            }])
+            .measure(vec![group(names, together)], Stopper::default(), || || {})
             .await
             .expect("the scan runs");
         results.remove(0)
@@ -28,7 +34,11 @@ mod tests {
 
     async fn measure(name: &str) -> Loudness {
         let mut measured = measure_group(&[name], false).await;
-        measured.tracks.remove(0).expect("the fixture is measured")
+        measured
+            .tracks
+            .remove(0)
+            .expect("the scan was not stopped")
+            .expect("the fixture is measured")
     }
 
     fn decibels(amplitude: f64) -> f64 {
@@ -84,7 +94,10 @@ mod tests {
 
         assert_eq!(apart.together, None);
         assert_eq!(broken.together, None);
-        assert!(broken.tracks[0].is_ok() && broken.tracks[1].is_err());
+        assert!(matches!(
+            broken.tracks.as_slice(),
+            [Some(Ok(_)), Some(Err(_))]
+        ));
     }
 
     #[tokio::test]
@@ -110,5 +123,58 @@ mod tests {
 
         assert_eq!(measured.gain_db.to_bits(), 0.0_f64.to_bits());
         assert_eq!(measured.peak.to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[tokio::test]
+    async fn each_file_is_counted_whether_or_not_it_could_be_measured() {
+        let (count, counted) = mpsc::channel();
+
+        Analyzer::new()
+            .measure(
+                vec![group(&["stereo.flac", "absent.flac"], false)],
+                Stopper::default(),
+                move || move || count.send(()).expect("the test listens"),
+            )
+            .await
+            .expect("the scan runs");
+
+        // Ends once the counter is dropped, which a scan does when it ends.
+        assert_eq!(counted.iter().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_scan_asked_to_stop_answers_without_the_files_it_did_not_measure() {
+        let stopper = Stopper::default();
+        stopper.stop();
+
+        let measured = Analyzer::new()
+            .measure(vec![group(&["stereo.flac"], true)], stopper, || || {})
+            .await
+            .expect("the scan answers");
+
+        assert!(matches!(measured[0].tracks.as_slice(), [None]));
+        assert_eq!(measured[0].together, None);
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_panics_outside_a_file_ends_without_an_answer() {
+        let (count, counted) = mpsc::channel::<()>();
+
+        let ended = Analyzer::new()
+            .measure(
+                vec![group(&["stereo.flac"], false)],
+                Stopper::default(),
+                move || {
+                    move || {
+                        let _held = &count;
+                        panic!("the listener failed");
+                    }
+                },
+            )
+            .await;
+
+        assert!(matches!(ended, Err(ScanError::Lost)), "{ended:?}");
+        // What `begin` gave is gone too.
+        assert!(counted.recv().is_err());
     }
 }

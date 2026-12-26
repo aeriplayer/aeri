@@ -44,6 +44,7 @@ flowchart TD
     engine -->|"rtrb ring + atomics"| callback
     engine -.->|events| player
     library -.->|events| player
+    analysis -.->|events| player
     search -.->|results| player
 ```
 
