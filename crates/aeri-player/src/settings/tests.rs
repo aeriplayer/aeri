@@ -72,21 +72,39 @@ fn a_deleted_entry_stays_deleted_and_the_file_is_not_written_again() {
     assert_eq!(read(&path), edited);
 }
 
-#[test]
-fn an_empty_file_or_one_without_fallbacks_switches_them_all_off() {
+/// What a player opened on a settings file holding `text` hands out; the file is left as it was.
+fn fallbacks_of_a_player_over(text: &str) -> Fallbacks {
     let directory = directory();
-    let path = directory.path().join("config.toml");
+    let settings = directory.path().join("config.toml");
+    fs_err::write(&settings, text).expect("the file is written");
 
-    for text in ["", "# nothing\n", "[fallbacks]\n"] {
-        fs_err::write(&path, text).expect("the file is written");
+    let player = Player::open(PlayerConfig::new(
+        directory.path().join("library.db"),
+        settings.clone(),
+    ))
+    .expect("the player opens");
 
+    assert_eq!(read(&settings), text);
+    player.fallbacks()
+}
+
+#[test]
+fn a_file_without_a_fallbacks_section_gives_the_default_fallbacks() {
+    for text in ["", "# nothing\n"] {
         assert_eq!(
-            load(&path).expect("the settings load"),
-            Fallbacks::default(),
+            fallbacks_of_a_player_over(text),
+            Fallbacks::defaults(),
             "{text:?}"
         );
-        assert_eq!(read(&path), text);
     }
+}
+
+#[test]
+fn an_empty_fallbacks_section_switches_them_all_off() {
+    assert_eq!(
+        fallbacks_of_a_player_over("[fallbacks]\n"),
+        Fallbacks::default()
+    );
 }
 
 #[test]
