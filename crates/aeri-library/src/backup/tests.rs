@@ -334,7 +334,7 @@ fn a_database_named_without_a_directory_is_copied_into_the_current_one() {
 
 proptest! {
     #[test]
-    fn every_name_given_to_a_copy_is_recognised(
+    fn every_name_given_to_a_copy_is_recognized(
         time in "[0-9]{8}T[0-9]{6}\\.[0-9]{3}Z",
         version in any::<u32>(),
         reason in prop::sample::select(Reason::ALL.to_vec()),

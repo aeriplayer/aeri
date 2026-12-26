@@ -25,7 +25,7 @@ version              = 2
 confidence-threshold = 0.93
 # The list says what is welcome, not what is in use today.
 unused-allowed-license = "allow"
-# Permissive licences whose only obligation is to keep their notice.
+# Permissive licenses whose only obligation is to keep their notice.
 allow = [
     "0BSD",
     "Apache-2.0",
@@ -77,7 +77,7 @@ multiple-versions    = "warn"
 wildcards            = "deny"
 allow-wildcard-paths = true
 
-# The crate graph from docs/ARCHITECTURE.md.
+# Which crates may depend on which.
 deny = [
     { crate = "aeri-engine", wrappers = [
         "aeri-player",

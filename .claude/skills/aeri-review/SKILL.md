@@ -5,7 +5,7 @@ description: aeri's own review checks, for the real-time audio rules, the thread
 
 # aeri review
 
-`/code-review` finds correctness bugs in general. This adds what only aeri's design documents say. Read the task's issue and its feature's issue (`gh issue view`), `docs/ARCHITECTURE.md`, `docs/CONTRIBUTING.md`, and the rustdoc of the touched crates, then probe the diff and the code around it for:
+`/code-review` finds correctness bugs in general. This adds what only aeri's design documents say. Read the task's issue and its feature's issue (`gh issue view`), `docs/ARCHITECTURE.md`, and the rustdoc of the touched crates, then probe the diff and the code around it for:
 
 - every invariant in `ARCHITECTURE.md`, and the rules each touched crate's rustdoc states;
 - hidden allocation on the audio path: `format!`, `Vec` growth, a `Drop` that frees, cloning an `Arc` that may be the last;
@@ -13,6 +13,6 @@ description: aeri's own review checks, for the real-time audio rules, the thread
 - a thread that waits on one above it in the threads graph (invariant 4), such as an event that carries a reply channel;
 - a `// SAFETY:` invariant that fails on an early return or a panic;
 - anything AGENTS.md house rule 2 puts to the owner, without their agreement recorded in the pull request;
-- the README's Status, the issue, and the rustdoc of a changed design left stale.
+- the issue, the `--help` text, or the rustdoc of a changed design left stale, or a feature described in the README.
 
 Report each finding with file and line, what is wrong, why it matters, and the fix, most severe first. Do not fix anything unless asked, and never propose weakening a check.

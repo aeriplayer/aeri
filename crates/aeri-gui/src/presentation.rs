@@ -56,7 +56,7 @@ pub(crate) fn error_title(error: &str) -> String {
     format!("aeri: {error}")
 }
 
-/// What a running job is doing, and how far it has got once it knows how far it has to go.
+/// What a running job is doing, and how far along it is once it knows how far it has to go.
 pub(crate) fn job_text(job: &Job) -> String {
     let what = match &job.kind {
         JobKind::Scan { root } => format!("Scanning {}", root.display()),

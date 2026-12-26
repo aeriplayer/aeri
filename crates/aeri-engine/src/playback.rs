@@ -419,7 +419,7 @@ impl Playback {
     }
 
     /// Stops because the output cannot be used; `track` and `at` are what the event says to
-    /// carry on with. The state says stopped before the event does, as for
+    /// continue with. The state says stopped before the event does, as for
     /// [`ended`](Self::ended).
     fn output_failed(
         &mut self,

@@ -62,7 +62,7 @@ fn flac_with_cover(world: &World, image: &[u8]) -> PathBuf {
             break;
         }
     }
-    // "Front cover", with no media type, description, size or colours stated.
+    // "Front cover", with no media type, description, size or colors stated.
     let mut picture = [3_u32, 0, 0, 0, 0, 0, 0].map(u32::to_be_bytes).concat();
     let length = u32::try_from(image.len()).expect("an image's size fits");
     picture.extend(length.to_be_bytes());

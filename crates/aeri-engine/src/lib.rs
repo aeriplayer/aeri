@@ -223,7 +223,7 @@ impl Engine {
     /// # Errors
     ///
     /// [`EngineError::NotPlaying`] when stopped; [`EngineError::Decode`] when the track
-    /// cannot seek there, in which case it carries on from wherever the decoder is.
+    /// cannot seek there, in which case it continues from wherever the decoder is.
     pub async fn seek(&self, to: Duration) -> Result<(), EngineError> {
         self.request(|reply| Command::Seek { to, reply }).await
     }

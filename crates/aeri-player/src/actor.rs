@@ -1082,7 +1082,7 @@ impl Actor {
         self.forget_playback_keeping_failures();
         if let Some(next) = self.sequence.peek_next() {
             if let Err(error) = self.begin(next, false) {
-                tracing::warn!(%error, "cannot carry on after the track ended");
+                tracing::warn!(%error, "cannot continue after the track ended");
             }
         } else {
             self.sequence.stopped();
@@ -1090,9 +1090,9 @@ impl Actor {
         }
     }
 
-    /// The output failed, so playback stops as if the user had stopped it: carrying on would
+    /// The output failed, so playback stops as if the user had stopped it: continuing would
     /// open whatever output is the default now, such as the speakers once headphones are
-    /// unplugged. Unlike after a stop, `play` then carries on with `track` from `at`.
+    /// unplugged. Unlike after a stop, `play` then continues with `track` from `at`.
     fn output_failed(&mut self, track: &Arc<Track>, at: Option<Duration>) {
         let Some(position) = self.heard_or_taken(track).map(|offer| offer.position) else {
             tracing::debug!("ignoring a stale output failure");
@@ -1107,7 +1107,7 @@ impl Actor {
         {
             tracing::debug!(%error, "the interrupted entry has been removed");
         }
-        // Heard to its end: stop-after-current has been honoured, as at a natural end.
+        // Heard to its end: stop-after-current has been honored, as at a natural end.
         if at.is_none() {
             self.sequence.stopped();
         }

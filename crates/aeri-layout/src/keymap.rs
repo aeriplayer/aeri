@@ -2,7 +2,7 @@
 //!
 //! [`Keymap::parse`] checks everything the file says that does not need a toolkit: the shape, that
 //! each action and context is one the caller has, and that no key is bound twice in a context.
-//! Whether a key is spelt in a way the toolkit reads is the toolkit's to say.
+//! Whether a key is spelled in a way the toolkit reads is the toolkit's to say.
 
 use std::collections::HashSet;
 
@@ -219,12 +219,12 @@ mod tests {
     #[test]
     fn a_missing_field_and_an_unknown_one_are_errors() {
         assert!(parse("[[binding]]\nkey = \"x\"\naction = \"play\"\n").is_err());
-        let extra = format!("{}colour = 3\n", binding("x", "play", "global"));
+        let extra = format!("{}color = 3\n", binding("x", "play", "global"));
         assert!(
             parse(&extra)
                 .expect_err("unknown key")
                 .message
-                .contains("colour")
+                .contains("color")
         );
         assert!(parse("size = 3").is_err());
     }

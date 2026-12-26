@@ -12,7 +12,11 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(version, about)]
 pub(crate) struct Cli {
-    /// The library database. By default it is in the per-user data directory.
+    /// The library database.
+    ///
+    /// By default it is `~/Library/Application Support/aeri/library.db` on macOS and
+    /// `$XDG_DATA_HOME/aeri/library.db` (`~/.local/share` when that is unset) on Linux. Copies made
+    /// before a new version changes its format are in `library.db.backups` beside it.
     #[arg(long, global = true, value_name = "PATH")]
     pub(crate) database: Option<PathBuf>,
 
@@ -27,8 +31,12 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Play FLAC and MP3 files through the default output device, or with no paths carry on
+    /// Play FLAC and MP3 files through the default output device, or with no paths continue
     /// where the last session left off.
+    ///
+    /// Keys, in a terminal: space pauses or resumes; n and p skip to the next and previous track;
+    /// left and right seek 5 seconds; down and up change the volume by 2 dB; o cycles the order;
+    /// s stops after the current track, or cancels that; q quits.
     Play {
         /// Files to play, directories to search for them, and `.m3u` or `.m3u8` playlists.
         #[arg(value_name = "PATH")]
@@ -42,7 +50,7 @@ pub(crate) enum Command {
         #[arg(long, allow_negative_numbers = true, value_parser = decibels, value_name = "DB")]
         volume: Option<f32>,
 
-        /// Which `ReplayGain` value to apply. Albums by default.
+        /// Which `ReplayGain` value to apply. The last one chosen is kept; `album` until then.
         #[arg(long, value_enum)]
         replaygain: Option<Gain>,
 

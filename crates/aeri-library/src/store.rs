@@ -1,10 +1,10 @@
 //! What the writer thread owns: the connection, the shared strings, and what the snapshot is
 //! built from.
 //!
-//! The catalogue maps each row id to every present track's `Arc<Track>` and the stamp its file had
+//! The catalog maps each row id to every present track's `Arc<Track>` and the stamp its file had
 //! when it was read. A committed batch updates it, and publishing copies one pointer and one stamp
 //! per track without a query. If an update fails after a commit, the store is marked stale and the
-//! next publish rebuilds the catalogue from the database. The interner lives as long as the library
+//! next publish rebuilds the catalog from the database. The interner lives as long as the library
 //! and never evicts.
 
 use std::ffi::OsStr;
@@ -20,7 +20,7 @@ use aeri_core::{FileStamp, Moves, Track};
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::read::TrackRead;
-use crate::snapshot::{self, Catalogue, Snapshot};
+use crate::snapshot::{self, Catalog, Snapshot};
 
 #[derive(Debug)]
 pub(crate) struct Store {
@@ -28,29 +28,29 @@ pub(crate) struct Store {
     /// Equal strings, from a scan and from a load alike, are one allocation for the life of the
     /// library.
     interner: Interner,
-    catalogue: Catalogue,
+    catalog: Catalog,
     /// The files that moved since the library opened, for requests sent with a path from
     /// before.
     pub(crate) moves: Moves,
     publisher: watch::Sender<Arc<Snapshot>>,
-    /// The catalogue may differ from the database, so the next publish rebuilds it.
+    /// The catalog may differ from the database, so the next publish rebuilds it.
     stale: bool,
     /// How many snapshots have been published, so a job can tell whether it published one.
     published: u64,
 }
 
 impl Store {
-    /// Loads the catalogue and makes the first snapshot.
+    /// Loads the catalog and makes the first snapshot.
     pub(crate) fn open(
         connection: Connection,
     ) -> rusqlite::Result<(Self, watch::Receiver<Arc<Snapshot>>)> {
         let mut interner = Interner::default();
-        let catalogue = snapshot::load(&connection, &mut interner)?;
-        let (publisher, receiver) = watch::channel(Arc::new(catalogue.snapshot()));
+        let catalog = snapshot::load(&connection, &mut interner)?;
+        let (publisher, receiver) = watch::channel(Arc::new(catalog.snapshot()));
         let store = Self {
             connection,
             interner,
-            catalogue,
+            catalog,
             moves: Moves::default(),
             publisher,
             stale: false,
@@ -74,21 +74,21 @@ impl Store {
     /// it was read.
     pub(crate) fn written(&mut self, id: i64, read: &TrackRead, stamp: Option<FileStamp>) {
         let entry = snapshot::built(read, stamp, &mut self.interner);
-        self.catalogue.insert(id, entry);
+        self.catalog.insert(id, entry);
     }
 
     /// Records that a file is back, from the row the database holds for it.
     pub(crate) fn returned(&mut self, id: i64) -> rusqlite::Result<()> {
         if let Some(entry) = snapshot::load_one(&self.connection, &mut self.interner, id)? {
-            self.catalogue.insert(id, entry);
+            self.catalog.insert(id, entry);
         }
         Ok(())
     }
 
-    /// A track by its row id: the catalogue's own when the file is present, and what the database
+    /// A track by its row id: the catalog's own when the file is present, and what the database
     /// holds when it is not.
     pub(crate) fn track(&mut self, id: i64) -> rusqlite::Result<Option<Arc<Track>>> {
-        if let Some(track) = self.catalogue.get(id) {
+        if let Some(track) = self.catalog.get(id) {
             return Ok(Some(Arc::clone(track)));
         }
         let entry = snapshot::load_one(&self.connection, &mut self.interner, id)?;
@@ -107,23 +107,23 @@ impl Store {
 
     /// Records that a file is gone.
     pub(crate) fn gone(&mut self, id: i64) {
-        self.catalogue.remove(id);
+        self.catalog.remove(id);
     }
 
-    /// The catalogue and the database may now differ: rebuild it from the database at the next
+    /// The catalog and the database may now differ: rebuild it from the database at the next
     /// publish.
     pub(crate) fn distrust(&mut self) {
         self.stale = true;
     }
 
-    /// Publishes a snapshot of the catalogue: one pointer and one stamp per track, no query.
+    /// Publishes a snapshot of the catalog: one pointer and one stamp per track, no query.
     pub(crate) fn publish(&mut self) -> rusqlite::Result<()> {
         if self.stale {
-            self.catalogue = snapshot::load(&self.connection, &mut self.interner)?;
+            self.catalog = snapshot::load(&self.connection, &mut self.interner)?;
             self.stale = false;
         }
         self.publisher
-            .send_replace(Arc::new(self.catalogue.snapshot()));
+            .send_replace(Arc::new(self.catalog.snapshot()));
         self.published += 1;
         Ok(())
     }
@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_distrusted_catalogue_is_rebuilt_from_the_database_when_published() {
+    fn a_distrusted_catalog_is_rebuilt_from_the_database_when_published() {
         let (mut store, receiver, _directory) = store();
         let read = read_track(&fixture("no-tags.flac")).expect("the file reads");
         store.written(1, &read, None);

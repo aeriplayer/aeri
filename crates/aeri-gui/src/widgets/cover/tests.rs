@@ -140,7 +140,7 @@ fn the_same_track_is_the_same_source_and_nothing_is_the_same_as_nothing() {
 #[test]
 fn the_cover_widget_has_no_settings() {
     let fallbacks = aeri_script::Fallbacks::default();
-    let with_key: toml::Table = "colour = 1".parse().expect("a table");
+    let with_key: toml::Table = "color = 1".parse().expect("a table");
 
     assert!(CoverArt::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(CoverArt::settings(&with_key, &fallbacks).is_err());

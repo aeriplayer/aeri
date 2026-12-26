@@ -171,7 +171,7 @@ fn a_database_from_a_newer_aeri_is_refused_and_left_alone() {
     assert_eq!(user_version(&connection), 99);
     let tables: i64 = connection
         .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
-        .expect("the catalogue is readable");
+        .expect("the catalog is readable");
     assert_eq!(tables, 0);
 }
 

@@ -98,7 +98,7 @@ fn a_widget_that_is_not_in_the_registry_is_named_with_the_ones_that_are() {
 #[test]
 fn a_widgets_settings_that_do_not_read_are_a_failure_at_its_own_line() {
     let failure = failure_of(
-        "[root]\nkind = \"widget\"\nwidget = \"text\"\nsettings = { format = \"{title}\", colour = 3 }\n",
+        "[root]\nkind = \"widget\"\nwidget = \"text\"\nsettings = { format = \"{title}\", color = 3 }\n",
     );
 
     assert!(
@@ -107,7 +107,7 @@ fn a_widgets_settings_that_do_not_read_are_a_failure_at_its_own_line() {
         failure.detail
     );
     assert!(failure.detail.contains("text: "), "{}", failure.detail);
-    assert!(failure.detail.contains("colour"), "{}", failure.detail);
+    assert!(failure.detail.contains("color"), "{}", failure.detail);
 }
 
 #[test]
