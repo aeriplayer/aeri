@@ -362,6 +362,15 @@ fn a_database_at_a_path_that_is_not_utf8_is_copied() {
 
     drop(Library::open(&database, silent()).expect("it opens"));
 
-    let copies = fs_err::read_dir(directory.join("library.db.backups")).expect("there are copies");
-    assert_eq!(copies.count(), 1);
+    let mut reasons: Vec<Option<CopyReason>> =
+        fs_err::read_dir(directory.join("library.db.backups"))
+            .expect("there are copies")
+            .map(|entry| entry.expect("the entry reads").file_name())
+            .map(|name| reason_of(name.to_str().expect("the name is UTF-8")))
+            .collect();
+    reasons.sort_by_key(|reason| reason.map(CopyReason::name));
+    assert_eq!(
+        reasons,
+        [Some(CopyReason::Daily), Some(CopyReason::Migration)]
+    );
 }
