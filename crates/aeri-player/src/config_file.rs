@@ -44,6 +44,8 @@ impl ConfigFile {
     /// along with its directory.
     ///
     /// The new file appears whole or not at all, and never replaces one that is already there.
+    /// A filesystem with neither hard links nor a rename that refuses to replace, exFAT on macOS
+    /// among them, can do that for no new file: creating one there is an error.
     ///
     /// # Errors
     ///

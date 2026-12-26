@@ -120,3 +120,15 @@ fn a_path_that_names_no_file_is_refused() {
 
     assert!(matches!(error, ConfigFileError::Create { .. }), "{error:?}");
 }
+
+#[test]
+fn a_file_that_cannot_take_its_name_is_an_error() {
+    let directory = directory();
+    let parent = directory.path().join("aeri");
+    let path = parent.join("config.toml");
+
+    let error = ConfigFile::open_with(&path, "default", |_| fs_err::remove_dir_all(&parent))
+        .expect_err("the directory is gone");
+
+    assert!(matches!(error, ConfigFileError::Create { .. }), "{error:?}");
+}
