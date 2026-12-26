@@ -94,3 +94,8 @@ context = "playlist"
 key     = "secondary-i"
 action  = "edit-tags"
 context = "playlist"
+
+[[binding]]
+key     = "secondary-g"
+action  = "scan-replaygain"
+context = "playlist"

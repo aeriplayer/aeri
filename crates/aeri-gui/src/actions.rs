@@ -73,6 +73,10 @@ pub(crate) struct ExtendPrevious;
 #[action(namespace = aeri)]
 pub(crate) struct EditTags;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
+pub(crate) struct ScanReplayGain;
+
 /// How to make an action.
 type Make = fn() -> Box<dyn Action>;
 
@@ -95,6 +99,7 @@ const ACTIONS: &[(&str, Make)] = &[
     ("extend-next", || Box::new(ExtendNext)),
     ("extend-previous", || Box::new(ExtendPrevious)),
     ("edit-tags", || Box::new(EditTags)),
+    ("scan-replaygain", || Box::new(ScanReplayGain)),
 ];
 
 /// The id of every action.

@@ -17,8 +17,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Stateful,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
     px, uniform_list,
 };
@@ -43,7 +43,7 @@ pub(crate) fn open(
     jobs: &Entity<Arc<[Job]>>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Entity<Preview> {
     let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, jobs.clone(), cx));
     let shown = preview.clone();
     // The window stays while a write runs, as the dialog does, or the report would be lost.
@@ -85,7 +85,11 @@ pub(crate) fn open(
     // Enter accepts from where the dialog opened, never from a button that does something else.
     let resting = window.focused(cx);
     preview.update(cx, |preview, _| preview.resting = resting);
+    preview
 }
+
+/// The write has changed at least one file, so what was planned from the files' tags is stale.
+pub(crate) struct Written;
 
 /// Whether the dialog may close by itself. After a write it takes every dialog with it instead,
 /// since what lies under it was planned from tags the files no longer have.
@@ -182,7 +186,7 @@ enum Stage {
     Failed,
 }
 
-struct Preview {
+pub(crate) struct Preview {
     changes: Arc<ChangeSet>,
     commands: Commands,
     jobs: Entity<Arc<[Job]>>,
@@ -215,6 +219,8 @@ enum Tone {
     Warning,
     Error,
 }
+
+impl EventEmitter<Written> for Preview {}
 
 impl Preview {
     fn new(
@@ -320,6 +326,9 @@ impl Preview {
     fn applied(&mut self, answer: Answer<ApplyReport>, cx: &mut Context<Self>) {
         match answer.unwrap_or(Err(PlayerError::Stopped)) {
             Ok(report) => {
+                if !report.applied.is_empty() {
+                    cx.emit(Written);
+                }
                 self.rows = report_rows(&report);
                 self.stage = Stage::Done(report);
             }

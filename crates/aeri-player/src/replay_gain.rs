@@ -206,6 +206,15 @@ impl ReplayGainPlan {
         self.units.iter().map(|unit| unit.tracks.len()).sum()
     }
 
+    /// How many albums will be measured.
+    #[must_use]
+    pub fn albums(&self) -> usize {
+        self.units
+            .iter()
+            .filter(|unit| unit.album.is_some())
+            .count()
+    }
+
     /// Whether there is nothing to measure.
     #[must_use]
     pub fn is_empty(&self) -> bool {

@@ -42,7 +42,7 @@ mod volume;
 pub use aeri_analysis::{MeasureError, ScanError};
 pub use aeri_core::{ChangeSet, FileStamp, Job, JobId, JobKind, PlaybackOrder, Stopper};
 #[cfg(feature = "test-util")]
-pub use aeri_engine::{FakeSink, FakeSinkObserver};
+pub use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};
 pub use aeri_library::{
     Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyReason,
     Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, LibraryError, Normalization, OtherTag,
