@@ -21,6 +21,7 @@ use crate::scan::{self, Found, Statements};
 use crate::store::Store;
 use crate::tracks::resolved;
 
+pub(crate) mod doubtful;
 pub(crate) mod matching;
 
 /// Where the answer goes.

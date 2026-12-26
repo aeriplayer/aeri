@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use aeri_analysis::Analyzer;
 use aeri_core::{ChangeSet, Job, PlaybackOrder, PlaybackState, ReplayGainMode, Track, Volume};
 use aeri_engine::{Engine, EngineError};
-use aeri_library::{ApplyReport, CheckReport, Cover, Library, ScanReport, Snapshot};
+use aeri_library::{ApplyReport, CheckReport, Cover, DoubtfulMatch, Library, ScanReport, Snapshot};
 use aeri_script::{Fallbacks, Query, SortKey};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -413,6 +413,32 @@ impl Player {
     pub async fn reconnect(&self, old: PathBuf, new: PathBuf) -> Result<(), PlayerError> {
         self.library.reconnect(old, new).await?;
         self.request(Command::Settle).await
+    }
+
+    /// The tracks a scan would not reconnect by itself, each with every file it may be, as
+    /// [`Library::doubtful_matches`] finds them.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] when the database cannot be read.
+    pub async fn doubtful_matches(&self) -> Result<Vec<DoubtfulMatch>, PlayerError> {
+        Ok(self.library.doubtful_matches().await?)
+    }
+
+    /// Accepts some of the [`doubtful matches`](Self::doubtful_matches), each as the track's
+    /// path and one of its candidates', as [`Library::accept_matches`] does, and returns those
+    /// it moved. Each takes its entries along as [`reconnect`](Self::reconnect) does.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] when the database cannot be written.
+    pub async fn accept_matches(
+        &self,
+        matches: Vec<(PathBuf, PathBuf)>,
+    ) -> Result<Vec<(PathBuf, PathBuf)>, PlayerError> {
+        let moved = self.library.accept_matches(matches).await?;
+        self.request(Command::Settle).await?;
+        Ok(moved)
     }
 
     /// The jobs that are running, in the order they started, those nothing here asked for

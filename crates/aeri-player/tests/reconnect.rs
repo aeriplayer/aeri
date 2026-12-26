@@ -184,6 +184,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_accepted_match_takes_its_entries_and_its_place_in_the_queue_along() {
+        let world = World::new();
+        let old = world.put("before/sine.flac");
+        world
+            .player
+            .scan(world.path("before"))
+            .await
+            .expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old]).await;
+        world.player.enqueue(list, ids[0]).await.expect("queued");
+        // The library folder itself is renamed, so no scan can tell that it is not a disk
+        // that was unplugged.
+        fs_err::rename(world.path("before"), world.path("after")).expect("renamed");
+        world.player.scan(world.path("after")).await.expect("scans");
+        let new = world.path("after/sine.flac");
+
+        let found = world.player.doubtful_matches().await.expect("lists");
+        let asked: Vec<(PathBuf, PathBuf)> = vec![(old, new.clone())];
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].track.source, Source::File(asked[0].0.clone()));
+        let moved = world.player.accept_matches(asked.clone()).await;
+
+        assert_eq!(moved.expect("accepts"), asked);
+        assert_eq!(world.entries(list), [(ids[0], new)]);
+        assert_eq!(world.state().queue[0].entry, ids[0]);
+    }
+
+    #[tokio::test]
     async fn a_row_already_at_the_new_path_joins_with_its_entries() {
         let world = World::new();
         let old = world.put("alpha/sine.flac");

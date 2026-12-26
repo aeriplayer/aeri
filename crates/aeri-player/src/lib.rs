@@ -45,8 +45,8 @@ pub use aeri_core::{ChangeSet, FileStamp, Job, JobId, JobKind, PlaybackOrder, St
 pub use aeri_engine::{FakeSink, FakeSinkObserver};
 pub use aeri_library::{
     Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyReason,
-    Cover, CoverError, CoverFormat, Failed, LibraryError, Normalization, OtherTag, RestoreError,
-    Restored, ScanReport, Snapshot, TagProblem, TagsError, WriteError, copies,
+    Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, LibraryError, Normalization, OtherTag,
+    RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError, WriteError, copies,
 };
 pub use aeri_script::{Fallbacks, Query};
 pub use error::{PlayerError, SequenceError};

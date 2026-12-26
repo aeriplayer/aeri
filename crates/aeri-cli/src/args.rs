@@ -30,6 +30,19 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
+/// The track `reconnect` is told of, and its file.
+// `required = false` lets both be left out; `requires` still refuses one without the other.
+#[derive(Debug, Args)]
+pub(crate) struct Named {
+    /// The path the file had.
+    #[arg(value_name = "OLD", required = false, requires = "new")]
+    pub(crate) old: PathBuf,
+
+    /// Where the file is now.
+    #[arg(value_name = "NEW", required = false, requires = "old")]
+    pub(crate) new: PathBuf,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     /// Play FLAC and MP3 files through the default output device, or with no paths continue
@@ -164,16 +177,20 @@ pub(crate) enum Command {
         copy: Option<PathBuf>,
     },
 
-    /// Say where a file that another program moved is now. Its track takes the new path and
-    /// keeps its places in the playlists and the queue. No file is touched.
+    /// Reconnect tracks whose files another program moved. A reconnected track takes the new
+    /// path and keeps its places in the playlists and the queue. No file is touched.
+    ///
+    /// Without paths, list the tracks of the playlists and the queue that a scan would not
+    /// reconnect by itself, each with the files it may be. Nothing changes without `--write`.
+    ///
+    /// With `OLD` and `NEW`, reconnect that one track to that file, whether listed or not.
     Reconnect {
-        /// The path the file had.
-        #[arg(value_name = "OLD")]
-        old: PathBuf,
+        #[command(flatten)]
+        named: Option<Named>,
 
-        /// Where the file is now.
-        #[arg(value_name = "NEW")]
-        new: PathBuf,
+        /// Reconnect each listed track that has one candidate, and name the others.
+        #[arg(long, conflicts_with = "Named")]
+        write: bool,
     },
 
     /// Make a playlist from an `.m3u` or `.m3u8` file, named after the file.
