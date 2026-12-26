@@ -757,11 +757,9 @@ impl Actor {
             }
             Command::Enqueue {
                 playlist,
-                entry,
+                entries,
                 reply,
-            } => self.edited(reply, |sequence| {
-                sequence.enqueue(Position { playlist, entry })
-            }),
+            } => self.edited(reply, |sequence| sequence.enqueue(playlist, &entries)),
             Command::SetOrder { order, reply } => self.edited(reply, |sequence| {
                 sequence.set_order(order);
                 Ok(())

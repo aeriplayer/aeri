@@ -536,6 +536,54 @@ fn the_menu_adds_the_selected_rows_to_the_playlist_picked(app: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_menu_and_the_key_queue_the_selected_entries(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, seed().state, SETTINGS);
+    click(cx, row(entry_row(0)));
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    press(cx, row(entry_row(3)), secondary, 1);
+    let at = row(entry_row(3));
+
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in ["down", "down", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
+    cx.simulate_keystrokes("q");
+
+    let sent = harness.sent();
+    let [
+        Command::Enqueue { playlist, entries },
+        Command::Enqueue {
+            entries: by_key, ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("two enqueues, got {sent:?}");
+    };
+    let shown = cx.read_entity(&harness.view, |view, _| {
+        (view.entry_at(0), view.entry_at(3))
+    });
+    let (Some((list, first)), Some((_, second))) = shown else {
+        panic!("the playlist is shown");
+    };
+    assert_eq!(*playlist, list);
+    assert_eq!(*entries, [first, second]);
+    assert_eq!(by_key, entries);
+}
+
+#[gpui_kit::test]
+fn rows_of_the_library_cannot_be_queued(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+
+    click(cx, row(entry_row(0)));
+    cx.simulate_keystrokes("q");
+
+    assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
 fn the_menu_adds_rows_of_the_library_to_the_playlist_picked(app: &mut TestAppContext) {
     let (harness, cx) = selection_harness(app);
     let (state, other) = playlists();
