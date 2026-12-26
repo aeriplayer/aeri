@@ -58,6 +58,8 @@ pub(crate) fn generate_database(path: &Path, tracks: u32) -> Result<(), Box<dyn 
         let mut insert_tag = transaction.prepare(
             "INSERT INTO tag (track_id, field, ordinal, value, source_key) VALUES (?1, ?2, 0, ?3, ?2)",
         )?;
+        let mut insert_play =
+            transaction.prepare("INSERT INTO play (track_id, began_ns) VALUES (?1, ?2)")?;
         for id in 1..=tracks {
             let album = (id - 1) * ALBUMS / tracks;
             let artist = album * ARTISTS / ALBUMS;
@@ -73,6 +75,13 @@ pub(crate) fn generate_database(path: &Path, tracks: u32) -> Result<(), Box<dyn 
                 120_000_000_000 + spread * 300_000,
                 600 + spread % 400,
             ])?;
+            // Five plays of each track, as of a library long listened to.
+            for play in 0..5 {
+                insert_play.execute(rusqlite::params![
+                    id,
+                    1_700_000_000_000_000_000_i64 + spread * 1_000_000_000 + play,
+                ])?;
+            }
             let tags: [(&str, String); 12] = [
                 ("TITLE", title),
                 ("ARTIST", format!("Artist {artist:04}")),

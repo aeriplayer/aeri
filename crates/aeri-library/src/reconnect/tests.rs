@@ -88,6 +88,9 @@ fn joining_leaves_no_reference_to_the_row_that_goes() {
                      VALUES (1, 2, 0, 'default', 1.0, 'album');",
                 )
                 .expect("the state is inserted"),
+            ("play", "track_id") => connection
+                .execute_batch("INSERT INTO play (track_id, began_ns) VALUES (2, 1);")
+                .expect("the play is inserted"),
             _ => panic!("follow {table}.{column} in move_row, then give it a row here"),
         }
     }

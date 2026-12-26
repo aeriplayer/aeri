@@ -260,7 +260,9 @@ mod tests {
 
     #[test]
     fn one_title_twice_with_one_number_is_not_two_titles() {
-        assert_eq!(pair(&[], &[("TITLE", "ONE"), ("TRACKNUMBER", "1")]), []);
+        let found = pair(&[], &[("TITLE", "ONE"), ("TRACKNUMBER", "1")]);
+
+        assert_eq!(found, [copies(&BOTH)]);
     }
 
     #[test]
@@ -271,7 +273,8 @@ mod tests {
         ]);
         let albums = pair(&[], &[("ALBUM", "Other"), ("DATE", "2000")]);
 
-        assert_eq!((folders, albums), (vec![], vec![]));
+        let copied = copies(&["/a/1.flac", "/b/1.flac"]);
+        assert_eq!((folders, albums), (vec![copied], vec![]));
     }
 
     #[test]
@@ -292,5 +295,103 @@ mod tests {
                 finding(FindingKind::NoAlbumArtist { artists }, &BOTH),
             ]
         );
+    }
+
+    /// The finding for copies of [`FULL`].
+    fn copies(paths: &[&str]) -> Finding {
+        let one = |value: &str| Box::from([Arc::from(value)]);
+        finding(
+            FindingKind::Duplicates {
+                artists: one("Band"),
+                titles: one("One"),
+                albums: one("Record"),
+            },
+            paths,
+        )
+    }
+
+    #[test]
+    fn a_flac_and_an_mp3_copy_of_an_album_are_reported_track_by_track() {
+        let second = [("TITLE", "Two"), ("TRACKNUMBER", "2")];
+        let found = findings(vec![
+            full("/mp3/1.mp3", &[]),
+            full("/mp3/2.mp3", &second),
+            full("/flac/1.flac", &[]),
+            full("/flac/2.flac", &second),
+        ]);
+
+        let mut two = copies(&["/flac/2.flac", "/mp3/2.mp3"]);
+        if let FindingKind::Duplicates { titles, .. } = &mut two.kind {
+            *titles = Box::from([Arc::from("Two")]);
+        }
+        assert_eq!(found, [copies(&["/flac/1.flac", "/mp3/1.mp3"]), two]);
+    }
+
+    /// The files of each group of duplicates among the tracks with these changes to [`FULL`].
+    fn grouped(tracks: &[&[(&str, &str)]]) -> Vec<Vec<PathBuf>> {
+        let tracks = tracks
+            .iter()
+            .enumerate()
+            .map(|(index, changed)| full(&format!("/{index}/a.flac"), changed))
+            .collect();
+        findings(tracks)
+            .into_iter()
+            .filter(|found| matches!(found.kind, FindingKind::Duplicates { .. }))
+            .map(|found| found.paths.into_vec())
+            .collect()
+    }
+
+    fn both() -> Vec<Vec<PathBuf>> {
+        vec![vec!["/0/a.flac".into(), "/1/a.flac".into()]]
+    }
+
+    #[test]
+    fn copies_that_differ_only_in_case_or_accents_are_duplicates() {
+        let other = [("ARTIST", "BÄND"), ("TITLE", "óne"), ("ALBUM", "rècord")];
+
+        assert_eq!(grouped(&[&[], &other]), both());
+    }
+
+    #[test]
+    fn a_missing_disc_number_is_disc_1() {
+        assert_eq!(grouped(&[&[], &[("DISCNUMBER", "01")]]), both());
+        assert_eq!(
+            grouped(&[&[], &[("DISCNUMBER", "2")]]),
+            Vec::<Vec<PathBuf>>::new()
+        );
+    }
+
+    #[test]
+    fn a_missing_track_number_matches_only_another_missing_one() {
+        let none: &[(&str, &str)] = &[("TRACKNUMBER", " ")];
+
+        assert_eq!(grouped(&[none, none]), both());
+        for number in ["1", "0", "A1"] {
+            let numbered = [("TRACKNUMBER", number)];
+            assert_eq!(
+                grouped(&[none, &numbered]),
+                Vec::<Vec<PathBuf>>::new(),
+                "{number}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_song_on_an_album_and_on_a_compilation_is_not_a_duplicate() {
+        let compilation = [("ALBUM", "Hits")];
+
+        assert_eq!(grouped(&[&[], &compilation]), Vec::<Vec<PathBuf>>::new());
+    }
+
+    #[test]
+    fn tracks_without_a_title_artist_or_album_are_not_compared() {
+        for field in ["TITLE", "ARTIST", "ALBUM"] {
+            let blank = [(field, " ")];
+            assert_eq!(
+                grouped(&[&blank, &blank]),
+                Vec::<Vec<PathBuf>>::new(),
+                "{field}"
+            );
+        }
     }
 }

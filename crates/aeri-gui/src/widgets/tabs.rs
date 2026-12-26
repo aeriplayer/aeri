@@ -1,7 +1,8 @@
 //! `playlist-tabs`: one tab per playlist, in the player's order.
 //!
 //! Clicking a tab chooses which playlist the playlist view shows and leaves the active one, the
-//! one whose order plays next, alone. `+` opens a menu of the playlists that can be made.
+//! one whose order plays next, alone. `+` opens a menu of the playlists that can be made or
+//! imported, and a tab's menu can export its playlist.
 
 use aeri_layout::{Drop, Selection};
 use aeri_player::{PlayerState, PlaylistId};
@@ -17,8 +18,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 
-use crate::commands::{Command, Commands, NEW_AUTOPLAYLIST, NEW_PLAYLIST};
+use crate::commands::{Command, Commands, LastError, NEW_AUTOPLAYLIST, NEW_PLAYLIST};
 use crate::models::{Models, Request, Viewed, shown_playlist};
+use crate::playlist_files;
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
 
@@ -78,6 +80,7 @@ pub(crate) struct PlaylistTabs {
     session: Entity<PlayerState>,
     viewed: Entity<Viewed>,
     commands: Commands,
+    error: Entity<LastError>,
     fallbacks: Fallbacks,
     editing: Option<Editing>,
     confirming: Option<PlaylistId>,
@@ -114,6 +117,7 @@ impl Widget for PlaylistTabs {
             session: models.session.clone(),
             viewed: models.viewed.clone(),
             commands: models.commands.clone(),
+            error: models.error.clone(),
             fallbacks: models.fallbacks.clone(),
             editing: None,
             confirming: None,
@@ -239,6 +243,24 @@ impl PlaylistTabs {
             Command::CreatePlaylist {
                 name: NEW_PLAYLIST.to_owned(),
             },
+            cx,
+        );
+    }
+
+    fn export(&self, playlist: PlaylistId, cx: &Context<Self>) {
+        let playlists = &self.session.read(cx).playlists;
+        let Some(name) = playlists
+            .iter()
+            .find(|list| list.id() == playlist)
+            .map(|list| list.name().to_owned())
+        else {
+            return;
+        };
+        playlist_files::export(
+            self.commands.clone(),
+            self.error.clone(),
+            playlist,
+            &name,
             cx,
         );
     }
@@ -453,13 +475,16 @@ fn tab_menu(
             this.confirming = Some(id);
             cx.notify();
         }));
-    if auto {
+    let menu = if auto {
         menu.item(item("Edit query…", |this, id, window, cx| {
             this.start_editing(Target::Query(id), window, cx);
         }))
     } else {
         menu
-    }
+    };
+    menu.item(item("Export playlist…", |this, id, _, cx| {
+        this.export(id, cx);
+    }))
 }
 
 /// The menu of `+`.
@@ -475,6 +500,9 @@ fn add_menu(menu: PopupMenu, view: &WeakEntity<PlaylistTabs>) -> PopupMenu {
     menu.item(item("New playlist", |this, _, cx| this.add(cx)))
         .item(item("New autoplaylist…", |this, window, cx| {
             this.start_editing(Target::NewQuery, window, cx);
+        }))
+        .item(item("Import playlist…", |this, _, cx| {
+            playlist_files::import(this.commands.clone(), this.error.clone(), cx);
         }))
 }
 

@@ -19,6 +19,7 @@ use aeri_core::{FileStamp, Moves, Track};
 
 use crate::error::LibraryError;
 use crate::intern::Interner;
+use crate::plays;
 use crate::read::TrackRead;
 use crate::snapshot::{self, Catalog, Snapshot};
 
@@ -72,14 +73,33 @@ impl Store {
 
     /// Records a track that a committed batch wrote or rewrote, and the stamp its file had when
     /// it was read.
-    pub(crate) fn written(&mut self, id: i64, read: &TrackRead, stamp: Option<FileStamp>) {
-        let entry = snapshot::built(read, stamp, &mut self.interner);
+    pub(crate) fn written(
+        &mut self,
+        id: i64,
+        read: &TrackRead,
+        stamp: Option<FileStamp>,
+    ) -> rusqlite::Result<()> {
+        // A file says nothing of its plays: they are put back from the database.
+        let play_count = plays::count_of(&self.connection, id)?;
+        let entry = snapshot::built(read, stamp, play_count, &mut self.interner);
         self.catalog.insert(id, entry);
+        Ok(())
+    }
+
+    /// Publishes what a committed play of the track in row `id` changed. Nothing is published
+    /// for a track whose file is not there.
+    pub(crate) fn played(&mut self, id: i64) -> rusqlite::Result<()> {
+        let count = plays::count_of(&self.connection, id).inspect_err(|_| self.stale = true)?;
+        if self.catalog.set_play_count(id, count) {
+            self.publish()?;
+        }
+        Ok(())
     }
 
     /// Records that a file is back, from the row the database holds for it.
     pub(crate) fn returned(&mut self, id: i64) -> rusqlite::Result<()> {
-        if let Some(entry) = snapshot::load_one(&self.connection, &mut self.interner, id)? {
+        let entry = snapshot::load_one(&self.connection, &mut self.interner, id)?;
+        if let Some(entry) = entry {
             self.catalog.insert(id, entry);
         }
         Ok(())
@@ -180,7 +200,7 @@ mod tests {
         let (mut store, receiver, _directory) = store();
         let read = read_track(&fixture("id3v24-multi-artist.mp3")).expect("the file reads");
 
-        store.written(7, &read, None);
+        store.written(7, &read, None).expect("it is shown");
         store.publish().expect("publishes");
 
         let published = receiver.borrow().clone();
@@ -217,7 +237,7 @@ mod tests {
     fn a_distrusted_catalog_is_rebuilt_from_the_database_when_published() {
         let (mut store, receiver, _directory) = store();
         let read = read_track(&fixture("no-tags.flac")).expect("the file reads");
-        store.written(1, &read, None);
+        store.written(1, &read, None).expect("it is shown");
         insert_row(&store, 2, "/music/b.flac", "From the database");
 
         store.distrust();

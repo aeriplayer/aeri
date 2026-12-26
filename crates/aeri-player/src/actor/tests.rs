@@ -482,6 +482,8 @@ fn quitting_while_the_next_entry_is_only_decoded_stores_the_place_of_the_one_hea
     harness.actor.on_event(EngineEvent::TookNext(slot));
 
     assert_eq!(harness.actor.kept(None).cursor, Some(harness.ids[0]));
+    harness.actor.publish();
+    assert_eq!(harness.actor.stored_queue, []);
 }
 
 #[test]

@@ -5,12 +5,14 @@
 //!   before the change is heard.
 //! - `NowPlaying`: a track reached through the slot is now the one heard.
 //! - `Failed`: a track could not be opened, or failed while decoding, and was skipped.
+//! - `Heard`: a track is no longer heard, with how much of it was. Its order against the other
+//!   events of the same change is not fixed.
 //! - `Ended`: playback ran out of audio. An explicit `stop` sends nothing.
 //! - `OutputFailed`: the output could not be used any further, and playback stopped. It says
 //!   what was being heard, and how far in, which the state no longer does.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aeri_core::Track;
 
@@ -33,6 +35,18 @@ pub enum EngineEvent {
     /// A slot track that cannot be opened is reported when it is set, and the slot stays empty:
     /// the current track plays on, and the owner can offer another one.
     Failed(Arc<Track>),
+    /// A track is no longer heard: it played to its end, was skipped or stopped, the output
+    /// failed, or the engine is shutting down. Sent once for each hearing, and not for a track
+    /// none of which reached the output.
+    Heard {
+        /// The track, as it was given to the engine.
+        track: Arc<Track>,
+        /// How much of its audio reached the output. Time paused and parts a seek skipped are
+        /// not in it; parts heard again after a seek back are in it twice.
+        heard: Duration,
+        /// When its first audio reached the output.
+        began: SystemTime,
+    },
     /// The current track ended with the slot empty, and playback stopped. An explicit `stop`
     /// emits nothing.
     ///

@@ -137,12 +137,26 @@ fn counted(count: usize, noun: &str) -> String {
     }
 }
 
+/// How many failed files, and how many albums, `status` names, so that its tooltip fits a window.
+const NAMED: usize = 5;
+
+/// The first [`NAMED`] of `names`, and how many more there are.
+fn first_named(names: impl ExactSizeIterator<Item = String>) -> String {
+    let more = names.len().saturating_sub(NAMED);
+    let list = names.take(NAMED).collect::<Vec<_>>().join(", ");
+    match more {
+        0 => list,
+        more => format!("{list} and {more} more"),
+    }
+}
+
 /// What `status` says of a scan that has ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Scanned {
-    /// One line, naming what failed.
+    /// One line, counting what failed and naming the first of it.
     pub(crate) summary: String,
-    /// Each failed file with why, and each album left without values, one to a line.
+    /// The first failed files with why, and the first albums left without values, one to a
+    /// line, each list ending with how many more there are.
     pub(crate) detail: Option<String>,
 }
 
@@ -165,26 +179,32 @@ impl Scanned {
             summary = format!("Scan stopped. {summary}");
         }
         let mut detail = Vec::new();
-        if !report.failed().is_empty() {
-            let names: Vec<_> = report
-                .failed()
-                .iter()
-                .map(|file| {
-                    let name = file.path.file_name().unwrap_or(file.path.as_os_str());
-                    one_line(&name.to_string_lossy())
-                })
-                .collect();
-            summary = format!("{summary}; {} failed: {}", names.len(), names.join(", "));
-            detail.extend(report.failed().iter().map(|file| {
+        let failed = report.failed();
+        if !failed.is_empty() {
+            let names = failed.iter().map(|file| {
+                let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+                one_line(&name.to_string_lossy())
+            });
+            summary = format!("{summary}; {} failed: {}", failed.len(), first_named(names));
+            detail.extend(failed.iter().take(NAMED).map(|file| {
                 let why = format!("{}: {}", file.path.display(), chain(&file.error));
                 one_line(&why)
             }));
+            if let Some(more @ 1..) = failed.len().checked_sub(NAMED) {
+                detail.push(format!("and {} failed", counted(more, "more file")));
+            }
         }
-        let albums: Vec<_> = report.albums_without_values().iter().collect();
+        let albums = report.albums_without_values();
         if !albums.is_empty() {
-            let titles: Vec<_> = albums.iter().map(|album| one_line(&album.title)).collect();
-            summary = format!("{summary}; no album values: {}", titles.join(", "));
-            detail.extend(albums.into_iter().map(without_album_values));
+            let titles = albums.iter().map(|album| one_line(&album.title));
+            summary = format!("{summary}; no album values: {}", first_named(titles));
+            detail.extend(albums.iter().take(NAMED).map(without_album_values));
+            if let Some(more @ 1..) = albums.len().checked_sub(NAMED) {
+                detail.push(format!(
+                    "and {} without values",
+                    counted(more, "more album")
+                ));
+            }
         }
         Self {
             summary,

@@ -59,7 +59,7 @@ A chain lists tags and properties and is never expanded further, so it cannot lo
 
 ### Properties
 
-A property is a value aeri computes from the file. Its name is reserved: it wins over a tag of the same name, and `raw(bitrate)` reaches the tag.
+A property is a value aeri computes from the file, or from the plays it has recorded. Its name is reserved: it wins over a tag of the same name, and `raw(bitrate)` reaches the tag.
 
 | Property | Value |
 | --- | --- |
@@ -73,8 +73,14 @@ A property is a value aeri computes from the file. Its name is reserved: it wins
 | `channels`, `bitdepth` | A count, when the stream says |
 | `bitrate` | Kilobits per second |
 | `codec` | `FLAC` or `MP3` |
+| `play_count` | How many times aeri has played the track, 0 for one never played |
 
 A property is missing when it is unknown.
+
+**Plays.** A track counts as played once half of it, or four minutes, whichever is less, has been heard; a track of unknown length needs four minutes. Time paused and parts skipped by seeking are not heard. It is counted when the track stops being heard: at its end, on a skip or stop, when the output fails, or when aeri quits. The track playing now shows its count from before this play.
+
+- Never played is `play_count:=0`. `play_count:0` also finds 10 and 20, as `:` finds text that a value contains.
+- A column of counts, for `layout.toml`, is `{ title = "Plays", format = "{play_count}", width = 60, align = "right" }`.
 
 ### Numbers and dates
 

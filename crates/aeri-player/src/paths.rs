@@ -94,7 +94,9 @@ pub(crate) fn read_playlist(file: &Path) -> io::Result<M3u> {
     Ok(parse_m3u(&bytes, base))
 }
 
-pub(crate) fn is_playlist(path: &Path) -> bool {
+/// Whether `path` is named as an M3U or M3U8 file is, in any case.
+#[must_use]
+pub fn is_playlist(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|actual| {

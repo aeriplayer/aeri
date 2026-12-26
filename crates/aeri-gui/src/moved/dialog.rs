@@ -15,9 +15,9 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div,
-    px, uniform_list,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    TestSupportExt as _, Window, div, px, rems, uniform_list,
 };
 
 use super::Moved;
@@ -160,11 +160,15 @@ impl GroupBox {
 
 /// One line of the list, all of them equally high.
 enum Row {
-    Group {
-        heading: SharedString,
+    /// The first line of a group: the folder its tracks were in, and the group's box.
+    OldFolder {
+        folder: SharedString,
         /// Where its tracks are in [`Review::choices`].
         choices: Range<usize>,
     },
+    /// The second line of a group, with its own width so that neither folder crowds out the
+    /// other.
+    NewFolder(SharedString),
     Track(usize),
     Candidate {
         choice: usize,
@@ -191,10 +195,11 @@ impl Review {
         for ((old, new), group) in groups {
             let new = new.map_or_else(|| "choose a file for each".to_owned(), |new| shown(&new));
             let start = review.choices.len();
-            review.rows.push(Row::Group {
-                heading: format!("{} → {new}", shown(&old)).into(),
+            review.rows.push(Row::OldFolder {
+                folder: shown(&old).into(),
                 choices: start..start + group.len(),
             });
+            review.rows.push(Row::NewFolder(new.into()));
             for choice in group {
                 let at = review.choices.len();
                 review.rows.push(Row::Track(at));
@@ -280,12 +285,18 @@ impl Review {
             .overflow_hidden()
             .whitespace_nowrap();
         Some(match row {
-            Row::Group { heading, choices } => {
+            Row::OldFolder { folder, choices } => {
                 let state = GroupBox::of(self.choices.get(choices.clone())?);
                 let choices = choices.clone();
-                with_tooltip(line.id(("moved-row", index)), heading.clone()).child(
+                with_tooltip(line.id(("moved-row", index)), folder.clone()).child(
                     Checkbox::new(("moved-group", index))
-                        .label(heading.clone())
+                        .min_w_0()
+                        .accessibility_label(folder.clone())
+                        .child(
+                            path_line(folder.clone())
+                                .id(("moved-old", index))
+                                .test_support(),
+                        )
                         .checked(state.ticked)
                         .disabled(!state.enabled)
                         .on_click(cx.listener(move |review, checked: &bool, _, cx| {
@@ -293,6 +304,16 @@ impl Review {
                         })),
                 )
             }
+            Row::NewFolder(folder) => with_tooltip(line.id(("moved-row", index)), folder.clone())
+                // Under the old folder: the group's box is 1 rem, and the gap after it half.
+                .pl(rems(1.5))
+                .gap(tokens::SPACE_2)
+                .child(div().id(("moved-arrow", index)).test_support().child("→"))
+                .child(
+                    path_line(folder.clone())
+                        .id(("moved-new", index))
+                        .test_support(),
+                ),
             &Row::Track(at) => {
                 let choice = self.choices.get(at)?;
                 let whole = shown(&choice.track).into();
@@ -319,7 +340,9 @@ impl Review {
                     .pl(tokens::SPACE_3 + tokens::SPACE_3)
                     .child(
                         Radio::new(("moved-candidate", index))
-                            .label(whole)
+                            .min_w_0()
+                            .accessibility_label(whole.clone())
+                            .child(path_line(whole))
                             .checked(choice.file == Some(candidate))
                             .on_click(cx.listener(move |review, _, _, cx| {
                                 review.choose(at, candidate, cx);
@@ -345,6 +368,16 @@ impl Render for Review {
         .max_h(window.viewport_size().height * LIST_HEIGHT);
         div().child(list)
     }
+}
+
+/// A path on one line, cut at its start: its end is what tells two apart.
+fn path_line(path: SharedString) -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_start()
+        .child(path)
 }
 
 fn shown(path: &Path) -> String {
@@ -380,18 +413,18 @@ mod tests {
             choice("/a/three", &["/new/three", "/new/copy"], true),
         ]);
 
-        let headings: Vec<&str> = review
+        let folders: Vec<&str> = review
             .rows
             .iter()
             .filter_map(|row| match row {
-                Row::Group { heading, .. } => Some(heading.as_ref()),
+                Row::OldFolder { folder, .. } | Row::NewFolder(folder) => Some(folder.as_ref()),
                 _ => None,
             })
             .collect();
 
         assert_eq!(
-            headings,
-            ["/a → choose a file for each", "/a → /new", "/b → /new"]
+            folders,
+            ["/a", "choose a file for each", "/a", "/new", "/b", "/new"]
         );
     }
 

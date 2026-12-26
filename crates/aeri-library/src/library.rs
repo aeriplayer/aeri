@@ -42,7 +42,7 @@ use crate::watch::{QUIET, Watcher};
 #[non_exhaustive]
 pub enum LibraryEvent {
     /// A job published a new snapshot: a scan, a rescan, a read of files the library had not
-    /// seen, a reconnect, or a write of a change set. A job that changed nothing sends nothing.
+    /// seen, a reconnect, a write of a change set, or a play. A job that changed nothing sends nothing.
     Changed,
     /// Tracks moved to new paths, each as the path it had and the one it has. Sent before the
     /// [`Changed`](Self::Changed) of the snapshot that has them there.
@@ -596,6 +596,9 @@ fn write(mut store: Store, mut writer: Writer) {
             Job::Edit(edit) => {
                 if let Err(source) = session::apply(&mut store, &edit) {
                     tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
+                }
+                if store.published() != published {
+                    (writer.notify)(LibraryEvent::Changed);
                 }
             }
             Job::Rewritten { rewrites, done } => {
