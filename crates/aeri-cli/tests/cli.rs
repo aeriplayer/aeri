@@ -799,6 +799,21 @@ mod tests {
         assert!(stderr.contains(&said), "{stderr}");
     }
 
+    #[test]
+    fn replaygain_names_an_album_with_an_album_artist_by_it() {
+        let (world, [_, broken]) = album();
+        world.stdout(&["tag", "", "--set", "ALBUMARTIST=Band", "--write"]);
+        fs_err::write(&broken, "not audio").expect("it is overwritten");
+
+        let output = world.aeri(&["replaygain", ""]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(
+            stderr.contains("no album values: \"Live\" by \"Band\""),
+            "{stderr}"
+        );
+    }
+
     /// Imports the fixtures as the playlist `name`.
     fn import(world: &World, name: &str) {
         world.put("no-tags.flac", "a.flac");
