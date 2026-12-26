@@ -32,8 +32,10 @@ impl Tree {
         Library::open(&self.database(), silent()).expect("it opens")
     }
 
-    /// The names in the backup directory, sorted; none when there is no directory.
+    /// The names in the backup directory, sorted; none when there is no directory. The daily
+    /// copy an open library makes of the current schema is left out: `daily` tests it.
     fn files(&self) -> Vec<String> {
+        let daily = format!("-v{}-daily.db", current());
         let Ok(entries) = fs_err::read_dir(self.backups()) else {
             return Vec::new();
         };
@@ -42,6 +44,7 @@ impl Tree {
                 let name = entry.expect("the entry reads").file_name();
                 name.into_string().expect("the name is UTF-8")
             })
+            .filter(|name| !name.ends_with(&daily))
             .collect();
         names.sort();
         names
@@ -359,6 +362,15 @@ fn a_database_at_a_path_that_is_not_utf8_is_copied() {
 
     drop(Library::open(&database, silent()).expect("it opens"));
 
-    let copies = fs_err::read_dir(directory.join("library.db.backups")).expect("there are copies");
-    assert_eq!(copies.count(), 1);
+    let mut reasons: Vec<Option<CopyReason>> =
+        fs_err::read_dir(directory.join("library.db.backups"))
+            .expect("there are copies")
+            .map(|entry| entry.expect("the entry reads").file_name())
+            .map(|name| reason_of(name.to_str().expect("the name is UTF-8")))
+            .collect();
+    reasons.sort_by_key(|reason| reason.map(CopyReason::name));
+    assert_eq!(
+        reasons,
+        [Some(CopyReason::Daily), Some(CopyReason::Migration)]
+    );
 }

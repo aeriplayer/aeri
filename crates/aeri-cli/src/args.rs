@@ -15,8 +15,9 @@ pub(crate) struct Cli {
     /// The library database.
     ///
     /// By default it is `~/Library/Application Support/aeri/library.db` on macOS and
-    /// `$XDG_DATA_HOME/aeri/library.db` (`~/.local/share` when that is unset) on Linux. Copies made
-    /// before a new version changes its format are in `library.db.backups` beside it.
+    /// `$XDG_DATA_HOME/aeri/library.db` (`~/.local/share` when that is unset) on Linux. Copies of it
+    /// are in `library.db.backups` beside it: one a day while aeri runs, unless the library has no
+    /// tracks and no playlists, and one before a new version changes its format.
     #[arg(long, global = true, value_name = "PATH")]
     pub(crate) database: Option<PathBuf>,
 

@@ -12,13 +12,13 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
     CopyReason, Kind, PARTIAL, check, directory_for, make, parent_of, prune, quick_check,
-    reason_of, remove_partial, suffixed, sync_directory, vacuum_into,
+    reason_of, remove_partial, stamp, suffixed, sync_directory, vacuum_into,
 };
 use crate::error::{CopyFault, RestoreError};
 use crate::schema::{MIGRATIONS, STEPS};
@@ -326,8 +326,13 @@ fn keep(database: &Path, target: &Path) -> Result<Option<Kept>, RestoreError> {
     let copied = read_only(target)
         .map_err(|source| (directory.clone(), CopyFault::from(source)))
         .and_then(|connection| {
-            make(&connection, database, CopyReason::Restore)
-                .map_err(|failed| (failed.path, failed.source.0))
+            make(
+                &connection,
+                database,
+                CopyReason::Restore,
+                SystemTime::now(),
+            )
+            .map_err(|failed| (failed.path, failed.source.0))
         });
     match copied {
         Ok(path) => Ok(Some(Kept {
@@ -360,12 +365,8 @@ fn keep_files(directory: &Path, target: &Path) -> Result<PathBuf, (PathBuf, Copy
             connection.pragma_query_value(None, "user_version", |row| row.get(0))
         })
         .unwrap_or(0);
-    let time: String = Connection::open_in_memory()
-        .and_then(|connection| {
-            connection.query_row("SELECT strftime('%Y%m%dT%H%M%fZ', 'now')", [], |row| {
-                row.get(0)
-            })
-        })
+    let time = Connection::open_in_memory()
+        .and_then(|connection| stamp(&connection, SystemTime::now()))
         .map_err(|error| fault(directory)(error.into()))?;
     let path = directory.join(format!(
         "{time}-v{version}-{}.db",

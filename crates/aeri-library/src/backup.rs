@@ -5,20 +5,24 @@
 //! made under a temporary name, and gets its own only once it is flushed and has passed SQLite's
 //! check: what a failure or a crash leaves is never taken for a copy, and the next copy removes
 //! it. Once a copy is made, the oldest of its [`Kind`] beyond the limit are removed; files with
-//! other names are left alone. [`restore()`] puts one back.
+//! other names are left alone. [`restore()`] puts one back. The daily ones are made by a thread of
+//! their own.
 //!
 //! The caller holds the database for itself, so no two copies are made at once.
 
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags};
 
 use crate::error::{BackupError, CopyFault};
 
+mod daily;
 mod restore;
 
+pub(crate) use daily::{Daily, Schedule};
 pub use restore::{BackupCopy, Contents, Restored, copies, restore};
 
 /// What the name of a copy still being made starts with.
@@ -81,14 +85,28 @@ pub(crate) struct CopyFailed {
     pub(crate) source: BackupError,
 }
 
-/// Makes a checked copy of the database `connection` has open, `database`, and removes the copies
-/// it pushes over the limit.
+/// The time `at`, as a copy's name gives it.
+fn stamp(connection: &Connection, at: SystemTime) -> rusqlite::Result<String> {
+    let seconds = at
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    connection.query_row(
+        "SELECT strftime('%Y%m%dT%H%M%fZ', ?1, 'unixepoch')",
+        [seconds],
+        |row| row.get(0),
+    )
+}
+
+/// Makes a checked copy of the database `connection` has open, `database`, dated `at`, and removes
+/// the copies it pushes over the limit.
 pub(crate) fn copy(
     connection: &Connection,
     database: &Path,
     reason: CopyReason,
+    at: SystemTime,
 ) -> Result<PathBuf, CopyFailed> {
-    let path = make(connection, database, reason)?;
+    let path = make(connection, database, reason, at)?;
     prune(&directory_for(database), &[&path], reason.kind());
     Ok(path)
 }
@@ -98,18 +116,19 @@ fn make(
     connection: &Connection,
     database: &Path,
     reason: CopyReason,
+    at: SystemTime,
 ) -> Result<PathBuf, CopyFailed> {
     let directory = directory_for(database);
     let failed = |path: &Path, fault: CopyFault| CopyFailed {
         path: path.to_owned(),
         source: fault.into(),
     };
-    let (time, version): (String, u32) = connection
-        .query_row(
-            "SELECT strftime('%Y%m%dT%H%M%fZ', 'now'), user_version FROM pragma_user_version",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+    let (time, version) = stamp(connection, at)
+        .and_then(|time| {
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            Ok((time, version))
+        })
         .map_err(|source| failed(&directory, source.into()))?;
     let path = directory.join(format!("{time}-v{version}-{}.db", reason.name()));
     remove_partial(&directory);

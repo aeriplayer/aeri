@@ -33,7 +33,7 @@ flowchart TD
     search["search thread<br/>runs autoplaylist queries"]
     analysis["analysis threads, while a scan runs<br/>decode → loudness, half the cores"]
     engine["engine thread<br/>decode → DSP → sink.write"]
-    library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply"]
+    library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · daily copy"]
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
     frontend -->|"commands: mpsc + oneshot reply"| player
     frontend -->|"scans, track lookups, checks and writes of a change set: oneshot reply"| library
