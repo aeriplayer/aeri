@@ -84,5 +84,32 @@ pub(crate) fn window_title(format: &Format, state: &PlaybackState, error: Option
     }
 }
 
+/// What `status` says of the tracks whose files may have moved.
+pub(crate) fn may_have_moved(tracks: usize) -> String {
+    match tracks {
+        1 => "1 track may have moved".to_owned(),
+        tracks => format!("{tracks} tracks may have moved"),
+    }
+}
+
+pub(crate) fn moved_title(tracks: usize) -> String {
+    match tracks {
+        1 => "Reconnect 1 moved track".to_owned(),
+        tracks => format!("Reconnect {tracks} moved tracks"),
+    }
+}
+
+pub(crate) fn reconnect_label(tracks: usize) -> String {
+    match tracks {
+        1 => "Reconnect 1 track".to_owned(),
+        tracks => format!("Reconnect {tracks} tracks"),
+    }
+}
+
+/// What is said when not every accepted match was still one.
+pub(crate) fn left_behind(left: usize, asked: usize) -> String {
+    format!("{left} of {asked} tracks were not reconnected: the files have changed since")
+}
+
 #[cfg(test)]
 mod tests;

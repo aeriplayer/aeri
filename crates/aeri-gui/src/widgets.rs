@@ -8,7 +8,7 @@ mod library_tree;
 pub(crate) mod playlist;
 pub(crate) mod search;
 mod seekbar;
-mod status;
+pub(crate) mod status;
 pub(crate) mod tabs;
 pub(crate) mod text;
 pub(crate) mod transport;

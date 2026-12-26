@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use crate::browse::Browse;
 use crate::commands::{Commands, LastError};
+use crate::moved::{Moved, Sources};
 
 /// The models fed from the player.
 #[derive(Clone)]
@@ -26,6 +27,8 @@ pub(crate) struct Models {
     pub(crate) library: Entity<Arc<Snapshot>>,
     /// The jobs that are running.
     pub(crate) jobs: Entity<Arc<[Job]>>,
+    /// The tracks whose files may have moved.
+    pub(crate) moved: Entity<Moved>,
     /// What the playlist view shows.
     pub(crate) viewed: Entity<Viewed>,
     /// What the tree, the filters and the search box choose.
@@ -92,16 +95,29 @@ impl Models {
             let fallbacks = player.fallbacks();
             cx.new(|cx| Browse::new(library, viewed, &fallbacks, cx))
         };
+        let session = fed(player.subscribe(), cx);
+        let jobs = fed(player.jobs(), cx);
+        let playback = fed(player.playback(), cx);
+        let fallbacks = player.fallbacks();
+        let commands = Commands::to(player, error.clone());
+        let sources = Sources {
+            library: library.clone(),
+            session: session.clone(),
+            jobs: jobs.clone(),
+            commands: commands.clone(),
+            error: error.clone(),
+        };
         Self {
             library,
             browse,
             requests: cx.new(|_| Requests::default()),
-            fallbacks: player.fallbacks(),
-            session: fed(player.subscribe(), cx),
-            playback: fed(player.playback(), cx),
-            jobs: fed(player.jobs(), cx),
+            fallbacks,
+            session,
+            playback,
+            jobs,
+            moved: cx.new(|cx| Moved::new(sources, cx)),
             viewed,
-            commands: Commands::to(player, error.clone()),
+            commands,
             error,
         }
     }

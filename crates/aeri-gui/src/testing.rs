@@ -21,6 +21,7 @@ use aeri_script::Fallbacks;
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
 use crate::models::{Models, Requests, Viewed};
+use crate::moved::{Moved, Sources};
 use crate::tokens;
 use gpui_kit::{
     AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
@@ -107,6 +108,8 @@ impl Library {
         fs_err::create_dir(&root).expect("made");
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../aeri-library/tests/fixtures");
         for (name, fixture) in files {
+            let folder = root.join(name);
+            fs_err::create_dir_all(folder.parent().expect("a folder")).expect("made");
             fs_err::copy(fixtures.join(fixture), root.join(name)).expect("copied");
         }
         let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
@@ -124,6 +127,24 @@ impl Library {
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
+    }
+
+    /// Puts `names` in a playlist.
+    pub(crate) fn hold(&self, names: &[&str]) {
+        let paths = names.iter().map(|name| self.path(name)).collect();
+        block_on(async {
+            let playlist = self.player.create_playlist("mine".to_owned()).await?;
+            self.player.append(playlist, paths).await
+        })
+        .expect("held");
+    }
+
+    /// Renames the library folder outside aeri, and scans it under its new name.
+    pub(crate) fn rename_root(&mut self, name: &str) {
+        let to = self.root.with_file_name(name);
+        fs_err::rename(&self.root, &to).expect("renamed");
+        self.root = to;
+        block_on(self.player.scan(self.root.clone())).expect("scanned");
     }
 
     /// Gives each of `names` the title "New".
@@ -363,6 +384,15 @@ pub(crate) fn rig_with_library(
         cx.new(|cx| Browse::new(library, viewed, &Fallbacks::default(), cx))
     });
     let requests = app.update(|cx| cx.new(|_| Requests::default()));
+    let commands = Commands::recorded_by(move |command| log.borrow_mut().push(command));
+    let sources = Sources {
+        library: library.clone(),
+        session: session.clone(),
+        jobs: jobs.clone(),
+        commands: commands.clone(),
+        error: error.clone(),
+    };
+    let moved = app.update(|cx| cx.new(|cx| Moved::new(sources, cx)));
     let models = Models {
         library: library.clone(),
         browse: browse.clone(),
@@ -372,7 +402,8 @@ pub(crate) fn rig_with_library(
         jobs: jobs.clone(),
         viewed: viewed.clone(),
         fallbacks: Fallbacks::default(),
-        commands: Commands::recorded_by(move |command| log.borrow_mut().push(command)),
+        moved,
+        commands,
         error,
     };
     Rig {

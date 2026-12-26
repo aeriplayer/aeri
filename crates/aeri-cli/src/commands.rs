@@ -1,7 +1,6 @@
 //! The commands that read or change the library and play nothing: `scan`, `tag`, `replaygain`,
 //! `reconnect`, `import`, `export`.
 
-use std::collections::HashMap;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,47 +61,45 @@ pub(crate) async fn doubtful(player: &aeri_player::Player, write: bool) -> Resul
         writeln!(io::stdout(), "{}", output::nothing_moved())?;
         return Ok(());
     }
-    let matches: Vec<(&Path, Vec<&Path>)> = found
-        .iter()
-        .filter_map(|found| {
-            let candidates = found
+    if !write {
+        for one in &found {
+            let Some(track) = one.track.source.file() else {
+                continue;
+            };
+            let candidates: Vec<&Path> = one
                 .candidates
                 .iter()
-                .filter_map(|file| file.source.file());
-            Some((found.track.source.file()?, candidates.collect()))
-        })
-        .collect();
-    if !write {
-        for (track, candidates) in &matches {
+                .filter_map(|file| file.source.file())
+                .collect();
             write!(
                 io::stdout(),
                 "{}",
-                output::may_have_moved(track, candidates)
+                output::may_have_moved(track, &candidates)
             )?;
         }
         writeln!(
             io::stdout(),
             "{}",
-            output::may_have_moved_in_all(matches.len())
+            output::may_have_moved_in_all(found.len())
         )?;
         return Ok(());
     }
 
-    // A file that is the one candidate of two tracks is as doubtful as two candidates of one.
-    let mut wanted: HashMap<&Path, usize> = HashMap::new();
-    for (_, candidates) in &matches {
-        if let [only] = candidates.as_slice() {
-            *wanted.entry(only).or_default() += 1;
-        }
-    }
     let mut certain = Vec::new();
-    for (track, candidates) in &matches {
-        match candidates.as_slice() {
-            [only] if wanted.get(only) == Some(&1) => {
-                certain.push(((*track).to_owned(), (*only).to_owned()));
+    for one in &found {
+        let Some(track) = one.track.source.file() else {
+            continue;
+        };
+        match &one.unasked {
+            Some(file) => {
+                if let Some(file) = file.source.file() {
+                    certain.push((track.to_owned(), file.to_owned()));
+                }
             }
-            [_] => writeln!(io::stderr(), "{}", output::file_wanted_twice(track))?,
-            _ => writeln!(io::stderr(), "{}", output::several_candidates(track))?,
+            None if one.candidates.len() == 1 => {
+                writeln!(io::stderr(), "{}", output::file_wanted_twice(track))?;
+            }
+            None => writeln!(io::stderr(), "{}", output::several_candidates(track))?,
         }
     }
     let moved = player

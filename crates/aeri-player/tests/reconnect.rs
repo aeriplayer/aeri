@@ -212,6 +212,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dismissed_match_stays_dismissed_after_a_restart() {
+        let world = World::new();
+        let old = world.put("alpha/sine.flac");
+        world.player.scan(world.path("alpha")).await.expect("scans");
+        world.playlist("mine", &[&old]).await;
+        world.mv("alpha/sine.flac", "beta/sine.flac");
+        world.player.scan(world.path("beta")).await.expect("scans");
+        fs_err::remove_dir(world.path("alpha")).expect("removed");
+
+        let dismissed = world.player.dismiss_matches(vec![old]).await;
+        dismissed.expect("dismisses");
+
+        let world = world.reopened();
+        let found = world.player.doubtful_matches().await.expect("lists");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].dismissed);
+    }
+
+    #[tokio::test]
     async fn a_row_already_at_the_new_path_joins_with_its_entries() {
         let world = World::new();
         let old = world.put("alpha/sine.flac");

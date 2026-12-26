@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::future::poll_fn;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -13,7 +14,8 @@ use std::task::Poll;
 
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
-    ApplyReport, CheckReport, Cover, EntryId, PlaybackOrder, Player, PlayerError, PlaylistId, Seek,
+    ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, PlaybackOrder, Player, PlayerError,
+    PlaylistId, Seek,
 };
 use aeri_script::{Query, SortKey};
 use gpui_kit::{App, Entity, SharedString, Task};
@@ -87,6 +89,12 @@ pub(crate) enum Command {
 pub(crate) type LastError = Option<SharedString>;
 
 type Sender = Rc<dyn Fn(Command, &mut App)>;
+type Find = Rc<dyn Fn(&mut App) -> Task<Answer<Vec<DoubtfulMatch>>>>;
+type Accept = Rc<dyn Fn(Moves, &mut App) -> Task<Answer<Moves>>>;
+type Dismiss = Rc<dyn Fn(Vec<PathBuf>, &mut App) -> Task<Answer<()>>>;
+
+/// Tracks to move, each as the path it had and the one to give it.
+type Moves = Vec<(PathBuf, PathBuf)>;
 type Fetch = Rc<dyn Fn(Arc<Track>, &mut App) -> Task<Option<Cover>>>;
 type Ask<R> = Rc<dyn Fn(Arc<ChangeSet>, &mut App) -> Task<Answer<R>>>;
 
@@ -112,6 +120,9 @@ pub(crate) struct Commands {
     fetch: Fetch,
     check: Ask<CheckReport>,
     apply: Ask<ApplyReport>,
+    find: Find,
+    accept: Accept,
+    dismiss: Dismiss,
     lender: Rc<Lender>,
 }
 
@@ -184,6 +195,9 @@ impl Commands {
         let fetching = Rc::clone(&lender);
         let checking = Rc::clone(&lender);
         let applying = Rc::clone(&lender);
+        let finding = Rc::clone(&lender);
+        let accepting = Rc::clone(&lender);
+        let dismissing = Rc::clone(&lender);
         Self {
             send: Rc::new(move |command, cx| {
                 let error = error.clone();
@@ -218,6 +232,22 @@ impl Commands {
                     |player| async move { Some(player.apply(changes).await) },
                 )
             }),
+            find: Rc::new(move |cx| {
+                finding.lend(
+                    cx,
+                    |player| async move { Some(player.doubtful_matches().await) },
+                )
+            }),
+            accept: Rc::new(move |moves, cx| {
+                accepting.lend(cx, |player| async move {
+                    Some(player.accept_matches(moves).await)
+                })
+            }),
+            dismiss: Rc::new(move |paths, cx| {
+                dismissing.lend(cx, |player| async move {
+                    Some(player.dismiss_matches(paths).await)
+                })
+            }),
             lender,
         }
     }
@@ -230,6 +260,9 @@ impl Commands {
             fetch: Rc::new(|_, _| Task::ready(None)),
             check: Rc::new(|_, _| Task::ready(None)),
             apply: Rc::new(|_, _| Task::ready(None)),
+            find: Rc::new(|_| Task::ready(None)),
+            accept: Rc::new(|_, _| Task::ready(None)),
+            dismiss: Rc::new(|_, _| Task::ready(None)),
             lender: Rc::default(),
         }
     }
@@ -254,6 +287,49 @@ impl Commands {
         self.check = answering(check, Review::Check, Rc::clone(&calls));
         self.apply = answering(apply, Review::Apply, calls);
         self
+    }
+
+    /// The same commands, whose questions about moved files `player` answers, and changes them
+    /// by, before the call returns, while there is one, for a test.
+    #[cfg(test)]
+    pub(crate) fn answering_moves(mut self, player: Rc<RefCell<Option<Player>>>) -> Self {
+        fn ask<R: 'static>(
+            player: &RefCell<Option<Player>>,
+            answer: impl AsyncFnOnce(&Player) -> Result<R, PlayerError>,
+        ) -> Task<Answer<R>> {
+            let player = player.borrow();
+            Task::ready(
+                player
+                    .as_ref()
+                    .map(|player| crate::testing::block_on(answer(player))),
+            )
+        }
+        let (finding, accepting) = (Rc::clone(&player), Rc::clone(&player));
+        self.find = Rc::new(move |_| ask(&finding, Player::doubtful_matches));
+        self.accept = Rc::new(move |moves, _| {
+            ask(&accepting, async |player| {
+                player.accept_matches(moves).await
+            })
+        });
+        self.dismiss = Rc::new(move |paths, _| {
+            ask(&player, async |player| player.dismiss_matches(paths).await)
+        });
+        self
+    }
+
+    /// The tracks whose files may have moved, as [`Player::doubtful_matches`] finds them.
+    pub(crate) fn doubtful_matches(&self, cx: &mut App) -> Task<Answer<Vec<DoubtfulMatch>>> {
+        (self.find)(cx)
+    }
+
+    /// Moves tracks as [`Player::accept_matches`] does.
+    pub(crate) fn accept_matches(&self, moves: Moves, cx: &mut App) -> Task<Answer<Moves>> {
+        (self.accept)(moves, cx)
+    }
+
+    /// Dismisses tracks as [`Player::dismiss_matches`] does.
+    pub(crate) fn dismiss_matches(&self, paths: Vec<PathBuf>, cx: &mut App) -> Task<Answer<()>> {
+        (self.dismiss)(paths, cx)
     }
 
     /// Says what [`apply`](Self::apply) would do to each file, and writes nothing. `None` after

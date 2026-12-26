@@ -94,7 +94,8 @@ pub(crate) fn move_row(
         connection.execute("DELETE FROM track WHERE id = ?1", [joined])?;
     }
     connection.execute(
-        "UPDATE track SET path = ?2 WHERE id = ?1",
+        // A track that has its file again is mentioned if it loses it once more.
+        "UPDATE track SET path = ?2, dismissed = 0 WHERE id = ?1",
         params![id, to.as_os_str().as_bytes()],
     )?;
     Ok(joined)

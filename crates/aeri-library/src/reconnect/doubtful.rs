@@ -3,13 +3,15 @@
 //! Only a track that a playlist holds, the queue's included, and whose file is gone has one. Its
 //! candidates are the files there that have the same audio, and the same length when both are
 //! known. A track that lost its file before its audio was stored has those with the same
-//! format, length, title, artist and album. Nothing is stored: they are found when asked for.
+//! format, length, title, artist and album. The matches are not stored: they are found when
+//! asked for. Only that the user dismissed a track is, until its file is found again.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aeri_core::Track;
+use aeri_core::{Source, Track};
 use rusqlite::Connection;
 use tokio::sync::oneshot;
 
@@ -26,12 +28,19 @@ pub struct DoubtfulMatch {
     pub track: Arc<Track>,
     /// Where its file may be now, ordered by path. Never empty.
     pub candidates: Vec<Arc<Track>>,
+    /// The file to give the track without asking which: its only candidate, unless another
+    /// listed track has only that file too, since giving it to either would be a guess.
+    pub unasked: Option<Arc<Track>>,
+    /// The user asked not to be told of this track, and its file has not been found since.
+    pub dismissed: bool,
 }
 
 pub(crate) type Reply = oneshot::Sender<Result<Vec<DoubtfulMatch>, LibraryError>>;
 
 /// Tracks to move, each as the path it had and the one to give it.
 pub(crate) type Moves = Vec<(PathBuf, PathBuf)>;
+
+pub(crate) type Dismissed = oneshot::Sender<Result<(), LibraryError>>;
 
 pub(crate) type Accepted = oneshot::Sender<Result<Moves, LibraryError>>;
 
@@ -98,6 +107,11 @@ fn pairs(connection: &Connection) -> rusqlite::Result<Vec<Pair>> {
 }
 
 pub(crate) fn find(store: &mut Store) -> rusqlite::Result<Vec<DoubtfulMatch>> {
+    let dismissed: HashSet<i64> = store
+        .connection
+        .prepare("SELECT id FROM track WHERE dismissed")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut found: Vec<DoubtfulMatch> = Vec::new();
     let mut last = None;
     for pair in pairs(&store.connection)? {
@@ -113,10 +127,41 @@ pub(crate) fn find(store: &mut Store) -> rusqlite::Result<Vec<DoubtfulMatch>> {
             found.push(DoubtfulMatch {
                 track,
                 candidates: vec![file],
+                unasked: None,
+                dismissed: dismissed.contains(&pair.track.0),
             });
         }
     }
+    offer_lone_candidates(&mut found);
     Ok(found)
+}
+
+fn offer_lone_candidates(found: &mut [DoubtfulMatch]) {
+    let mut wanted: HashMap<Source, usize> = HashMap::new();
+    for one in found.iter() {
+        if let [only] = one.candidates.as_slice() {
+            *wanted.entry(only.source.clone()).or_default() += 1;
+        }
+    }
+    for one in found {
+        if let [only] = one.candidates.as_slice()
+            && wanted.get(&only.source) == Some(&1)
+        {
+            one.unasked = Some(Arc::clone(only));
+        }
+    }
+}
+
+/// Stores that the user does not want to be told of the tracks at `paths`.
+pub(crate) fn dismiss(connection: &mut Connection, paths: &[PathBuf]) -> rusqlite::Result<()> {
+    let transaction = connection.transaction()?;
+    {
+        let mut dismiss = transaction.prepare("UPDATE track SET dismissed = 1 WHERE path = ?1")?;
+        for path in paths {
+            dismiss.execute([path.as_os_str().as_bytes()])?;
+        }
+    }
+    transaction.commit()
 }
 
 /// Reconnects each of the `asked` that is still a match, taking each track and each file once,

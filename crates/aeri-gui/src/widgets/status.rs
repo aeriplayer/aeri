@@ -1,6 +1,7 @@
 //! `status`: what the engine is doing, a format for the track loaded, each job that has run for
-//! a second with its progress and, when a caller started it, a Stop button, and the last command's
-//! error until the next one succeeds.
+//! a second with its progress and, when a caller started it, a Stop button, how many tracks may
+//! have moved, with the button that opens the dialog over them, and the last command's error until
+//! the next one succeeds.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -21,7 +22,8 @@ use serde::Deserialize;
 
 use crate::commands::LastError;
 use crate::models::Models;
-use crate::presentation::{job_text, status_text};
+use crate::moved::{Moved, dialog};
+use crate::presentation::{job_text, may_have_moved, status_text};
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
@@ -40,6 +42,7 @@ pub(crate) struct Status {
     playback: Entity<PlaybackState>,
     error: Entity<LastError>,
     jobs: Entity<Arc<[Job]>>,
+    moved: Entity<Moved>,
     /// The listed jobs, and whether each has run long enough to be shown.
     seen: HashMap<JobId, bool>,
     /// What was last drawn, so that the position alone does not redraw the bar.
@@ -72,12 +75,14 @@ impl Widget for Status {
         cx.observe(&models.error, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.jobs, |this, _, cx| this.follow_jobs(cx))
             .detach();
+        cx.observe(&models.moved, |_, _, cx| cx.notify()).detach();
         let drawn = status_text(&format, models.playback.read(cx));
         let mut status = Self {
             format,
             playback: models.playback.clone(),
             error: models.error.clone(),
             jobs: models.jobs.clone(),
+            moved: models.moved.clone(),
             seen: HashMap::new(),
             drawn,
             drawn_jobs: Vec::new(),
@@ -147,6 +152,7 @@ impl Render for Status {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let danger = theme.danger;
+        let moved = self.moved.read(cx).mentioned().count();
         div()
             .size_full()
             .flex()
@@ -159,9 +165,28 @@ impl Render for Status {
             .text_size(tokens::TEXT_SMALL)
             .child(SharedString::from(self.drawn.clone()))
             .children(self.drawn_jobs.iter().map(draw_job))
+            .when(moved > 0, |bar| bar.child(self.draw_moved(moved)))
             .when_some(self.error.read(cx).clone(), |bar, message| {
                 bar.child(div().text_color(danger).child(message))
             })
+    }
+}
+
+impl Status {
+    fn draw_moved(&self, tracks: usize) -> impl IntoElement {
+        let moved = self.moved.clone();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_2)
+            .child(may_have_moved(tracks))
+            .child(
+                Button::new("review-moved")
+                    .label("Review…")
+                    .xsmall()
+                    .on_click(move |_, window, cx| dialog::open(&moved, window, cx)),
+            )
     }
 }
 

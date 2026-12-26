@@ -265,3 +265,94 @@ async fn a_track_or_a_file_named_twice_is_moved_once() {
     assert_eq!(moved.expect("accepts"), [pair(0, 0), pair(1, 2)]);
     assert_eq!(held(&world), [new[0].clone(), new[2].clone()]);
 }
+
+/// Each listed track's path, and whether it has been dismissed.
+async fn dismissed(world: &World) -> Vec<(PathBuf, bool)> {
+    world
+        .library
+        .doubtful_matches()
+        .await
+        .expect("lists")
+        .iter()
+        .map(|found| (path_of(&found.track), found.dismissed))
+        .collect()
+}
+
+async fn dismiss(world: &World, path: &Path) {
+    world
+        .library
+        .dismiss_matches(vec![path.to_owned()])
+        .await
+        .expect("dismisses");
+}
+
+#[tokio::test]
+async fn a_dismissed_track_is_still_listed_and_stays_dismissed_after_reopening() {
+    let (world, old, _) = renamed_library_folder().await;
+
+    dismiss(&world, &old).await;
+    assert_eq!(dismissed(&world).await, [(old.clone(), true)]);
+
+    let world = world.reopened();
+    scan(&world, &world.music().join("after")).await;
+    assert_eq!(dismissed(&world).await, [(old, true)]);
+}
+
+#[tokio::test]
+async fn a_dismissed_track_found_by_a_scan_and_lost_again_is_not_dismissed() {
+    let (world, old, new) = renamed_library_folder().await;
+    let [before, after] = ["before", "after"].map(|name| world.music().join(name));
+    dismiss(&world, &old).await;
+
+    fs_err::rename(&after, &before).expect("renamed back");
+    scan(&world, &before).await;
+    fs_err::rename(&before, &after).expect("renamed again");
+    scan(&world, &after).await;
+
+    assert!(new.exists());
+    assert_eq!(dismissed(&world).await, [(old, false)]);
+}
+
+#[tokio::test]
+async fn a_dismissed_track_that_is_reconnected_and_lost_again_is_not_dismissed() {
+    let (world, old, new) = renamed_library_folder().await;
+    let [before, after] = ["before", "after"].map(|name| world.music().join(name));
+    dismiss(&world, &old).await;
+    world
+        .library
+        .accept_matches(vec![(old.clone(), new.clone())])
+        .await
+        .expect("accepts");
+
+    fs_err::rename(&after, &before).expect("renamed back");
+    scan(&world, &before).await;
+
+    assert_eq!(dismissed(&world).await, [(new, false)]);
+}
+
+#[tokio::test]
+async fn a_lone_candidate_is_given_unasked_unless_another_track_has_only_it_too() {
+    let (world, _, new) = renamed_library_folder().await;
+    let found = world.library.doubtful_matches().await.expect("lists");
+    assert_eq!(
+        found[0].unasked.as_ref().map(|track| path_of(track)),
+        Some(new)
+    );
+
+    let (world, _, _) = two_candidates().await;
+    let found = world.library.doubtful_matches().await.expect("lists");
+    assert!(found[0].unasked.is_none());
+
+    let world = World::new();
+    let old = ["one.mp3", "two.mp3"].map(|name| world.put(SONG, name));
+    scan(&world, &world.music()).await;
+    hold(&world, &[&old[0], &old[1]]);
+    world.put(SONG, "a.mp3");
+    scan(&world, &world.music()).await;
+    for file in &old {
+        fs_err::remove_file(file).expect("removed");
+    }
+    let found = world.library.doubtful_matches().await.expect("lists");
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|found| found.unasked.is_none()));
+}
