@@ -396,6 +396,14 @@ mod tests {
     }
 
     #[test]
+    fn candidates_have_a_folder_only_when_they_are_all_in_it() {
+        let new = |candidates: &[&str]| choice("/a/track", candidates, true).folders().1;
+
+        assert_eq!(new(&["/new/x", "/new/y"]), Some(PathBuf::from("/new")));
+        assert_eq!(new(&["/new/x", "/other/y"]), None);
+    }
+
+    #[test]
     fn a_track_is_named_by_its_file_and_by_a_certain_new_name() {
         let label = |track, candidates: &[&str], asks| choice(track, candidates, asks).label();
 
