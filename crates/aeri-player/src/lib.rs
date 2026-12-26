@@ -34,6 +34,7 @@ mod paths;
 mod persist;
 mod player;
 mod playlist;
+mod plays;
 mod replay_gain;
 mod restore;
 mod searcher;

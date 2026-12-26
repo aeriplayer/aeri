@@ -78,6 +78,9 @@ fn joining_leaves_no_reference_to_the_row_that_goes() {
                          VALUES (1, 1, 0, 2);",
                 )
                 .expect("the entry is inserted"),
+            ("play", "track_id") => connection
+                .execute_batch("INSERT INTO play (track_id, began_ns) VALUES (2, 1);")
+                .expect("the play is inserted"),
             _ => panic!("follow {table}.{column} in move_row, then give it a row here"),
         }
     }
@@ -813,7 +816,9 @@ async fn a_tagged_mp3_stored_with_its_tags_counted_into_the_length_is_reconnecte
     // As the database was before the migration: the tag is part of the length.
     world
         .raw()
-        .execute_batch("UPDATE track SET duration_ns = 7941224489; PRAGMA user_version = 7;")
+        .execute_batch(
+            "UPDATE track SET duration_ns = 7941224489; DROP TABLE play; PRAGMA user_version = 7;",
+        )
         .expect("turned back");
     let database = world.database();
     let World { directory, library } = world;

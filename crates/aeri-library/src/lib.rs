@@ -12,6 +12,7 @@ mod cover;
 mod error;
 mod intern;
 mod library;
+mod plays;
 mod read;
 mod reconnect;
 mod running;

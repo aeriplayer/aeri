@@ -43,7 +43,7 @@ impl Field {
     }
 }
 
-/// A value aeri computes from the file, not a tag (`docs/SCRIPTING.md`).
+/// A value aeri computes from the file or its plays, not a tag (`docs/SCRIPTING.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Property {
     Path,
@@ -57,10 +57,11 @@ pub(crate) enum Property {
     BitDepth,
     Bitrate,
     Codec,
+    PlayCount,
 }
 
 impl Property {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Path,
         Self::Filename,
         Self::Ext,
@@ -72,6 +73,7 @@ impl Property {
         Self::BitDepth,
         Self::Bitrate,
         Self::Codec,
+        Self::PlayCount,
     ];
 
     /// The name a script writes, in lower case.
@@ -88,6 +90,7 @@ impl Property {
             Self::BitDepth => "bitdepth",
             Self::Bitrate => "bitrate",
             Self::Codec => "codec",
+            Self::PlayCount => "play_count",
         }
     }
 

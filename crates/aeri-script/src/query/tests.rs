@@ -725,3 +725,46 @@ fn a_chosen_value_is_compared_without_case_or_accents() {
     assert!(Query::equals(&key, "BEYONCE").matches(&track(&[("ARTIST", "Beyoncé")])));
     assert!(!Query::equals(&key, "Beyonce").matches(&track(&[("ALBUM", "Beyoncé")])));
 }
+
+#[test]
+fn a_query_finds_tracks_by_their_play_count() {
+    let never = track(&[]);
+    let mut often = track(&[]);
+    often.play_count = 10;
+
+    for (source, of_never, of_often) in [
+        ("play_count:=0", true, false),
+        // `:` is "contains" for a number too.
+        ("play_count:0", true, true),
+        ("play_count:>0", false, true),
+    ] {
+        let query = query(source);
+        assert_eq!(
+            (query.matches(&never), query.matches(&often)),
+            (of_never, of_often),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn tracks_sort_by_their_play_count() {
+    let played = |count: u64| {
+        let mut track = track(&[]);
+        track.play_count = count;
+        Arc::new(track)
+    };
+    let tracks = [played(2), played(0), played(10)];
+
+    for (source, order) in [
+        ("sort:play_count", [1, 0, 2]),
+        ("sort:-play_count", [2, 0, 1]),
+    ] {
+        let sorted = crate::search(&query(source), &tracks);
+        let at: Vec<usize> = sorted
+            .iter()
+            .filter_map(|found| tracks.iter().position(|track| Arc::ptr_eq(track, found)))
+            .collect();
+        assert_eq!(at, order, "{source}");
+    }
+}

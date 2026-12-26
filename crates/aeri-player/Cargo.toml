@@ -43,6 +43,10 @@ name              = "apply"
 required-features = ["test-util"]
 
 [[test]]
+name              = "plays"
+required-features = ["test-util"]
+
+[[test]]
 name              = "player"
 required-features = ["test-util"]
 

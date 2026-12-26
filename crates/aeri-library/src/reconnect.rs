@@ -57,7 +57,7 @@ fn row_at(connection: &Connection, path: &Path) -> rusqlite::Result<Option<i64>>
 }
 
 /// Gives the row `id` the path `to`. A row already there joins it: its entries point at `id`,
-/// what was read of its file becomes `id`'s, and it goes. Returns the id of the row that went.
+/// its plays become `id`'s, what was read of its file becomes `id`'s, and it goes. Returns the id of the row that went.
 ///
 /// The one place that moves a track: for use inside the caller's transaction.
 pub(crate) fn move_row(
@@ -89,6 +89,10 @@ pub(crate) fn move_row(
         }
         connection.execute(
             "UPDATE playlist_entry SET track_id = ?1 WHERE track_id = ?2",
+            [id, joined],
+        )?;
+        connection.execute(
+            "UPDATE play SET track_id = ?1 WHERE track_id = ?2",
             [id, joined],
         )?;
         connection.execute("DELETE FROM track WHERE id = ?1", [joined])?;

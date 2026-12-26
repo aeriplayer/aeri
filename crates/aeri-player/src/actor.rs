@@ -10,7 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aeri_core::{
     Job, JobId, Moves, PlaybackState, ReplayGainMode, Source, Track, Transport, Volume,
@@ -26,6 +26,7 @@ use crate::ids::{EntryId, PlaylistId, Position};
 use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::persist::{self, Kept, Restored};
 use crate::playlist::Fill;
+use crate::plays;
 use crate::searcher::{Found, Request, Searcher};
 use crate::sequence::{Dropped, Sequence, newest_of};
 use crate::state::{PlayerState, ResumePoint, Seek};
@@ -185,8 +186,27 @@ impl Actor {
                 Message::Searched(found) => self.searched(found),
                 Message::Shutdown => {
                     self.save_position(None);
+                    self.count_what_is_playing(&mut inbox);
                     break;
                 }
+            }
+        }
+    }
+
+    /// Stops the engine and counts what it says it was playing: it says so before it answers
+    /// the stop, and nothing reads the inbox after this.
+    fn count_what_is_playing(&self, inbox: &mut mpsc::UnboundedReceiver<Message>) {
+        if let Err(error) = block_on(self.engine.stop()) {
+            tracing::warn!(%error, "cannot stop; the play under way is not counted");
+        }
+        while let Ok(message) = inbox.try_recv() {
+            if let Message::Engine(EngineEvent::Heard {
+                track,
+                heard,
+                began,
+            }) = message
+            {
+                self.heard(&track, heard, began);
             }
         }
     }
@@ -1025,9 +1045,24 @@ impl Actor {
             EngineEvent::TookNext(track) => self.took_next(&track),
             EngineEvent::NowPlaying(track) => self.now_playing(&track),
             EngineEvent::Failed(track) => self.failed(&track),
+            EngineEvent::Heard {
+                track,
+                heard,
+                began,
+            } => self.heard(&track, heard, began),
             EngineEvent::Ended => self.ended(),
             EngineEvent::OutputFailed { track, at } => self.output_failed(&track, at),
             _ => tracing::debug!("ignoring an engine event this player does not know"),
+        }
+    }
+
+    /// Stores a play of `track` when enough of it was heard. Every track counts, so no offer
+    /// is looked for: the engine may say this of one long since replaced.
+    fn heard(&self, track: &Track, heard: Duration, began: SystemTime) {
+        if plays::counts(heard, track.properties.duration)
+            && let Some(path) = track.source.file()
+        {
+            self.send(persist::add_play(path, began));
         }
     }
 
