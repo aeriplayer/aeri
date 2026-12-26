@@ -51,7 +51,8 @@ pub(super) fn layout<R: Read + Seek>(reader: &mut R) -> io::Result<Layout> {
         (audio_end, len)
     } else {
         let end = before_trailing_tags(reader, len)?;
-        (end, end)
+        // A damaged tag can claim the whole file, which would leave nothing to read.
+        (end, if end > audio { end } else { len })
     };
     Ok(Layout {
         id3v2_end,

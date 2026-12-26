@@ -788,6 +788,20 @@ fn a_tag_at_the_end_of_an_mp3_without_a_length_header_is_not_counted_in_its_leng
     assert_eq!(tagged.bitrate_kbps, bare.bitrate_kbps);
 }
 
+#[test]
+fn an_mp3_whose_end_tag_claims_to_cover_the_audio_is_still_read() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("damaged.mp3");
+    let mut bytes = [headerless_mp3(), ape_tag()].concat();
+    // The footer's size field, which counts the items and the footer.
+    let size = u32::try_from(bytes.len()).expect("small").to_le_bytes();
+    let field = bytes.len() - 20;
+    bytes[field..field + 4].copy_from_slice(&size);
+    fs_err::write(&path, bytes).expect("written");
+
+    assert!(crate::read_track(&path).is_ok());
+}
+
 #[tokio::test]
 async fn a_tagged_mp3_stored_with_its_tags_counted_into_the_length_is_reconnected() {
     let world = World::new();
