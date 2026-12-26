@@ -409,6 +409,12 @@ fn causes(error: &dyn Error) -> String {
         .join(": ")
 }
 
+/// A line saying what was left out of a folder or a playlist, and why. It can quote a playlist's
+/// text, so control characters are escaped.
+pub(crate) fn skipped(what: &str) -> String {
+    format!("left out: {}", Printable(what))
+}
+
 /// A path quoted and escaped. Clippy refuses `{:?}` on a path, but its `display()` would not
 /// escape it.
 struct Quoted<'a>(&'a Path);

@@ -523,6 +523,19 @@ mod tests {
     }
 
     #[test]
+    fn a_left_out_line_cannot_send_control_characters_to_the_terminal() {
+        let scratch = tempfile::tempdir().expect("the directory is created");
+        let list = scratch.path().join("mix.m3u");
+        fs_err::write(&list, "http://x\u{1b}]0;owned\u{7}\n").expect("the file is written");
+
+        let output = aeri(&["play", &list.display().to_string()]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("\\u{1b}]0;owned\\u{7}"), "{stderr:?}");
+        assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+    }
+
+    #[test]
     fn one_missing_path_among_good_ones_fails_before_anything_plays() {
         let scratch = tempfile::tempdir().expect("the directory is created");
         let good = scratch.path().join("a.flac");

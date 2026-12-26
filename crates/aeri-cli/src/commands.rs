@@ -324,7 +324,8 @@ pub(crate) async fn files_to_play(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     for (input, read) in inputs.iter().zip(read_paths(inputs.to_vec()).await?) {
         let read = read.context("cannot play")?;
         for left_out in read.left_out {
-            writeln!(io::stderr(), "left out: {:#}", anyhow::Error::new(left_out))?;
+            let why = format!("{:#}", anyhow::Error::new(left_out));
+            writeln!(io::stderr(), "{}", output::skipped(&why))?;
         }
         if read.files.is_empty() {
             match read.kind {
@@ -357,7 +358,8 @@ pub(crate) async fn import(player: &aeri_player::Player, file: &Path) -> Result<
         output::imported(imported.entries.len(), &name)
     )?;
     for line in &imported.left_out {
-        writeln!(io::stderr(), "left out: {}: {line}", file.display())?;
+        let why = format!("{}: {line}", file.display());
+        writeln!(io::stderr(), "{}", output::skipped(&why))?;
     }
     Ok(())
 }
