@@ -12,8 +12,12 @@
 //! - A file whose tags were read, and whose size and modification time equal the stored ones, is
 //!   never opened. One that could not be read is tried again by every scan, since a change of
 //!   permissions or a newer reader alters neither.
-//! - Symlinks are not followed. Names that start with a dot are skipped, because macOS writes
-//!   `._name.flac` companions with no audio on exFAT and network volumes.
+//! - A scan adds the files with an audio extension, and looks at every file that has a row,
+//!   whatever its name: reading goes by content, so a track can be reconnected or added to a
+//!   name the walk would not pick.
+//! - Symlinks are not followed. It adds no file below the root whose name, or the name of a folder
+//!   on the way, starts with a dot, because macOS writes `._name.flac` companions with no audio on
+//!   exFAT and network volumes.
 //! - A walk that could not list a directory marks nothing missing, since its files would look gone.
 //! - A scan with nothing to do writes nothing.
 //! - A scan that got through the whole tree also reconnects the tracks whose files have moved, as
@@ -22,6 +26,7 @@
 //!   unchanged.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -327,16 +332,50 @@ pub(crate) fn under(root: &Path) -> [Vec<u8>; 2] {
     [[base, b"/"].concat(), [base, b"0"].concat()]
 }
 
-/// The audio files a walk found.
+/// The files a walk found for the scan to look at.
 struct Listing {
     candidates: Vec<PathBuf>,
     /// Whether the walk could read the whole tree.
     complete: bool,
 }
 
-/// Collects the audio files among `entries`; `None` once `halt` asks, without taking the rest.
+/// The walk of `root`. It passes over names that start with a dot, except on the way to a file
+/// that has a row.
+fn walk(root: &Path, known: &KnownFiles) -> jwalk::WalkDir {
+    let kept: HashSet<PathBuf> = known
+        .keys()
+        .flat_map(|path| {
+            Path::new(OsStr::from_bytes(path))
+                .ancestors()
+                .take_while(|ancestor| *ancestor != root)
+        })
+        .filter(|path| path.file_name().is_some_and(is_dotted))
+        .map(Path::to_owned)
+        .collect();
+    jwalk::WalkDir::new(root)
+        .skip_hidden(false)
+        .process_read_dir(move |depth, _, (), children| {
+            // Without a depth the one child is the root, which is walked whatever its name.
+            if depth.is_some() {
+                children.retain(|child| {
+                    child.as_ref().ok().is_none_or(|entry| {
+                        !is_dotted(entry.file_name()) || kept.contains(&entry.path())
+                    })
+                });
+            }
+        })
+}
+
+fn is_dotted(name: &OsStr) -> bool {
+    name.as_bytes().starts_with(b".")
+}
+
+/// Collects the files among `entries`, a walk of `root`, that the scan looks at: those with a row,
+/// and those it would add. `None` once `halt` asks, without taking the rest.
 fn list(
     entries: impl IntoIterator<Item = jwalk::Result<jwalk::DirEntry<((), ())>>>,
+    root: &Path,
+    known: &KnownFiles,
     halt: &Stopper,
 ) -> Option<Listing> {
     let mut candidates = Vec::new();
@@ -356,8 +395,12 @@ fn list(
                     complete = false;
                     tracing::warn!(%error, "cannot read part of the tree; nothing is marked missing");
                 }
-                if entry.file_type().is_file() && is_audio(&entry.path()) {
-                    candidates.push(entry.path());
+                if entry.file_type().is_file() {
+                    let path = entry.path();
+                    if known.contains_key(path.as_os_str().as_bytes()) || is_new_audio(&path, root)
+                    {
+                        candidates.push(path);
+                    }
                 }
             }
             Err(error) => {
@@ -384,7 +427,7 @@ fn scan_tree(
     let Some(Listing {
         candidates,
         complete,
-    }) = list(jwalk::WalkDir::new(root), halt)
+    }) = list(walk(root, known), root, known, halt)
     else {
         return send(Message::Stopped);
     };
@@ -426,10 +469,15 @@ fn scan_tree(
 #[derive(Debug)]
 struct Unheard;
 
-fn is_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| Codec::from_extension(extension).is_some())
+/// Whether a scan of `root` adds the file at `path`, which has no row.
+fn is_new_audio(path: &Path, root: &Path) -> bool {
+    // A folder kept for a file with a row holds others that are still passed over.
+    path.strip_prefix(root)
+        .is_ok_and(|below| !below.iter().any(is_dotted))
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| Codec::from_extension(extension).is_some())
 }
 
 /// Compares one file with its row and reads it when it is new or different.
