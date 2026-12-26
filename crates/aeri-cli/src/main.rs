@@ -6,7 +6,6 @@ mod controls;
 mod keys;
 mod log;
 mod output;
-mod paths;
 mod script;
 
 use std::io::{self, IsTerminal as _, Write as _};
@@ -65,7 +64,7 @@ async fn run(cli: Cli) -> Result<()> {
             format,
         } => {
             // Report a bad path before opening the library or the audio device.
-            let files = paths::expand(&paths)?;
+            let files = commands::files_to_play(&paths).await?;
             let player = open(cli.database, cli.config.clone())?;
             let format = script::format(
                 format.as_deref().unwrap_or(script::DEFAULT_FORMAT),

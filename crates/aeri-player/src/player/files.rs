@@ -8,7 +8,8 @@ use aeri_core::Source;
 use super::Player;
 use crate::error::{PlayerError, SequenceError};
 use crate::ids::{EntryId, PlaylistId};
-use crate::m3u::{parse_m3u, write_m3u};
+use crate::m3u::{SkippedLine, write_m3u};
+use crate::paths::{is_playlist, on_reader_thread, read_playlist};
 
 /// A playlist made from a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub struct Imported {
     pub playlist: PlaylistId,
     /// Its entries, in the file's order.
     pub entries: Vec<EntryId>,
+    /// The lines of the file that were left out.
+    pub left_out: Vec<SkippedLine>,
 }
 
 /// A playlist written to a file.
@@ -31,19 +34,24 @@ pub struct Exported {
 }
 
 impl Player {
-    /// Makes a playlist named after `file` (without its extension) from the paths it lists. A
-    /// relative path is taken from the file's own directory; the library reads the tags.
+    /// Makes a playlist named after `file` (without its extension) from the paths it lists,
+    /// read as [`read_paths`](crate::read_paths) reads them. A relative path is taken from the
+    /// file's own directory; the library reads the tags.
     ///
     /// # Errors
     ///
-    /// [`PlayerError::Io`] when the file cannot be read or is not UTF-8,
-    /// [`PlayerError::Library`] when the library fails.
+    /// [`PlayerError::NotAPlaylist`] when `file` is not named `.m3u` or `.m3u8`,
+    /// [`PlayerError::Io`] when it cannot be read, [`PlayerError::ReadPaths`] when the thread
+    /// that reads it fails, [`PlayerError::Library`] when the library fails.
     pub async fn import_m3u(&self, file: &Path) -> Result<Imported, PlayerError> {
-        let bytes = fs_err::read(file)?;
-        let text = String::from_utf8(bytes)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let base = fs_err::canonicalize(directory_of(file))?;
-        let paths: Vec<PathBuf> = parse_m3u(&text, &base)
+        let (Some(file_name), true) = (file.file_name(), is_playlist(file)) else {
+            return Err(PlayerError::NotAPlaylist(file.to_owned()));
+        };
+        // Resolved, so that the paths it lists can be written relative again by an export.
+        let resolved = fs_err::canonicalize(directory_of(file))?.join(file_name);
+        let list = on_reader_thread(move || read_playlist(&resolved)).await??;
+        let paths: Vec<PathBuf> = list
+            .sources
             .into_iter()
             .filter_map(|source| match source {
                 Source::File(path) => Some(path),
@@ -56,7 +64,11 @@ impl Player {
         );
         let playlist = self.create_playlist(name).await?;
         let entries = self.append(playlist, paths).await?;
-        Ok(Imported { playlist, entries })
+        Ok(Imported {
+            playlist,
+            entries,
+            left_out: list.skipped,
+        })
     }
 
     /// Writes `playlist` to `to` as M3U8, all at once or not at all. A file already there is

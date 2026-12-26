@@ -182,6 +182,29 @@ mod tests {
     }
 
     #[test]
+    fn import_names_the_lines_it_leaves_out_and_takes_the_rest() {
+        let world = World::new();
+        world.put("no-tags.flac", "a.flac");
+        let source = world.music().join("mix.m3u");
+        fs_err::write(
+            &source,
+            b"a.flac\nhttp://example.com/x.mp3\nse\xf1or.flac\n",
+        )
+        .expect("the playlist is written");
+
+        let output = world.aeri(&["import", &source.display().to_string()]);
+
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "imported 1 track into the playlist \"mix\""
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("line 2 is a URL"), "{stderr}");
+        assert!(stderr.contains("line 3 is not UTF-8"), "{stderr}");
+    }
+
+    #[test]
     fn exporting_over_a_file_needs_force() {
         let world = World::new();
         world.put("no-tags.flac", "a.flac");
@@ -451,6 +474,65 @@ mod tests {
 
         fails_naming(&["play", &list], "lists nothing to play");
         fails_naming(&["play", &list], &list);
+    }
+
+    #[test]
+    fn a_file_that_is_neither_audio_nor_a_playlist_fails_before_anything_plays() {
+        let scratch = tempfile::tempdir().expect("the directory is created");
+        let notes = scratch.path().join("notes.txt");
+        fs_err::write(&notes, "not audio").expect("the file is written");
+        let notes = notes.display().to_string();
+
+        fails_naming(&["play", &notes], "is not an audio file or a playlist");
+        fails_naming(&["play", &notes], &notes);
+    }
+
+    #[test]
+    fn an_empty_directory_among_good_inputs_is_still_an_error() {
+        let scratch = tempfile::tempdir().expect("the directory is created");
+        let good = scratch.path().join("a.flac");
+        fs_err::write(&good, "").expect("the file is written");
+        let empty = scratch.path().join("empty");
+        fs_err::create_dir(&empty).expect("the directory is created");
+
+        fails_naming(
+            &[
+                "play",
+                &good.display().to_string(),
+                &empty.display().to_string(),
+            ],
+            "no playable files in",
+        );
+    }
+
+    #[test]
+    fn play_names_the_lines_of_a_playlist_it_leaves_out() {
+        let scratch = tempfile::tempdir().expect("the directory is created");
+        let list = scratch.path().join("mix.m3u");
+        fs_err::write(&list, b"http://example.com/x.mp3\nse\xf1or.flac\n")
+            .expect("the file is written");
+        let list = list.display().to_string();
+
+        let output = aeri(&["play", &list]);
+
+        assert!(!output.status.success(), "aeri exited successfully");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("line 1 is a URL"), "{stderr}");
+        assert!(stderr.contains("line 2 is not UTF-8"), "{stderr}");
+        assert!(stderr.contains("lists nothing to play"), "{stderr}");
+    }
+
+    #[test]
+    fn a_left_out_line_cannot_send_control_characters_to_the_terminal() {
+        let scratch = tempfile::tempdir().expect("the directory is created");
+        let list = scratch.path().join("mix.m3u");
+        fs_err::write(&list, "http://x\u{1b}]0;owned\u{7}\n").expect("the file is written");
+
+        let output = aeri(&["play", &list.display().to_string()]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("\\u{1b}]0;owned\\u{7}"), "{stderr:?}");
+        assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
     }
 
     #[test]
