@@ -1,7 +1,8 @@
 //! The settings file, `config.toml`: what the user can change about aeri without
 //! rebuilding it. For now it holds the fallback table of the script language.
 //!
-//! The file is written once, with the defaults in full, and never again. A section missing from it
+//! The file is created with the defaults in full, and after that changed only as the user changes
+//! a setting in aeri (see [`ConfigFile`]). A section missing from it
 //! takes its defaults, so that a file written before a section existed still works; a section that
 //! is there is the whole truth, and an entry the user deletes from it stays deleted.
 
@@ -119,8 +120,9 @@ fn parse(path: &Path, text: &str) -> Result<Fallbacks, SettingsError> {
 /// The file a new installation gets: aeri's defaults, in full, with a note on how to change them.
 fn default_text() -> String {
     let mut text = String::from(
-        "# Written by aeri on first run; aeri never writes this file again. Delete an entry to\n\
-         # switch that fallback off; delete the file to get the defaults back.\n\
+        "# Written by aeri on first run. aeri changes it only when you change a setting in aeri,\n\
+         # and keeps your comments. Delete an entry to switch that fallback off; delete the\n\
+         # file to get the defaults back.\n\
          #\n\
          # When a field is missing, `{artist}` in a format or a query shows the first field in its\n\
          # list that is present. `raw(artist)` is the tag alone.\n\

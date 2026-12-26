@@ -54,7 +54,7 @@ pub use aeri_library::{
     RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError, WriteError, copies,
 };
 pub use aeri_script::{Fallbacks, Query};
-pub use config_file::{ConfigFile, ConfigFileError};
+pub use config_file::{ConfigEditError, ConfigFile, ConfigFileError};
 pub use error::{PlayerError, SequenceError};
 pub use health::{AlbumField, Finding, FindingKind, tag_findings};
 pub use ids::{EntryId, PlaylistId, Position};
