@@ -103,10 +103,6 @@ cd aeri
 cargo run -p aeri-cli -- play path/to/song.flac
 ```
 
-## Contributing
-
-Start at [`AGENTS.md`](AGENTS.md): the rules, for people and agents alike, and what to read next.
-
 ## Licence
 
 aeri is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
