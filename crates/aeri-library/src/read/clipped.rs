@@ -44,8 +44,9 @@ impl<R: Seek> Seek for Clipped<R> {
 }
 
 impl<R: MediaSource> MediaSource for Clipped<R> {
+    // `new` has sought in it already.
     fn is_seekable(&self) -> bool {
-        self.inner.is_seekable()
+        true
     }
 
     fn byte_len(&self) -> Option<u64> {

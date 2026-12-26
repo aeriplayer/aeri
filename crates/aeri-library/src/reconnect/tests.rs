@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use aeri_core::Source;
 use rusqlite::Connection;
@@ -784,6 +785,7 @@ fn a_tag_at_the_end_of_an_mp3_without_a_length_header_is_not_counted_in_its_leng
     let bare = read("bare.mp3", headerless_mp3());
     let tagged = read("tagged.mp3", [headerless_mp3(), ape_tag()].concat());
 
+    assert_eq!(bare.duration, Some(Duration::from_nanos(7_836_734_693)));
     assert_eq!(tagged.duration, bare.duration);
     assert_eq!(tagged.bitrate_kbps, bare.bitrate_kbps);
 }

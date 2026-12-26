@@ -171,6 +171,20 @@ mod tests {
     }
 
     #[test]
+    fn only_an_id3v1_tag_is_cut_from_a_flac_and_a_decoder_sees_all_of_it() {
+        let mut bytes = id3v2(10, 0, 0);
+        bytes.extend_from_slice(b"fLaC");
+        bytes.extend(std::iter::repeat_n(9, 1000));
+        bytes.extend_from_slice(b"TAG");
+        bytes.extend(std::iter::repeat_n(0, 125));
+
+        let layout = layout(&mut Cursor::new(bytes)).expect("a cursor does not fail");
+
+        assert_eq!(layout.audio_bytes(None), Some(1004));
+        assert_eq!(layout.decoder_len(), 1152);
+    }
+
+    #[test]
     fn a_trailer_that_is_not_an_id3v1_tag_is_audio() {
         let mut bytes = id3v2(10, 0, 1000);
         bytes.extend_from_slice(b"TAX");
