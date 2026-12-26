@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -470,7 +471,8 @@ async fn moved_between_folders() -> (World, PathBuf, PathBuf, [PathBuf; 2]) {
     (world, old, new, folders)
 }
 
-fn mp3s(world: &World) -> Vec<PathBuf> {
+/// The MP3s the database holds, in no order: a walk may list a folder in any.
+fn mp3s(world: &World) -> BTreeSet<PathBuf> {
     let is_mp3 = |path: &PathBuf| path.extension().is_some_and(|end| end == "mp3");
     stored(world).into_iter().filter(is_mp3).collect()
 }
@@ -482,7 +484,7 @@ async fn a_move_between_library_folders_is_followed_when_the_new_one_is_scanned_
     let report = scan(&world, &to).await;
 
     assert_eq!(counts(report), (0, 0, 1));
-    assert_eq!(mp3s(&world), [new.as_path()]);
+    assert_eq!(mp3s(&world), BTreeSet::from([new.clone()]));
     assert_eq!(entry_paths(&world.library), [Source::File(new)]);
 }
 
@@ -495,7 +497,7 @@ async fn a_move_between_library_folders_is_followed_when_the_old_one_is_scanned_
 
     assert_eq!(counts(first), (0, 1, 0));
     assert_eq!(counts(second), (0, 0, 1));
-    assert_eq!(mp3s(&world), [new.as_path()]);
+    assert_eq!(mp3s(&world), BTreeSet::from([new.clone()]));
     assert_eq!(entry_paths(&world.library), [Source::File(new)]);
 }
 
@@ -535,7 +537,7 @@ async fn a_track_whose_library_folder_is_empty_stays_where_it_was() {
     let report = scan(&world, &to).await;
 
     assert_eq!(counts(report), (1, 0, 0));
-    assert_eq!(mp3s(&world), [old.clone(), new]);
+    assert_eq!(mp3s(&world), BTreeSet::from([old.clone(), new]));
     assert_eq!(entry_paths(&world.library), [Source::File(old)]);
 }
 
@@ -573,7 +575,7 @@ async fn two_tracks_that_one_file_could_be_stay_missing() {
     let report = scan(&world, &world.music()).await;
 
     assert_eq!(counts(report), (1, 2, 0));
-    assert_eq!(mp3s(&world), [one, two, three]);
+    assert_eq!(mp3s(&world), BTreeSet::from([one, two, three]));
 }
 
 #[tokio::test]
@@ -642,7 +644,7 @@ async fn naming_a_copy_leaves_the_original_its_track() {
         .expect("read");
 
     assert_eq!(entry_paths(&world.library), [Source::File(old.clone())]);
-    assert_eq!(mp3s(&world), [old, copy]);
+    assert_eq!(mp3s(&world), BTreeSet::from([old, copy]));
 }
 
 #[tokio::test]
