@@ -4,6 +4,8 @@
 //! never panics, whatever the text, and reports what is wrong with a byte span a search box or a
 //! terminal can underline.
 //!
+//! A format also gives a track's file its place, with [`Format::render_path`].
+//!
 //! A query, parsed once with [`Query::parse`], picks the tracks it matches with
 //! [`Query::matches`].
 //!
@@ -15,6 +17,7 @@ mod fallbacks;
 mod format;
 mod function;
 mod parser;
+mod path;
 mod query;
 mod render;
 mod search;
@@ -25,6 +28,7 @@ mod value;
 pub use error::{ParseError, ParseErrorKind};
 pub use fallbacks::Fallbacks;
 pub use format::Format;
+pub use path::EmptyName;
 pub use query::Query;
 pub use search::{Direction, Key, SortKey, facet, search, sort};
 

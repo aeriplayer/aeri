@@ -209,3 +209,16 @@ fn a_replaygain_scan_is_shown_with_a_stop_button_that_stops_it(app: &mut TestApp
     click(cx, at);
     assert!(stopper.stop_requested());
 }
+
+#[gpui_kit::test]
+fn a_check_of_the_files_is_shown_with_how_far_it_is(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app, PlaybackState::Stopped);
+    let mut job = Job::new(JobKind::FileCheck);
+    (job.done, job.total) = (3, Some(12));
+    job.stopper = Some(Stopper::default());
+
+    list(&rig, cx, &[job]);
+    wait(cx, 1000);
+
+    assert_eq!(drawn_jobs(cx, &view), ["Checking files: 3 of 12"]);
+}

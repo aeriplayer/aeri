@@ -74,13 +74,29 @@ A property is a value aeri computes from the file, or from the plays it has reco
 | `bitrate` | Kilobits per second |
 | `codec` | `FLAC` or `MP3` |
 | `play_count` | How many times aeri has played the track, 0 for one never played |
+| `last_played` | When the latest of those plays began, in local time, as `2026-12-22 14:03:05`; missing for a track never played |
 
 A property is missing when it is unknown.
 
 **Plays.** A track counts as played once half of it, or four minutes, whichever is less, has been heard; a track of unknown length needs four minutes. Time paused and parts skipped by seeking are not heard. It is counted when the track stops being heard: at its end, on a skip or stop, when the output fails, or when aeri quits. The track playing now shows its count from before this play.
 
 - Never played is `play_count:=0`. `play_count:0` also finds 10 and 20, as `:` finds text that a value contains.
-- A column of counts, for `layout.toml`, is `{ title = "Plays", format = "{play_count}", width = 60, align = "right" }`.
+- Never played has no `last_played`, so `-has:last_played` finds those too.
+- `last_played` is a date: `year`, `month` and `day` read it, and `last_played:2026-12` finds tracks last played in that month.
+- `sort:last_played` orders by when the plays happened, so turning the clocks back does not reorder them. A sort format with text around it, such as `[{last_played}]`, orders by the local time as written. A change of time zone shows after a restart.
+- Columns for `layout.toml`:
+
+  ```toml
+  { title = "Plays", format = "{play_count}", width = 60, align = "right" }
+  { title = "Last played", format = "{last_played}", width = 150 }
+  ```
+
+- Autoplaylists of what was played last, and most:
+
+  ```text
+  aeri autoplaylist Recent "has:last_played sort:-last_played limit:50"
+  aeri autoplaylist Favorites "play_count:>0 sort:-play_count limit:50"
+  ```
 
 ### Numbers and dates
 
@@ -110,6 +126,29 @@ A function that tests something returns an empty text when true and nothing (mis
 - `replace` is literal and case-sensitive, and an empty `from` changes nothing. `num(-5, 3)` is `-05`: the width includes the sign. `mod` takes the sign of its first argument, as Rust's `%` does.
 - `strip_prefix` and `swap_prefix` look at the first word only, ignoring case and accents, and only when something follows it. `abbr` takes the first letter of each word and the whole number of a word that starts with a digit: `Blink 182` is `B182`, `AC/DC` is `AD`, `3rd Eye` is `3E`. `caps` and `abbr` use the words above, and neither was modeled on foobar2000, whose `$abbr` and `$caps` take a word to be whatever is between spaces.
 - `pad`'s fill is the first character of its argument, or a space when it is empty.
+
+## Path formats
+
+`aeri rename` and `aeri move` build each file's path from its tags with a format. It is an ordinary format with these rules on top.
+
+- **A `/` typed in the format separates folders.** A `/` that comes from a tag, or from anything inside braces, becomes `_`, so `AC/DC` never makes a folder. A `/` inside a section that is hidden goes with it.
+- **aeri adds the file's own extension,** unchanged.
+- **Names work on every common disk.** `\ : * ? " < > |` and control characters become `_`, as do a leading dot, a trailing dot or space, and a name Windows reserves (`CON`, `NUL`, `COM1` and the like, whatever follows a dot). So `What's Going On?` is `What's Going On_`. Names are written in composed Unicode (NFC).
+- **A name longer than 255 bytes is cut** at a character boundary, before the extension.
+- **An empty folder or file name is refused,** naming the track.
+- **Two files with the same destination are refused,** both named. Destinations are compared ignoring case and Unicode form. No file is ever replaced.
+- **A folder whose name differs only in case or Unicode form keeps its name,** and the file stays in it.
+
+**Rename** keeps the file in its folder and uses the last part of the path. **Move** puts the whole path under the library folder the track is in (the outermost one, when folders are inside one another), or under the folder `--to` gives.
+
+The format is `--format`, or else `format` in the `[files]` section of `config.toml` (see [Fields](#fields) for where that file is). A missing section takes the default:
+
+```toml
+[files]
+format = '{albumartist}[ \[{country}\]]/[({date}) ]{album} \[{codec}\]/[{if(gt(totaldiscs, 1), discnumber)}.][{num(tracknumber, 2)} ]{title}'
+```
+
+It gives `Nails/(2024) Every Bridge Burning [FLAC]/01 Imposing Will.flac`. The country is the `COUNTRY` tag, the disc number appears only when `TOTALDISCS` is above 1, and a track without a `DATE` leaves it out, brackets included.
 
 ## Queries
 

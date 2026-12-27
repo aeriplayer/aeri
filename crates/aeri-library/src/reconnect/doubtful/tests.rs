@@ -1,11 +1,12 @@
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use aeri_core::{Source, Track};
+use aeri_core::{PlaybackOrder, ReplayGainMode, Source, Track, Volume};
 
 use super::DoubtfulMatch;
 use crate::testing::World;
-use crate::{Edit, Library, LibraryEvent};
+use crate::{Edit, Library, LibraryEvent, Resume, State, StoredItem};
 
 const SONG: &str = "id3v24-multi-artist.mp3";
 
@@ -109,6 +110,47 @@ async fn a_track_that_no_playlist_holds_is_not_listed() {
     scan(&world, &folders[1]).await;
 
     assert_eq!(listed(&world).await, []);
+}
+
+/// A track that nothing but `refers` refers to, renamed outside aeri with its library folder.
+async fn renamed_after(refers: impl FnOnce(PathBuf) -> Edit) -> (World, PathBuf, PathBuf) {
+    let world = World::new();
+    let folders = ["before", "after"].map(|name| world.music().join(name));
+    let old = world.put(SONG, "before/song.mp3");
+    scan(&world, &folders[0]).await;
+    world.library.edit(refers(old.clone())).expect("sent");
+    world.library.session().expect("loads");
+    fs_err::rename(&folders[0], &folders[1]).expect("renamed");
+    scan(&world, &folders[1]).await;
+    (world, old, folders[1].join("song.mp3"))
+}
+
+#[tokio::test]
+async fn a_track_that_only_the_queue_holds_is_listed() {
+    let (world, old, new) =
+        renamed_after(|path| Edit::SetQueue(vec![StoredItem::Track(path)])).await;
+
+    assert_eq!(listed(&world).await, [(old, vec![new])]);
+}
+
+#[tokio::test]
+async fn a_track_that_was_playing_on_its_own_is_listed() {
+    let (world, old, new) = renamed_after(|path| {
+        Edit::SetState(State {
+            active: None,
+            cursor: None,
+            resume: Some(Resume {
+                item: StoredItem::Track(path),
+                position: Duration::ZERO,
+            }),
+            order: PlaybackOrder::Default,
+            volume: Volume::UNITY,
+            replay_gain: ReplayGainMode::default(),
+        })
+    })
+    .await;
+
+    assert_eq!(listed(&world).await, [(old, vec![new])]);
 }
 
 #[tokio::test]

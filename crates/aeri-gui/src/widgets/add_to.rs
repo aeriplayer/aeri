@@ -17,6 +17,7 @@ pub(crate) enum Destination {
     /// A playlist made for them.
     New,
     Playlist(PlaylistId),
+    Queue,
 }
 
 impl Destination {
@@ -29,6 +30,7 @@ impl Destination {
                 play: None,
             },
             Self::Playlist(playlist) => Command::Append { playlist, tracks },
+            Self::Queue => Command::EnqueueTracks { tracks },
         }
     }
 }
@@ -65,6 +67,22 @@ pub(crate) fn submenu(
             |menu, (name, to)| menu.item(item(name.clone(), *to)),
         )
     })
+}
+
+/// Puts `Add to playlist` and then `Add to queue` on `menu`, for a list whose tracks are in no
+/// playlist.
+pub(crate) fn items(
+    menu: PopupMenu,
+    session: &Entity<PlayerState>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    add: impl Fn(Destination, &mut App) + 'static,
+) -> PopupMenu {
+    let add = Rc::new(add);
+    let picked = Rc::clone(&add);
+    submenu(menu, session, window, cx, move |to, cx| picked(to, cx)).item(
+        PopupMenuItem::new("Add to queue").on_click(move |_, _, cx| add(Destination::Queue, cx)),
+    )
 }
 
 /// Sends what `command` makes of the tracks `found`, once they are. `None` is nothing to find,

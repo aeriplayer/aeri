@@ -1,5 +1,5 @@
 //! What is wrong in the tags of the library: in one track's, across an album's, and the tracks it
-//! holds more than once.
+//! holds more than once; and, as `aeri-library` finds them, what is wrong on disk.
 
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU64;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aeri_core::{FieldName, Tags};
-use aeri_library::{Snapshot, TagProblem, WritableTags};
+use aeri_library::{FileProblem, FileReport, Snapshot, TagProblem, WritableTags};
 
 /// The fields every track should have.
 const REQUIRED: [&str; 5] = ["TITLE", "ARTIST", "ALBUM", "TRACKNUMBER", "DATE"];
@@ -19,6 +19,32 @@ pub struct Finding {
     pub kind: FindingKind,
     /// The files it is wrong in.
     pub paths: Box<[PathBuf]>,
+}
+
+/// What a check of the files found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HealthReport {
+    /// What is wrong, in path order.
+    pub findings: Box<[Finding]>,
+    /// Whether the check was stopped before it had looked at every file.
+    pub stopped: bool,
+}
+
+impl From<FileReport> for HealthReport {
+    fn from(report: FileReport) -> Self {
+        Self {
+            findings: report
+                .findings
+                .into_iter()
+                .map(|found| Finding {
+                    kind: FindingKind::File(found.problem),
+                    paths: Box::from([found.path]),
+                })
+                .collect(),
+            stopped: report.stopped,
+        }
+    }
 }
 
 /// The values one field has in one version of it, in file order.
@@ -71,6 +97,8 @@ pub enum FindingKind {
         /// The albums.
         albums: Box<[Arc<str>]>,
     },
+    /// A file or folder of the library is wrong on disk.
+    File(FileProblem),
 }
 
 /// What the tracks of an album share.

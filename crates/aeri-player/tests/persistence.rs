@@ -13,7 +13,7 @@ mod tests {
     use aeri_core::{FieldName, PlaybackState, ReplayGainMode, Source, Tags, Track, Volume};
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
-        EntryId, PlaybackOrder, Player, PlayerState, PlaylistId, Position, ResumePoint, Seek,
+        EntryId, Item, PlaybackOrder, Player, PlayerState, PlaylistId, Position, ResumePoint, Seek,
     };
     use tempfile::TempDir;
     use tokio::sync::watch;
@@ -244,6 +244,112 @@ mod tests {
         assert_eq!(after.replay_gain, ReplayGainMode::Track);
     }
 
+    fn source(item: Option<&Item>) -> Option<&Source> {
+        match item? {
+            Item::Track(track) => Some(&track.source),
+            Item::Entry(_) => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queued_file_the_one_playing_and_the_place_in_the_order_survive_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let player = &session.player;
+        player
+            .play_entry(lists[0], entries[0])
+            .await
+            .expect("plays");
+        player
+            .enqueue_tracks(vec![song("sine-rg.flac"), song("sine-48k.flac")])
+            .await
+            .expect("runs");
+        player.next().await.expect("skips");
+        drop(session);
+
+        let session = open(&database(&directory));
+        let player = &session.player;
+        let restored = state(player);
+        let playing = Source::File("sine-rg.flac".into());
+        assert_eq!(
+            source(restored.resume.as_ref().map(|resume| &resume.item)),
+            Some(&playing)
+        );
+        assert_eq!(restored.queue.len(), 1);
+        assert_eq!(
+            source(restored.queue.first()),
+            Some(&Source::File("sine-48k.flac".into()))
+        );
+
+        player.play().await.expect("plays");
+        assert_eq!(source(state(player).current.as_ref()), Some(&playing));
+        player.next().await.expect("the queued one");
+        player.next().await.expect("back to the order");
+
+        assert_eq!(
+            state(player).current,
+            Some(Item::Entry(Position {
+                playlist: lists[0],
+                entry: entries[1]
+            }))
+        );
+    }
+
+    /// The schema as it was before a queue could hold a track of its own.
+    const BEFORE_QUEUED_TRACKS: [&str; 8] = [
+        include_str!("../../aeri-library/src/migrations/0001_tracks_and_playlists.sql"),
+        include_str!("../../aeri-library/src/migrations/0002_player_state.sql"),
+        include_str!("../../aeri-library/src/migrations/0003_autoplaylists.sql"),
+        include_str!("../../aeri-library/src/migrations/0004_reread_mp3.sql"),
+        include_str!("../../aeri-library/src/migrations/0005_reread_flac.sql"),
+        include_str!("../../aeri-library/src/migrations/0006_audio_identity.sql"),
+        include_str!("../../aeri-library/src/migrations/0007_dismissed_matches.sql"),
+        include_str!("../../aeri-library/src/migrations/0008_reread_mp3_lengths.sql"),
+    ];
+
+    #[tokio::test]
+    async fn a_database_from_before_queued_files_opens_with_its_queue_and_its_place() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let old = rusqlite::Connection::open(database(&directory)).expect("opens");
+        old.execute_batch(&BEFORE_QUEUED_TRACKS.concat())
+            .expect("the old schema");
+        old.execute_batch(
+            "PRAGMA user_version = 8;
+             INSERT INTO track (id, path, size, mtime_ns, missing)
+                 VALUES (1, CAST('sine.flac' AS BLOB), 0, 0, 1),
+                        (2, CAST('sine.mp3' AS BLOB), 0, 0, 1),
+                        (3, CAST('sine-48k.flac' AS BLOB), 0, 0, 1);
+             INSERT INTO playlist (id, name, position) VALUES (1, 'old', 0);
+             INSERT INTO playlist_entry (id, playlist_id, position, track_id)
+                 VALUES (1, 1, 0, 1), (2, 1, 1, 2), (3, 1, 2, 3);
+             INSERT INTO queue (position, entry_id) VALUES (0, 3), (1, 1);
+             INSERT INTO player_state (id, active_playlist, current_entry, position_ns,
+                 playback_order, volume, replay_gain)
+                 VALUES (1, 1, 1, 0, 'default', 1.0, 'album');",
+        )
+        .expect("the old rows");
+        drop(old);
+
+        let session = open(&database(&directory));
+        let player = &session.player;
+
+        let restored = state(player);
+        assert_eq!(
+            restored
+                .queue
+                .iter()
+                .filter_map(|item| Some(item.entry()?.entry.get()))
+                .collect::<Vec<_>>(),
+            [3, 1]
+        );
+        player.play().await.expect("plays");
+        for _ in 0..3 {
+            player.next().await.expect("skips");
+        }
+        let current = state(player).current.and_then(|item| item.entry());
+        assert_eq!(current.map(|at| at.entry.get()), Some(2));
+    }
+
     #[tokio::test]
     async fn ids_made_after_reopening_do_not_collide_with_stored_ones() {
         let directory = tempfile::tempdir().expect("a directory");
@@ -310,13 +416,13 @@ mod tests {
         let session = open(&database(&directory));
         let restored = state(&session.player);
         let resume = ResumePoint {
-            position: Position {
+            item: Item::Entry(Position {
                 playlist: lists[0],
                 entry: entries[0],
-            },
+            }),
             at: Duration::from_millis(500),
         };
-        assert_eq!(restored.resume, Some(resume));
+        assert_eq!(restored.resume, Some(resume.clone()));
         assert_eq!(restored.current, None);
 
         let mut playback = session.player.playback();
@@ -325,7 +431,7 @@ mod tests {
 
         assert_eq!(started, Duration::from_millis(500));
         let now = state(&session.player);
-        assert_eq!(now.current, Some(resume.position));
+        assert_eq!(now.current, Some(resume.item));
         assert_eq!(now.resume, None);
         let _ = &session.observer;
     }
@@ -354,8 +460,11 @@ mod tests {
 
         let session = open(&database(&directory));
 
-        assert_eq!(state(&session.player).resume, Some(interrupted));
-        assert_eq!(interrupted.position.entry, entries[1]);
+        assert_eq!(state(&session.player).resume, Some(interrupted.clone()));
+        assert_eq!(
+            interrupted.item.entry().map(|at| at.entry),
+            Some(entries[1])
+        );
         // At or a packet before the seek: what the fixture's decoder can land on.
         assert!(!interrupted.at.is_zero(), "{interrupted:?}");
     }
@@ -385,7 +494,7 @@ mod tests {
         let session = open(&database(&directory));
         let resume = state(&session.player).resume.expect("a resume point");
 
-        assert_eq!(resume.position.entry, entries[1]);
+        assert_eq!(resume.item.entry().map(|at| at.entry), Some(entries[1]));
         assert!(!resume.at.is_zero(), "{resume:?}");
     }
 
@@ -559,7 +668,10 @@ mod tests {
         let now = state(player);
         assert_eq!(now.playlists.len(), 1);
         assert_eq!(
-            now.queue.iter().map(|at| at.entry).collect::<Vec<_>>(),
+            now.queue
+                .iter()
+                .filter_map(|at| Some(at.entry()?.entry))
+                .collect::<Vec<_>>(),
             [entries[3]]
         );
         assert!(matches!(
@@ -609,10 +721,10 @@ mod tests {
         let now = state(player);
         assert_eq!(
             now.current,
-            Some(Position {
+            Some(Item::Entry(Position {
                 playlist: lists[0],
                 entry: entries[0]
-            })
+            }))
         );
         assert_eq!(now.playlists.len(), 1);
         drop(session);
@@ -750,6 +862,8 @@ mod tests {
         until(&session.player, "the entry to play", |state| {
             state
                 .current
+                .as_ref()
+                .and_then(Item::entry)
                 .is_some_and(|position| position.entry == entries[2])
         })
         .await;
@@ -778,6 +892,8 @@ mod tests {
         until(&session.player, "the second entry", |state| {
             state
                 .current
+                .as_ref()
+                .and_then(Item::entry)
                 .is_some_and(|position| position.entry == entries[1])
         })
         .await;

@@ -78,6 +78,16 @@ fn joining_leaves_no_reference_to_the_row_that_goes() {
                          VALUES (1, 1, 0, 2);",
                 )
                 .expect("the entry is inserted"),
+            ("queue", "track_id") => connection
+                .execute_batch("INSERT INTO queue (position, track_id) VALUES (0, 2);")
+                .expect("the place is inserted"),
+            ("player_state", "current_track") => connection
+                .execute_batch(
+                    "INSERT INTO player_state \
+                     (id, current_track, position_ns, playback_order, volume, replay_gain) \
+                     VALUES (1, 2, 0, 'default', 1.0, 'album');",
+                )
+                .expect("the state is inserted"),
             ("play", "track_id") => connection
                 .execute_batch("INSERT INTO play (track_id, began_ns) VALUES (2, 1);")
                 .expect("the play is inserted"),
@@ -892,12 +902,14 @@ async fn a_tagged_mp3_stored_with_its_tags_counted_into_the_length_is_reconnecte
     let old = world.music().join("old.mp3");
     fs_err::write(&old, [headerless_mp3(), ape_tag()].concat()).expect("written");
     world.library.scan(world.music()).await.expect("scans");
-    // As the database was before the migration: the tag is part of the length.
+    // As the database was before the migration: the tag is part of the length. Then what the
+    // migration does; it cannot be run again by turning the version back, with later ones after it.
     world
         .raw()
-        .execute_batch(
-            "UPDATE track SET duration_ns = 7941224489; DROP TABLE play; PRAGMA user_version = 7;",
-        )
+        .execute_batch(concat!(
+            "UPDATE track SET duration_ns = 7941224489;",
+            include_str!("../migrations/0008_reread_mp3_lengths.sql")
+        ))
         .expect("turned back");
     let database = world.database();
     let World { directory, library } = world;

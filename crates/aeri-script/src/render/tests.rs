@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{Channels, Codec, FieldName, SampleRate, Source, Track};
+use aeri_core::{Channels, Codec, FieldName, Plays, SampleRate, Source, Track};
+use jiff::civil::datetime;
+use jiff::tz::TimeZone;
 use proptest::prelude::*;
 
 use super::*;
@@ -44,8 +46,35 @@ fn the_play_count_is_a_property_that_hides_a_tag_of_the_same_name() {
     let format = "{play_count}|{raw(play_count)}";
     assert_eq!(render(format, &tagged), "0|99");
 
-    tagged.play_count = 12;
+    tagged.plays = Some(plays(12));
     assert_eq!(render(format, &tagged), "12|99");
+}
+
+/// `count` plays, the latest at 14:03:05 on December 22, 2026.
+fn plays(count: u64) -> Plays {
+    Plays {
+        count: count.try_into().expect("at least one"),
+        last: datetime(2026, 12, 22, 14, 3, 5, 700_000_000)
+            .to_zoned_datetime(TimeZone::UTC)
+            .expect("a time"),
+    }
+}
+
+#[test]
+fn the_last_play_is_a_property_that_hides_a_tag_of_the_same_name() {
+    let mut tagged = track(&[("LAST_PLAYED", "1999")]);
+    let format = "{last_played}|{raw(last_played)}";
+    assert_eq!(render(format, &tagged), "|1999");
+
+    tagged.plays = Some(plays(1));
+    assert_eq!(render(format, &tagged), "2026-12-22 14:03:05|1999");
+    assert_eq!(
+        render(
+            "{year(last_played)} {month(last_played)} {day(last_played)}",
+            &tagged
+        ),
+        "2026 12 22"
+    );
 }
 
 #[test]

@@ -5,19 +5,21 @@
 //! when it was read. A committed batch updates it, and publishing copies one pointer and one stamp
 //! per track without a query. If an update fails after a commit, the store is marked stale and the
 //! next publish rebuilds the catalog from the database. The interner lives as long as the library
-//! and never evicts.
+//! and never evicts, and the time zone is the system's as it was when the library opened.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use tokio::sync::watch;
 
 use aeri_core::{FileStamp, Moves, Track};
 
 use crate::error::LibraryError;
+use crate::file_check::Folders;
 use crate::intern::Interner;
 use crate::plays;
 use crate::read::TrackRead;
@@ -29,6 +31,8 @@ pub(crate) struct Store {
     /// Equal strings, from a scan and from a load alike, are one allocation for the life of the
     /// library.
     interner: Interner,
+    /// The zone the time of a last play is read in.
+    zone: TimeZone,
     catalog: Catalog,
     /// The files that moved since the library opened, for requests sent with a path from
     /// before.
@@ -46,11 +50,16 @@ impl Store {
         connection: Connection,
     ) -> rusqlite::Result<(Self, watch::Receiver<Arc<Snapshot>>)> {
         let mut interner = Interner::default();
-        let catalog = snapshot::load(&connection, &mut interner)?;
+        let zone = TimeZone::try_system().unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot find the system's time zone; times are shown in UTC");
+            TimeZone::UTC
+        });
+        let catalog = snapshot::load(&connection, &mut interner, &zone)?;
         let (publisher, receiver) = watch::channel(Arc::new(catalog.snapshot()));
         let store = Self {
             connection,
             interner,
+            zone,
             catalog,
             moves: Moves::default(),
             publisher,
@@ -62,13 +71,24 @@ impl Store {
 
     /// The roots the library has been given, as they were stored.
     pub(crate) fn roots(&self) -> rusqlite::Result<Vec<PathBuf>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT path FROM root ORDER BY id")?;
+        folders(&self.connection)
+    }
+
+    /// Takes a root the database now holds into the catalog; whether it is a new one.
+    pub(crate) fn rooted(&mut self, root: &Path) -> bool {
+        self.catalog.add_folder(root)
+    }
+
+    /// The roots and the paths of the rows, for a check of the files.
+    pub(crate) fn folders(&self) -> rusqlite::Result<Folders> {
+        let mut statement = self.connection.prepare("SELECT path FROM track")?;
         let rows = statement.query_map([], |row| {
             Ok(PathBuf::from(OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)))
         })?;
-        rows.collect()
+        Ok(Folders {
+            roots: self.roots()?,
+            known: rows.collect::<rusqlite::Result<_>>()?,
+        })
     }
 
     /// Records a track that a committed batch wrote or rewrote, and the stamp its file had when
@@ -80,8 +100,8 @@ impl Store {
         stamp: Option<FileStamp>,
     ) -> rusqlite::Result<()> {
         // A file says nothing of its plays: they are put back from the database.
-        let play_count = plays::count_of(&self.connection, id)?;
-        let entry = snapshot::built(read, stamp, play_count, &mut self.interner);
+        let plays = plays::of(&self.connection, id, &self.zone)?;
+        let entry = snapshot::built(read, stamp, plays, &mut self.interner);
         self.catalog.insert(id, entry);
         Ok(())
     }
@@ -89,8 +109,9 @@ impl Store {
     /// Publishes what a committed play of the track in row `id` changed. Nothing is published
     /// for a track whose file is not there.
     pub(crate) fn played(&mut self, id: i64) -> rusqlite::Result<()> {
-        let count = plays::count_of(&self.connection, id).inspect_err(|_| self.stale = true)?;
-        if self.catalog.set_play_count(id, count) {
+        let plays =
+            plays::of(&self.connection, id, &self.zone).inspect_err(|_| self.stale = true)?;
+        if self.catalog.set_plays(id, plays) {
             self.publish()?;
         }
         Ok(())
@@ -98,7 +119,7 @@ impl Store {
 
     /// Records that a file is back, from the row the database holds for it.
     pub(crate) fn returned(&mut self, id: i64) -> rusqlite::Result<()> {
-        let entry = snapshot::load_one(&self.connection, &mut self.interner, id)?;
+        let entry = snapshot::load_one(&self.connection, &mut self.interner, &self.zone, id)?;
         if let Some(entry) = entry {
             self.catalog.insert(id, entry);
         }
@@ -111,7 +132,7 @@ impl Store {
         if let Some(track) = self.catalog.get(id) {
             return Ok(Some(Arc::clone(track)));
         }
-        let entry = snapshot::load_one(&self.connection, &mut self.interner, id)?;
+        let entry = snapshot::load_one(&self.connection, &mut self.interner, &self.zone, id)?;
         Ok(entry.map(snapshot::Entry::into_track))
     }
 
@@ -139,7 +160,7 @@ impl Store {
     /// Publishes a snapshot of the catalog: one pointer and one stamp per track, no query.
     pub(crate) fn publish(&mut self) -> rusqlite::Result<()> {
         if self.stale {
-            self.catalog = snapshot::load(&self.connection, &mut self.interner)?;
+            self.catalog = snapshot::load(&self.connection, &mut self.interner, &self.zone)?;
             self.stale = false;
         }
         self.publisher
@@ -152,6 +173,15 @@ impl Store {
     pub(crate) const fn published(&self) -> u64 {
         self.published
     }
+}
+
+/// The roots the database holds, in the order they were added.
+pub(crate) fn folders(connection: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
+    let mut statement = connection.prepare("SELECT path FROM root ORDER BY id")?;
+    let rows = statement.query_map([], |row| {
+        Ok(PathBuf::from(OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)))
+    })?;
+    rows.collect()
 }
 
 #[cfg(test)]

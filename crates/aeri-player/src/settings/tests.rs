@@ -2,7 +2,10 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::player::{Player, PlayerConfig};
+use aeri_core::{Codec, FieldName, Source, Track};
 use aeri_script::Format;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 fn directory() -> tempfile::TempDir {
     tempfile::tempdir().expect("a temporary directory")
@@ -14,7 +17,9 @@ fn read(path: &Path) -> String {
 
 #[test]
 fn the_default_text_holds_the_defaults_in_full() {
-    let table = parse(Path::new("config.toml"), &default_text()).expect("it parses");
+    let table = parse(Path::new("config.toml"), &default_text())
+        .expect("it parses")
+        .fallbacks;
 
     assert_eq!(table, Fallbacks::defaults());
     assert!(default_text().contains("[fallbacks]\n"));
@@ -27,7 +32,7 @@ fn a_first_run_writes_the_defaults_and_the_language_uses_them() {
     let directory = directory();
     let path = directory.path().join("nested/aeri/config.toml");
 
-    let table = load(&path).expect("the settings load");
+    let table = load(&path).expect("the settings load").fallbacks;
 
     assert_eq!(table, Fallbacks::defaults());
     assert_eq!(read(&path), default_text());
@@ -48,7 +53,7 @@ fn an_edited_file_is_what_the_language_uses() {
     )
     .expect("the file is written");
 
-    let table = load(&path).expect("the settings load");
+    let table = load(&path).expect("the settings load").fallbacks;
 
     let mut expected = Fallbacks::default();
     expected.insert("artist", &["composer"]);
@@ -64,7 +69,7 @@ fn a_deleted_entry_stays_deleted_and_the_file_is_not_written_again() {
     let edited = "[fallbacks]\nartist = [\"albumartist\"]\n";
     fs_err::write(&path, edited).expect("the file is written");
 
-    let table = load(&path).expect("the settings load");
+    let table = load(&path).expect("the settings load").fallbacks;
 
     let mut expected = Fallbacks::default();
     expected.insert("artist", &["albumartist"]);
@@ -250,7 +255,7 @@ proptest! {
 
         let again = parse(Path::new("config.toml"), &text).expect("the written table parses");
 
-        prop_assert_eq!(again, table);
+        prop_assert_eq!(again.fallbacks, table);
     }
 
     #[test]
@@ -273,4 +278,66 @@ fn opening_a_player_creates_the_settings_file_before_anything_else() {
 
     assert!(opened.is_err(), "no database can be in a file");
     assert_eq!(read(&settings), default_text());
+}
+
+#[test]
+fn the_default_format_gives_the_path_the_feature_shows() {
+    let mut track = Track::new(Source::File("/in/x.flac".into()));
+    track.properties.codec = Some(Codec::Flac);
+    track.tags = [
+        ("ALBUMARTIST", "Nails"),
+        ("DATE", "2024"),
+        ("ALBUM", "Every Bridge Burning"),
+        ("TRACKNUMBER", "1"),
+        ("TOTALDISCS", "1"),
+        ("DISCNUMBER", "1"),
+        ("TITLE", "Imposing Will"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (FieldName::from(name), Arc::<str>::from(value)))
+    .collect();
+    let written = parse(Path::new("config.toml"), &default_text()).expect("it parses");
+    let absent = parse(Path::new("config.toml"), "").expect("it parses");
+
+    for settings in [written, absent] {
+        assert_eq!(
+            settings.files.render_path(&track),
+            Ok(PathBuf::from(
+                "Nails/(2024) Every Bridge Burning [FLAC]/01 Imposing Will.flac"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_format_of_the_files_section_is_the_one_used() {
+    let settings =
+        parse(Path::new("config.toml"), "[files]\nformat = 'x/{title}'\n").expect("it parses");
+
+    assert_eq!(
+        settings.files,
+        Format::parse("x/{title}", &Fallbacks::defaults()).expect("a format")
+    );
+}
+
+#[test]
+fn a_files_section_that_is_not_one_names_its_line() {
+    let directory = directory();
+    let path = directory.path().join("config.toml");
+
+    for (text, line, why) in [
+        ("[files]\nformat = '{title'\n", 2, "never closed"),
+        ("[files]\n", 1, "format"),
+        ("[files]\nformat = 'a'\nother = 1\n", 3, "other"),
+    ] {
+        fs_err::write(&path, text).expect("the file is written");
+
+        let shown = load(&path).expect_err("not settings").to_string();
+
+        assert!(
+            shown.starts_with(&format!("{}:{line}:", path.display())),
+            "{shown}"
+        );
+        assert!(shown.contains(why), "{shown}");
+    }
 }

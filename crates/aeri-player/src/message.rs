@@ -76,6 +76,10 @@ pub(crate) enum Command {
         entries: Vec<EntryId>,
         reply: Reply<()>,
     },
+    EnqueueTracks {
+        tracks: Vec<Arc<Track>>,
+        reply: Reply<()>,
+    },
     SetOrder {
         order: PlaybackOrder,
         reply: Reply<()>,

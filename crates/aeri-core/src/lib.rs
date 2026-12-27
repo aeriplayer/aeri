@@ -21,7 +21,7 @@ mod volume;
 
 pub use caught::caught;
 pub use change::{Change, ChangeSet, DuplicatePathError, FieldChange, FileChange, TagChange};
-pub use fold::{fold, name_key};
+pub use fold::{fold, name_key, nfc};
 pub use job::{Job, JobId, JobKind, Stopper};
 pub use moves::Moves;
 pub use order::PlaybackOrder;
@@ -30,5 +30,5 @@ pub use replay_gain::{ReplayGain, ReplayGainMode, parse_gain, parse_peak};
 pub use stamp::FileStamp;
 pub use stream::{Channels, SampleRate, StreamSpec, ZeroChannelsError, ZeroSampleRateError};
 pub use tags::{FieldName, Keyed, Tags};
-pub use track::{AudioProperties, Codec, Source, Track};
+pub use track::{AudioProperties, Codec, Plays, Source, Track};
 pub use volume::Volume;

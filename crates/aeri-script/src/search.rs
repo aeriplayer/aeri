@@ -153,7 +153,7 @@ struct SortValue {
 
 impl SortValue {
     fn of(key: &Expr, track: &Track) -> Option<Self> {
-        let text = eval(key, track)?.into_text().into_owned();
+        let text = eval(key, track)?.into_sort_text().into_owned();
         Some(Self {
             folded: fold(&text).into_owned(),
             text,

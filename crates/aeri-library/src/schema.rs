@@ -20,6 +20,7 @@ pub(crate) const STEPS: &[M<'static>] = &[
     M::up(include_str!("migrations/0007_dismissed_matches.sql")),
     M::up(include_str!("migrations/0008_reread_mp3_lengths.sql")),
     M::up(include_str!("migrations/0009_plays.sql")),
+    M::up(include_str!("migrations/0010_queued_tracks.sql")),
 ];
 
 pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
@@ -105,7 +106,7 @@ mod tests {
 
     #[test]
     fn the_schema_version_is_the_number_of_migrations() {
-        assert_eq!(STEPS.len(), 9);
+        assert_eq!(STEPS.len(), 10);
     }
 
     #[test]

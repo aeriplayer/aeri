@@ -12,19 +12,22 @@ use aeri_core::{
 };
 use aeri_engine::{Engine, EngineError};
 use aeri_library::{ApplyReport, CheckReport, Cover, DoubtfulMatch, Library, ScanReport, Snapshot};
-use aeri_script::{Fallbacks, Query, SortKey};
+use aeri_script::{Fallbacks, Format, Query, SortKey};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::actor::{Actor, Publishers};
 use crate::block_on::block_on;
 use crate::error::PlayerError;
+use crate::file_plan::{self, FileAction, FilePlan};
+use crate::health::HealthReport;
 use crate::ids::{EntryId, PlaylistId};
 use crate::lock::DatabaseLock;
 use crate::message::{Command, Message, PlaylistCommand, Reply};
+use crate::paths::on_reader_thread;
 use crate::persist;
 use crate::replay_gain::{ReplayGainPlan, ReplayGainReport};
 use crate::searcher::Searcher;
-use crate::settings;
+use crate::settings::{self, Settings};
 use crate::state::{PlayerState, Seek};
 
 /// A cheap, cloneable handle to the player thread.
@@ -37,7 +40,7 @@ pub struct Player {
     state: watch::Receiver<PlayerState>,
     playback: watch::Receiver<PlaybackState>,
     jobs: watch::Receiver<Arc<[Job]>>,
-    fallbacks: Arc<Fallbacks>,
+    settings: Arc<Settings>,
     analyzer: Analyzer,
     /// Last, so that the library's writer is joined after the player thread has queued its final
     /// writes.
@@ -111,10 +114,10 @@ impl Player {
     /// database open, [`PlayerError::Lock`] when the lock file cannot be used.
     pub fn open(config: PlayerConfig) -> Result<Self, PlayerError> {
         let PlayerConfig { database, settings } = config;
-        let fallbacks = settings::load(&settings)?;
+        let settings = settings::load(&settings)?;
         Self::start(
             &database,
-            fallbacks,
+            settings,
             Engine::with_default_output,
             Analyzer::new(),
             RandomState::new().hash_one(()),
@@ -136,7 +139,7 @@ impl Player {
     ) -> Result<Self, PlayerError> {
         Self::start(
             database,
-            Fallbacks::defaults(),
+            Settings::with_fallbacks(Fallbacks::defaults()),
             |events| Engine::spawn_with(Box::new(sink), events, Box::new(aeri_engine::fake_open)),
             Analyzer::with_opener(Arc::new(aeri_engine::fake_open)),
             seed,
@@ -160,7 +163,7 @@ impl Player {
         let for_engine = Arc::clone(&open);
         Self::start(
             database,
-            Fallbacks::defaults(),
+            Settings::with_fallbacks(Fallbacks::defaults()),
             |events| {
                 let open = Box::new(move |source: &aeri_core::Source| for_engine(source));
                 Engine::spawn_with(Box::new(sink), events, open)
@@ -172,7 +175,7 @@ impl Player {
 
     fn start(
         database: &Path,
-        fallbacks: Fallbacks,
+        settings: Settings,
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
         analyzer: Analyzer,
         seed: u64,
@@ -180,11 +183,14 @@ impl Player {
         let lock = DatabaseLock::acquire(database)?;
         let (inbox, receiver) = mpsc::unbounded_channel();
         let library = Library::open(database, inbox.clone())?;
-        let restored = persist::restore(seed, library.session()?, &fallbacks);
+        let restored = persist::restore(seed, library.session()?, &settings.fallbacks);
         let engine = make_engine(inbox.clone())?;
         let playback = engine.subscribe();
-        let (volume, replay_gain, resume) =
-            (restored.volume, restored.replay_gain, restored.resume);
+        let (volume, replay_gain, resume) = (
+            restored.volume,
+            restored.replay_gain,
+            restored.resume.clone(),
+        );
         if volume != Volume::UNITY {
             block_on(engine.set_volume(volume))?;
         }
@@ -217,7 +223,7 @@ impl Player {
             state,
             playback,
             jobs,
-            fallbacks: Arc::new(fallbacks),
+            settings: Arc::new(settings),
             analyzer,
             library,
             _lock: Arc::new(lock),
@@ -239,7 +245,14 @@ impl Player {
     /// The fallback table the settings define, for frontends to parse formats and queries with.
     #[must_use]
     pub fn fallbacks(&self) -> Fallbacks {
-        Fallbacks::clone(&self.fallbacks)
+        self.settings.fallbacks.clone()
+    }
+
+    /// The format that names files when the user gives none: `format` in the `[files]` section
+    /// of the settings.
+    #[must_use]
+    pub fn files_format(&self) -> Format {
+        self.settings.files.clone()
     }
 
     /// Latest-value subscription to everything but playback position. A new subscriber sees
@@ -489,6 +502,31 @@ impl Player {
         self.jobs.clone()
     }
 
+    /// Where `action` puts the files at `paths`, named by `format`, such as
+    /// [`files_format`](Self::files_format). Nothing is changed: the plan's
+    /// [`changes`](FilePlan::changes) are for [`check`](Self::check) and
+    /// [`apply`](Self::apply). A path given twice counts once.
+    ///
+    /// Take `paths` from `snapshot`, which gives each file's tags and stamp.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Unplannable`] when `snapshot` lacks a track or a stamp for any of the
+    /// paths, [`PlayerError::Destination`] when the folder to move to cannot be made a full
+    /// path, [`PlayerError::ReadPaths`] when the thread that looks at the disk fails.
+    pub async fn plan_files(
+        &self,
+        snapshot: Arc<Snapshot>,
+        paths: Vec<PathBuf>,
+        action: FileAction,
+        format: Format,
+    ) -> Result<FilePlan, PlayerError> {
+        let planned = on_reader_thread(move || file_plan::plan(&snapshot, paths, &action, &format))
+            .await?
+            .map_err(PlayerError::Destination)?;
+        Ok(planned?)
+    }
+
     /// Says what [`apply`](Self::apply) would do to each file of `changes`, and writes nothing,
     /// as [`Library::check`] does.
     ///
@@ -498,6 +536,16 @@ impl Player {
     /// report.
     pub async fn check(&self, changes: Arc<ChangeSet>) -> Result<CheckReport, PlayerError> {
         Ok(self.library.check(changes).await?)
+    }
+
+    /// Says what is wrong with the files in the library's folders, as [`Library::check_files`]
+    /// does. What is wrong in their tags is [`tag_findings`](crate::tag_findings)'s to say.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] if the database cannot be read or the library has stopped.
+    pub async fn check_files(&self) -> Result<HealthReport, PlayerError> {
+        Ok(self.library.check_files().await?.into())
     }
 
     /// Carries out `changes`, stopping at the first file that fails, as [`Library::apply`]
@@ -733,6 +781,30 @@ impl Player {
             reply,
         })
         .await
+    }
+
+    /// Adds each file to the back of the queue, in the order given, as a track on its own that
+    /// is in no playlist. Tags are read as [`append`](Self::append) reads them.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] if the library fails.
+    pub async fn enqueue_files(&self, paths: Vec<PathBuf>) -> Result<(), PlayerError> {
+        let tracks = self.library.tracks(paths).await?;
+        self.request(|reply| Command::EnqueueTracks { tracks, reply })
+            .await
+    }
+
+    /// As [`enqueue_files`](Self::enqueue_files), for tracks already built, as
+    /// [`append_tracks`](Self::append_tracks) is to [`append`](Self::append).
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Stopped`] if the player thread has exited.
+    #[cfg(feature = "test-util")]
+    pub async fn enqueue_tracks(&self, tracks: Vec<Arc<Track>>) -> Result<(), PlayerError> {
+        self.request(|reply| Command::EnqueueTracks { tracks, reply })
+            .await
     }
 
     /// Changes how the active playlist is played through.

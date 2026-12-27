@@ -9,14 +9,17 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use aeri_core::{
-    AudioProperties, Channels, Codec, FieldName, FileStamp, Keyed, SampleRate, Source, Tags, Track,
+    AudioProperties, Channels, Codec, FieldName, FileStamp, Keyed, Plays, SampleRate, Source, Tags,
+    Track,
 };
+use jiff::tz::TimeZone;
 use rusqlite::{Connection, Row};
 
 use crate::intern::Interner;
 use crate::plays;
 use crate::read::TrackRead;
 use crate::scan;
+use crate::store;
 
 /// Every track whose file is present, immutable and shared by `Arc`.
 ///
@@ -28,6 +31,7 @@ pub struct Snapshot {
     stamps: Box<[Option<FileStamp>]>,
     /// Indices into `tracks`, ordered by path; built the first time a path is looked up.
     by_path: OnceLock<Box<[usize]>>,
+    folders: Arc<[PathBuf]>,
 }
 
 impl Snapshot {
@@ -51,7 +55,23 @@ impl Snapshot {
             tracks: tracks.into(),
             stamps: stamps.into(),
             by_path: OnceLock::new(),
+            folders: Arc::default(),
         }
+    }
+
+    /// This snapshot with `folders` as the library's.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn with_folders(mut self, folders: Vec<PathBuf>) -> Self {
+        self.folders = folders.into();
+        self
+    }
+
+    /// The folders the library has been given to scan, resolved, in the order they were added.
+    /// One may be inside another.
+    #[must_use]
+    pub fn folders(&self) -> &[PathBuf] {
+        &self.folders
     }
 
     /// The tracks, in the order they were first added to the library.
@@ -125,13 +145,17 @@ impl Entry {
 /// Every present track by its row id, in id order: what snapshots are built from, and what the
 /// writer updates as batches commit, so that publishing copies and queries nothing.
 #[derive(Debug, Default)]
-pub(crate) struct Catalog(BTreeMap<i64, Entry>);
+pub(crate) struct Catalog {
+    tracks: BTreeMap<i64, Entry>,
+    /// Shared with each snapshot, and replaced when a folder is added.
+    folders: Arc<[PathBuf]>,
+}
 
 impl Catalog {
     /// A snapshot of the catalog: one pointer and one stamp per track.
     pub(crate) fn snapshot(&self) -> Snapshot {
         let (tracks, stamps): (Vec<_>, Vec<_>) = self
-            .0
+            .tracks
             .values()
             .map(|entry| (Arc::clone(&entry.track), entry.stamp))
             .unzip();
@@ -139,27 +163,38 @@ impl Catalog {
             tracks: tracks.into(),
             stamps: stamps.into(),
             by_path: OnceLock::new(),
+            folders: Arc::clone(&self.folders),
         }
     }
 
+    /// Adds a folder of the library; whether it was not there yet.
+    pub(crate) fn add_folder(&mut self, folder: &Path) -> bool {
+        let new = !self.folders.iter().any(|known| known == folder);
+        if new {
+            let folders = self.folders.iter().cloned();
+            self.folders = folders.chain([folder.to_owned()]).collect();
+        }
+        new
+    }
+
     pub(crate) fn insert(&mut self, id: i64, entry: Entry) {
-        self.0.insert(id, entry);
+        self.tracks.insert(id, entry);
     }
 
     pub(crate) fn get(&self, id: i64) -> Option<&Arc<Track>> {
-        self.0.get(&id).map(|entry| &entry.track)
+        self.tracks.get(&id).map(|entry| &entry.track)
     }
 
     pub(crate) fn remove(&mut self, id: i64) {
-        self.0.remove(&id);
+        self.tracks.remove(&id);
     }
 
-    /// Gives a track its play count. A snapshot already published keeps the track as it was.
+    /// Gives a track its plays. A snapshot already published keeps the track as it was.
     /// Whether the catalog has the track.
-    pub(crate) fn set_play_count(&mut self, id: i64, count: u64) -> bool {
-        self.0
+    pub(crate) fn set_plays(&mut self, id: i64, plays: Option<Plays>) -> bool {
+        self.tracks
             .get_mut(&id)
-            .map(|entry| Arc::make_mut(&mut entry.track).play_count = count)
+            .map(|entry| Arc::make_mut(&mut entry.track).plays = plays)
             .is_some()
     }
 }
@@ -168,12 +203,12 @@ impl Catalog {
 pub(crate) fn built(
     read: &TrackRead,
     stamp: Option<FileStamp>,
-    play_count: u64,
+    plays: Option<Plays>,
     interner: &mut Interner,
 ) -> Entry {
     let mut track = Track::new(read.track.source.clone());
     track.properties = read.track.properties.clone();
-    track.play_count = play_count;
+    track.plays = plays;
     track.tags = read
         .tags
         .iter()
@@ -200,9 +235,14 @@ const ONE_TRACK: &str = "SELECT id, path, duration_ns, sample_rate, channels, bi
 const ONE_TRACKS_TAGS: &str = "SELECT track_id, field, value FROM tag WHERE track_id = ?1 \
                                ORDER BY field, ordinal";
 
-/// Every present track, from two ordered queries and one of the plays.
-pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite::Result<Catalog> {
-    let play_counts = plays::counts(connection)?;
+/// Every present track, from two ordered queries and one of the plays, which are read in
+/// `zone`.
+pub(crate) fn load(
+    connection: &Connection,
+    interner: &mut Interner,
+    zone: &TimeZone,
+) -> rusqlite::Result<Catalog> {
+    let mut plays = plays::all(connection, zone)?;
     let mut track_statement = connection.prepare(TRACKS)?;
     let mut tag_statement = connection.prepare(TAGS)?;
     let track_rows =
@@ -214,7 +254,10 @@ pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite
         })?
         .peekable();
 
-    let mut catalog = Catalog::default();
+    let mut catalog = Catalog {
+        folders: store::folders(connection)?.into(),
+        ..Catalog::default()
+    };
     for row in track_rows {
         let (id, (mut track, stamp)) = row?;
         let mut pairs = Vec::new();
@@ -225,7 +268,7 @@ pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite
             pairs.push((field, value));
         }
         track.tags = pairs.into_iter().collect::<Tags>();
-        track.play_count = play_counts.get(&id).copied().unwrap_or(0);
+        track.plays = plays.remove(&id);
         catalog.insert(id, Entry::new(Arc::new(track), stamp));
     }
     Ok(catalog)
@@ -236,6 +279,7 @@ pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite
 pub(crate) fn load_one(
     connection: &Connection,
     interner: &mut Interner,
+    zone: &TimeZone,
     id: i64,
 ) -> rusqlite::Result<Option<Entry>> {
     let mut statement = connection.prepare(ONE_TRACK)?;
@@ -251,7 +295,7 @@ pub(crate) fn load_one(
         .query_map([id], |row| tag_pair(row, interner))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     track.tags = pairs.into_iter().collect::<Tags>();
-    track.play_count = plays::count_of(connection, id)?;
+    track.plays = plays::of(connection, id, zone)?;
     Ok(Some(Entry::new(Arc::new(track), stamp)))
 }
 
@@ -389,5 +433,13 @@ mod tests {
             .map(|track| track.source.to_string())
             .collect();
         assert_eq!(order, ["/m/c.flac", "/m/a.flac"]);
+    }
+
+    #[cfg(feature = "test-util")]
+    #[test]
+    fn a_snapshot_made_for_a_test_has_the_folders_it_is_given() {
+        let snapshot = Snapshot::from_tracks(Vec::new()).with_folders(vec!["/music".into()]);
+
+        assert_eq!(snapshot.folders(), [PathBuf::from("/music")]);
     }
 }

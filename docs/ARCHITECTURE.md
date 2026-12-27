@@ -13,8 +13,8 @@ aeri-audio      OutputSink, CoreAudioSink, PipeWireSink, the real-time bridge, F
 aeri-decode     Decoder over symphonia: FLAC and MP3
 aeri-dsp        DspNode, the chain, the registry
 aeri-engine     the engine actor: decode, DSP, sink; a current track and a next slot
-aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot, tag writes and file moves
-aeri-player     the Player handle: playlists, queue, order, settings, tag edits and checks; owns engine and library
+aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot, tag writes and file moves, the check of the files
+aeri-player     the Player handle: playlists, queue, order, settings, tag edits, rename and move plans, and checks; owns engine and library
 aeri-gui        the aeri-gui binary: GPUI views drawn from the layout
 aeri-cli        the aeri binary
 xtask           repository checks that hooks and CI run
@@ -34,10 +34,10 @@ flowchart TD
     paths["path reader, one per read<br/>files, folders, M3U"]
     analysis["analysis threads, while a scan runs<br/>decode → loudness, half the cores"]
     engine["engine thread<br/>decode → DSP → sink.write"]
-    library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · daily copy"]
+    library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · health · daily copy"]
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
     frontend -->|"commands: mpsc + oneshot reply"| player
-    frontend -->|"scans, track lookups, checks and writes of a change set: oneshot reply"| library
+    frontend -->|"scans, track lookups, checks of the files, checks and writes of a change set: oneshot reply"| library
     player -->|"commands: mpsc + oneshot reply"| engine
     player -->|"writes, session restore"| library
     player -->|queries| search

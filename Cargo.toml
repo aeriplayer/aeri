@@ -63,6 +63,7 @@ gpui-kit = { version = "=0.11.0", default-features = false, features = [
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 jwalk = { version = "0.9.0", default-features = false }
 lofty = { version = "0.26.0", default-features = false }
 loom = { version = "0.7.3", default-features = false }

@@ -73,6 +73,8 @@ pub enum JobKind {
     },
     /// Tracks being measured for their `ReplayGain` values.
     ReplayGain,
+    /// The files in the library's folders being looked at for what is wrong with them.
+    FileCheck,
 }
 
 /// One running job and how far along it is.

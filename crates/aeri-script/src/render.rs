@@ -44,7 +44,7 @@ fn render_nodes(nodes: &[Node], track: &Track, out: &mut String) {
 
 /// Whether `node` lets the section around it show: an expression must be present, and text and
 /// nested sections never hide the section they are in.
-fn shown(node: &Node, track: &Track) -> bool {
+pub(crate) fn shown(node: &Node, track: &Track) -> bool {
     match node {
         Node::Expr(expr) => present(expr, track),
         Node::Text(_) | Node::Section(_) => true,

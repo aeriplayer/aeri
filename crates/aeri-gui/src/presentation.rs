@@ -67,6 +67,7 @@ pub(crate) fn job_text(job: &Job) -> String {
         JobKind::Check { .. } => "Checking tags".to_owned(),
         JobKind::Write { .. } => "Writing tags".to_owned(),
         JobKind::ReplayGain => "Measuring loudness".to_owned(),
+        JobKind::FileCheck => "Checking files".to_owned(),
         _ => "Working".to_owned(),
     };
     match job.total {

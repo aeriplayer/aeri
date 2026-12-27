@@ -382,7 +382,10 @@ mod tests {
 
         assert_eq!(world.state().current, playing);
         assert_eq!(
-            world.state().current.map(|position| position.entry),
+            world
+                .state()
+                .current
+                .and_then(|item| Some(item.entry()?.entry)),
             Some(entries[1])
         );
         drop(world.observer);

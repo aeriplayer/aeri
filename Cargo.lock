@@ -148,6 +148,7 @@ dependencies = [
  "icu_casemap",
  "icu_normalizer",
  "icu_properties",
+ "jiff",
  "proptest",
 ]
 
@@ -224,6 +225,7 @@ dependencies = [
  "aeri-core",
  "codspeed-divan-compat",
  "fs-err",
+ "jiff",
  "jwalk",
  "lofty",
  "notify",
@@ -268,6 +270,7 @@ version = "0.1.0"
 dependencies = [
  "aeri-core",
  "codspeed-divan-compat",
+ "jiff",
  "proptest",
  "thiserror 2.0.21",
 ]

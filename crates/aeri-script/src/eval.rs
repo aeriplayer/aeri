@@ -72,8 +72,9 @@ fn property_value(track: &Track, property: Property) -> Option<Value<'_>> {
             .codec
             .map(|codec| Value::Text(Cow::Borrowed(codec.name()))),
         Property::PlayCount => Some(Value::Number(
-            i64::try_from(track.play_count).unwrap_or(i64::MAX),
+            i64::try_from(track.play_count()).unwrap_or(i64::MAX),
         )),
+        Property::LastPlayed => track.plays.as_ref().map(|plays| Value::Time(&plays.last)),
     }
 }
 
