@@ -20,6 +20,21 @@ use crate::write::{WriteError, unchanged};
 #[cfg(test)]
 mod tests;
 
+/// What macOS asks of a folder itself before it changes the case of its name: to allow writing,
+/// which a read-only or locked one does not, and deleting, which an access list or an
+/// append-only flag can forbid. A disk that stores no permissions answers yes to both. They are
+/// asked apart, because the system ignores `W_OK` in a question that also has one of its own
+/// bits.
+#[cfg(target_os = "macos")]
+const ASKED_OF_A_RENAMED_FOLDER: &[Access] = &[
+    Access::WRITE_OK,
+    // `_DELETE_OK` in <unistd.h>, which neither `rustix` nor `libc` names.
+    Access::from_bits_retain(0x1000),
+];
+/// Linux asks nothing of the folder itself, only of the one around it.
+#[cfg(not(target_os = "macos"))]
+const ASKED_OF_A_RENAMED_FOLDER: &[Access] = &[];
+
 /// What [`perform`] did.
 #[derive(Debug)]
 pub(super) struct Performed {
@@ -344,9 +359,11 @@ pub(super) fn prepare_folder(
     if let Some(parent) = path.parent() {
         writable_folder(parent)?;
     }
-    // Linux asks nothing of the folder itself, only of the one around it.
-    #[cfg(target_os = "macos")]
-    renamable(path)?;
+    for &wanted in ASKED_OF_A_RENAMED_FOLDER {
+        writable(path, wanted, || ApplyError::UnrenamableFolder {
+            path: path.to_owned(),
+        })?;
+    }
     if let Some(file) = other_audio(path, &takes).map_err(io(path))? {
         return Err(ApplyError::FolderHasMore {
             folder: path.to_owned(),
@@ -670,23 +687,6 @@ fn is_only_link_in_one_folder(from: &Path, to: &Path, inode: u64) -> bool {
 
 fn is_absent(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-}
-
-/// What macOS asks of a folder itself before it changes the case of its name: to allow writing,
-/// which a read-only or locked one does not, and deleting, which an access list or an
-/// append-only flag can forbid. A disk that stores no permissions answers yes to both.
-#[cfg(target_os = "macos")]
-fn renamable(folder: &Path) -> Result<(), ApplyError> {
-    // `_DELETE_OK` in <unistd.h>, which neither `rustix` nor `libc` names.
-    const DELETE_OK: Access = Access::from_bits_retain(1 << 12);
-    // Asked apart: the system ignores `W_OK` in a question that also has one of its own bits.
-    [Access::WRITE_OK, DELETE_OK]
-        .into_iter()
-        .try_for_each(|wanted| {
-            writable(folder, wanted, || ApplyError::UnrenamableFolder {
-                path: folder.to_owned(),
-            })
-        })
 }
 
 fn writable_folder(folder: &Path) -> Result<(), ApplyError> {
