@@ -157,6 +157,16 @@ pub enum ApplyError {
         path: PathBuf,
     },
 
+    /// The disk would refuse to give the folder another name.
+    #[error(
+        "the folder {} cannot be renamed; make it writable, or unlock it",
+        .path.display()
+    )]
+    UnrenamableFolder {
+        /// The folder.
+        path: PathBuf,
+    },
+
     /// An earlier change is of the same file under another path.
     #[error("{} is the same file as {}; keep one of them", .path.display(), .first.display())]
     SameFile {
