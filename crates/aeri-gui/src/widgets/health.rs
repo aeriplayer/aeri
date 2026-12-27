@@ -246,7 +246,7 @@ impl Health {
                 .child(Label::new(title.clone()).truncate())
                 .into_any_element(),
             Row::Finding(listed) => {
-                let is_chosen = self.chosen.as_ref() == Some(&listed.finding);
+                let is_chosen = is_chosen(self.chosen.as_ref(), &listed.finding);
                 let chosen = listed.clone();
                 with_tooltip(row, listed.whole.clone())
                     .when(is_chosen, |row| row.bg(selected))
@@ -264,6 +264,11 @@ impl Health {
             }
         })
     }
+}
+
+/// Whether the row of `finding` is the chosen one.
+fn is_chosen(chosen: Option<&Finding>, finding: &Finding) -> bool {
+    chosen == Some(finding)
 }
 
 impl Render for Health {

@@ -1,15 +1,22 @@
+use std::cell::Cell;
+use std::num::NonZeroU64;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_core::PlaybackState;
-use aeri_player::{Job, JobKind, Stopper};
+use aeri_player::{AlbumField, FileProblem, Finding, FindingKind, Job, JobKind, Snapshot, Stopper};
 use aeri_script::{Fallbacks, Query};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
-use super::{Health, Row};
+use super::listing::listing;
+use super::{AGE_EVERY, Health, Row, is_chosen};
 use crate::browse::Part;
 use crate::commands::Commands;
 use crate::models::Viewed;
-use crate::testing::{Library, Rig, click_id, labels, redraw, rig, seed};
+use crate::testing::{
+    Library, Rig, block_on, catalog, click_id, labels, redraw, rig, seed, snapshot,
+};
 use crate::widget::Widget as _;
 
 const FIXTURE: &str = "cover-embedded.flac";
@@ -216,4 +223,138 @@ fn choosing_nothing_when_nothing_is_chosen_leaves_the_playlist_on_screen(app: &m
         cx.read_entity(&rig.viewed, |viewed, _| *viewed),
         Viewed::default()
     );
+}
+
+/// The headings and labels `listing` gives `findings` over the tracks of `library`.
+fn listed(findings: &[Finding], library: &Snapshot) -> Vec<String> {
+    listing(findings, library)
+        .into_iter()
+        .map(|row| match row {
+            Row::Heading(title) => title.to_string(),
+            Row::Finding(listed) => format!("  {}", listed.label),
+        })
+        .collect()
+}
+
+#[test]
+fn each_thing_wrong_on_disk_has_a_heading_and_a_track_is_named_with_its_folder() {
+    let on = |path: &str, problem| Finding {
+        kind: FindingKind::File(problem),
+        paths: Box::from([PathBuf::from(path)]),
+    };
+    let reason = || Box::from("denied");
+    let findings = [
+        on("/m/p", FileProblem::Panicked { reason: reason() }),
+        on("/m/.o.aeri-tmp", FileProblem::Leftover),
+        on(
+            "/m/Believe/2-Love.flac",
+            FileProblem::Damaged {
+                reason: "cut short",
+            },
+        ),
+        on("/m/n", FileProblem::NotAudio),
+        on("/m/g", FileProblem::FolderGone),
+        on("/m/d", FileProblem::CannotReadFolder { reason: reason() }),
+        on("/m/f", FileProblem::CannotReadFile { reason: reason() }),
+    ];
+    let said = |path: &str, problem: &FileProblem| format!("  {path}: {problem}");
+
+    assert_eq!(
+        listed(&findings, &snapshot(catalog())),
+        [
+            "Files that cannot be read (1)".to_owned(),
+            said("/m/f", &FileProblem::CannotReadFile { reason: reason() }),
+            "Folders that cannot be read (1)".to_owned(),
+            said("/m/d", &FileProblem::CannotReadFolder { reason: reason() }),
+            "Library folders that are not there (1)".to_owned(),
+            "  /m/g".to_owned(),
+            "Not FLAC or MP3 (1)".to_owned(),
+            "  /m/n".to_owned(),
+            "Damaged files (1)".to_owned(),
+            said(
+                "Believe/2-Love.flac",
+                &FileProblem::Damaged {
+                    reason: "cut short"
+                }
+            ),
+            "Left by a write that did not finish (1)".to_owned(),
+            "  /m/.o.aeri-tmp".to_owned(),
+            "Files the check failed on (1)".to_owned(),
+            said("/m/p", &FileProblem::Panicked { reason: reason() }),
+        ]
+    );
+}
+
+#[test]
+fn a_disc_whose_tracks_disagree_on_the_total_is_named() {
+    let finding = Finding {
+        kind: FindingKind::Differs {
+            field: AlbumField::TrackTotal {
+                disc: NonZeroU64::MIN,
+            },
+            versions: Box::from([Box::from([Arc::from("9")]), Box::from([Arc::from("10")])]),
+        },
+        paths: Box::from([PathBuf::from("/m/Believe/1-Believe.flac")]),
+    };
+
+    assert_eq!(
+        listed(&[finding], &snapshot(catalog())),
+        [
+            "One disc, several track totals (1)",
+            "  Believe, disc 1: “9”, “10”"
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_file_a_write_would_refuse_is_listed_as_one(app: &TestAppContext) {
+    app.executor().allow_parking();
+    let library = Library::new(&[("x/twice.mp3", "no-tags.mp3")]);
+    // A second tag behind the first: a write would leave it in the file.
+    let path = library.path("x/twice.mp3");
+    let tag = b"ID3\x04\0\0\0\0\0\0";
+    let audio = fs_err::read(&path).expect("it reads");
+    fs_err::write(&path, [&tag[..], tag, &audio].concat()).expect("written");
+
+    let report = block_on(library.player.check_files()).expect("checked");
+
+    let rows = listed(&report.findings, &library.player.library().borrow());
+    assert_eq!(rows[0], "Tags cannot be saved to the file (1)");
+    assert!(rows[1].starts_with("  x/twice.mp3: "), "{rows:?}");
+}
+
+#[test]
+fn only_the_chosen_finding_is_marked() {
+    let finding = |field: &str| Finding {
+        kind: FindingKind::Missing(field.into()),
+        paths: Box::default(),
+    };
+
+    assert!(is_chosen(Some(&finding("DATE")), &finding("DATE")));
+    assert!(!is_chosen(Some(&finding("DATE")), &finding("TITLE")));
+    assert!(!is_chosen(None, &finding("DATE")));
+}
+
+#[gpui_kit::test]
+fn the_tab_takes_no_settings(app: &TestAppContext) {
+    let table: toml::Table = "kind = 'all'".parse().expect("TOML");
+
+    let read = app.read(|_| Health::settings(&table, &Fallbacks::default()));
+
+    assert!(read.is_err());
+}
+
+#[gpui_kit::test]
+fn when_the_files_were_checked_is_said_again_each_minute(app: &mut TestAppContext) {
+    let library = two_dates();
+    let (_, view, cx) = harness(app, &library, |commands| commands);
+    let drawn = Rc::new(Cell::new(0));
+    let count = Rc::clone(&drawn);
+    let _counting = cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+    view.update(cx, |view, cx| view.age(cx));
+
+    cx.executor().advance_clock(AGE_EVERY * 2);
+    cx.run_until_parked();
+
+    assert_eq!(drawn.get(), 2);
 }
