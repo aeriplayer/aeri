@@ -262,11 +262,12 @@ impl Preview {
         let Stage::Checked(report) = &self.stage else {
             return;
         };
-        let moves = self
-            .changes
-            .files()
-            .iter()
-            .any(|file| matches!(file.change(), Change::Move { .. }));
+        let moves = self.changes.files().iter().any(|file| {
+            matches!(
+                file.change(),
+                Change::Move { .. } | Change::FolderName { .. }
+            )
+        });
         // The button that was pressed goes with the files.
         self.focus.focus(window, cx);
         if !moves {
@@ -542,12 +543,13 @@ fn staying_rows(file: &StayingFile) -> [Row; 2] {
 /// A folder, then what the moves mean for it.
 fn folder_rows(note: &FolderNote) -> [Row; 2] {
     let (folder, what) = match note {
-        FolderNote::Emptied(folder) => (folder, "removed, left empty"),
-        FolderNote::OthersStay(folder) => (folder, "its other files stay"),
+        FolderNote::Emptied(folder) => (folder, "removed, left empty".into()),
+        FolderNote::OthersStay(folder) => (folder, "its other files stay".into()),
+        FolderNote::KeepsName(folder, reason) => (folder, SharedString::from(reason.to_string())),
     };
     [
         Row::File(one_line(&folder.display().to_string()).into()),
-        Row::Note(Tone::Plain, what.into()),
+        Row::Note(Tone::Plain, what),
     ]
 }
 
@@ -580,7 +582,7 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
     let path = Row::File(one_line(&file.path().display().to_string()).into());
     let rows: Vec<Row> = match file.change() {
         Change::Tags(change) => field_rows(change).collect(),
-        Change::Move { to } => {
+        Change::Move { to } | Change::FolderName { to, .. } => {
             vec![Row::To(
                 format!("→ {}", one_line(&to.display().to_string())).into(),
             )]

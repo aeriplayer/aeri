@@ -25,6 +25,7 @@ mod block_on;
 mod config_file;
 mod error;
 mod file_plan;
+mod folder_case;
 mod folder_plan;
 mod health;
 mod ids;
@@ -49,8 +50,8 @@ mod volume;
 
 pub use aeri_analysis::{MeasureError, ScanError};
 pub use aeri_core::{
-    ChangeSet, FileStamp, FolderNote, Job, JobId, JobKind, PlaybackOrder, StayReason, StayingFile,
-    Stopper,
+    ChangeSet, FileStamp, FolderNote, Job, JobId, JobKind, KeepReason, PlaybackOrder, StayReason,
+    StayingFile, Stopper,
 };
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};

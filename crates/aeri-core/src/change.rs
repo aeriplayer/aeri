@@ -2,11 +2,13 @@
 //! before anything is written.
 
 use std::error::Error;
+use std::ffi::OsStr;
 use std::fmt;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::fold::name_key;
 use crate::stamp::FileStamp;
 use crate::tags::{FieldName, Tags};
 
@@ -50,6 +52,38 @@ impl FileChange {
         })
     }
 
+    /// Gives the folder at `path` the name `to` has, which differs from it in case or Unicode
+    /// form alone. `tracks` are the audio files in it and below it: all of them must still be
+    /// all there are when the name changes, so that no other file gets another path.
+    ///
+    /// Where a folder around it changes too, `to` spells that one the new way, and `path` and
+    /// `tracks` the old way. The change of the outer folder comes first, which path order gives.
+    ///
+    /// `None` unless `to` is `path` under another case or form.
+    #[must_use]
+    pub fn folder_name(
+        path: PathBuf,
+        stamp: FileStamp,
+        to: PathBuf,
+        tracks: impl IntoIterator<Item = PathBuf>,
+    ) -> Option<Self> {
+        let respelled = path.file_name() != to.file_name()
+            && path.components().count() == to.components().count()
+            && path
+                .components()
+                .zip(to.components())
+                .all(|(one, other)| same_name(one.as_os_str(), other.as_os_str()));
+        respelled.then(|| Self {
+            path,
+            stamp,
+            change: Change::FolderName {
+                to,
+                tracks: tracks.into_iter().collect(),
+            },
+            along: false,
+        })
+    }
+
     /// As [`moved`](Self::moved), for a file nobody chose that goes along with its folder's
     /// tracks, such as a cover.
     #[must_use]
@@ -86,6 +120,14 @@ impl FileChange {
     }
 }
 
+/// Whether two names are one on a disk that ignores case and Unicode form.
+fn same_name(one: &OsStr, other: &OsStr) -> bool {
+    match (one.to_str(), other.to_str()) {
+        (Some(one), Some(other)) => name_key(one) == name_key(other),
+        _ => one == other,
+    }
+}
+
 /// What a [`FileChange`] does to its file.
 ///
 /// Deliberately not `#[non_exhaustive]`: a new kind of change must fail to compile wherever a
@@ -99,6 +141,15 @@ pub enum Change {
     Move {
         /// The absolute path the file is to have, name and all.
         to: PathBuf,
+    },
+    /// Changes the case or Unicode form of a folder's name, on a disk that has one folder for
+    /// both. Made by [`FileChange::folder_name`], and written before any [`Move`](Self::Move)
+    /// of its set.
+    FolderName {
+        /// The absolute path the folder is to have.
+        to: PathBuf,
+        /// The audio files in it and below it, as they are named before any folder changes.
+        tracks: Box<[PathBuf]>,
     },
 }
 
@@ -172,6 +223,32 @@ pub enum FolderNote {
     /// The folder's other files, such as a cover, stay: not all its audio files move with their
     /// subfolders kept.
     OthersStay(PathBuf),
+    /// The moves spell the folder another way, in case or Unicode form alone, but it keeps its
+    /// name. Its files may still move within it.
+    KeepsName(PathBuf, KeepReason),
+}
+
+/// Why a folder keeps its name.
+///
+/// Deliberately not `#[non_exhaustive]`, as [`Change`] is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepReason {
+    /// An audio file in it or below it does not move, so it would get another path.
+    NotAllMove,
+    /// The tracks that are to be in it do not agree on the new name.
+    Disagree,
+    /// It is a library folder, or in none.
+    NotInALibrary,
+}
+
+impl fmt::Display for KeepReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotAllMove => "keeps its name: not every audio file in it moves",
+            Self::Disagree => "keeps its name: its tracks do not agree on the new one",
+            Self::NotInALibrary => "keeps its name: only folders inside a library folder change",
+        })
+    }
 }
 
 /// A file that would go along with a move, such as a cover, but cannot, and stays where it is.
@@ -324,7 +401,7 @@ impl fmt::Display for ChangeSet {
                         f.write_str("\n")?;
                     }
                 }
-                Change::Move { to } => {
+                Change::Move { to } | Change::FolderName { to, .. } => {
                     f.write_str("  → ")?;
                     fmt::Debug::fmt(to, f)?;
                     f.write_str("\n")?;
@@ -336,9 +413,10 @@ impl fmt::Display for ChangeSet {
             writeln!(f, "\n  {}", file.reason)?;
         }
         for note in &self.folders {
-            let (folder, what) = match note {
-                FolderNote::Emptied(folder) => (folder, "removed, left empty"),
-                FolderNote::OthersStay(folder) => (folder, "its other files stay"),
+            let (folder, what): (_, &dyn fmt::Display) = match note {
+                FolderNote::Emptied(folder) => (folder, &"removed, left empty"),
+                FolderNote::OthersStay(folder) => (folder, &"its other files stay"),
+                FolderNote::KeepsName(folder, reason) => (folder, reason),
             };
             fmt::Debug::fmt(folder, f)?;
             writeln!(f, "\n  {what}")?;
@@ -409,7 +487,7 @@ mod tests {
     fn tag_change(file: &FileChange) -> &TagChange {
         match file.change() {
             Change::Tags(tags) => tags,
-            Change::Move { .. } => panic!("{file:?} moves its file"),
+            Change::Move { .. } | Change::FolderName { .. } => panic!("{file:?} moves"),
         }
     }
 
@@ -432,6 +510,52 @@ mod tests {
         let file = FileChange::tags(PathBuf::from("a.flac"), STAMP, same.clone(), same);
 
         assert_eq!(file, None);
+    }
+
+    #[test]
+    fn a_folder_name_changes_in_case_or_unicode_form_alone() {
+        for (from, to, changes) in [
+            ("/m/nails", "/m/Nails", true),
+            ("/m/Mo\u{308}l", "/m/M\u{f6}l", true),
+            ("/m/nails/old", "/m/Nails/Old", true),
+            ("/m/nails", "/m/nails", false),
+            ("/m/nails", "/m/Nail", false),
+            ("/m/nails", "/n/Nails", false),
+            ("/m/nails/old", "/m/Nails/old", false),
+            ("/m/a/nails", "/m/Nails", false),
+        ] {
+            let change = FileChange::folder_name(from.into(), STAMP, to.into(), ["/m/t".into()]);
+
+            assert_eq!(change.is_some(), changes, "{from} {to}");
+        }
+    }
+
+    #[test]
+    fn a_folder_changes_its_name_below_one_that_is_not_text() {
+        let path = |name: &[u8]| PathBuf::from(OsString::from_vec(name.to_vec()));
+
+        let change = FileChange::folder_name(path(b"/\xff/a"), STAMP, path(b"/\xff/A"), []);
+
+        assert!(change.is_some());
+    }
+
+    #[test]
+    fn a_folder_change_and_a_folder_that_keeps_its_name_are_shown() {
+        let change =
+            FileChange::folder_name("/m/a".into(), STAMP, "/m/A".into(), []).expect("another case");
+        let set = ChangeSet::new([change]).expect("one change").with_folders([
+            FolderNote::KeepsName("/m/b".into(), KeepReason::NotAllMove),
+            FolderNote::KeepsName("/m/c".into(), KeepReason::Disagree),
+            FolderNote::KeepsName("/m/d".into(), KeepReason::NotInALibrary),
+        ]);
+
+        assert_eq!(
+            set.to_string(),
+            "\"/m/a\"\n  → \"/m/A\"\n\
+             \"/m/b\"\n  keeps its name: not every audio file in it moves\n\
+             \"/m/c\"\n  keeps its name: its tracks do not agree on the new one\n\
+             \"/m/d\"\n  keeps its name: only folders inside a library folder change\n"
+        );
     }
 
     #[test]

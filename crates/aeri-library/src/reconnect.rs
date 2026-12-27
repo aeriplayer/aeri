@@ -233,6 +233,70 @@ pub(crate) fn moved(
     Ok(true)
 }
 
+/// As [`moved`], for every track in the folder that was at `from` and is now at `to`: all in one
+/// transaction, told as one move.
+pub(crate) fn folder_moved(
+    store: &mut Store,
+    from: &Path,
+    to: &Path,
+    notify: &Notify,
+) -> rusqlite::Result<bool> {
+    let rows = rows_in(&store.connection, from)?;
+    let transaction = store.connection.transaction()?;
+    let mut moved = Vec::with_capacity(rows.len());
+    for Row { id, path } in rows {
+        let Ok(within) = path.strip_prefix(from) else {
+            continue;
+        };
+        let new = to.join(within);
+        let joined = move_row(&transaction, id, &new)?;
+        // A scan that ran meanwhile may have found the old path empty.
+        if new.is_file() {
+            transaction.execute("UPDATE track SET missing = 0 WHERE id = ?1", [id])?;
+        }
+        moved.push((id, joined, path, new));
+    }
+    transaction.commit()?;
+    if moved.is_empty() {
+        return Ok(false);
+    }
+    for (id, joined, from, to) in &moved {
+        if let Some(joined) = joined {
+            store.gone(*joined);
+        }
+        if let Err(source) = store.returned(*id) {
+            store.distrust();
+            return Err(source);
+        }
+        store.moves.add(from.clone(), to.clone());
+    }
+    notify(LibraryEvent::Moved(
+        moved
+            .into_iter()
+            .map(|(_, _, from, to)| (from, to))
+            .collect(),
+    ));
+    Ok(true)
+}
+
+/// The rows of the files in `folder` and below it.
+fn rows_in(connection: &Connection, folder: &Path) -> rusqlite::Result<Vec<Row>> {
+    let mut start = folder.as_os_str().as_bytes().to_vec();
+    start.push(b'/');
+    let mut end = folder.as_os_str().as_bytes().to_vec();
+    // The byte after `/`, so that the range holds what begins with the folder and a `/`.
+    end.push(b'/' + 1);
+    connection
+        .prepare("SELECT id, path FROM track WHERE path >= ?1 AND path < ?2 ORDER BY path")?
+        .query_map([start, end], |row| {
+            Ok(Row {
+                id: row.get(0)?,
+                path: std::ffi::OsString::from_vec(row.get(1)?).into(),
+            })
+        })?
+        .collect()
+}
+
 fn write(connection: &mut Connection, found: &Found, to: &Path) -> rusqlite::Result<Option<i64>> {
     let Found::Rewritten { id, .. } = found else {
         return Ok(None);

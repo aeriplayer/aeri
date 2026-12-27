@@ -101,7 +101,9 @@ mod tests {
             .iter()
             .map(|file| match file.change() {
                 Change::Tags(change) => (file.path(), change.after()),
-                Change::Move { .. } => panic!("tag edits move nothing: {file:?}"),
+                Change::Move { .. } | Change::FolderName { .. } => {
+                    panic!("tag edits move nothing: {file:?}")
+                }
             })
             .collect()
     }

@@ -30,7 +30,7 @@ pub(crate) fn with_folders(
         .iter()
         .filter_map(|file| match file.change() {
             Change::Move { to } => Some((file.path().to_owned(), to.clone())),
-            Change::Tags(_) => None,
+            Change::Tags(_) | Change::FolderName { .. } => None,
         })
         .collect();
     let candidates = candidates(snapshot.folders(), &moves);
@@ -38,9 +38,7 @@ pub(crate) fn with_folders(
     // A track is audio whatever its name, chosen or not.
     let chosen_paths: HashSet<PathBuf> = moves.keys().cloned().collect();
     let is_audio = |file: &Path| {
-        chosen_paths.contains(file)
-            || snapshot.get(file).is_some()
-            || (is_audio(file) && !disk.is_nothing(file))
+        chosen_paths.contains(file) || snapshot.get(file).is_some() || is_audio_on_disk(&disk, file)
     };
     let Targets {
         taking: targets,
@@ -93,7 +91,7 @@ pub(crate) fn with_folders(
             .iter()
             .filter_map(|file| match file.change() {
                 Change::Move { to } => Some((file.path().to_owned(), to.clone())),
-                Change::Tags(_) => None,
+                Change::Tags(_) | Change::FolderName { .. } => None,
             }),
     );
 
@@ -103,6 +101,11 @@ pub(crate) fn with_folders(
         .map(FolderNote::Emptied)
         .chain(stay.into_iter().map(FolderNote::OthersStay));
     changes.with_staying(staying).with_folders(notes)
+}
+
+/// Whether `file`, on the disk, is audio by its name.
+pub(crate) fn is_audio_on_disk(disk: &Disk, file: &Path) -> bool {
+    is_audio(file) && !disk.is_nothing(file)
 }
 
 /// The outermost library folder `path` is in: one inside another is part of it.
@@ -145,7 +148,7 @@ struct Targets {
 
 /// What is on the disk in the candidate folders and below them.
 #[derive(Default)]
-struct Disk {
+pub(crate) struct Disk {
     /// Every folder, each after the one it is in.
     folders: BTreeSet<PathBuf>,
     /// Everything else, links included, which are not followed.
@@ -155,7 +158,7 @@ struct Disk {
 }
 
 impl Disk {
-    fn read(candidates: &BTreeSet<PathBuf>) -> Self {
+    pub(crate) fn read(candidates: &BTreeSet<PathBuf>) -> Self {
         let mut disk = Self::default();
         let mut unread: Vec<PathBuf> = candidates
             .iter()
@@ -191,6 +194,27 @@ impl Disk {
             }
         }
         Ok(())
+    }
+
+    /// Whether `folder` was read, with all below it.
+    pub(crate) fn is_listed(&self, folder: &Path) -> bool {
+        self.folders.contains(folder)
+            && !self
+                .unreadable
+                .iter()
+                .any(|other| other.starts_with(folder))
+    }
+
+    /// The files in `folder` and below it that `is_audio` says are audio.
+    pub(crate) fn audio_below<'a>(
+        &'a self,
+        folder: &'a Path,
+        is_audio: impl Fn(&Path) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a Path> {
+        self.files
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(move |file| file.starts_with(folder) && is_audio(file))
     }
 
     /// The folders that were read above `path`, innermost first.

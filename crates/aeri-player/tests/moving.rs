@@ -782,4 +782,170 @@ mod tests {
             "{refused:?}"
         );
     }
+
+    impl World {
+        /// Plans the move of every track the library has, naming each by `format`.
+        async fn plan_all(&self, format: &str) -> ChangeSet {
+            let snapshot = self.player.library().borrow().clone();
+            let format = Format::parse(format, &self.player.fallbacks()).expect("a format");
+            self.player
+                .plan_files(
+                    snapshot,
+                    self.library(),
+                    FileAction::Move { to: None },
+                    format,
+                )
+                .await
+                .expect("planned")
+                .changes
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_folder_the_format_spells_in_another_case_is_another_folder_here() {
+        let world = World::new();
+        let old = world.put("nails/a.flac");
+        world.player.scan(world.music()).await.expect("scans");
+        let (list, ids) = world.playlist("mine", &[&old]).await;
+
+        let plan = world.plan_all("Nails/{filename}").await;
+        let report = world.apply(plan).await;
+
+        assert_done(&report, 1);
+        assert_eq!(world.entries(list), [(ids[0], world.path("Nails/a.flac"))]);
+    }
+
+    /// The disk ignores case here: `nails` and `Nails` are one folder.
+    #[cfg(target_os = "macos")]
+    mod one_folder_for_both_cases {
+        use aeri_player::{FolderNote, KeepReason};
+
+        use super::*;
+
+        impl World {
+            /// The names in the folder `file`, as the disk spells them.
+            fn names(&self, file: &str) -> Vec<String> {
+                let mut names: Vec<_> = fs_err::read_dir(self.path(file))
+                    .expect("it lists")
+                    .map(|entry| {
+                        let name = entry.expect("it lists").file_name();
+                        name.into_string().expect("UTF-8")
+                    })
+                    .collect();
+                names.sort();
+                names
+            }
+        }
+
+        #[tokio::test]
+        async fn a_folder_takes_its_new_case_and_its_tracks_keep_their_places() {
+            let world = World::new();
+            let first = world.put("nails/old/sine.flac");
+            let second = world.put("nails/old/sine.mp3");
+            world.image("nails/cover.jpg");
+            world.player.scan(world.music()).await.expect("scans");
+            let (list, ids) = world.playlist("mine", &[&first, &second]).await;
+            world
+                .player
+                .enqueue(list, vec![ids[1]])
+                .await
+                .expect("queued");
+            world.player.play_entry(list, ids[0]).await.expect("plays");
+
+            let plan = world.plan_all("Nails/Old/{filename}").await;
+            let report = world.apply(plan).await;
+
+            assert_done(&report, 2);
+            assert_eq!(world.names(""), ["Nails"]);
+            assert_eq!(world.names("Nails"), ["Old", "cover.jpg"]);
+            assert_eq!(world.names("Nails/Old"), ["sine.flac", "sine.mp3"]);
+            let moved = [
+                (ids[0], world.path("Nails/Old/sine.flac")),
+                (ids[1], world.path("Nails/Old/sine.mp3")),
+            ];
+            assert_eq!(world.entries(list), moved);
+            assert_eq!(world.state().queue.first().and_then(entry_of), Some(ids[1]));
+            assert_eq!(
+                world.state().current.as_ref().and_then(entry_of),
+                Some(ids[0])
+            );
+            // Past the end of the one-second first track, and held within the second.
+            world.observer.allow(44_100 + 500);
+            world
+                .until("the second entry", |state| {
+                    state.current.as_ref().and_then(entry_of) == Some(ids[1])
+                })
+                .await;
+
+            let world = world.reopened();
+            assert_eq!(world.entries(list), moved);
+            assert_eq!(
+                world
+                    .state()
+                    .resume
+                    .and_then(|resume| entry_of(&resume.item)),
+                Some(ids[1])
+            );
+        }
+
+        #[tokio::test]
+        async fn a_folder_with_a_file_the_library_does_not_have_keeps_its_name() {
+            let world = World::new();
+            world.put("nails/a.flac");
+            world.put("in/b.flac");
+            world.player.scan(world.music()).await.expect("scans");
+            world.put("nails/later.flac");
+
+            let plan = world
+                .plan_all("{if(eq(filename, \"a\"), \"Nails\", \"out\")}/{filename}")
+                .await;
+
+            assert_eq!(
+                plan.folders()
+                    .iter()
+                    .filter(|note| matches!(note, FolderNote::KeepsName(..)))
+                    .collect::<Vec<_>>(),
+                [&FolderNote::KeepsName(
+                    world.path("nails"),
+                    KeepReason::NotAllMove
+                )]
+            );
+            assert_done(&world.apply(plan).await, 1);
+            assert_eq!(world.names(""), ["nails", "out"]);
+        }
+
+        #[tokio::test]
+        async fn a_folder_renamed_but_not_stored_is_followed_by_a_scan() {
+            let world = World::new();
+            let old = world.put("nails/sine.flac");
+            world.player.scan(world.music()).await.expect("scans");
+            let (list, ids) = world.playlist("mine", &[&old]).await;
+            let new = world.path("Nails/sine.flac");
+            let world = {
+                let World {
+                    directory, player, ..
+                } = world;
+                drop(player);
+                // What a crash between the rename and the store leaves.
+                let music = directory.path().join("music");
+                fs_err::rename(music.join("nails"), music.join("Nails")).expect("renamed");
+                let (player, observer) = World::open(&directory);
+                World {
+                    directory,
+                    player,
+                    observer,
+                }
+            };
+
+            world.player.scan(world.music()).await.expect("scans");
+
+            world
+                .until("the new path", |state| {
+                    state.playlists[0].entries()[0].track.source == Source::File(new.clone())
+                })
+                .await;
+            assert_eq!(world.entries(list), [(ids[0], new)]);
+        }
+    }
 }

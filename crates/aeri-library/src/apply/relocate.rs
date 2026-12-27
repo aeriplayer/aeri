@@ -1,5 +1,6 @@
 //! Moving a file on one disk: the order that frees each destination, what a move needs of the
-//! disk, and the rename that replaces nothing.
+//! disk, and the rename that replaces nothing. The same for a folder whose name changes in case
+//! or Unicode form, which goes before every file.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -8,7 +9,7 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Component, Path, PathBuf};
 
-use aeri_core::{Change, ChangeSet, FileChange, FileStamp, FolderNote, name_key};
+use aeri_core::{Change, ChangeSet, Codec, FileChange, FileStamp, FolderNote, name_key};
 use rustix::fs::{Access, CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 
@@ -22,13 +23,15 @@ mod tests;
 /// The order to act on a change set's files in, and what its moves ask of one another.
 pub(super) struct Plan<'a> {
     changes: &'a ChangeSet,
-    /// Every file's index, in the set's order, but with the file that holds a move's destination
-    /// before the move.
+    /// Every change's index: each folder's name, an outer folder's first, and then each file in
+    /// the set's order, but with the file that holds a move's destination before the move.
     pub(super) order: Vec<usize>,
     /// For each file, the move that leaves the place it moves to.
     holders: Vec<Option<usize>>,
     /// The moves that cannot be made whatever the disk says of each alone.
     refused: HashMap<usize, Refusal>,
+    /// Each folder whose name changes, as it is named now and as it is to be.
+    renamed: Vec<(&'a Path, &'a Path)>,
 }
 
 /// Why a move cannot be made beside the others of its set.
@@ -44,11 +47,31 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
+/// Where a file moves to. A folder's new name is no destination: nothing waits for it.
 fn destination(file: &FileChange) -> Option<&Path> {
     match file.change() {
         Change::Move { to } => Some(to),
-        Change::Tags(_) => None,
+        Change::Tags(_) | Change::FolderName { .. } => None,
     }
+}
+
+/// `path` with the innermost of the renamed folders it is in, as `from` names them, named as
+/// `to` does.
+fn renamed_path<'p>(path: &Path, renames: impl Iterator<Item = (&'p Path, &'p Path)>) -> PathBuf {
+    renames
+        .filter_map(|(from, to)| Some((from, to, path.strip_prefix(from).ok()?)))
+        .max_by_key(|(from, ..)| from.as_os_str().len())
+        .map_or_else(
+            || path.to_owned(),
+            // Joining nothing would end the path in a separator.
+            |(_, to, rest)| {
+                if rest.as_os_str().is_empty() {
+                    to.to_owned()
+                } else {
+                    to.join(rest)
+                }
+            },
+        )
 }
 
 impl<'a> Plan<'a> {
@@ -63,18 +86,33 @@ impl<'a> Plan<'a> {
                 sources.insert(identity(&metadata), index);
             }
         }
+        let renamed: Vec<(&Path, &Path)> = files
+            .iter()
+            .filter_map(|file| match file.change() {
+                Change::FolderName { to, .. } => Some((file.path(), to.as_path())),
+                Change::Tags(_) | Change::Move { .. } => None,
+            })
+            .collect();
         let holders: Vec<Option<usize>> = files
             .iter()
             .enumerate()
             .map(|(index, file)| {
-                let metadata = fs_err::symlink_metadata(destination(file)?).ok()?;
+                // Where the destination is while its folders still have their old names.
+                let now = renamed_path(destination(file)?, renamed.iter().map(|&(a, b)| (b, a)));
+                let metadata = fs_err::symlink_metadata(now).ok()?;
                 sources
                     .get(&identity(&metadata))
                     .copied()
                     .filter(|holder| *holder != index)
             })
             .collect();
-        let (order, cyclic) = order(&holders);
+        let (mut order, cyclic) = order(&holders);
+        order.sort_by_key(|&index| {
+            !matches!(
+                files.get(index).map(FileChange::change),
+                Some(Change::FolderName { .. })
+            )
+        });
         let mut refused: HashMap<usize, Refusal> = cyclic
             .into_iter()
             .map(|index| (index, Refusal::Cycle))
@@ -93,7 +131,18 @@ impl<'a> Plan<'a> {
             order,
             holders,
             refused,
+            renamed,
         }
+    }
+
+    /// Where `path`, as the set names it, is once every folder has its new name.
+    pub(super) fn after_renames(&self, path: &Path) -> PathBuf {
+        renamed_path(path, self.renamed.iter().copied())
+    }
+
+    /// The path the set names `path` by, a path once every folder has its new name.
+    pub(super) fn before_renames(&self, path: &Path) -> PathBuf {
+        renamed_path(path, self.renamed.iter().map(|&(from, to)| (to, from)))
     }
 
     /// The file whose move frees the destination of the file at `index`.
@@ -247,6 +296,100 @@ pub(super) fn prepare(
     }
 }
 
+/// What a folder's change of name needs of the disk, looked at without changing it. `path` is
+/// where the folder is, `to` the name it is to have there, and `takes` says whether an audio
+/// file found in it is one the change was planned with.
+pub(super) fn prepare_folder(
+    path: &Path,
+    to: &Path,
+    takes: impl Fn(&Path) -> bool,
+) -> Result<(), ApplyError> {
+    let io = |at: &Path| {
+        let path = at.to_owned();
+        move |source| ApplyError::from(WriteError::Io { path, source })
+    };
+    let source = fs_err::symlink_metadata(path).map_err(io(path))?;
+    if source.is_symlink() {
+        return Err(ApplyError::Symlink {
+            path: path.to_owned(),
+            target: resolved(path),
+        });
+    }
+    if !source.is_dir() {
+        return Err(ApplyError::NotAFolder {
+            path: path.to_owned(),
+        });
+    }
+    if let Some(parent) = path.parent() {
+        writable_folder(parent)?;
+    }
+    if let Some(file) = other_audio(path, &takes).map_err(io(path))? {
+        return Err(ApplyError::FolderHasMore {
+            folder: path.to_owned(),
+            file,
+        });
+    }
+    if let Some(there) = occupant(to).map_err(io(to))?
+        && !is_own_entry(path, &source, to, &there)
+    {
+        return Err(ApplyError::Exists {
+            path: to.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// An audio file in `folder` or below it that `takes` does not. The `._` companion macOS keeps
+/// beside a file is not one.
+fn other_audio(folder: &Path, takes: &impl Fn(&Path) -> bool) -> io::Result<Option<PathBuf>> {
+    for entry in fs_err::read_dir(folder)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            if let Some(found) = other_audio(&path, takes)? {
+                return Ok(Some(found));
+            }
+        } else if is_audio(&path) && !takes(&path) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+fn is_audio(path: &Path) -> bool {
+    let companion = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|name| name.strip_prefix("._"))
+        .is_some_and(|owner| path.with_file_name(owner).exists());
+    !companion
+        && path
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|extension| Codec::from_extension(extension).is_some())
+}
+
+/// Gives the folder at `path` the name `to` ends in, and replaces nothing. Returns the path it
+/// had and the one it has, with the symlinks above it resolved, as a scan stores them.
+pub(super) fn rename_folder(path: &Path, to: &Path) -> Result<(PathBuf, PathBuf), ApplyError> {
+    let failed = |source| ApplyError::Move {
+        path: path.to_owned(),
+        to: to.to_owned(),
+        source,
+    };
+    let (Some(parent), Some(old), Some(new)) = (path.parent(), path.file_name(), to.file_name())
+    else {
+        return Err(ApplyError::NotAPlace {
+            path: path.to_owned(),
+            to: to.to_owned(),
+        });
+    };
+    let parent = fs_err::canonicalize(parent).map_err(failed)?;
+    let (was, now) = (parent.join(old), parent.join(new));
+    rename(&was, &now).map_err(failed)?;
+    Ok((was, now))
+}
+
 /// What is at `path`, a link not followed; `None` when nothing is.
 fn occupant(path: &Path) -> io::Result<Option<Metadata>> {
     match fs_err::symlink_metadata(path) {
@@ -311,17 +454,19 @@ fn remove_folders(made: &[PathBuf]) {
     }
 }
 
-/// Removes the folders `changes` lists as emptied that a file in `moved` left, and that hold
+/// Removes the folders `notes` lists as emptied that a file in `moved` left, and that hold
 /// nothing now but folders and the Finder's `.DS_Store`. A folder with anything else in it, as
-/// after a move that failed, stays.
-pub(super) fn remove_emptied(notes: &[FolderNote], moved: &[Applied]) {
+/// after a move that failed, stays. `plan` says what the folders are named by now.
+pub(super) fn remove_emptied(plan: &Plan<'_>, notes: &[FolderNote], moved: &[Applied]) {
     // Each folder comes before those in it, so removing it takes them too.
     for note in notes {
         let FolderNote::Emptied(folder) = note else {
             continue;
         };
+        let left = moved.iter().any(|file| file.path.starts_with(folder));
+        let folder = &plan.after_renames(folder);
         // One removed with the folder it was in is gone already.
-        if !folder.is_dir() || !moved.iter().any(|file| file.path.starts_with(folder)) {
+        if !left || !folder.is_dir() {
             continue;
         }
         let removed = holds_nothing(folder).and_then(|empty| {

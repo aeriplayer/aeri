@@ -7,7 +7,9 @@
 //!
 //! A moved file is stored before the next file is touched, so that a crash leaves at most one for
 //! a scan to find. The writer tells of each move as it stores it, and publishes a snapshot when
-//! the job ends, or sooner when a move takes the place another has just left.
+//! the job ends, or sooner when a move takes the place another has just left. A folder's change
+//! of name is one step on the disk, so all its tracks are stored and published together, before
+//! any file moves.
 //!
 //! Each check and write is a job its owner is told of, from here. The thread looks at the job's
 //! [`Stopper`] before each file, so a job ends between two files once asked.
@@ -196,6 +198,19 @@ pub enum ApplyError {
         to: PathBuf,
     },
 
+    /// The folder holds an audio file its change of name was not planned with, which would get
+    /// another path.
+    #[error(
+        "{} holds {}, which is not part of this change; plan it again",
+        .folder.display(), .file.display()
+    )]
+    FolderHasMore {
+        /// The folder.
+        folder: PathBuf,
+        /// The file.
+        file: PathBuf,
+    },
+
     /// The destination is where the file is, under another spelling of its folders.
     #[error(
         "{} is already at {}; a move cannot change the name of a folder that stays",
@@ -266,6 +281,20 @@ pub enum ApplyError {
         /// Where the file was.
         path: PathBuf,
         /// Where it is.
+        to: PathBuf,
+        /// Why it was not recorded.
+        source: Box<LibraryError>,
+    },
+
+    /// The folder has its new name, and the library could not record it.
+    #[error(
+        "{} is now {}, but the library did not record it; scan the library folder",
+        .path.display(), .to.display()
+    )]
+    FolderNotStored {
+        /// What the folder was.
+        path: PathBuf,
+        /// What it is.
         to: PathBuf,
         /// Why it was not recorded.
         source: Box<LibraryError>,
@@ -416,7 +445,15 @@ fn check_all(
                 Ok(check(file.path(), file.stamp(), &tags)?)
             }
             Change::Move { to } => {
-                prepare_move(&plan, index, file, to, &mut seen)?;
+                // Nothing is renamed yet: the destination is looked at under the old names.
+                let to = plan.before_renames(to);
+                let way = (file.path(), to.as_path());
+                prepare_move(&plan, index, file, way, &mut seen)?;
+                Ok(Box::default())
+            }
+            Change::FolderName { to, tracks } => {
+                let to = in_folder(to, |parent| plan.before_renames(parent));
+                prepare_folder(&plan, file.path(), &to, tracks)?;
                 Ok(Box::default())
             }
         });
@@ -424,7 +461,7 @@ fn check_all(
             path: file.path().to_owned(),
             other_links: match file.change() {
                 Change::Tags(_) => other_links(file.path()),
-                Change::Move { .. } => 0,
+                Change::Move { .. } | Change::FolderName { .. } => 0,
             },
             result,
         });
@@ -528,10 +565,25 @@ fn apply_all(
                     publish_moves(writer);
                     unpublished = false;
                 }
-                prepare_move(&plan, index, file, to, &mut seen)
-                    .and_then(|()| relocate::perform(&path, to))
+                let from = plan.after_renames(&path);
+                prepare_move(&plan, index, file, (&from, to), &mut seen)
+                    .and_then(|()| relocate::perform(&from, to))
                     .and_then(|now| {
-                        unpublished |= store_move(&path, now, writer)?;
+                        unpublished |= store_move(&from, now, writer)?;
+                        Ok(Box::default())
+                    })
+            }
+            Change::FolderName { to, tracks } => {
+                let current = in_folder(&path, |parent| plan.after_renames(parent));
+                prepare_folder(&plan, &current, to, tracks)
+                    .and_then(|()| relocate::rename_folder(&current, to))
+                    .and_then(|(was, now)| {
+                        unpublished |= store_folder(was, now, writer)?;
+                        // A file may next move from a path only this change made.
+                        if unpublished {
+                            publish_moves(writer);
+                            unpublished = false;
+                        }
                         Ok(Box::default())
                     })
             }
@@ -550,7 +602,7 @@ fn apply_all(
             }
         }
     }
-    relocate::remove_emptied(changes.folders(), &applied);
+    relocate::remove_emptied(&plan, changes.folders(), &applied);
     // Even when nobody awaits the report: the files are written all the same.
     if unpublished {
         publish_moves(writer);
@@ -595,6 +647,26 @@ fn store_move(
         .unwrap_or(Err(LibraryError::Stopped))
         .map_err(|source| ApplyError::NotStored {
             path: from.to_owned(),
+            to,
+            source: Box::new(source),
+        })
+}
+
+/// As [`store_move`], for every track of the folder that was at `from` and is now at `to`.
+fn store_folder(
+    from: PathBuf,
+    to: PathBuf,
+    writer: &mpsc::UnboundedSender<library::Job>,
+) -> Result<bool, ApplyError> {
+    let answer = ask(writer, |done| library::Job::FolderMoved {
+        from: from.clone(),
+        to: to.clone(),
+        done,
+    });
+    answer
+        .unwrap_or(Err(LibraryError::Stopped))
+        .map_err(|source| ApplyError::FolderNotStored {
+            path: from,
             to,
             source: Box::new(source),
         })
@@ -677,29 +749,50 @@ fn prepare<'a>(
     Ok(tags)
 }
 
-/// [`prepare`], for the move of the file at `index` to `to`.
+/// The entry `path` ends in, inside its parent as `named` has it.
+fn in_folder(path: &Path, named: impl FnOnce(&Path) -> PathBuf) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => named(parent).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+/// What is looked at before the folder at `path` takes the name `to` ends in. `tracks` are the
+/// audio files the change was planned with.
+fn prepare_folder(
+    plan: &Plan<'_>,
+    path: &Path,
+    to: &Path,
+    tracks: &[PathBuf],
+) -> Result<(), ApplyError> {
+    let tracks: HashSet<&Path> = tracks.iter().map(PathBuf::as_path).collect();
+    relocate::prepare_folder(path, to, |file| {
+        tracks.contains(plan.before_renames(file).as_path())
+    })
+}
+
+/// [`prepare`], for the move of the file at `index`, from where it is now to `to`.
 fn prepare_move<'a>(
     plan: &Plan<'_>,
     index: usize,
     file: &'a FileChange,
-    to: &Path,
+    (path, to): (&Path, &Path),
     seen: &mut Seen<'a>,
 ) -> Result<(), ApplyError> {
     if let Some(refusal) = plan.refusal(index) {
         return Err(refusal);
     }
-    let path = file.path();
     // A link is refused as one, not as the same file as what it points to.
     let resolved = fs_err::canonicalize(path)
         .ok()
         .filter(|_| !path.is_symlink());
     if let Some(resolved) = &resolved {
-        first_time(resolved, path, seen)?;
+        first_time(resolved, file.path(), seen)?;
     }
     // A destination that a write has already freed reads as free; only a check finds it held.
     relocate::prepare(path, file.stamp(), to, plan.holder(index).is_some())?;
     if let Some(resolved) = resolved {
-        seen.insert(resolved, path);
+        seen.insert(resolved, file.path());
     }
     Ok(())
 }

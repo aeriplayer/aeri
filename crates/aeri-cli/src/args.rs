@@ -128,8 +128,12 @@ pub(crate) enum Command {
     /// when every audio file in it and below it moves and the subfolders keep their names;
     /// otherwise they stay, and the preview says so. One of them also stays, with the reason in
     /// the preview, when its destination is taken or it is a link or read-only; the tracks still
-    /// move. Folders left empty are removed. A folder whose name differs from the format's only
-    /// in case or Unicode form keeps its name.
+    /// move. Folders left empty are removed.
+    ///
+    /// On a disk that ignores case, a folder inside a library folder whose name differs from the
+    /// format's only in case or Unicode form is renamed, when every audio file in it and below
+    /// it is in the move and its tracks agree on the spelling. Otherwise it keeps its name, and
+    /// the preview says why.
     Move {
         #[command(flatten)]
         files: Files,

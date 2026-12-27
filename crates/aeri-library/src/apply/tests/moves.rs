@@ -358,3 +358,199 @@ async fn a_folder_that_holds_a_file_stays_as_it_is() {
     assert!(old.join(".DS_Store").exists());
     assert!(old.join("notes.txt").exists());
 }
+
+/// A change of the folder name `from` to `to`, planned with the audio files `tracks`.
+fn renaming(from: &Path, to: &Path, tracks: &[&Path]) -> FileChange {
+    let tracks = tracks.iter().map(|path| path.to_path_buf());
+    FileChange::folder_name(from.to_owned(), stamp(from), to.to_owned(), tracks)
+        .expect("another case")
+}
+
+async fn applied(world: &World, changes: impl IntoIterator<Item = FileChange>) -> ApplyReport {
+    let changes = Arc::new(ChangeSet::new(changes).expect("one change per path"));
+    let checked = world
+        .library
+        .check(Arc::clone(&changes))
+        .await
+        .expect("it is checked");
+    assert!(checked.passed(), "{checked:?}");
+    world.library.apply(changes).await.expect("it is applied")
+}
+
+#[tokio::test]
+async fn a_folder_takes_its_new_name_with_every_track_in_it() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "nails/a.flac");
+    let b = world.put("no-tags.mp3", "nails/old/b.mp3");
+    // Beside the folder, though its path begins with the folder's.
+    let beside = world.put("no-tags.flac", "nails.flac");
+    // A cover is no track, nor is what macOS keeps beside one on a disk without attributes.
+    let music = world.music();
+    fs_err::write(music.join("nails/cover.jpg"), "a cover").expect("written");
+    fs_err::write(music.join("nails/._a.flac"), "attributes").expect("written");
+    world.library.scan(world.music()).await.expect("scans");
+
+    let report = applied(
+        &world,
+        [
+            renaming(&music.join("nails"), &music.join("Nails"), &[&a, &b]),
+            renaming(&music.join("nails/old"), &music.join("Nails/Old"), &[&b]),
+        ],
+    )
+    .await;
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(report.applied.len(), 2);
+    let (a, b) = (music.join("Nails/a.flac"), music.join("Nails/Old/b.mp3"));
+    assert!(a.is_file() && b.is_file());
+    assert_eq!(stored(&world.library), [b, a, beside]);
+}
+
+#[tokio::test]
+async fn a_folders_tracks_are_told_of_in_one_move() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "nails/a.flac");
+    let b = world.put("no-tags.mp3", "nails/b.mp3");
+    let music = world.music();
+    let database = world.database();
+    let World { directory, library } = world;
+    drop(library);
+    let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
+    let library = Library::open_quiet(&database, Duration::from_secs(600), events).expect("opens");
+    library.scan(music.clone()).await.expect("scans");
+    while inbox.try_recv().is_ok() {}
+    let change = renaming(&music.join("nails"), &music.join("Nails"), &[&a, &b]);
+
+    library
+        .apply(Arc::new(ChangeSet::new([change]).expect("one folder")))
+        .await
+        .expect("it is applied");
+
+    let told: Vec<_> = iter::from_fn(|| inbox.try_recv().ok())
+        .filter(|event| matches!(event, LibraryEvent::Moved(_) | LibraryEvent::Changed))
+        .collect();
+    let new = |name: &str| music.join("Nails").join(name);
+    assert_eq!(
+        told,
+        [
+            LibraryEvent::Moved(vec![(a, new("a.flac")), (b, new("b.mp3"))]),
+            LibraryEvent::Changed
+        ]
+    );
+    drop(directory);
+}
+
+#[tokio::test]
+async fn files_move_after_their_folder_takes_its_name() {
+    let world = World::new();
+    let renamed = world.put("no-tags.flac", "nails/a.flac");
+    let leaving = world.put("no-tags.mp3", "nails/b.mp3");
+    let coming = world.put("no-tags.flac", "c.flac");
+    world.library.scan(world.music()).await.expect("scans");
+    let music = world.music();
+    let moved = |from: &Path, to: &Path| {
+        FileChange::moved(from.to_owned(), stamp(from), to.to_owned()).expect("another path")
+    };
+    let to = [
+        music.join("Nails/A.flac"),
+        music.join("other/b.mp3"),
+        music.join("Nails/c.flac"),
+    ];
+
+    let report = applied(
+        &world,
+        [
+            moved(&renamed, &to[0]),
+            moved(&leaving, &to[1]),
+            moved(&coming, &to[2]),
+            renaming(
+                &music.join("nails"),
+                &music.join("Nails"),
+                &[&renamed, &leaving],
+            ),
+        ],
+    )
+    .await;
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(report.applied[0].path, music.join("nails"));
+    let [a, b, c] = to;
+    assert_eq!(stored(&world.library), [a, c, b]);
+}
+
+#[tokio::test]
+async fn a_folder_holding_audio_the_change_was_not_planned_with_keeps_its_name() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "nails/a.flac");
+    let other = world.put("no-tags.flac", "nails/deeper/other.flac");
+    let music = world.music();
+    let change = renaming(&music.join("nails"), &music.join("Nails"), &[&a]);
+    let changes = Arc::new(ChangeSet::new([change]).expect("one folder"));
+
+    let report = world.library.apply(changes).await.expect("it is applied");
+
+    let error = report.failed.expect("refused").error;
+    assert!(
+        matches!(&error, ApplyError::FolderHasMore { file, .. } if *file == other),
+        "{error:?}"
+    );
+    assert!(a.is_file());
+}
+
+#[tokio::test]
+async fn only_a_folder_takes_a_folders_new_name() {
+    let world = World::new();
+    world.put("no-tags.flac", "kept/a.flac");
+    let music = world.music();
+    let link = music.join("link");
+    symlink(music.join("kept"), &link).expect("a link");
+    fs_err::write(music.join("file"), "not a folder").expect("written");
+    let changes = ChangeSet::new([
+        renaming(&music.join("file"), &music.join("File"), &[]),
+        renaming(&link, &music.join("Link"), &[]),
+    ])
+    .expect("two changes");
+
+    let checked = world
+        .library
+        .check(Arc::new(changes))
+        .await
+        .expect("it is checked");
+
+    let errors: Vec<_> = checked.files.iter().map(|file| &file.result).collect();
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [
+                Err(ApplyError::NotAFolder { .. }),
+                Err(ApplyError::Symlink { .. })
+            ]
+        ),
+        "{errors:?}"
+    );
+}
+
+/// Where the disk keeps the two spellings apart.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_folder_does_not_take_the_name_of_another() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "nails/a.flac");
+    world.put("no-tags.flac", "Nails/b.flac");
+    let music = world.music();
+    let change = renaming(&music.join("nails"), &music.join("Nails"), &[&a]);
+
+    let checked = world
+        .library
+        .check(Arc::new(ChangeSet::new([change]).expect("one folder")))
+        .await
+        .expect("it is checked");
+
+    let [file] = &*checked.files else {
+        panic!("{checked:?}");
+    };
+    assert!(
+        matches!(file.result, Err(ApplyError::Exists { .. })),
+        "{checked:?}"
+    );
+}
