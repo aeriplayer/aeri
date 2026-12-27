@@ -1086,7 +1086,10 @@ impl Actor {
                         Some(next) if self.may_try_another() => item = next,
                         _ => {
                             self.failures = 0;
-                            return Err(error.into());
+                            return Err(PlayerError::CannotPlay {
+                                track: offer.track.source.clone(),
+                                source: error,
+                            });
                         }
                     }
                 }

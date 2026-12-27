@@ -705,7 +705,7 @@ impl Player {
     /// # Errors
     ///
     /// [`PlayerError::NothingToPlay`] when there is no entry to start;
-    /// [`PlayerError::Engine`] when the track cannot be played, after skipping as many failed
+    /// [`PlayerError::CannotPlay`] when the track cannot be played, after skipping as many failed
     /// tracks as the playlist holds. When it is the output that cannot be opened, nothing is
     /// skipped: the player stops with nothing current, and the track becomes
     /// [`PlayerState::resume`].
@@ -717,7 +717,7 @@ impl Player {
     ///
     /// # Errors
     ///
-    /// [`PlayerError::Sequence`] if it does not exist; [`PlayerError::Engine`] as for
+    /// [`PlayerError::Sequence`] if it does not exist; [`PlayerError::CannotPlay`] as for
     /// [`play`](Self::play).
     pub async fn play_entry(
         &self,

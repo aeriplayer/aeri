@@ -609,7 +609,10 @@ mod tests {
             .await
             .expect("it gave up instead of spinning");
 
-        assert!(matches!(result, Err(PlayerError::Engine(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(PlayerError::CannotPlay { .. })),
+            "{result:?}"
+        );
         assert!(rig.state.borrow().current.is_none());
         assert!(matches!(*rig.playback.borrow(), PlaybackState::Stopped));
     }
@@ -669,7 +672,10 @@ mod tests {
 
         let result = rig.player.play().await;
 
-        assert!(matches!(result, Err(PlayerError::Engine(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(PlayerError::CannotPlay { .. })),
+            "{result:?}"
+        );
         assert!(rig.state.borrow().current.is_none());
         assert_eq!(
             rig.state.borrow().queue.len(),
@@ -972,7 +978,13 @@ mod tests {
         let result = rig.player.play_entry(rig.list, rig.ids[1]).await;
 
         assert!(
-            matches!(result, Err(PlayerError::Engine(EngineError::Decode(_)))),
+            matches!(
+                &result,
+                Err(PlayerError::CannotPlay {
+                    track,
+                    source: EngineError::Decode(_),
+                }) if *track == missing("b").source
+            ),
             "{result:?}"
         );
 
