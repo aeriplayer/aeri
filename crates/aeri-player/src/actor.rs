@@ -1275,6 +1275,12 @@ impl Actor {
         };
         // Asked before stopping forgets what the engine had taken.
         let ran_ahead = !self.taken.is_empty();
+        let unheard: Vec<Position> = self
+            .taken
+            .iter()
+            .filter(|offer| !offer.queued)
+            .filter_map(|offer| offer.item.entry())
+            .collect();
         if let Err(error) = self.stop() {
             tracing::warn!(%error, "cannot stop after the output failed");
         }
@@ -1282,7 +1288,7 @@ impl Actor {
         // has no place in the order to jump to, and nor has a removed entry, so the order first
         // goes back to where it was.
         if ran_ahead {
-            self.sequence.return_to(place);
+            self.sequence.return_to(place, &unheard);
         }
         if self.sequence.current().as_ref() != Some(&item)
             && let Err(error) = self.sequence.jump_to(item.clone())

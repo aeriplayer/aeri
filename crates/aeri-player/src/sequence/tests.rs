@@ -700,6 +700,96 @@ fn a_shuffle_pass_visits_every_entry_exactly_once_and_then_another_pass_begins()
 }
 
 #[test]
+fn a_pass_given_back_plays_every_entry() {
+    for seed in 0..50 {
+        let (mut sequence, list, ids) = shuffled(seed, 4);
+        take_entries(&mut sequence, 4);
+        let place = sequence.cursor();
+        sequence.enqueue(list, &[ids[0]]).expect("exists");
+        sequence.advance();
+        let unheard = sequence.advance().and_then(|item| item.entry());
+        sequence.return_to(place, unheard.as_slice());
+        sequence.jump_to(Item::Track(track("q"))).expect("plays");
+
+        let next: HashSet<_> = take_entries(&mut sequence, 4).into_iter().collect();
+
+        assert_eq!(next.len(), 4, "seed {seed}");
+        check(&sequence);
+    }
+}
+
+/// Takes the whole of a pass and `ahead` entries beyond it, then gives those back, with `edit`
+/// made in between. Returns what the next pass was to be.
+fn given_back(
+    seed: u64,
+    ahead: usize,
+    edit: impl FnOnce(&mut Sequence, PlaylistId, &[EntryId]),
+) -> (Sequence, Vec<EntryId>, Vec<EntryId>) {
+    let (mut sequence, list, _) = shuffled(seed, 5);
+    let played = take_entries(&mut sequence, 5);
+    let place = sequence.cursor();
+    let unheard: Vec<Position> = (0..ahead)
+        .map(|_| sequence.advance().and_then(|item| item.entry()))
+        .map(|position| position.expect("shuffle never ends"))
+        .collect();
+    let next = unheard.iter().map(|position| position.entry).collect();
+    edit(&mut sequence, list, &played);
+    sequence.return_to(place, &unheard);
+    check(&sequence);
+    (sequence, played, next)
+}
+
+#[test]
+fn entries_given_back_are_next_again_in_the_order_they_were_taken() {
+    for seed in 0..20 {
+        let (mut sequence, played, next) = given_back(seed, 3, |_, _, _| {});
+        let list = sequence.active().expect("active");
+        sequence.jump_to(at(list, played[4])).expect("exists");
+
+        assert_eq!(
+            sequence.peek_previous(),
+            Some(at(list, played[3])),
+            "seed {seed}"
+        );
+        assert_eq!(take_entries(&mut sequence, 3), next, "seed {seed}");
+    }
+}
+
+#[test]
+fn an_entry_added_before_a_pass_is_given_back_is_still_to_play_in_the_earlier_one() {
+    for seed in 0..20 {
+        let mut added = None;
+        let (mut sequence, _, next) = given_back(seed, 1, |sequence, list, _| {
+            added = sequence
+                .append(list, tracks(&["new"]))
+                .expect("exists")
+                .pop();
+        });
+
+        assert_eq!(
+            take_entries(&mut sequence, 2),
+            [added.expect("added"), next[0]],
+            "seed {seed}"
+        );
+    }
+}
+
+#[test]
+fn a_removed_entry_taken_ahead_does_not_keep_the_earlier_ones_taken() {
+    for seed in 0..20 {
+        let mut removed = None;
+        let (mut sequence, _, next) = given_back(seed, 2, |sequence, list, _| {
+            let second = sequence.shuffle.as_ref().expect("shuffles").last_taken();
+            sequence.remove(list, second.as_slice()).expect("exists");
+            removed = second;
+        });
+
+        assert_eq!(removed, Some(next[1]), "seed {seed}");
+        assert_eq!(take_entries(&mut sequence, 1), [next[0]], "seed {seed}");
+    }
+}
+
+#[test]
 fn the_same_seed_gives_the_same_shuffle_and_another_seed_a_different_one() {
     let order = |seed| {
         let (mut sequence, _, _) = shuffled(seed, 12);
