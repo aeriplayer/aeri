@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,12 @@ const FLUSH: fn(&fs_err::File) -> io::Result<()> = fs_err::File::sync_all;
 /// that write hundreds of files take seconds. No test can see the difference.
 #[cfg(all(test, target_os = "macos"))]
 const FLUSH: fn(&fs_err::File) -> io::Result<()> = |file| Ok(rustix::fs::fsync(file)?);
+
+/// Whether `name` is that of the copy a write works on.
+pub(crate) fn is_leftover(name: &OsStr) -> bool {
+    let name = name.as_bytes();
+    name.starts_with(b".") && name.ends_with(SUFFIX.as_bytes())
+}
 
 /// What [`write()`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]

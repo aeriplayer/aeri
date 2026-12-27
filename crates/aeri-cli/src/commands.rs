@@ -139,10 +139,16 @@ pub(crate) fn search(
     Ok(())
 }
 
-/// Prints what is wrong in the tags of the library, and exits with 1 when anything is.
-pub(crate) fn health(player: &aeri_player::Player) -> Result<ExitCode> {
+/// Prints what is wrong in the library, in its tags and then on disk, and exits with 1 when
+/// anything is.
+pub(crate) async fn health(player: &aeri_player::Player) -> Result<ExitCode> {
     let snapshot = player.library().borrow().clone();
-    let findings = aeri_player::tag_findings(&snapshot);
+    let mut findings = aeri_player::tag_findings(&snapshot);
+    let files = player
+        .check_files()
+        .await
+        .context("cannot check the files")?;
+    findings.extend(files.findings);
     let mut stdout = io::stdout().lock();
     for finding in &findings {
         write!(stdout, "{}", output::finding(finding))?;

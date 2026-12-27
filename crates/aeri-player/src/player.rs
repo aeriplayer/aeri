@@ -19,6 +19,7 @@ use crate::actor::{Actor, Publishers};
 use crate::block_on::block_on;
 use crate::error::PlayerError;
 use crate::file_plan::{self, FileAction, FilePlan};
+use crate::health::HealthReport;
 use crate::ids::{EntryId, PlaylistId};
 use crate::lock::DatabaseLock;
 use crate::message::{Command, Message, PlaylistCommand, Reply};
@@ -509,6 +510,16 @@ impl Player {
     /// report.
     pub async fn check(&self, changes: Arc<ChangeSet>) -> Result<CheckReport, PlayerError> {
         Ok(self.library.check(changes).await?)
+    }
+
+    /// Says what is wrong with the files in the library's folders, as [`Library::check_files`]
+    /// does. What is wrong in their tags is [`tag_findings`](crate::tag_findings)'s to say.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] if the database cannot be read or the library has stopped.
+    pub async fn check_files(&self) -> Result<HealthReport, PlayerError> {
+        Ok(self.library.check_files().await?.into())
     }
 
     /// Carries out `changes`, stopping at the first file that fails, as [`Library::apply`]
