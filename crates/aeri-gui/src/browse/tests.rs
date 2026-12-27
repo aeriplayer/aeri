@@ -134,6 +134,37 @@ fn a_view_the_user_moved_to_a_playlist_is_left_there(app: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_late_search_leaves_a_playlist_opened_meanwhile(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Search, Some(query("love")), cx);
+    });
+    let elsewhere = Viewed::Playlist(rig.session.read_with(app, |state, _| state.active));
+    rig.viewed.update(app, |viewed, _| *viewed = elsewhere);
+
+    app.run_until_parked();
+
+    assert_eq!(app.read_entity(&rig.viewed, |viewed, _| *viewed), elsewhere);
+    assert_eq!(chosen_len(app, &rig.browse), 2);
+}
+
+#[gpui_kit::test]
+fn a_library_that_changes_under_a_late_search_leaves_the_playlist_too(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Tree, album("Believe"), cx);
+    });
+    let elsewhere = Viewed::Playlist(rig.session.read_with(app, |state, _| state.active));
+    rig.viewed.update(app, |viewed, _| *viewed = elsewhere);
+
+    keep(app, &rig.library, 1);
+    app.run_until_parked();
+
+    assert_eq!(app.read_entity(&rig.viewed, |viewed, _| *viewed), elsewhere);
+    assert_eq!(chosen_len(app, &rig.browse), 1);
+}
+
+#[gpui_kit::test]
 fn the_tree_a_filter_and_the_search_must_all_hold(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     let filter = Part::Filter(rig.browse.entity_id());

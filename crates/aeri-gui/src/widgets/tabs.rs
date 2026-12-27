@@ -21,6 +21,7 @@ use gpui_kit::{
 
 use super::DragPreview;
 use super::add_to::{Destination, DraggedTracks};
+use crate::browse::Browse;
 use crate::commands::{Command, Commands, LastError, NEW_AUTOPLAYLIST, NEW_PLAYLIST};
 use crate::file_drop::{self, Onto};
 use crate::models::{Models, Request, Viewed, shown_playlist};
@@ -65,6 +66,7 @@ struct DragTab {
 pub(crate) struct PlaylistTabs {
     session: Entity<PlayerState>,
     viewed: Entity<Viewed>,
+    browse: Entity<Browse>,
     commands: Commands,
     error: Entity<LastError>,
     fallbacks: Fallbacks,
@@ -102,6 +104,7 @@ impl Widget for PlaylistTabs {
         Self {
             session: models.session.clone(),
             viewed: models.viewed.clone(),
+            browse: models.browse.clone(),
             commands: models.commands.clone(),
             error: models.error.clone(),
             fallbacks: models.fallbacks.clone(),
@@ -292,6 +295,7 @@ impl PlaylistTabs {
         } else {
             self.viewed
                 .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(playlist)));
+            self.browse.update(cx, |browse, _| browse.keep_view());
         }
     }
 
