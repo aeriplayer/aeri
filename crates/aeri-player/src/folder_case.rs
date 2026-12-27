@@ -266,7 +266,18 @@ pub(crate) fn with_folder_names(
             }
         }
     }
-    notes.extend(planned.folders().iter().cloned());
+    // A folder whose path changes takes what stays in it along, so no line says that it stays.
+    let goes_along = |note: &FolderNote| match note {
+        FolderNote::OthersStay(folder) => renames.keys().any(|renamed| folder.starts_with(renamed)),
+        FolderNote::Emptied(_) | FolderNote::KeepsName(..) => false,
+    };
+    notes.extend(
+        planned
+            .folders()
+            .iter()
+            .filter(|note| !goes_along(note))
+            .cloned(),
+    );
     // A folder kept before is not spelled anew here, so it has no second note.
     notes.extend(kept);
     ChangeSet::new(changes)

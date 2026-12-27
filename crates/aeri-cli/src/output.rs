@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{PlaybackState, Transport, Volume};
+use aeri_core::{PlaybackState, Tally, Transport, Volume};
 use aeri_player::{
     Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind, Item,
     Normalization, PlaybackOrder, PlayerState, Playlist, Position, Restored, UnmeasuredError,
@@ -305,14 +305,35 @@ pub(crate) fn restored(restored: &Restored) -> String {
     }
 }
 
-pub(crate) fn would_change(files: usize) -> String {
-    match files {
-        0 => "0 files would change".to_owned(),
-        1 => "1 file would change; nothing was written. Use --write to write it".to_owned(),
-        files => {
-            format!("{files} files would change; nothing was written. Use --write to write them")
-        }
-    }
+/// What `--write` would do.
+pub(crate) fn would_change(tally: Tally) -> String {
+    let (changes, them) = match tally {
+        Tally {
+            files: 0,
+            folders: 0,
+        } => return "0 files would change".to_owned(),
+        Tally { files, folders: 0 } => (
+            format!("{} would change", counted_files(files)),
+            if files == 1 { "write it" } else { "write them" },
+        ),
+        Tally { files: 0, folders } => (
+            format!("{} would be renamed", counted_folders(folders)),
+            if folders == 1 {
+                "rename it"
+            } else {
+                "rename them"
+            },
+        ),
+        Tally { files, folders } => (
+            format!(
+                "{} would change and {} would be renamed",
+                counted_files(files),
+                counted_folders(folders)
+            ),
+            "do both",
+        ),
+    };
+    format!("{changes}; nothing was written. Use --write to {them}")
 }
 
 /// What the check found for one file, one line each; nothing for a file with nothing to say.
@@ -342,11 +363,17 @@ pub(crate) fn checked(
 }
 
 /// Why nothing was written.
-pub(crate) fn refused(unwritable: usize, files: usize) -> String {
-    format!(
-        "{unwritable} of {} cannot be written; nothing was written",
-        counted_files(files)
-    )
+pub(crate) fn refused(unwritable: Tally, all: Tally) -> String {
+    let files = (unwritable.files > 0).then(|| {
+        let all = counted_files(all.files);
+        format!("{} of {all} cannot be written", unwritable.files)
+    });
+    let folders = (unwritable.folders > 0).then(|| {
+        let all = counted_folders(all.folders);
+        format!("{} of {all} cannot be renamed", unwritable.folders)
+    });
+    let why: Vec<_> = files.into_iter().chain(folders).collect();
+    format!("{}; nothing was written", why.join(" and "))
 }
 
 /// A file that `--skip-unwritable` leaves as it is. Why is in the lines of the check.
@@ -394,9 +421,14 @@ pub(crate) fn without_album_values(album: &Album) -> String {
     )
 }
 
-/// How many files were written.
-pub(crate) fn wrote(files: usize) -> String {
-    format!("wrote {}", counted_files(files))
+/// How many files were written, and how many folders renamed.
+pub(crate) fn wrote(tally: Tally) -> String {
+    let renamed = || format!("renamed {}", counted_folders(tally.folders));
+    match tally {
+        Tally { folders: 0, files } => format!("wrote {}", counted_files(files)),
+        Tally { files: 0, .. } => renamed(),
+        Tally { files, .. } => format!("wrote {} and {}", counted_files(files), renamed()),
+    }
 }
 
 /// Where a write stopped, why, one reason to a line, and which files it left as they were.
@@ -542,6 +574,14 @@ fn counted_files(count: usize) -> String {
         "1 file".to_owned()
     } else {
         format!("{count} files")
+    }
+}
+
+fn counted_folders(count: usize) -> String {
+    if count == 1 {
+        "1 folder".to_owned()
+    } else {
+        format!("{count} folders")
     }
 }
 
@@ -904,24 +944,47 @@ mod tests {
 
     #[test]
     fn counts_of_files_read_as_english() {
-        assert_eq!(would_change(0), "0 files would change");
+        let tally = |files, folders| Tally { files, folders };
+        let said = |files, folders| would_change(tally(files, folders));
+        let dry = "nothing was written. Use --write to";
+        assert_eq!(said(0, 0), "0 files would change");
+        assert_eq!(said(1, 0), format!("1 file would change; {dry} write it"));
         assert_eq!(
-            would_change(1),
-            "1 file would change; nothing was written. Use --write to write it"
+            said(2, 0),
+            format!("2 files would change; {dry} write them")
         );
         assert_eq!(
-            would_change(2),
-            "2 files would change; nothing was written. Use --write to write them"
+            said(0, 1),
+            format!("1 folder would be renamed; {dry} rename it")
         );
-        assert_eq!(wrote(1), "wrote 1 file");
-        assert_eq!(wrote(2), "wrote 2 files");
         assert_eq!(
-            refused(1, 3),
+            said(0, 2),
+            format!("2 folders would be renamed; {dry} rename them")
+        );
+        assert_eq!(
+            said(2, 1),
+            format!("2 files would change and 1 folder would be renamed; {dry} do both")
+        );
+        assert_eq!(wrote(tally(0, 0)), "wrote 0 files");
+        assert_eq!(wrote(tally(1, 0)), "wrote 1 file");
+        assert_eq!(wrote(tally(2, 0)), "wrote 2 files");
+        assert_eq!(wrote(tally(0, 1)), "renamed 1 folder");
+        assert_eq!(wrote(tally(1, 2)), "wrote 1 file and renamed 2 folders");
+        assert_eq!(
+            refused(tally(1, 0), tally(3, 0)),
             "1 of 3 files cannot be written; nothing was written"
         );
         assert_eq!(
-            refused(1, 1),
+            refused(tally(1, 0), tally(1, 1)),
             "1 of 1 file cannot be written; nothing was written"
+        );
+        assert_eq!(
+            refused(tally(0, 1), tally(2, 1)),
+            "1 of 1 folder cannot be renamed; nothing was written"
+        );
+        assert_eq!(
+            refused(tally(2, 1), tally(3, 2)),
+            "2 of 3 files cannot be written and 1 of 2 folders cannot be renamed; nothing was written"
         );
     }
 

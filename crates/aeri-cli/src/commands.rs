@@ -300,7 +300,7 @@ async fn review(
 ) -> Result<()> {
     write!(io::stdout(), "{changes}")?;
     if changes.is_empty() {
-        writeln!(io::stdout(), "{}", output::would_change(0))?;
+        writeln!(io::stdout(), "{}", output::would_change(changes.tally()))?;
         return Ok(());
     }
 
@@ -316,22 +316,22 @@ async fn review(
     let writable = report.writable_part(&changes);
     let unwritable = changes.files().len() - writable.files().len();
     if unwritable > 0 && (!skip_unwritable || writable.is_empty()) {
-        bail!(output::refused(unwritable, changes.files().len()));
+        let refused = report.files.iter().filter(|file| file.result.is_err());
+        let refused = changes.tally_of(refused.map(|file| &*file.path));
+        bail!(output::refused(refused, changes.tally()));
     }
     for file in report.files.iter().filter(|file| file.result.is_err()) {
         writeln!(io::stderr(), "{}", output::left_out(&file.path))?;
     }
     if !write {
-        writeln!(
-            io::stdout(),
-            "{}",
-            output::would_change(writable.files().len())
-        )?;
+        writeln!(io::stdout(), "{}", output::would_change(writable.tally()))?;
         return Ok(());
     }
 
-    let report = player.apply(Arc::new(writable)).await?;
-    let said = writeln!(io::stdout(), "{}", output::wrote(report.applied.len()));
+    let writable = Arc::new(writable);
+    let report = player.apply(Arc::clone(&writable)).await?;
+    let tally = writable.tally_of(report.applied.iter().map(|file| &*file.path));
+    let said = writeln!(io::stdout(), "{}", output::wrote(tally));
     // A closed stdout must not hide where a write stopped.
     if let Some(failed) = report.failed {
         bail!(output::stopped(

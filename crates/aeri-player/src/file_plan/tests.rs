@@ -919,6 +919,26 @@ mod folders {
     }
 
     #[test]
+    fn a_renamed_folder_and_those_in_it_have_no_line_saying_their_files_stay() {
+        // `b` leaves the folder `c`, so what is left there does not follow it.
+        let files = [
+            "nails/a/a.flac",
+            "nails/c/b.flac",
+            "nails/c/c.flac",
+            "nails/cover.jpg",
+            "nails/c/log.txt",
+        ];
+        let disk = Disk::with(&files);
+        let tracks = [files[0], files[1], files[2]];
+        let snapshot = disk.library(&tracks.map(|file| (file, "Nails")));
+
+        let plan = respelled(&snapshot, &disk.paths(&tracks), "{artist}/{title}/{title}");
+
+        assert!(tracks_of(&plan).contains(&disk.path("nails/a/a.flac")));
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
     fn a_folders_change_can_be_left_out_and_its_files_still_move_within_it() {
         let disk = Disk::with(&["nails/a.flac", "nails/b.flac"]);
         let snapshot = disk.library(&[("nails/a.flac", "Nails"), ("nails/b.flac", "Nails")]);

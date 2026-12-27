@@ -22,7 +22,7 @@ mod volume;
 pub use caught::caught;
 pub use change::{
     Change, ChangeSet, DuplicatePathError, FieldChange, FileChange, FolderNote, KeepReason,
-    StayReason, StayingFile, TagChange,
+    StayReason, StayingFile, TagChange, Tally,
 };
 pub use fold::{fold, name_key, nfc};
 pub use job::{Job, JobId, JobKind, Stopper};
