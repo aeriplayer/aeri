@@ -13,7 +13,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::Radio;
-use gpui_kit::component::{Disableable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Styled as _,
@@ -358,13 +359,17 @@ impl Review {
                 ),
             &Row::Track(at) => {
                 let choice = self.choices.get(at)?;
+                // A box greys its own label when it is disabled, but not what it is given to hold.
+                let old = Label::new(choice.lines().0).when(choice.file.is_none(), |old| {
+                    old.text_color(cx.theme().muted_foreground)
+                });
                 with_tooltip(line.id(("moved-row", index)), choice.paths().into())
                     .pl(tokens::SPACE_3)
                     .child(
                         Checkbox::new(("moved-track", at))
                             .min_w_0()
                             .accessibility_label(choice.label())
-                            .child(name_line(choice.lines().0))
+                            .child(name_line(old))
                             .checked(choice.taken().is_some())
                             .disabled(choice.file.is_none())
                             .on_click(cx.listener(move |review, checked: &bool, _, cx| {
@@ -380,7 +385,11 @@ impl Review {
                     // Under the old name: the arrow is as wide as the box, and as far from it.
                     .gap(rems(0.5))
                     .child(div().w(rems(1.0)).flex_shrink_0().child("→"))
-                    .child(name_line(new).id(("moved-new-name", index)).test_support())
+                    .child(
+                        name_line(Label::new(new))
+                            .id(("moved-new-name", index))
+                            .test_support(),
+                    )
             }
             &Row::Candidate {
                 choice: at,
@@ -434,13 +443,13 @@ fn path_line(path: SharedString) -> Div {
 }
 
 /// A file name on one line, cut at its end.
-fn name_line(name: String) -> Div {
+fn name_line(name: Label) -> Div {
     div()
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .child(Label::new(name))
+        .child(name)
 }
 
 /// `old` and `new` with most of what long names begin with alike left out of both, so that the
