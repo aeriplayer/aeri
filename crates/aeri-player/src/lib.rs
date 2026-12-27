@@ -60,7 +60,7 @@ pub use aeri_library::{
     WriteError, copies,
 };
 pub use aeri_script::{EmptyName, Fallbacks, Format, Query};
-pub use config_file::{ConfigFile, ConfigFileError};
+pub use config_file::{ConfigEditError, ConfigFile, ConfigFileError};
 pub use error::{PlayerError, SequenceError};
 pub use file_plan::{FileAction, FilePlan, PlaceError, Unplaced};
 pub use health::{AlbumField, Finding, FindingKind, HealthReport, tag_findings};

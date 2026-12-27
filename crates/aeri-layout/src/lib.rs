@@ -26,5 +26,5 @@ pub use shares::shares;
 pub use tree::{Axis, Layout, Node, Page, Pane, Settings, Split, Tabs, Title, Widget, Window};
 pub use tree_rows::{Node as TreeNode, Values, visible};
 
-/// The layout aeri writes when there is no layout file, and never writes again.
+/// The layout aeri writes when there is no layout file.
 pub const DEFAULT_LAYOUT: &str = include_str!("default-layout.toml");
