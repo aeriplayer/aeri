@@ -1,10 +1,11 @@
 //! What is played.
 
-use jiff::ZonedDateTime;
 use std::fmt;
 use std::num::{NonZeroU8, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use jiff::ZonedDateTime;
 
 use crate::stream::{Channels, SampleRate};
 use crate::tags::Tags;
@@ -196,6 +197,17 @@ mod tests {
         assert_eq!(track.tags, Tags::default());
         assert_eq!(track.plays, None);
         assert_eq!(track.play_count(), 0);
+    }
+
+    #[test]
+    fn a_played_track_counts_its_plays() {
+        let mut track = Track::new(Source::File(PathBuf::from("a.flac")));
+        track.plays = Some(Plays {
+            count: NonZeroU64::MIN.saturating_add(2),
+            last: ZonedDateTime::default(),
+        });
+
+        assert_eq!(track.play_count(), 3);
     }
 
     #[test]
