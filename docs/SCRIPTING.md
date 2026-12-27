@@ -74,13 +74,29 @@ A property is a value aeri computes from the file, or from the plays it has reco
 | `bitrate` | Kilobits per second |
 | `codec` | `FLAC` or `MP3` |
 | `play_count` | How many times aeri has played the track, 0 for one never played |
+| `last_played` | When the latest of those plays began, in local time, as `2026-12-22 14:03:05`; missing for a track never played |
 
 A property is missing when it is unknown.
 
 **Plays.** A track counts as played once half of it, or four minutes, whichever is less, has been heard; a track of unknown length needs four minutes. Time paused and parts skipped by seeking are not heard. It is counted when the track stops being heard: at its end, on a skip or stop, when the output fails, or when aeri quits. The track playing now shows its count from before this play.
 
 - Never played is `play_count:=0`. `play_count:0` also finds 10 and 20, as `:` finds text that a value contains.
-- A column of counts, for `layout.toml`, is `{ title = "Plays", format = "{play_count}", width = 60, align = "right" }`.
+- Never played has no `last_played`, so `-has:last_played` finds those too.
+- `last_played` is a date: `year`, `month` and `day` read it, and `last_played:2026-12` finds tracks last played in that month.
+- `sort:last_played` orders by when the plays happened, so turning the clocks back does not reorder them. A sort format with text around it, such as `[{last_played}]`, orders by the local time as written. A change of time zone shows after a restart.
+- Columns for `layout.toml`:
+
+  ```toml
+  { title = "Plays", format = "{play_count}", width = 60, align = "right" }
+  { title = "Last played", format = "{last_played}", width = 150 }
+  ```
+
+- Autoplaylists of what was played last, and most:
+
+  ```text
+  aeri autoplaylist Recent "has:last_played sort:-last_played limit:50"
+  aeri autoplaylist Favorites "play_count:>0 sort:-play_count limit:50"
+  ```
 
 ### Numbers and dates
 

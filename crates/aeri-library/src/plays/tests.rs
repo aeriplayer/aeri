@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Source, Tags, Track};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use rusqlite::Connection;
 
 use crate::testing::{World, arrived_change};
@@ -27,7 +29,10 @@ fn play(world: &World, path: &Path, began: SystemTime) {
 
 fn plays(world: &World, path: &Path) -> u64 {
     let snapshot = Arc::clone(&world.library.snapshot().borrow());
-    snapshot.get(path).expect("the track is present").play_count
+    snapshot
+        .get(path)
+        .expect("the track is present")
+        .play_count()
 }
 
 async fn scan(world: &World) {
@@ -45,6 +50,65 @@ async fn a_play_is_published_with_its_track_counted() {
     assert_eq!(plays(&world, &path), 1);
     play(&world, &path, at(50));
     assert_eq!(plays(&world, &path), 2);
+}
+
+/// When the track at `path` was last played, and the zone it is to be read in.
+fn last(world: &World, path: &Path) -> Option<ZonedDateTime> {
+    let snapshot = Arc::clone(&world.library.snapshot().borrow());
+    let track = snapshot.get(path).expect("the track is present");
+    track.plays.as_ref().map(|plays| plays.last.clone())
+}
+
+/// The moment `at(seconds)`, to be read on the system's clock.
+fn local(seconds: u64) -> ZonedDateTime {
+    Timestamp::try_from(at(seconds))
+        .expect("a time")
+        .to_zoned_datetime(TimeZone::system())
+}
+
+#[tokio::test]
+async fn the_last_play_is_the_latest_one_on_the_systems_clock_and_survives_a_restart() {
+    let world = World::new();
+    let path = world.put("custom-field.flac", "a.flac");
+    scan(&world).await;
+    assert_eq!(last(&world, &path), None);
+
+    play(&world, &path, at(100));
+    play(&world, &path, at(50));
+
+    let found = last(&world, &path).expect("it was played");
+    assert_eq!(found, local(100));
+    assert_eq!(found.time_zone(), &TimeZone::system());
+
+    let world = world.reopened();
+
+    assert_eq!(last(&world, &path), Some(local(100)));
+}
+
+#[test]
+fn the_last_play_reads_on_the_clock_of_its_zone_across_a_change_of_clocks() {
+    let pacific = TimeZone::posix("PST8PDT,M3.2.0,M11.1.0").expect("a zone");
+    let mut connection = Connection::open_in_memory().expect("opens");
+    schema::MIGRATIONS
+        .to_latest(&mut connection)
+        .expect("the migrations apply");
+    connection
+        .execute_batch("INSERT INTO track (id, path, size, mtime_ns) VALUES (1, x'2f61', 1, 1);")
+        .expect("inserted");
+    let read = |connection: &Connection| {
+        let found = super::of(connection, 1, &pacific).expect("read")?;
+        Some(found.last.strftime("%Y-%m-%d %H:%M:%S").to_string())
+    };
+    assert_eq!(read(&connection), None);
+
+    // November 1, 2026: 01:50 daylight time, then a quarter of an hour later, 01:05 standard.
+    for (seconds, shown) in [
+        (1_793_523_000, "2026-11-01 01:50:00"),
+        (1_793_523_900, "2026-11-01 01:05:00"),
+    ] {
+        super::record(&connection, 1, UNIX_EPOCH + Duration::from_secs(seconds)).expect("stored");
+        assert_eq!(read(&connection).as_deref(), Some(shown));
+    }
 }
 
 #[tokio::test]
@@ -185,6 +249,7 @@ async fn a_track_that_joins_another_gives_it_its_plays() {
         .expect("it reconnects");
 
     assert_eq!(plays(&world, &new), 3);
+    assert_eq!(last(&world, &new), Some(local(10)), "the later of the two");
     // A play that names the path from before the move is the moved track's.
     play(&world, &old, at(20));
     assert_eq!(plays(&world, &new), 4);

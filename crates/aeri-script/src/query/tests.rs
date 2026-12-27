@@ -1,8 +1,11 @@
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{Codec, FieldName, Source, Track};
+use aeri_core::{Codec, FieldName, Plays, Source, Track};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use proptest::prelude::*;
 
 use super::*;
@@ -726,11 +729,24 @@ fn a_chosen_value_is_compared_without_case_or_accents() {
     assert!(!Query::equals(&key, "Beyonce").matches(&track(&[("ALBUM", "Beyoncé")])));
 }
 
+/// `count` plays, the latest at `seconds` after 1970 UTC, to be read in `zone`.
+fn plays(count: u64, seconds: i64, zone: &TimeZone) -> Plays {
+    Plays {
+        count: NonZeroU64::new(count).expect("at least one"),
+        last: Timestamp::from_second(seconds)
+            .expect("a time")
+            .to_zoned_datetime(zone.clone()),
+    }
+}
+
+/// December 22, 2026 at 14:03:05 UTC.
+const PLAYED: i64 = 1_797_948_185;
+
 #[test]
 fn a_query_finds_tracks_by_their_play_count() {
     let never = track(&[]);
     let mut often = track(&[]);
-    often.play_count = 10;
+    often.plays = Some(plays(10, PLAYED, &TimeZone::UTC));
 
     for (source, of_never, of_often) in [
         ("play_count:=0", true, false),
@@ -751,7 +767,10 @@ fn a_query_finds_tracks_by_their_play_count() {
 fn tracks_sort_by_their_play_count() {
     let played = |count: u64| {
         let mut track = track(&[]);
-        track.play_count = count;
+        track.plays = NonZeroU64::new(count).map(|count| Plays {
+            count,
+            ..plays(1, PLAYED, &TimeZone::UTC)
+        });
         Arc::new(track)
     };
     let tracks = [played(2), played(0), played(10)];
@@ -759,6 +778,62 @@ fn tracks_sort_by_their_play_count() {
     for (source, order) in [
         ("sort:play_count", [1, 0, 2]),
         ("sort:-play_count", [2, 0, 1]),
+    ] {
+        let sorted = crate::search(&query(source), &tracks);
+        let at: Vec<usize> = sorted
+            .iter()
+            .filter_map(|found| tracks.iter().position(|track| Arc::ptr_eq(track, found)))
+            .collect();
+        assert_eq!(at, order, "{source}");
+    }
+}
+
+#[test]
+fn a_query_finds_tracks_by_when_they_were_last_played() {
+    let never = track(&[]);
+    let mut played = track(&[]);
+    played.plays = Some(plays(1, PLAYED, &TimeZone::UTC));
+
+    for (source, of_never, of_played) in [
+        ("has:last_played", false, true),
+        ("-has:last_played", true, false),
+        ("last_played:2026-12", false, true),
+        ("last_played:2026-11", false, false),
+        ("{month(last_played)}:=12", false, true),
+    ] {
+        let query = query(source);
+        assert_eq!(
+            (query.matches(&never), query.matches(&played)),
+            (of_never, of_played),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn tracks_sort_by_the_moment_of_the_last_play_when_clocks_go_back() {
+    let pacific = TimeZone::posix("PST8PDT,M3.2.0,M11.1.0").expect("a zone");
+    let played = |seconds: i64| {
+        let mut track = track(&[]);
+        track.plays = Some(plays(1, seconds, &pacific));
+        Arc::new(track)
+    };
+    // November 1, 2026: 01:50 daylight time, then a quarter of an hour later, 01:05 standard.
+    let earlier = played(1_793_523_000);
+    let later = played(1_793_523_900);
+    let tracks = [earlier, Arc::new(track(&[])), later];
+
+    let shown = |track: &Track| {
+        crate::Format::parse("{last_played}", &Fallbacks::default())
+            .expect("the format parses")
+            .render(track)
+    };
+    assert_eq!(shown(&tracks[0]), "2026-11-01 01:50:00");
+    assert_eq!(shown(&tracks[2]), "2026-11-01 01:05:00");
+
+    for (source, order) in [
+        ("sort:last_played", [0, 2, 1]),
+        ("sort:-last_played", [2, 0, 1]),
     ] {
         let sorted = crate::search(&query(source), &tracks);
         let at: Vec<usize> = sorted

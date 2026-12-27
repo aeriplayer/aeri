@@ -9,7 +9,7 @@ The `symphonia` crates are version 0.6.1 with one fix of ours. The source they a
 ## Licenses
 
 - Apache License 2.0 (92)
-- MIT License (30)
+- MIT License (32)
 - Unicode License v3 (21)
 - Mozilla Public License 2.0 (6)
 - ISC License (2)
@@ -2481,6 +2481,8 @@ SOFTWARE.
 Used by:
 
 - [byteorder 1.5.1](https://github.com/BurntSushi/byteorder)
+- [jiff-core 1.0.2](https://github.com/BurntSushi/jiff)
+- [jiff 1.0.3](https://github.com/BurntSushi/jiff)
 - [memchr 2.8.3](https://github.com/BurntSushi/memchr)
 - [walkdir 2.5.0](https://github.com/BurntSushi/walkdir)
 
