@@ -399,6 +399,22 @@ async fn a_companion_goes_with_its_file() {
     assert_eq!(fs_err::read(companion).expect("it is there"), b"attributes");
 }
 
+#[test]
+fn nothing_can_be_removed_from_a_read_only_folder() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let folder = directory.path();
+    let mode = |mode| {
+        fs_err::set_permissions(folder, Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    assert!(can_remove_from(folder));
+
+    mode(0o555);
+    let read_only = can_remove_from(folder);
+    mode(0o755);
+
+    assert!(!read_only);
+}
+
 #[tokio::test]
 async fn a_folder_that_holds_a_file_stays_as_it_is() {
     let world = World::new();

@@ -537,6 +537,16 @@ mod folders {
     }
 
     #[test]
+    fn a_companion_in_the_way_of_none_holds_nothing_back() {
+        let disk = Disk::with(&["old/a.flac", "A/._a.flac"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(disk.folders(&plan), [emptied("old")]);
+    }
+
+    #[test]
     fn a_move_to_a_folder_above_takes_the_other_files_up() {
         let disk = Disk::with(&["A/old/a.flac", "A/old/cover.jpg"]);
         let snapshot = disk.library(&[("A/old/a.flac", "A")]);
