@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use aeri_core::{Change, ChangeSet, FileChange, FileStamp, FolderNote};
+use aeri_core::{Change, ChangeSet, FileChange, FileStamp, FolderNote, StayReason, StayingFile};
 use aeri_library::Snapshot;
 
 use crate::paths::is_audio;
@@ -47,6 +47,7 @@ pub(crate) fn with_folders(
 
     let mut changes = chosen;
     let mut stay = BTreeSet::new();
+    let mut unreadable = Vec::new();
     for file in &disk.files {
         if is_audio(file) || disk.is_nothing(file) || left_out.contains(file) {
             continue;
@@ -67,7 +68,13 @@ pub(crate) fn with_folders(
                     Ok(stamp) => {
                         changes.extend(FileChange::moved_along(file.clone(), stamp, to));
                     }
-                    Err(error) => tracing::warn!(%error, "a file that cannot be looked at stays"),
+                    Err(error) => {
+                        tracing::warn!(%error, "a file that cannot be looked at stays");
+                        unreadable.push(StayingFile {
+                            path: file.clone(),
+                            reason: StayReason::Unreadable(error.kind()),
+                        });
+                    }
                 }
             }
             Some(_) => {}
@@ -82,7 +89,7 @@ pub(crate) fn with_folders(
 
     let changes =
         ChangeSet::new(changes).expect("a file that goes along is not one that was chosen");
-    let staying = aeri_library::staying(&changes);
+    let mut staying = aeri_library::staying(&changes);
     let stays: HashSet<&Path> = staying.iter().map(|file| file.path.as_path()).collect();
     let changes = changes.filtered(|file| !stays.contains(file.path()));
     moves.extend(
@@ -96,6 +103,8 @@ pub(crate) fn with_folders(
     );
 
     let emptied = disk.emptied(snapshot.folders(), &moves);
+    staying.extend(unreadable);
+    staying.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let notes = emptied
         .into_iter()
         .map(FolderNote::Emptied)

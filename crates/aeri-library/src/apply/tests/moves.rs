@@ -308,6 +308,40 @@ async fn only_a_file_that_goes_along_is_said_to_stay() {
     assert_eq!(chosen_alone, []);
 }
 
+#[tokio::test]
+async fn a_file_that_goes_along_stays_when_a_folder_it_needs_is_read_only() {
+    let world = World::new();
+    let music = world.music();
+    let [locked, open] = ["locked", "open"].map(|name| music.join(name));
+    for folder in [&locked, &open] {
+        fs_err::create_dir(folder).expect("made");
+    }
+    let [out, into] = [locked.join("out"), open.join("into")];
+    for file in [&out, &into] {
+        fs_err::write(file, "x").expect("written");
+    }
+    set_mode(&locked, 0o555);
+
+    let held = stays([
+        along(&out, &music.join("new/out")),
+        along(&into, &locked.join("into")),
+    ]);
+    let chosen =
+        FileChange::moved(out.clone(), stamp(&out), music.join("new/out")).expect("another path");
+    let chosen = stays([chosen]);
+    set_mode(&locked, 0o755);
+
+    let reason = StayReason::ReadOnlyFolder(locked);
+    assert_eq!(
+        held,
+        [
+            ("out".to_owned(), reason.clone()),
+            ("into".to_owned(), reason),
+        ]
+    );
+    assert_eq!(chosen, []);
+}
+
 /// Moves `from` to `to`, listing `folders` as left empty by it.
 async fn moving_out(world: &World, from: &Path, to: &Path, folders: &[&Path]) {
     let file =
