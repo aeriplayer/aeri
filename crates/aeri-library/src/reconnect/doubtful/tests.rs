@@ -20,8 +20,9 @@ fn hold(world: &World, paths: &[&Path]) {
     let entries = (1..).zip(paths.iter().map(|path| path.to_path_buf()));
     world
         .library
-        .edit(Edit::Append {
+        .edit(Edit::Insert {
             playlist: 1,
+            before: None,
             entries: entries.collect(),
         })
         .expect("sent");

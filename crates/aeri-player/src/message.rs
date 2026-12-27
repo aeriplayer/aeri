@@ -124,8 +124,9 @@ pub(crate) enum PlaylistCommand {
         before: Option<PlaylistId>,
         reply: Reply<()>,
     },
-    Append {
+    Insert {
         to: PlaylistId,
+        before: Option<EntryId>,
         tracks: Vec<Arc<Track>>,
         reply: Reply<Vec<EntryId>>,
     },

@@ -44,10 +44,12 @@ pub enum Edit {
         /// The playlist it goes before; `None` for the end.
         before: Option<u64>,
     },
-    /// Entries at the end of a playlist, each an id and the path of its track.
-    Append {
+    /// New entries of a playlist, each an id and the path of its track.
+    Insert {
         /// The playlist.
         playlist: u64,
+        /// The entry they go before; `None`, or one that is not stored, for the end.
+        before: Option<u64>,
         /// The new entries, in order.
         entries: Vec<(u64, PathBuf)>,
     },
@@ -192,8 +194,13 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
         Edit::MovePlaylistBefore { playlist, before } => {
             move_playlist_before(&transaction, row(*playlist)?, before.map(row).transpose()?)?;
         }
-        Edit::Append { playlist, entries } => {
-            append(&transaction, &store.moves, row(*playlist)?, entries)?;
+        Edit::Insert {
+            playlist,
+            before,
+            entries,
+        } => {
+            let before = before.map(row).transpose()?;
+            insert(&transaction, &store.moves, row(*playlist)?, before, entries)?;
         }
         Edit::Remove { playlist, entries } => {
             let mut delete = transaction
@@ -256,17 +263,41 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn append(
+fn insert(
     transaction: &Transaction<'_>,
     moves: &Moves,
     playlist: i64,
+    before: Option<i64>,
     entries: &[(u64, PathBuf)],
 ) -> rusqlite::Result<()> {
-    let first: i64 = transaction.query_row(
-        "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_entry WHERE playlist_id = ?1",
-        [playlist],
-        |row| row.get(0),
-    )?;
+    let target: Option<i64> = before
+        .map(|before| {
+            transaction
+                .query_row(
+                    "SELECT position FROM playlist_entry WHERE id = ?1 AND playlist_id = ?2",
+                    [before, playlist],
+                    |row| row.get(0),
+                )
+                .optional()
+        })
+        .transpose()?
+        .flatten();
+    let first: i64 = match target {
+        Some(target) => {
+            let count = i64::try_from(entries.len()).unwrap_or(i64::MAX);
+            transaction.execute(
+                "UPDATE playlist_entry SET position = position + ?3 \
+                 WHERE playlist_id = ?1 AND position >= ?2",
+                [playlist, target, count],
+            )?;
+            target
+        }
+        None => transaction.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_entry WHERE playlist_id = ?1",
+            [playlist],
+            |row| row.get(0),
+        )?,
+    };
     let mut insert = transaction.prepare(
         "INSERT INTO playlist_entry (id, playlist_id, position, track_id) VALUES (?1, ?2, ?3, ?4)",
     )?;

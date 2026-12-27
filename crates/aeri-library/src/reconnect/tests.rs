@@ -178,8 +178,9 @@ async fn an_edit_that_names_the_old_path_ends_on_the_moved_track() {
 
     world
         .library
-        .edit(Edit::Append {
+        .edit(Edit::Insert {
             playlist: 1,
+            before: None,
             entries: vec![(1, old.clone())],
         })
         .expect("sent");
@@ -372,8 +373,9 @@ fn playlist(world: &World, paths: &[&Path]) {
     let entries = (1..).zip(paths.iter().map(|path| path.to_path_buf()));
     world
         .library
-        .edit(Edit::Append {
+        .edit(Edit::Insert {
             playlist: 1,
+            before: None,
             entries: entries.collect(),
         })
         .expect("sent");

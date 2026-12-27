@@ -486,7 +486,9 @@ fn where_an_output_failure_left_off_is_stored_at_once() {
     let (list, ids) = (harness.list, harness.ids.clone());
     harness.actor.send(persist::create_playlist(list, "list"));
     let entry = harness.actor.track_at(harness.at(0)).expect("exists");
-    harness.actor.send(persist::append(list, &ids, &[entry]));
+    harness
+        .actor
+        .send(persist::insert(list, None, &ids, &[entry]));
     harness.play();
     // The entry is already stored as playing, so only how far in has changed.
     harness.actor.persist();

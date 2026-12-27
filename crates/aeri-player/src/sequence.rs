@@ -467,6 +467,21 @@ impl Sequence {
         to: PlaylistId,
         tracks: Vec<Arc<Track>>,
     ) -> Result<Vec<EntryId>, SequenceError> {
+        self.insert_before(to, None, tracks)
+    }
+
+    /// Adds an entry for each track, in order, just before `before`, and returns their ids. They
+    /// go at the end when `before` is `None` or is no longer in the playlist.
+    ///
+    /// # Errors
+    ///
+    /// [`SequenceError::UnknownPlaylist`] when `to` does not exist.
+    pub fn insert_before(
+        &mut self,
+        to: PlaylistId,
+        before: Option<EntryId>,
+        tracks: Vec<Arc<Track>>,
+    ) -> Result<Vec<EntryId>, SequenceError> {
         self.require(to)?;
         let Some(list) = self
             .playlists
@@ -476,10 +491,13 @@ impl Sequence {
         else {
             return Err(SequenceError::UnknownPlaylist(to));
         };
+        let at = before
+            .and_then(|before| list.position(before))
+            .unwrap_or_else(|| list.len());
         let mut added = Vec::with_capacity(tracks.len());
-        for track in tracks {
+        for (offset, track) in tracks.into_iter().enumerate() {
             let id = self.ids.next_entry();
-            list.insert(list.len(), Entry { id, track });
+            list.insert(at + offset, Entry { id, track });
             added.push(id);
         }
         if self.active == Some(to)

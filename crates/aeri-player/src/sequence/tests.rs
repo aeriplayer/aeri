@@ -942,6 +942,11 @@ enum Op {
         list: usize,
         count: usize,
     },
+    Insert {
+        list: usize,
+        before: usize,
+        count: usize,
+    },
     Remove {
         list: usize,
         picks: Vec<usize>,
@@ -974,6 +979,8 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         2 => Just(Op::Create),
         6 => (any::<usize>(), 1_usize..4).prop_map(|(list, count)| Op::Append { list, count }),
+        4 => (any::<usize>(), any::<usize>(), 1_usize..4)
+            .prop_map(|(list, before, count)| Op::Insert { list, before, count }),
         3 => (any::<usize>(), prop::collection::vec(any::<usize>(), 1..3))
             .prop_map(|(list, picks)| Op::Remove { list, picks }),
         1 => any::<usize>().prop_map(|list| Op::Clear { list }),
@@ -1000,6 +1007,16 @@ fn pick_entry(sequence: &Sequence, list: PlaylistId, index: usize) -> Option<Ent
     (!entries.is_empty()).then(|| entries[index % entries.len()].id)
 }
 
+fn insert(sequence: &mut Sequence, list: usize, before: usize, count: usize) {
+    if let Some(list) = pick_list(sequence, list) {
+        let before = pick_entry(sequence, list, before);
+        let titles = vec!["t"; count];
+        sequence
+            .insert_before(list, before, tracks(&titles))
+            .expect("exists");
+    }
+}
+
 fn apply(sequence: &mut Sequence, op: &Op) {
     match op {
         Op::Create => {
@@ -1011,6 +1028,11 @@ fn apply(sequence: &mut Sequence, op: &Op) {
                 sequence.append(list, tracks(&titles)).expect("exists");
             }
         }
+        Op::Insert {
+            list,
+            before,
+            count,
+        } => insert(sequence, *list, *before, *count),
         Op::Remove { list, picks } => {
             if let Some(list) = pick_list(sequence, *list) {
                 let ids: Vec<_> = picks
@@ -1091,7 +1113,65 @@ fn apply(sequence: &mut Sequence, op: &Op) {
     }
 }
 
+/// One edit of a playlist, as the model of a plain list sees it.
+#[derive(Debug, Clone)]
+enum ListEdit {
+    /// Before the entry at this index of all ever added, which may since have gone.
+    Insert(Option<usize>, usize),
+    Remove(usize),
+}
+
+fn list_edit() -> impl Strategy<Value = ListEdit> {
+    prop_oneof![
+        3 => (prop::option::of(any::<usize>()), 0_usize..4)
+            .prop_map(|(before, count)| ListEdit::Insert(before, count)),
+        1 => any::<usize>().prop_map(ListEdit::Remove),
+    ]
+}
+
 proptest! {
+    #[test]
+    fn inserting_puts_entries_before_one_that_is_there_and_else_at_the_end(
+        edits in prop::collection::vec(list_edit(), 0..40),
+    ) {
+        let (mut sequence, list, _) = with(PlaybackOrder::Default, &[]);
+        let mut model: Vec<EntryId> = Vec::new();
+        let mut ever: Vec<EntryId> = Vec::new();
+        for edit in edits {
+            match edit {
+                ListEdit::Insert(before, count) => {
+                    let before = before
+                        .filter(|_| !ever.is_empty())
+                        .map(|pick| ever[pick % ever.len()]);
+                    let at = before
+                        .and_then(|before| model.iter().position(|id| *id == before))
+                        .unwrap_or(model.len());
+                    let added = sequence
+                        .insert_before(list, before, tracks(&vec!["t"; count]))
+                        .expect("exists");
+                    prop_assert_eq!(added.len(), count);
+                    model.splice(at..at, added.iter().copied());
+                    ever.extend(added);
+                }
+                ListEdit::Remove(pick) => {
+                    if !model.is_empty() {
+                        let gone = model.remove(pick % model.len());
+                        sequence.remove(list, &[gone]).expect("it is there");
+                    }
+                }
+            }
+            let entries: Vec<EntryId> = sequence
+                .playlist(list)
+                .expect("exists")
+                .entries()
+                .iter()
+                .map(|entry| entry.id)
+                .collect();
+            prop_assert_eq!(&entries, &model);
+            check(&sequence);
+        }
+    }
+
     #[test]
     fn the_invariants_hold_after_every_edit_and_advance(
         seed in any::<u64>(),
