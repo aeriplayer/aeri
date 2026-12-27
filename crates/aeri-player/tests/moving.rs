@@ -12,7 +12,7 @@ mod tests {
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
         ApplyError, ApplyReport, ChangeSet, EntryId, FileAction, FileStamp, Item, Player,
-        PlayerState, PlaylistId, Query,
+        PlayerState, PlaylistId, Query, StayReason, StayingFile,
     };
     use aeri_script::Format;
     use tempfile::TempDir;
@@ -675,5 +675,111 @@ mod tests {
         let report = world.apply(rest).await;
         assert_done(&report, 1);
         assert!(exists(&cover));
+    }
+
+    #[tokio::test]
+    async fn covers_that_would_share_a_place_stay_and_the_tracks_move() {
+        let world = World::new();
+        world.put("Old/CD1/a.flac");
+        world.put("Old/CD2/b.flac");
+        let one = world.image("Old/CD1/cover.jpg");
+        let two = world.image("Old/CD2/cover.jpg");
+
+        let plan = world.planned("").await;
+
+        assert_eq!(plan.folders(), []);
+        let shown = plan.to_string();
+        for cover in [&one, &two] {
+            let line = format!(
+                "\"{}\"\n  stays: another file would also move to \"{}\"\n",
+                cover.display(),
+                world.path("New/cover.jpg").display()
+            );
+            assert!(shown.contains(&line), "{shown}");
+        }
+        let report = world.apply(plan).await;
+        assert_done(&report, 2);
+        assert!(exists(&one) && exists(&two));
+        assert!(exists(&world.path("New/a.flac")) && exists(&world.path("New/b.flac")));
+    }
+
+    #[tokio::test]
+    async fn an_album_that_has_a_cover_takes_the_tracks_and_both_covers_stay_as_they_are() {
+        let world = World::new();
+        world.put("Old/a.flac");
+        let coming = world.image("Old/cover.jpg");
+        fs_err::create_dir(world.path("New")).expect("the folder");
+        let there = world.path("New/cover.jpg");
+        fs_err::write(&there, "the album's own").expect("written");
+
+        let plan = world.planned("").await;
+
+        assert_eq!(
+            plan.staying(),
+            [StayingFile {
+                path: coming.clone(),
+                reason: StayReason::Taken(there.clone()),
+            }]
+        );
+        assert_eq!(plan.folders(), []);
+        let report = world.apply(plan).await;
+        assert_done(&report, 1);
+        assert_eq!(fs_err::read(&coming).expect("it reads"), JPEG);
+        assert_eq!(fs_err::read(&there).expect("it reads"), b"the album's own");
+        assert!(exists(&world.path("New/a.flac")));
+    }
+
+    #[tokio::test]
+    async fn a_link_and_a_read_only_file_stay_and_the_others_go_along() {
+        let world = World::new();
+        world.put("Old/a.flac");
+        let link = world.path("Old/link.jpg");
+        let shut = world.image("Old/shut.jpg");
+        world.image("Old/cover.jpg");
+        fs_err::os::unix::fs::symlink(&shut, &link).expect("linked");
+        fs_err::set_permissions(&shut, std::fs::Permissions::from_mode(0o444)).expect("shut");
+
+        let plan = world.planned("").await;
+
+        assert_eq!(
+            plan.staying(),
+            [
+                StayingFile {
+                    path: link.clone(),
+                    reason: StayReason::Symlink,
+                },
+                StayingFile {
+                    path: shut.clone(),
+                    reason: StayReason::ReadOnly,
+                },
+            ]
+        );
+        assert_eq!(plan.folders(), []);
+        let report = world.apply(plan).await;
+        assert_done(&report, 2);
+        assert!(exists(&link) && exists(&shut));
+        assert!(exists(&world.path("New/a.flac")) && exists(&world.path("New/cover.jpg")));
+    }
+
+    #[tokio::test]
+    async fn two_tracks_planned_to_one_place_are_still_refused_naming_both() {
+        let world = World::new();
+        let one = world.put("CD1/a.flac");
+        let two = world.put("CD2/a.flac");
+
+        let plan = world.planned("").await;
+
+        assert_eq!(plan.staying(), []);
+        let refused = world.refusals(plan).await;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [
+                    Some(ApplyError::SameDestination { other: of_one, .. }),
+                    Some(ApplyError::SameDestination { other: of_two, .. })
+                ] if *of_one == two && *of_two == one
+            ),
+            "{refused:?}"
+        );
     }
 }

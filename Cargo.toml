@@ -83,7 +83,13 @@ serde = { version = "1.0.229", default-features = false, features = ["derive", "
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "id3v2", "mp3"] }
 tempfile = { version = "3.27.0", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
-toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "1.2.1", default-features = false, features = [
+    "parse",
+    "preserve_order",
+    "serde",
+    "std",
+] }
+toml_edit = { version = "0.25.22", default-features = false, features = ["display", "parse"] }
 tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [

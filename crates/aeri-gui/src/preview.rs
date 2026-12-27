@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use aeri_core::{Change, ChangeSet, FileChange, FolderNote, TagChange};
+use aeri_core::{Change, ChangeSet, FileChange, FolderNote, StayingFile, TagChange};
 use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, Job, JobKind, PlayerError};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
@@ -526,8 +526,17 @@ fn change_rows(changes: &ChangeSet, checked: &[Checked]) -> Vec<Row> {
             rows.extend(notes(checked));
         }
     }
+    rows.extend(changes.staying().iter().flat_map(staying_rows));
     rows.extend(changes.folders().iter().flat_map(folder_rows));
     rows
+}
+
+/// A file that cannot go along, then why.
+fn staying_rows(file: &StayingFile) -> [Row; 2] {
+    [
+        Row::File(one_line(&file.path.display().to_string()).into()),
+        Row::Note(Tone::Plain, one_line(&file.reason.to_string()).into()),
+    ]
 }
 
 /// A folder, then what the moves mean for it.

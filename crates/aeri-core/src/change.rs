@@ -174,15 +174,59 @@ pub enum FolderNote {
     OthersStay(PathBuf),
 }
 
-/// Planned changes, one per path, in path order, and what their moves mean for folders.
+/// A file that would go along with a move, such as a cover, but cannot, and stays where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StayingFile {
+    /// The file.
+    pub path: PathBuf,
+    /// Why it stays.
+    pub reason: StayReason,
+}
+
+/// Why a [`StayingFile`] stays. Its [`Display`](fmt::Display) form escapes its path.
+///
+/// Deliberately not `#[non_exhaustive]`, as [`Change`] is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StayReason {
+    /// Its destination, this path, is taken by something that does not move out of the way.
+    Taken(PathBuf),
+    /// Another file of the same move would also go to this path.
+    SharedDestination(PathBuf),
+    /// It is a symlink.
+    Symlink,
+    /// It is read-only.
+    ReadOnly,
+}
+
+impl fmt::Display for StayReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            // Clippy refuses `{:?}` on a path, but its `display()` would not escape it.
+            Self::Taken(to) => {
+                f.write_str("stays: there is already something at ")?;
+                fmt::Debug::fmt(to, f)
+            }
+            Self::SharedDestination(to) => {
+                f.write_str("stays: another file would also move to ")?;
+                fmt::Debug::fmt(to, f)
+            }
+            Self::Symlink => f.write_str("stays: it is a link"),
+            Self::ReadOnly => f.write_str("stays: it is read-only"),
+        }
+    }
+}
+
+/// Planned changes, one per path, in path order, what stays behind, and what their moves mean
+/// for folders.
 ///
 /// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, or the
-/// path it moves to, and then each folder and what happens to it, one line each, with every line
-/// ended. Paths, names and values come from outside aeri, so they are escaped and can send no
-/// control character to a terminal.
+/// path it moves to, then each file that stays and why, and then each folder and what happens to
+/// it, one line each, with every line ended. Paths, names and values come from outside aeri, so
+/// they are escaped and can send no control character to a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeSet {
     files: Box<[FileChange]>,
+    staying: Box<[StayingFile]>,
     folders: Box<[FolderNote]>,
 }
 
@@ -203,8 +247,16 @@ impl ChangeSet {
         }
         Ok(Self {
             files: changes,
+            staying: Box::default(),
             folders: Box::default(),
         })
+    }
+
+    /// This set with `staying` as the files that cannot go along with its moves.
+    #[must_use]
+    pub fn with_staying(mut self, staying: impl IntoIterator<Item = StayingFile>) -> Self {
+        self.staying = staying.into_iter().collect();
+        self
     }
 
     /// This set with `folders` as what its moves mean for folders.
@@ -220,14 +272,21 @@ impl ChangeSet {
         &self.files
     }
 
+    /// The files that would go along with a move but cannot, and why.
+    #[must_use]
+    pub fn staying(&self) -> &[StayingFile] {
+        &self.staying
+    }
+
     /// What the moves mean for the folders they take files from.
     #[must_use]
     pub fn folders(&self) -> &[FolderNote] {
         &self.folders
     }
 
-    /// The changes `keep` accepts, with the same folder notes. It does not know that some moves
-    /// only make sense together, as those of one folder do: `Player::leave_out` does.
+    /// The changes `keep` accepts, with the same staying files and folder notes. It does not know
+    /// that some moves only make sense together, as those of one folder do: `Player::leave_out`
+    /// does.
     #[must_use]
     pub fn filtered(&self, mut keep: impl FnMut(&FileChange) -> bool) -> Self {
         Self {
@@ -237,6 +296,7 @@ impl ChangeSet {
                 .filter(|file| keep(file))
                 .cloned()
                 .collect(),
+            staying: self.staying.clone(),
             folders: self.folders.clone(),
         }
     }
@@ -270,6 +330,10 @@ impl fmt::Display for ChangeSet {
                     f.write_str("\n")?;
                 }
             }
+        }
+        for file in &self.staying {
+            fmt::Debug::fmt(&file.path, f)?;
+            writeln!(f, "\n  {}", file.reason)?;
         }
         for note in &self.folders {
             let (folder, what) = match note {
@@ -480,6 +544,37 @@ mod tests {
         assert_eq!(
             changes.to_string(),
             "\"/m/a\"\n  → \"/n/a\"\n\"/m/x\\n\"\n  removed, left empty\n\"/m\"\n  its other files stay\n"
+        );
+    }
+
+    #[test]
+    fn what_stays_is_kept_and_shown_with_its_reason_before_the_folders() {
+        let file = FileChange::moved("/m/a".into(), STAMP, "/n/a".into()).expect("another path");
+        let staying = [
+            ("/m/c\n", StayReason::Taken("/n/c\n".into())),
+            ("/m/d", StayReason::SharedDestination("/n/d".into())),
+            ("/m/e", StayReason::Symlink),
+            ("/m/f", StayReason::ReadOnly),
+        ]
+        .map(|(path, reason)| StayingFile {
+            path: path.into(),
+            reason,
+        });
+        let changes = ChangeSet::new([file])
+            .expect("one file")
+            .with_staying(staying.clone())
+            .with_folders([FolderNote::Emptied("/m/x".into())]);
+
+        assert_eq!(changes.staying(), staying);
+        assert_eq!(changes.filtered(|_| false).staying(), staying);
+        assert_eq!(
+            changes.to_string(),
+            "\"/m/a\"\n  → \"/n/a\"\n\
+             \"/m/c\\n\"\n  stays: there is already something at \"/n/c\\n\"\n\
+             \"/m/d\"\n  stays: another file would also move to \"/n/d\"\n\
+             \"/m/e\"\n  stays: it is a link\n\
+             \"/m/f\"\n  stays: it is read-only\n\
+             \"/m/x\"\n  removed, left empty\n"
         );
     }
 

@@ -21,7 +21,8 @@ mod volume;
 
 pub use caught::caught;
 pub use change::{
-    Change, ChangeSet, DuplicatePathError, FieldChange, FileChange, FolderNote, TagChange,
+    Change, ChangeSet, DuplicatePathError, FieldChange, FileChange, FolderNote, StayReason,
+    StayingFile, TagChange,
 };
 pub use fold::{fold, name_key, nfc};
 pub use job::{Job, JobId, JobKind, Stopper};

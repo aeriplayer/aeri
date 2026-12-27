@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 
 use aeri_layout::DEFAULT_LAYOUT;
-use aeri_player::LibraryError;
+use aeri_player::{ConfigEditError, LibraryError};
 use aeri_script::Fallbacks;
 
 use super::*;
@@ -236,7 +236,7 @@ fn the_keys_file_is_written_once_with_the_default_keys_and_then_left_alone() {
     let second = read_keymap(&path).expect("an empty file is no bindings");
 
     assert_ne!(first.bindings.len(), 0);
-    assert_eq!(second.bindings.len(), 0, "aeri never writes it again");
+    assert_eq!(second.bindings.len(), 0, "reading it writes nothing");
 }
 
 #[test]
@@ -258,4 +258,103 @@ fn a_keys_file_with_an_unknown_action_is_a_failure_naming_file_line_and_column()
         failure.detail
     );
     assert!(failure.detail.contains("fly"), "{}", failure.detail);
+}
+
+/// Edits the default file, with a comment on every line that starts a value, and returns what was
+/// written beside what was expected: one line changed.
+fn one_line_changed(
+    default: &str,
+    change: impl FnOnce(&mut toml::Table),
+    check: impl Fn(&str) -> Result<(), io::Error>,
+    was: &str,
+    is: &str,
+) -> (String, String) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("file.toml");
+    let mine = format!("# mine\n\n{}", default.replace(",\n", ", # kept\n"));
+    fs_err::write(&path, &mine).expect("the file is written");
+    let mut file = ConfigFile::open(&path, default).expect("it opens");
+
+    file.edit(change, check).expect("it is saved");
+
+    assert_eq!(mine.matches(was).count(), 1, "{was} names one place");
+    (
+        fs_err::read_to_string(&path).expect("it is there"),
+        mine.replace(was, is),
+    )
+}
+
+#[test]
+fn one_value_of_the_default_layout_changes_and_nothing_else() {
+    let (after, expected) = one_line_changed(
+        DEFAULT_LAYOUT,
+        |table| {
+            let sizes = table["root"]["children"][1]["children"][2]["sizes"].as_array();
+            let mut sizes = sizes.expect("the sizes").clone();
+            sizes[1] = 8.into();
+            let root = table["root"].as_table_mut().expect("the root");
+            let columns = root["children"].as_array_mut().expect("columns");
+            let right = columns[1].as_table_mut().expect("the right column");
+            let rows = right["children"].as_array_mut().expect("rows");
+            let bar = rows[2].as_table_mut().expect("the bar");
+            bar.insert("sizes".to_owned(), sizes.into());
+        },
+        |text| {
+            load(text, REGISTRY, &Fallbacks::defaults())
+                .map(drop)
+                .map_err(|error| io::Error::other(error.message))
+        },
+        "            6, # kept\n",
+        "            8, # kept\n",
+    );
+
+    assert_eq!(after, expected);
+}
+
+#[test]
+fn one_value_of_the_default_keys_changes_and_nothing_else() {
+    let (after, expected) = one_line_changed(
+        DEFAULT_KEYS,
+        |table| {
+            let bindings = table["binding"].as_array_mut().expect("bindings");
+            let first = bindings[0].as_table_mut().expect("a binding");
+            first.insert("key".to_owned(), "k".into());
+        },
+        |text| {
+            Keymap::parse(text, &crate::actions::ids(), &crate::keys::CONTEXTS)
+                .map(drop)
+                .map_err(io::Error::other)
+        },
+        "key     = \"space\"",
+        "key     = \"k\"",
+    );
+
+    assert_eq!(after, expected);
+}
+
+#[test]
+fn a_layout_that_would_not_load_is_not_saved() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("layout.toml");
+    let mut file = ConfigFile::open(&path, DEFAULT_LAYOUT).expect("it is created");
+
+    let error = file
+        .edit(
+            |table| drop(table.remove("root")),
+            |text| {
+                load(text, REGISTRY, &Fallbacks::defaults())
+                    .map(drop)
+                    .map_err(|error| io::Error::other(error.message))
+            },
+        )
+        .expect_err("a layout needs a root");
+
+    assert!(
+        matches!(error, ConfigEditError::Rejected { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        fs_err::read_to_string(&path).expect("it is there"),
+        DEFAULT_LAYOUT
+    );
 }

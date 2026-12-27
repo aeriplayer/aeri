@@ -1,5 +1,6 @@
 //! `filter`: the values of a key as a list; choosing one narrows what the other parts choose.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_core::Track;
@@ -16,7 +17,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
-use super::add_to::{self, Destination};
+use super::add_to::{self, AddTracks, Destination, DraggedTracks};
 use crate::browse::{Browse, Part, Scope};
 use crate::commands::{Command, Commands};
 use crate::models::Models;
@@ -178,7 +179,16 @@ impl Filter {
         let session = self.session.clone();
         let view = cx.entity().downgrade();
         let choose = key.clone();
-        div()
+        let add: AddTracks = Rc::new(move |to, cx| {
+            view.update(cx, |this, cx| this.add(key.as_deref(), to, cx))
+                .ok();
+        });
+        let tracks = DraggedTracks {
+            moves_in: None,
+            add: Rc::clone(&add),
+        };
+        let name = label.clone();
+        let row = div()
             .id(("value", index))
             .w_full()
             .h(tokens::ROW_HEIGHT)
@@ -199,13 +209,11 @@ impl Filter {
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.clicked(choose.clone(), event.click_count(), cx);
-            }))
+            }));
+        add_to::draggable(row, tracks, move |_| name.clone())
             .context_menu(move |menu, window, cx| {
-                let (view, value) = (view.clone(), key.clone());
-                add_to::items(menu, &session, window, cx, move |to, cx| {
-                    view.update(cx, |this, cx| this.add(value.as_deref(), to, cx))
-                        .ok();
-                })
+                let add = Rc::clone(&add);
+                add_to::items(menu, &session, window, cx, move |to, cx| add(to, cx))
             })
             .into_any_element()
     }

@@ -8,7 +8,7 @@ The `symphonia` crates are version 0.6.1 with one fix of ours. The source they a
 
 ## Licenses
 
-- Apache License 2.0 (92)
+- Apache License 2.0 (97)
 - MIT License (32)
 - Unicode License v3 (21)
 - Mozilla Public License 2.0 (6)
@@ -470,7 +470,9 @@ Used by:
 - [serde_spanned 1.1.3](https://github.com/toml-rs/toml)
 - [toml 1.2.1+spec-1.1.0](https://github.com/toml-rs/toml)
 - [toml_datetime 1.1.3+spec-1.1.0](https://github.com/toml-rs/toml)
-- [toml_parser 1.1.5+spec-1.1.0](https://github.com/toml-rs/toml)
+- [toml_edit 0.25.22+spec-1.1.0](https://github.com/toml-rs/toml)
+- [toml_parser 1.1.7+spec-1.1.0](https://github.com/toml-rs/toml)
+- [toml_writer 1.2.0+spec-1.1.0](https://github.com/toml-rs/toml)
 
 ```text
                                  Apache License
@@ -1329,9 +1331,12 @@ Used by:
 - [crossbeam-utils 0.8.23](https://github.com/crossbeam-rs/crossbeam)
 - [displaydoc 0.2.7](https://github.com/yaahc/displaydoc)
 - [either 1.19.0](https://github.com/rayon-rs/either)
+- [equivalent 1.0.3](https://github.com/indexmap-rs/equivalent)
 - [errno 0.3.14](https://github.com/lambda-fairy/rust-errno)
 - [fastrand 2.5.0](https://github.com/smol-rs/fastrand)
+- [hashbrown 0.17.1](https://github.com/rust-lang/hashbrown)
 - [heck 0.5.0](https://github.com/withoutboats/heck)
+- [indexmap 2.14.2](https://github.com/indexmap-rs/indexmap)
 - [lazy_static 1.5.1](https://github.com/rust-lang-nursery/lazy-static.rs)
 - [linux-raw-sys 0.12.1](https://github.com/sunfishcode/linux-raw-sys)
 - [lock_api 0.4.14](https://github.com/Amanieu/parking_lot)

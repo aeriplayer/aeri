@@ -337,7 +337,7 @@ fn dropping_a_row_where_it_already_is_sends_nothing(app: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_autoplaylist_has_no_drag_and_no_sort(app: &mut TestAppContext) {
+fn an_autoplaylist_moves_no_row_and_has_no_sort(app: &mut TestAppContext) {
     let seed = seed();
     let query = aeri_player::Query::parse("title:a", &seed.player.fallbacks()).expect("parses");
     block_on(seed.player.create_autoplaylist("auto".to_owned(), query)).expect("made");

@@ -48,7 +48,7 @@ pub struct Keymap {
     pub bindings: Vec<Binding>,
 }
 
-/// The keymap aeri writes when there is no keymap file, and never writes again.
+/// The keymap aeri writes when there is no keymap file.
 pub const DEFAULT_KEYS: &str = include_str!("default-keys.toml");
 
 impl Keymap {
