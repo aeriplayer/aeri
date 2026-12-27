@@ -260,6 +260,7 @@ fn an_edit_sent_during_a_copy_is_stored_without_waiting_for_it() {
     library
         .edit(Edit::SetState(State {
             active: Some(2),
+            cursor: None,
             resume: None,
             order: PlaybackOrder::Default,
             volume: Volume::UNITY,

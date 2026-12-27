@@ -57,6 +57,16 @@ impl Shuffle {
             .copied()
     }
 
+    /// The entry taken before `entry` in this pass, if `entry` has been taken.
+    pub(crate) fn taken_before(&self, entry: EntryId) -> Option<EntryId> {
+        let at = self
+            .pass
+            .iter()
+            .take(self.taken)
+            .position(|&e| e == entry)?;
+        self.pass.get(at.checked_sub(1)?).copied()
+    }
+
     pub(crate) fn last_taken(&self) -> Option<EntryId> {
         self.taken
             .checked_sub(1)

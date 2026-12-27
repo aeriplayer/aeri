@@ -60,7 +60,7 @@ pub use config_file::{ConfigFile, ConfigFileError};
 pub use error::{PlayerError, SequenceError};
 pub use file_plan::{FileAction, FilePlan, PlaceError, Unplaced};
 pub use health::{AlbumField, Finding, FindingKind, tag_findings};
-pub use ids::{EntryId, PlaylistId, Position};
+pub use ids::{EntryId, Item, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
 pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};
 pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, is_playlist, read_paths};

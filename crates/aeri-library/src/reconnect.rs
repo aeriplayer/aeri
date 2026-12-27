@@ -1,7 +1,7 @@
 //! Moving a track to the path its file has now.
 //!
-//! The track's row keeps its id and takes the new path, so entries, and with them the queue and
-//! the resume point, follow without being rewritten. A row already at the new path joins it.
+//! The track's row keeps its id and takes the new path, so entries, and tracks queued or playing
+//! on their own, follow without being rewritten. A row already at the new path joins it.
 //! Every column that refers to `track` must be followed by [`move_row`], which a test holds
 //! the schema to.
 
@@ -89,6 +89,14 @@ pub(crate) fn move_row(
         }
         connection.execute(
             "UPDATE playlist_entry SET track_id = ?1 WHERE track_id = ?2",
+            [id, joined],
+        )?;
+        connection.execute(
+            "UPDATE queue SET track_id = ?1 WHERE track_id = ?2",
+            [id, joined],
+        )?;
+        connection.execute(
+            "UPDATE player_state SET current_track = ?1 WHERE current_track = ?2",
             [id, joined],
         )?;
         connection.execute(
