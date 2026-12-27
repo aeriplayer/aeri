@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use aeri_core::{Change, ChangeSet, FileChange, TagChange};
+use aeri_core::{Change, ChangeSet, FileChange, FolderNote, TagChange};
 use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, Job, JobKind, PlayerError};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
@@ -159,7 +159,8 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
                 }
             })
     };
-    let accept = ready.map(|ready| {
+    // Once every file has been left out there is nothing to write.
+    let accept = ready.filter(|_| files > 0).map(|ready| {
         let preview = preview.clone();
         Button::new("accept-preview")
             .label(write_label(files))
@@ -255,14 +256,53 @@ impl Preview {
         })
     }
 
-    /// Drops the files the check says cannot be written, and checks the rest again.
+    /// Drops the files the check says cannot be written, and checks the rest again. A move is
+    /// planned again first, since what goes along with a folder's files depends on all of them.
     fn leave_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Stage::Checked(report) = &self.stage else {
             return;
         };
-        let rest = Arc::new(report.writable_part(&self.changes));
+        let moves = self
+            .changes
+            .files()
+            .iter()
+            .any(|file| matches!(file.change(), Change::Move { .. }));
         // The button that was pressed goes with the files.
         self.focus.focus(window, cx);
+        if !moves {
+            let rest = report.writable_part(&self.changes);
+            self.recheck(rest, cx);
+            return;
+        }
+        let left_out = report
+            .files
+            .iter()
+            .filter(|file| file.result.is_err())
+            .map(|file| file.path.clone())
+            .collect();
+        let planned = self
+            .commands
+            .leave_out(Arc::clone(&self.changes), left_out, cx);
+        self.stage = Stage::Checking;
+        self.check = cx.spawn(async move |preview, cx| {
+            let answer = planned.await;
+            // There is no one to tell once the dialog has gone.
+            let _gone = preview.update(cx, |preview, cx| {
+                match answer.unwrap_or(Err(PlayerError::Stopped)) {
+                    Ok(rest) => preview.recheck(rest, cx),
+                    Err(error) => {
+                        preview.fail(&error);
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    /// Shows `rest` in place of the change set, and checks it.
+    fn recheck(&mut self, rest: ChangeSet, cx: &mut Context<Self>) {
+        let rest = Arc::new(rest);
         self.rows = change_rows(&rest, &[]);
         let check = Self::check(&rest, &self.commands, cx);
         drop(std::mem::replace(&mut self.check, check));
@@ -310,7 +350,9 @@ impl Preview {
 
     /// Starts the write, if the check passed and no write has started.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(&self.stage, Stage::Checked(report) if report.passed()) {
+        if self.changes.is_empty()
+            || !matches!(&self.stage, Stage::Checked(report) if report.passed())
+        {
             return;
         }
         self.focus.focus(window, cx);
@@ -484,7 +526,20 @@ fn change_rows(changes: &ChangeSet, checked: &[Checked]) -> Vec<Row> {
             rows.extend(notes(checked));
         }
     }
+    rows.extend(changes.folders().iter().flat_map(folder_rows));
     rows
+}
+
+/// A folder, then what the moves mean for it.
+fn folder_rows(note: &FolderNote) -> [Row; 2] {
+    let (folder, what) = match note {
+        FolderNote::Emptied(folder) => (folder, "removed, left empty"),
+        FolderNote::OthersStay(folder) => (folder, "its other files stay"),
+    };
+    [
+        Row::File(one_line(&folder.display().to_string()).into()),
+        Row::Note(Tone::Plain, what.into()),
+    ]
 }
 
 /// A file's error, its warning, and what a write would change beside the tags.

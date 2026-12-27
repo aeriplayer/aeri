@@ -4,7 +4,7 @@ use std::iter;
 use std::os::unix::fs::symlink;
 use std::time::Duration;
 
-use aeri_core::Source;
+use aeri_core::{FolderNote, Source};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -216,4 +216,60 @@ async fn one_file_named_twice_and_a_link_are_refused() {
         "{:?}",
         linked.files[1].result
     );
+}
+
+/// Moves `from` to `to`, listing `folders` as left empty by it.
+async fn moving_out(world: &World, from: &Path, to: &Path, folders: &[&Path]) {
+    let file =
+        FileChange::moved(from.to_owned(), stamp(from), to.to_owned()).expect("another path");
+    let folders = folders
+        .iter()
+        .map(|folder| FolderNote::Emptied(folder.to_path_buf()));
+    let changes = ChangeSet::new([file])
+        .expect("one file")
+        .with_folders(folders);
+    let report = world
+        .library
+        .apply(Arc::new(changes))
+        .await
+        .expect("it is applied");
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+}
+
+#[tokio::test]
+async fn an_emptied_folder_goes_with_the_finders_files_and_the_folders_in_it() {
+    let world = World::new();
+    let old = world.music().join("old");
+    let a = world.put("no-tags.flac", "old/a.flac");
+    let nested = old.join("nested");
+    fs_err::create_dir(&nested).expect("the folder");
+    for file in [".DS_Store", "._.DS_Store", "nested/.DS_Store"] {
+        fs_err::write(old.join(file), "x").expect("written");
+    }
+    // Listed, and empty, but no file left it.
+    let other = world.music().join("other");
+    fs_err::create_dir(&other).expect("the folder");
+    let to = world.music().join("new/a.flac");
+
+    moving_out(&world, &a, &to, &[&old, &nested, &other]).await;
+
+    assert!(!old.exists());
+    assert!(other.exists());
+}
+
+#[tokio::test]
+async fn a_folder_that_holds_a_file_stays_as_it_is() {
+    let world = World::new();
+    let old = world.music().join("old");
+    let a = world.put("no-tags.flac", "old/a.flac");
+    // No folder beside them: one would end the removal early or late, as the disk lists it.
+    for file in [".DS_Store", "notes.txt"] {
+        fs_err::write(old.join(file), "x").expect("written");
+    }
+    let to = world.music().join("new/a.flac");
+
+    moving_out(&world, &a, &to, &[&old]).await;
+
+    assert!(old.join(".DS_Store").exists());
+    assert!(old.join("notes.txt").exists());
 }

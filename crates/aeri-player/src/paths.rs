@@ -208,7 +208,7 @@ fn read_folder(folder: &Path) -> Result<PathRead, LeftOut> {
     })
 }
 
-fn is_audio(path: &Path) -> bool {
+pub(crate) fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| Codec::from_extension(extension).is_some())

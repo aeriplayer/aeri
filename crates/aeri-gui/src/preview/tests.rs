@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use aeri_core::{ChangeSet, FileChange, FileStamp, Tags};
+use aeri_core::{ChangeSet, FileChange, FileStamp, FolderNote, Tags};
 use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError, Stopper};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
@@ -1053,4 +1053,79 @@ fn a_write_stopped_by_two_tag_problems_has_a_row_for_each(app: &TestAppContext) 
         ![date, artist].iter().any(|row| row.contains(r"\n")),
         "{drawn:?}"
     );
+}
+
+/// A move of two files and the cover that goes along, the folder they leave, and the plan that is
+/// left without the second file, which the check refuses.
+fn a_refused_move() -> (ChangeSet, ChangeSet, CheckReport) {
+    let library = Library::new(&[("a.flac", "no-tags.flac"), ("b.flac", "no-tags.flac")]);
+    let moved = |name: &str| {
+        let path = library.path(name);
+        let stamp = FileStamp::of(&fs_err::metadata(&path).expect("there")).expect("a time");
+        let to = library.path("new").join(name);
+        FileChange::moved(path, stamp, to).expect("another path")
+    };
+    let both = ChangeSet::new([moved("a.flac"), moved("b.flac")])
+        .expect("two files")
+        .with_folders([FolderNote::Emptied(library.path("old"))]);
+    let rest = ChangeSet::new([moved("a.flac")])
+        .expect("one file")
+        .with_folders([FolderNote::OthersStay(library.path("old"))]);
+    fs_err::write(library.path("b.flac"), "changed since it was planned").expect("written");
+    let report = library.check(&both);
+    (both, rest, report)
+}
+
+#[gpui_kit::test]
+fn what_a_move_does_to_a_folder_is_shown(app: &TestAppContext) {
+    let (both, _rest, report) = a_refused_move();
+    let (_calls, cx) = harness(app, both, checked(report));
+
+    let drawn = labels(cx);
+    assert!(
+        drawn.contains(&"removed, left empty".to_owned()),
+        "{drawn:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn leaving_a_file_out_of_a_move_plans_it_again(app: &TestAppContext) {
+    let (both, rest, report) = a_refused_move();
+    let left_out = vec![both.files()[1].path().to_owned()];
+    let calls = Calls::default();
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}"))
+        .reviewing([Ok(report)], None, Rc::clone(&calls))
+        .replanning(rest.clone(), Rc::clone(&calls));
+    let cx = open_preview(app, both.clone(), &commands);
+
+    click_id(cx, "leave-out");
+
+    let drawn = labels(cx);
+    assert!(
+        drawn.contains(&"its other files stay".to_owned()),
+        "{drawn:?}"
+    );
+    assert_eq!(
+        *calls.borrow(),
+        [
+            Review::Check(Arc::new(both.clone())),
+            Review::LeaveOut(Arc::new(both), left_out),
+            Review::Check(Arc::new(rest)),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_move_with_every_file_left_out_offers_no_write(app: &TestAppContext) {
+    let (both, _rest, report) = a_refused_move();
+    let calls = Calls::default();
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}"))
+        .reviewing([Ok(report)], None, Rc::clone(&calls))
+        .replanning(ChangeSet::default(), Rc::clone(&calls));
+    let cx = open_preview(app, both, &commands);
+
+    click_id(cx, "leave-out");
+
+    assert_eq!(button(cx, "accept-preview"), None);
+    assert_eq!(applies(&calls), 0);
 }

@@ -86,7 +86,8 @@ pub struct Checked {
     pub result: Result<Box<[Normalization]>, ApplyError>,
 }
 
-/// How far a write got.
+/// How far a write got. A folder the change set lists as emptied is removed once its files have
+/// gone and it holds nothing else.
 ///
 /// Files are written in the change set's order, except that a move whose destination another move
 /// of the set leaves comes after it. Those written come first, then the one that failed, then
@@ -501,6 +502,7 @@ fn apply_all(
             }
         }
     }
+    relocate::remove_emptied(changes.folders(), &applied);
     // Even when nobody awaits the report: the files are written all the same.
     if unpublished {
         publish_moves(writer);

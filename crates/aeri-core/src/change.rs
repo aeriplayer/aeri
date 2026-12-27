@@ -20,6 +20,7 @@ pub struct FileChange {
     path: PathBuf,
     stamp: FileStamp,
     change: Change,
+    along: bool,
 }
 
 impl FileChange {
@@ -32,6 +33,7 @@ impl FileChange {
             path,
             stamp,
             change: Change::Tags(TagChange { before, after }),
+            along: false,
         })
     }
 
@@ -44,7 +46,25 @@ impl FileChange {
             path,
             stamp,
             change: Change::Move { to },
+            along: false,
         })
+    }
+
+    /// As [`moved`](Self::moved), for a file nobody chose that goes along with its folder's
+    /// tracks, such as a cover.
+    #[must_use]
+    pub fn moved_along(path: PathBuf, stamp: FileStamp, to: PathBuf) -> Option<Self> {
+        Self::moved(path, stamp, to).map(|file| Self {
+            along: true,
+            ..file
+        })
+    }
+
+    /// Whether nobody chose this file: it goes along with its folder's tracks, and stays when
+    /// one of them does.
+    #[must_use]
+    pub fn is_along(&self) -> bool {
+        self.along
     }
 
     /// The file to change.
@@ -142,13 +162,29 @@ pub struct FieldChange<'a> {
     pub after: &'a [Arc<str>],
 }
 
-/// Planned changes, one per path, in path order.
+/// What the moves of a [`ChangeSet`] mean for a folder they take files from.
+///
+/// Deliberately not `#[non_exhaustive]`, as [`Change`] is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderNote {
+    /// The moves leave the folder empty, and it is removed. A `.DS_Store` counts as nothing.
+    Emptied(PathBuf),
+    /// The folder's other files, such as a cover, stay: not all its audio files move with their
+    /// subfolders kept.
+    OthersStay(PathBuf),
+}
+
+/// Planned changes, one per path, in path order, and what their moves mean for folders.
 ///
 /// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, or the
-/// path it moves to, one line each, with every line ended. Paths, names and values come from
-/// outside aeri, so they are escaped and can send no control character to a terminal.
+/// path it moves to, and then each folder and what happens to it, one line each, with every line
+/// ended. Paths, names and values come from outside aeri, so they are escaped and can send no
+/// control character to a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ChangeSet(Box<[FileChange]>);
+pub struct ChangeSet {
+    files: Box<[FileChange]>,
+    folders: Box<[FolderNote]>,
+}
 
 impl ChangeSet {
     /// Puts `changes` in path order.
@@ -165,32 +201,56 @@ impl ChangeSet {
                 path: first.path.clone(),
             });
         }
-        Ok(Self(changes))
+        Ok(Self {
+            files: changes,
+            folders: Box::default(),
+        })
+    }
+
+    /// This set with `folders` as what its moves mean for folders.
+    #[must_use]
+    pub fn with_folders(mut self, folders: impl IntoIterator<Item = FolderNote>) -> Self {
+        self.folders = folders.into_iter().collect();
+        self
     }
 
     /// The change to each file, in path order.
     #[must_use]
     pub fn files(&self) -> &[FileChange] {
-        &self.0
+        &self.files
     }
 
-    /// The changes `keep` accepts. It does not know whether some only make sense together, as
-    /// the moves of one folder do.
+    /// What the moves mean for the folders they take files from.
+    #[must_use]
+    pub fn folders(&self) -> &[FolderNote] {
+        &self.folders
+    }
+
+    /// The changes `keep` accepts, with the same folder notes. It does not know that some moves
+    /// only make sense together, as those of one folder do: `Player::leave_out` does.
     #[must_use]
     pub fn filtered(&self, mut keep: impl FnMut(&FileChange) -> bool) -> Self {
-        Self(self.0.iter().filter(|file| keep(file)).cloned().collect())
+        Self {
+            files: self
+                .files
+                .iter()
+                .filter(|file| keep(file))
+                .cloned()
+                .collect(),
+            folders: self.folders.clone(),
+        }
     }
 
     /// Whether no file is to be changed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.files.is_empty()
     }
 }
 
 impl fmt::Display for ChangeSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for file in &self.0 {
+        for file in &self.files {
             // Clippy refuses `{:?}` on a path, but its `display()` would not escape it.
             fmt::Debug::fmt(&file.path, f)?;
             f.write_str("\n")?;
@@ -210,6 +270,14 @@ impl fmt::Display for ChangeSet {
                     f.write_str("\n")?;
                 }
             }
+        }
+        for note in &self.folders {
+            let (folder, what) = match note {
+                FolderNote::Emptied(folder) => (folder, "removed, left empty"),
+                FolderNote::OthersStay(folder) => (folder, "its other files stay"),
+            };
+            fmt::Debug::fmt(folder, f)?;
+            writeln!(f, "\n  {what}")?;
         }
         Ok(())
     }
@@ -377,6 +445,42 @@ mod tests {
         .expect_err("two paths twice");
 
         assert_eq!(error.path, Path::new("m"));
+    }
+
+    #[test]
+    fn a_file_that_goes_along_is_a_move_nobody_chose() {
+        let along = FileChange::moved_along("/m/c.jpg".into(), STAMP, "/n/c.jpg".into())
+            .expect("another path");
+        let chosen = FileChange::moved("/m/a".into(), STAMP, "/n/a".into()).expect("another path");
+
+        assert_eq!(
+            along.change(),
+            &Change::Move {
+                to: "/n/c.jpg".into()
+            }
+        );
+        assert!(along.is_along());
+        assert!(!chosen.is_along());
+        assert!(!retitle("a").is_along());
+    }
+
+    #[test]
+    fn what_happens_to_a_folder_is_kept_and_shown_after_the_files() {
+        let file = FileChange::moved("/m/a".into(), STAMP, "/n/a".into()).expect("another path");
+        let notes = [
+            FolderNote::Emptied("/m/x\n".into()),
+            FolderNote::OthersStay("/m".into()),
+        ];
+        let changes = ChangeSet::new([file])
+            .expect("one file")
+            .with_folders(notes.clone());
+
+        assert_eq!(changes.folders(), notes);
+        assert_eq!(changes.filtered(|_| false).folders(), notes);
+        assert_eq!(
+            changes.to_string(),
+            "\"/m/a\"\n  → \"/n/a\"\n\"/m/x\\n\"\n  removed, left empty\n\"/m\"\n  its other files stay\n"
+        );
     }
 
     #[test]

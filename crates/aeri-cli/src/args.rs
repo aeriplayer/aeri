@@ -124,8 +124,10 @@ pub(crate) enum Command {
     /// extension, and its track keeps its places in the playlists and the queue. Folders are
     /// made as needed. No file is replaced, and none is moved to another disk.
     ///
-    /// A folder whose name differs from the format's only in case or Unicode form keeps its
-    /// name. Only the chosen files move: other files in their folders, such as covers, stay.
+    /// Inside a library folder, a folder's other files, such as covers and logs, move with them
+    /// when every audio file in it and below it moves and the subfolders keep their names;
+    /// otherwise they stay, and the preview says so. Folders left empty are removed. A folder
+    /// whose name differs from the format's only in case or Unicode form keeps its name.
     Move {
         #[command(flatten)]
         files: Files,

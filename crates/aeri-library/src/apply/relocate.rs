@@ -2,17 +2,17 @@
 //! disk, and the rename that replaces nothing.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Component, Path, PathBuf};
 
-use aeri_core::{Change, ChangeSet, FileChange, FileStamp, name_key};
+use aeri_core::{Change, ChangeSet, FileChange, FileStamp, FolderNote, name_key};
 use rustix::fs::{Access, CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 
-use crate::apply::{ApplyError, writable};
+use crate::apply::{Applied, ApplyError, writable};
 use crate::tracks::resolved;
 use crate::write::WriteError;
 
@@ -309,6 +309,73 @@ fn remove_folders(made: &[PathBuf]) {
             tracing::warn!(%error, "a folder made for a move that failed stays");
         }
     }
+}
+
+/// Removes the folders `changes` lists as emptied that a file in `moved` left, and that hold
+/// nothing now but folders and the Finder's `.DS_Store`. A folder with anything else in it, as
+/// after a move that failed, stays.
+pub(super) fn remove_emptied(notes: &[FolderNote], moved: &[Applied]) {
+    // Each folder comes before those in it, so removing it takes them too.
+    for note in notes {
+        let FolderNote::Emptied(folder) = note else {
+            continue;
+        };
+        // One removed with the folder it was in is gone already.
+        if !folder.is_dir() || !moved.iter().any(|file| file.path.starts_with(folder)) {
+            continue;
+        }
+        let removed = holds_nothing(folder).and_then(|empty| {
+            if empty {
+                remove_tree(folder)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = removed {
+            tracing::warn!(%error, "an emptied folder stays");
+        }
+    }
+}
+
+/// The Finder's file, and the companion macOS keeps of it on a disk without attributes.
+fn is_finders(name: &OsStr) -> bool {
+    name == ".DS_Store" || name == "._.DS_Store"
+}
+
+/// Whether `folder` and those below it hold no file but the Finder's.
+fn holds_nothing(folder: &Path) -> io::Result<bool> {
+    for entry in fs_err::read_dir(folder)? {
+        let entry = entry?;
+        let nothing = if entry.file_type()?.is_dir() {
+            holds_nothing(&entry.path())?
+        } else {
+            is_finders(&entry.file_name())
+        };
+        if !nothing {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Removes a folder that [`holds_nothing`]. A file that has arrived since keeps its folder.
+fn remove_tree(folder: &Path) -> io::Result<()> {
+    for entry in fs_err::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_tree(&entry.path())?;
+        } else if is_finders(&entry.file_name()) {
+            remove_if_there(&entry.path())?;
+        }
+    }
+    fs_err::remove_dir(folder)
+}
+
+/// Removes a file that may have gone with the one it is the companion of.
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    if path.exists() {
+        fs_err::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn rename(from: &Path, to: &Path) -> io::Result<()> {

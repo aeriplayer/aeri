@@ -20,7 +20,9 @@ mod track;
 mod volume;
 
 pub use caught::caught;
-pub use change::{Change, ChangeSet, DuplicatePathError, FieldChange, FileChange, TagChange};
+pub use change::{
+    Change, ChangeSet, DuplicatePathError, FieldChange, FileChange, FolderNote, TagChange,
+};
 pub use fold::{fold, name_key, nfc};
 pub use job::{Job, JobId, JobKind, Stopper};
 pub use moves::Moves;

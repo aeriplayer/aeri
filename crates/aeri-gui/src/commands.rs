@@ -126,6 +126,7 @@ type Dismiss = Rc<dyn Fn(Vec<PathBuf>, &mut App) -> Task<Answer<()>>>;
 type Moves = Vec<(PathBuf, PathBuf)>;
 type Fetch = Rc<dyn Fn(Arc<Track>, &mut App) -> Task<Option<Cover>>>;
 type Ask<R> = Rc<dyn Fn(Arc<ChangeSet>, &mut App) -> Task<Answer<R>>>;
+type LeaveOut = Rc<dyn Fn(Arc<ChangeSet>, Vec<PathBuf>, &mut App) -> Task<Answer<ChangeSet>>>;
 
 /// The player's answer about a change set, or `None` once the player is released.
 pub(crate) type Answer<R> = Option<Result<R, PlayerError>>;
@@ -136,6 +137,7 @@ pub(crate) type Answer<R> = Option<Result<R, PlayerError>>;
 pub(crate) enum Review {
     Check(Arc<ChangeSet>),
     Apply(Arc<ChangeSet>),
+    LeaveOut(Arc<ChangeSet>, Vec<PathBuf>),
 }
 
 /// Where widgets send commands, and every handle on the player that the window has.
@@ -149,6 +151,7 @@ pub(crate) struct Commands {
     fetch: Fetch,
     check: Ask<CheckReport>,
     apply: Ask<ApplyReport>,
+    leave_out: LeaveOut,
     find: Find,
     accept: Accept,
     dismiss: Dismiss,
@@ -253,6 +256,7 @@ impl Commands {
         let fetching = Rc::clone(&lender);
         let checking = Rc::clone(&lender);
         let applying = Rc::clone(&lender);
+        let leaving_out = Rc::clone(&lender);
         let finding = Rc::clone(&lender);
         let accepting = Rc::clone(&lender);
         let dismissing = Rc::clone(&lender);
@@ -302,6 +306,11 @@ impl Commands {
                     |player| async move { Some(player.apply(changes).await) },
                 )
             }),
+            leave_out: Rc::new(move |changes, left_out, cx| {
+                leaving_out.lend(cx, |player| async move {
+                    Some(player.leave_out(changes, left_out).await)
+                })
+            }),
             find: Rc::new(move |cx| {
                 finding.lend(
                     cx,
@@ -335,6 +344,7 @@ impl Commands {
             fetch: Rc::new(|_, _| Task::ready(None)),
             check: Rc::new(|_, _| Task::ready(None)),
             apply: Rc::new(|_, _| Task::ready(None)),
+            leave_out: Rc::new(|_, _, _| Task::ready(None)),
             find: Rc::new(|_| Task::ready(None)),
             accept: Rc::new(|_, _| Task::ready(None)),
             dismiss: Rc::new(|_, _| Task::ready(None)),
@@ -362,6 +372,17 @@ impl Commands {
     ) -> Self {
         self.check = answering(check, Review::Check, Rc::clone(&calls));
         self.apply = answering(apply, Review::Apply, calls);
+        self
+    }
+
+    /// The same commands, which plan `rest` when files are left out and record the call in
+    /// `calls`, for a test.
+    #[cfg(test)]
+    pub(crate) fn replanning(mut self, rest: ChangeSet, calls: Rc<RefCell<Vec<Review>>>) -> Self {
+        self.leave_out = Rc::new(move |changes, left_out, _| {
+            calls.borrow_mut().push(Review::LeaveOut(changes, left_out));
+            Task::ready(Some(Ok(rest.clone())))
+        });
         self
     }
 
@@ -418,6 +439,17 @@ impl Commands {
     /// task, or releasing the player, ends the write between two files.
     pub(crate) fn apply(&self, changes: Arc<ChangeSet>, cx: &mut App) -> Task<Answer<ApplyReport>> {
         (self.apply)(changes, cx)
+    }
+
+    /// `changes` without the files at `left_out`, planned again as [`Player::leave_out`] does.
+    /// `None` after [`release`](Self::release).
+    pub(crate) fn leave_out(
+        &self,
+        changes: Arc<ChangeSet>,
+        left_out: Vec<PathBuf>,
+        cx: &mut App,
+    ) -> Task<Answer<ChangeSet>> {
+        (self.leave_out)(changes, left_out, cx)
     }
 
     /// Measures `plan` as [`Player::measure_replay_gain`] does. `None` after
