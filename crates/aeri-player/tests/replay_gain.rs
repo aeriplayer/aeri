@@ -27,13 +27,18 @@ mod tests {
 
     struct World {
         directory: tempfile::TempDir,
+        /// While a test holds this, opening a file named `held.flac` waits.
+        gate: Arc<tokio::sync::Mutex<()>>,
     }
 
     impl World {
         fn new() -> Self {
             let directory = tempfile::tempdir().expect("a directory");
             fs_err::create_dir(directory.path().join("music")).expect("the music folder");
-            Self { directory }
+            Self {
+                directory,
+                gate: Arc::default(),
+            }
         }
 
         fn music(&self) -> PathBuf {
@@ -52,11 +57,13 @@ mod tests {
         }
 
         /// A player that plays and measures the real files, except that opening a file named
-        /// `panics.flac` panics and one named `endless.flac` never ends, and says it was opened.
+        /// `panics.flac` panics, one named `endless.flac` never ends, and says it was opened, and
+        /// one named `held.flac` waits for [`gate`](Self::gate).
         async fn open(&self) -> (Player, FakeSinkObserver, mpsc::Receiver<()>) {
             let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
             let observer = sink.observer();
             let (opened, endless_opened) = mpsc::channel();
+            let gate = Arc::clone(&self.gate);
             let player = Player::with_fake_sink_opening(
                 sink,
                 7,
@@ -73,6 +80,10 @@ mod tests {
                             u64::MAX,
                             ReplayGain::default(),
                         )))
+                    }
+                    Some(name) if name == "held.flac" => {
+                        drop(gate.blocking_lock());
+                        aeri_engine::open_file(source)
                     }
                     _ => aeri_engine::open_file(source),
                 },
@@ -386,7 +397,9 @@ mod tests {
         );
     }
 
-    /// The list of jobs once `condition` holds of it.
+    /// The list of jobs once `condition` holds of it. A call that has answered may not have
+    /// reached the list yet, so neither an empty list nor any job in it says where the job meant
+    /// is: wait for that job.
     async fn jobs_when(
         player: &Player,
         condition: impl Fn(&[Job]) -> bool + Send + Sync,
@@ -397,6 +410,10 @@ mod tests {
             .expect("the list of jobs gets there")
             .expect("the player is running");
         found.to_vec()
+    }
+
+    fn is_replay_gain(job: &Job) -> bool {
+        job.kind == JobKind::ReplayGain
     }
 
     fn scan_of(player: &Player, plan: ReplayGainPlan) -> JoinHandle<ReplayGainReport> {
@@ -482,14 +499,13 @@ mod tests {
         let (player, _, opened) = world.open().await;
         on_one_album(&player, "Live", &[&endless]).await;
         let scan = scan_of(&player, plan(&player, &[&endless], false));
-        let scanning = |job: &Job| job.kind == JobKind::ReplayGain;
-        let jobs = jobs_when(&player, |jobs| jobs.iter().any(scanning)).await;
+        let jobs = jobs_when(&player, |jobs| jobs.iter().any(is_replay_gain)).await;
         tokio::task::spawn_blocking(move || opened.recv_timeout(PATIENCE))
             .await
             .expect("joined")
             .expect("the scan opens the file");
 
-        let job = jobs.iter().find(|job| scanning(job)).expect("listed");
+        let job = jobs.iter().find(|job| is_replay_gain(job)).expect("listed");
         job.stopper.as_ref().expect("a caller started it").stop();
         let report = scan.await.expect("joined");
 
@@ -500,10 +516,15 @@ mod tests {
     #[tokio::test]
     async fn a_scan_that_ran_to_its_end_says_it_was_not_stopped_and_leaves_the_list() {
         let world = World::new();
-        let a = world.put("a.flac");
+        let held = world.put("held.flac");
         let (player, _, _) = world.open().await;
 
-        let report = measure(&player, plan(&player, &[&a], false)).await;
+        // Held, so that the scan cannot end before it has been seen in the list.
+        let gate = world.gate.lock().await;
+        let scan = scan_of(&player, plan(&player, &[&held], false));
+        jobs_when(&player, |jobs| jobs.iter().any(is_replay_gain)).await;
+        drop(gate);
+        let report = scan.await.expect("joined");
 
         assert!(!report.stopped());
         jobs_when(&player, <[Job]>::is_empty).await;
@@ -516,7 +537,7 @@ mod tests {
         let (player, _, _) = world.open().await;
 
         let scan = scan_of(&player, plan(&player, &[&endless], false));
-        jobs_when(&player, |jobs| !jobs.is_empty()).await;
+        jobs_when(&player, |jobs| jobs.iter().any(is_replay_gain)).await;
         scan.abort();
 
         jobs_when(&player, <[Job]>::is_empty).await;
