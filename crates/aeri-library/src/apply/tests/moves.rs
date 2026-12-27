@@ -383,6 +383,38 @@ async fn an_emptied_folder_goes_with_the_finders_files_and_the_folders_in_it() {
     assert!(other.exists());
 }
 
+// A disk with attributes, as this one is, does not move a `._` file with the file it is named for.
+#[tokio::test]
+async fn a_companion_goes_with_its_file() {
+    let world = World::new();
+    let old = world.music().join("old");
+    let a = world.put("no-tags.flac", "old/a.flac");
+    fs_err::write(old.join("._a.flac"), "attributes").expect("written");
+    let to = world.music().join("new/b.flac");
+
+    moving_out(&world, &a, &to, &[&old]).await;
+
+    assert!(!old.exists());
+    let companion = world.music().join("new/._b.flac");
+    assert_eq!(fs_err::read(companion).expect("it is there"), b"attributes");
+}
+
+#[test]
+fn nothing_can_be_removed_from_a_read_only_folder() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let folder = directory.path();
+    let mode = |mode| {
+        fs_err::set_permissions(folder, Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    assert!(can_remove_from(folder));
+
+    mode(0o555);
+    let read_only = can_remove_from(folder);
+    mode(0o755);
+
+    assert!(!read_only);
+}
+
 #[tokio::test]
 async fn a_folder_that_holds_a_file_stays_as_it_is() {
     let world = World::new();

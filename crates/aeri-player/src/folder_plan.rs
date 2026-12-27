@@ -7,7 +7,7 @@
 //! emptied of files nobody chose.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -234,7 +234,7 @@ impl Disk {
     }
 
     /// Whether `file` is the Finder's, or the `._` companion that macOS keeps beside a file on a
-    /// disk without attributes, and moves with it.
+    /// disk without attributes. A companion goes with its file on every disk.
     fn is_nothing(&self, file: &Path) -> bool {
         file.file_name() == Some(OsStr::new(FINDER_FILE))
             || companion_of(file).is_some_and(|owner| self.files.contains(&owner))
@@ -291,14 +291,30 @@ impl Disk {
         for to in moves.values() {
             kept.extend(to.ancestors().skip(1));
         }
+        // Nothing can be removed from a read-only folder, a folder in it included.
+        for folder in &self.folders {
+            if !folder.parent().is_some_and(aeri_library::can_remove_from) {
+                kept.insert(folder);
+                kept.extend(self.above(folder));
+            }
+        }
         for file in &self.files {
             // A `._` companion goes where its file goes.
             let file_or_owner = companion_of(file)
                 .filter(|owner| self.files.contains(owner))
                 .unwrap_or_else(|| file.clone());
-            if moves.contains_key(&file_or_owner) {
+            if let Some(to) = moves.get(&file_or_owner) {
                 left.extend(self.above(file));
-            } else if file_or_owner.file_name() != Some(OsStr::new(FINDER_FILE)) {
+                // It replaces nothing on the way, so it stays when another file's is there.
+                if file_or_owner != *file
+                    && !moves.contains_key(to)
+                    && companion(to).is_some_and(|there| there.symlink_metadata().is_ok())
+                {
+                    kept.extend(self.above(file));
+                }
+            } else if file_or_owner.file_name() != Some(OsStr::new(FINDER_FILE))
+                || !file.parent().is_some_and(aeri_library::can_remove_from)
+            {
                 kept.extend(self.above(file));
             }
         }
@@ -320,6 +336,13 @@ impl Disk {
 /// The file that `file` would be the `._` companion of.
 fn companion_of(file: &Path) -> Option<PathBuf> {
     let name = file.file_name()?.to_str()?.strip_prefix("._")?;
+    Some(file.with_file_name(name))
+}
+
+/// Where macOS keeps the `._` companion of `file`.
+fn companion(file: &Path) -> Option<PathBuf> {
+    let mut name = OsString::from("._");
+    name.push(file.file_name()?);
     Some(file.with_file_name(name))
 }
 
