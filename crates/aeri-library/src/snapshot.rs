@@ -9,8 +9,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use aeri_core::{
-    AudioProperties, Channels, Codec, FieldName, FileStamp, Keyed, SampleRate, Source, Tags, Track,
+    AudioProperties, Channels, Codec, FieldName, FileStamp, Keyed, Plays, SampleRate, Source, Tags,
+    Track,
 };
+use jiff::tz::TimeZone;
 use rusqlite::{Connection, Row};
 
 use crate::intern::Interner;
@@ -187,12 +189,12 @@ impl Catalog {
         self.tracks.remove(&id);
     }
 
-    /// Gives a track its play count. A snapshot already published keeps the track as it was.
+    /// Gives a track its plays. A snapshot already published keeps the track as it was.
     /// Whether the catalog has the track.
-    pub(crate) fn set_play_count(&mut self, id: i64, count: u64) -> bool {
+    pub(crate) fn set_plays(&mut self, id: i64, plays: Option<Plays>) -> bool {
         self.tracks
             .get_mut(&id)
-            .map(|entry| Arc::make_mut(&mut entry.track).play_count = count)
+            .map(|entry| Arc::make_mut(&mut entry.track).plays = plays)
             .is_some()
     }
 }
@@ -201,12 +203,12 @@ impl Catalog {
 pub(crate) fn built(
     read: &TrackRead,
     stamp: Option<FileStamp>,
-    play_count: u64,
+    plays: Option<Plays>,
     interner: &mut Interner,
 ) -> Entry {
     let mut track = Track::new(read.track.source.clone());
     track.properties = read.track.properties.clone();
-    track.play_count = play_count;
+    track.plays = plays;
     track.tags = read
         .tags
         .iter()
@@ -233,9 +235,14 @@ const ONE_TRACK: &str = "SELECT id, path, duration_ns, sample_rate, channels, bi
 const ONE_TRACKS_TAGS: &str = "SELECT track_id, field, value FROM tag WHERE track_id = ?1 \
                                ORDER BY field, ordinal";
 
-/// Every present track, from two ordered queries and one of the plays.
-pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite::Result<Catalog> {
-    let play_counts = plays::counts(connection)?;
+/// Every present track, from two ordered queries and one of the plays, which are read in
+/// `zone`.
+pub(crate) fn load(
+    connection: &Connection,
+    interner: &mut Interner,
+    zone: &TimeZone,
+) -> rusqlite::Result<Catalog> {
+    let mut plays = plays::all(connection, zone)?;
     let mut track_statement = connection.prepare(TRACKS)?;
     let mut tag_statement = connection.prepare(TAGS)?;
     let track_rows =
@@ -261,7 +268,7 @@ pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite
             pairs.push((field, value));
         }
         track.tags = pairs.into_iter().collect::<Tags>();
-        track.play_count = play_counts.get(&id).copied().unwrap_or(0);
+        track.plays = plays.remove(&id);
         catalog.insert(id, Entry::new(Arc::new(track), stamp));
     }
     Ok(catalog)
@@ -272,6 +279,7 @@ pub(crate) fn load(connection: &Connection, interner: &mut Interner) -> rusqlite
 pub(crate) fn load_one(
     connection: &Connection,
     interner: &mut Interner,
+    zone: &TimeZone,
     id: i64,
 ) -> rusqlite::Result<Option<Entry>> {
     let mut statement = connection.prepare(ONE_TRACK)?;
@@ -287,7 +295,7 @@ pub(crate) fn load_one(
         .query_map([id], |row| tag_pair(row, interner))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     track.tags = pairs.into_iter().collect::<Tags>();
-    track.play_count = plays::count_of(connection, id)?;
+    track.plays = plays::of(connection, id, zone)?;
     Ok(Some(Entry::new(Arc::new(track), stamp)))
 }
 

@@ -1,9 +1,11 @@
 //! What is played.
 
 use std::fmt;
-use std::num::{NonZeroU8, NonZeroU32};
+use std::num::{NonZeroU8, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use jiff::ZonedDateTime;
 
 use crate::stream::{Channels, SampleRate};
 use crate::tags::Tags;
@@ -96,8 +98,16 @@ pub struct AudioProperties {
     pub codec: Option<Codec>,
 }
 
-/// A track: where its audio is, what the stream says about itself, its tags, and how often it
-/// was played.
+/// The plays of a track that was played at least once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plays {
+    /// How many there are.
+    pub count: NonZeroU64,
+    /// When the latest one began, in the time zone it is to be read in.
+    pub last: ZonedDateTime,
+}
+
+/// A track: where its audio is, what the stream says about itself, its tags, and its plays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     /// Where the audio is read from.
@@ -106,8 +116,8 @@ pub struct Track {
     pub properties: AudioProperties,
     /// The track's tags.
     pub tags: Tags,
-    /// How many times aeri has played it.
-    pub play_count: u64,
+    /// The times aeri has played it, or `None` for a track never played.
+    pub plays: Option<Plays>,
 }
 
 impl Track {
@@ -118,8 +128,14 @@ impl Track {
             source,
             properties: AudioProperties::default(),
             tags: Tags::default(),
-            play_count: 0,
+            plays: None,
         }
+    }
+
+    /// How many times aeri has played it.
+    #[must_use]
+    pub fn play_count(&self) -> u64 {
+        self.plays.as_ref().map_or(0, |plays| plays.count.get())
     }
 }
 
@@ -179,7 +195,19 @@ mod tests {
         assert_eq!(track.source, Source::File(PathBuf::from("a.flac")));
         assert_eq!(track.properties, AudioProperties::default());
         assert_eq!(track.tags, Tags::default());
-        assert_eq!(track.play_count, 0);
+        assert_eq!(track.plays, None);
+        assert_eq!(track.play_count(), 0);
+    }
+
+    #[test]
+    fn a_played_track_counts_its_plays() {
+        let mut track = Track::new(Source::File(PathBuf::from("a.flac")));
+        track.plays = Some(Plays {
+            count: NonZeroU64::MIN.saturating_add(2),
+            last: ZonedDateTime::default(),
+        });
+
+        assert_eq!(track.play_count(), 3);
     }
 
     #[test]
