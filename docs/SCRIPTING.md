@@ -198,7 +198,7 @@ aeri play --format "{artist}: {title}"
 - `search` prints each match, rendered, one per line, in the query's order. The default format is `[{artist} — ]{title}`, so a track with no title is named by its file, without the extension.
 - `autoplaylist` makes a playlist that the query fills and keeps current, and makes it the one `aeri play` plays.
 - `play --format` sets how each track is named when it starts.
-- Quote the query so the shell passes it as one argument. A mistake in a format or query is printed with the offending text underlined, and the command fails:
+- Quote the query so the shell passes it as one argument. It may start with `-`, as in `aeri search "-has:last_played"`; only `-h` is taken for help, so a query that is just that follows `--`. A mistake in a format or query is printed with the offending text underlined, and the command fails:
 
 ```text
 error: unknown function `shout`

@@ -77,7 +77,7 @@ pub(crate) enum Command {
     /// Print the tracks of the library that a query matches, one to a line.
     Search {
         /// The query, quoted so the shell passes it as one argument: `"radiohead -live sort:date"`.
-        #[arg(value_name = "QUERY")]
+        #[arg(value_name = "QUERY", allow_hyphen_values = true)]
         query: String,
 
         /// How each track is printed, as a format. By default `[{artist} — ]{title}`.
@@ -89,8 +89,7 @@ pub(crate) enum Command {
     /// nothing is written without `--write`.
     Tag {
         /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
-        /// One that starts with `-` must follow `--`.
-        #[arg(value_name = "QUERY")]
+        #[arg(value_name = "QUERY", allow_hyphen_values = true)]
         query: String,
 
         #[command(flatten)]
@@ -178,8 +177,7 @@ pub(crate) enum Command {
     /// tracks have all four values.
     Replaygain {
         /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
-        /// One that starts with `-` must follow `--`.
-        #[arg(value_name = "QUERY")]
+        #[arg(value_name = "QUERY", allow_hyphen_values = true)]
         query: String,
 
         /// Measure what already has values too.
@@ -219,7 +217,7 @@ pub(crate) enum Command {
         name: String,
 
         /// The query, quoted so the shell passes it as one argument.
-        #[arg(value_name = "QUERY")]
+        #[arg(value_name = "QUERY", allow_hyphen_values = true)]
         query: String,
     },
 
@@ -299,8 +297,7 @@ impl Command {
 #[derive(Debug, Args)]
 pub(crate) struct Files {
     /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
-    /// One that starts with `-` must follow `--`.
-    #[arg(value_name = "QUERY")]
+    #[arg(value_name = "QUERY", allow_hyphen_values = true)]
     pub(crate) query: String,
 
     /// The path, as a format in which a `/` makes a folder. By default `format` in the
@@ -749,8 +746,75 @@ mod tests {
         }
     }
 
+    /// The query of a command that takes one.
+    fn query_of(command: Command) -> String {
+        match command {
+            Command::Search { query, .. }
+            | Command::Tag { query, .. }
+            | Command::Replaygain { query, .. }
+            | Command::Autoplaylist { query, .. }
+            | Command::Rename {
+                files: Files { query, .. },
+            }
+            | Command::Move {
+                files: Files { query, .. },
+                ..
+            }
+            | Command::Copy {
+                files: Files { query, .. },
+                ..
+            } => query,
+            other => panic!("takes no query: {other:?}"),
+        }
+    }
+
+    /// Each command that takes a query, up to the query, then an option it may be followed by.
+    const QUERIED: [(&[&str], &str); 7] = [
+        (&["search"], "--format=x"),
+        (&["tag", "--remove", "MOOD"], "--write"),
+        (&["replaygain"], "--write"),
+        (&["autoplaylist", "name"], "--config=x"),
+        (&["rename"], "--write"),
+        (&["move"], "--write"),
+        (&["copy", "--to", "/music"], "--write"),
+    ];
+
     #[test]
-    fn a_query_that_starts_with_a_dash_follows_two_dashes() {
+    fn every_command_with_a_query_takes_one_that_starts_with_a_dash() {
+        for (command, option) in QUERIED {
+            for query in ["-has:last_played", "-live", "-(a b)", "-live sort:date"] {
+                for line in [
+                    [command, &[query, option]].concat(),
+                    [command, &[option, query]].concat(),
+                    [command, &[option, "--", query]].concat(),
+                ] {
+                    let cli = parsed(&line).unwrap_or_else(|error| panic!("{line:?}: {error}"));
+
+                    assert_eq!(query_of(cli.command), query, "{line:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_command_with_a_query_still_has_its_help() {
+        for (command, _) in QUERIED {
+            for help in ["-h", "--help"] {
+                let line = [command, &[help]].concat();
+
+                let error = parsed(&line).expect_err("help is not a query");
+
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::DisplayHelp,
+                    "{line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_query_that_starts_with_a_dash_may_follow_two_dashes() {
         let cli = parsed(&["tag", "--remove", "MOOD", "--", "-live"]).expect("parses");
 
         assert!(matches!(
