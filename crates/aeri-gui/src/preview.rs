@@ -349,7 +349,9 @@ impl Preview {
 
     /// Starts the write, if the check passed and no write has started.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(&self.stage, Stage::Checked(report) if report.passed()) {
+        if self.changes.is_empty()
+            || !matches!(&self.stage, Stage::Checked(report) if report.passed())
+        {
             return;
         }
         self.focus.focus(window, cx);

@@ -527,6 +527,40 @@ mod folders {
     }
 
     #[test]
+    fn a_move_to_a_folder_above_takes_the_other_files_up() {
+        let disk = Disk::with(&["A/old/a.flac", "A/old/cover.jpg"]);
+        let snapshot = disk.library(&[("A/old/a.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([
+                ("A/old/a.flac", "A/a.flac"),
+                ("A/old/cover.jpg", "A/cover.jpg")
+            ])
+        );
+        assert_eq!(disk.folders(&plan), [emptied("A/old")]);
+    }
+
+    #[test]
+    fn a_move_into_a_subfolder_leaves_what_is_already_there() {
+        let disk = Disk::with(&["A/a.flac", "A/cover.jpg", "A/new/scan.png"]);
+        let snapshot = disk.library(&[("A/a.flac", "new")]);
+
+        let plan = moved(&snapshot, "A/{artist}/{title}");
+
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([
+                ("A/a.flac", "A/new/a.flac"),
+                ("A/cover.jpg", "A/new/cover.jpg")
+            ])
+        );
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
     fn a_rename_takes_nothing_along() {
         let disk = Disk::with(&["old/a.flac", "old/cover.jpg"]);
         let snapshot = disk.library(&[("old/a.flac", "A")]);

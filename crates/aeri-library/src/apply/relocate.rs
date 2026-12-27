@@ -2,7 +2,7 @@
 //! disk, and the rename that replaces nothing.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
@@ -339,7 +339,10 @@ pub(super) fn remove_emptied(notes: &[FolderNote], moved: &[Applied]) {
     }
 }
 
-const FINDER_FILE: &str = ".DS_Store";
+/// The Finder's file, and the companion macOS keeps of it on a disk without attributes.
+fn is_finders(name: &OsStr) -> bool {
+    name == ".DS_Store" || name == "._.DS_Store"
+}
 
 /// Whether `folder` and those below it hold no file but the Finder's.
 fn holds_nothing(folder: &Path) -> io::Result<bool> {
@@ -348,7 +351,7 @@ fn holds_nothing(folder: &Path) -> io::Result<bool> {
         let nothing = if entry.file_type()?.is_dir() {
             holds_nothing(&entry.path())?
         } else {
-            entry.file_name() == FINDER_FILE
+            is_finders(&entry.file_name())
         };
         if !nothing {
             return Ok(false);
@@ -363,8 +366,12 @@ fn remove_tree(folder: &Path) -> io::Result<()> {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             remove_tree(&entry.path())?;
-        } else if entry.file_name() == FINDER_FILE {
-            fs_err::remove_file(entry.path())?;
+        } else if is_finders(&entry.file_name()) {
+            // Its companion goes with the Finder's file on the disks that keep one.
+            match fs_err::remove_file(entry.path()) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
         }
     }
     fs_err::remove_dir(folder)

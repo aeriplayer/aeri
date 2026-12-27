@@ -42,7 +42,10 @@ pub(crate) fn with_folders(
             || snapshot.get(file).is_some()
             || (is_audio(file) && !disk.is_nothing(file))
     };
-    let targets = disk.targets(&candidates, &moves, is_audio);
+    let Targets {
+        taking: targets,
+        with_audio,
+    } = disk.targets(&candidates, &moves, is_audio);
 
     let mut changes = chosen;
     let mut stay = BTreeSet::new();
@@ -56,7 +59,8 @@ pub(crate) fn with_folders(
             .filter_map(|folder| targets.get_key_value(folder))
             .last();
         match target {
-            Some((folder, to)) if !file.starts_with(to) => {
+            // Into a folder inside the one it leaves, a file already there stays as it is.
+            Some((folder, to)) if !(to.starts_with(folder) && file.starts_with(to)) => {
                 let Ok(within) = file.strip_prefix(folder) else {
                     continue;
                 };
@@ -75,11 +79,7 @@ pub(crate) fn with_folders(
             }
             Some(_) => {}
             None => {
-                let owner = disk.above(file).find(|folder| {
-                    disk.files
-                        .iter()
-                        .any(|audio| audio.starts_with(folder) && is_audio(audio))
-                });
+                let owner = disk.above(file).find(|folder| with_audio.contains(*folder));
                 if let Some(owner) = owner.filter(|owner| candidates.contains(*owner)) {
                     stay.insert(owner.to_owned());
                 }
@@ -124,6 +124,15 @@ fn candidates(library: &[PathBuf], moves: &BTreeMap<PathBuf, PathBuf>) -> BTreeS
 
 fn stamp(file: &Path) -> io::Result<FileStamp> {
     FileStamp::of(&fs_err::symlink_metadata(file)?)
+}
+
+/// What the audio files say of the folders above them.
+struct Targets {
+    /// For each candidate whose audio files all move into one folder with their subfolders
+    /// kept, that folder.
+    taking: BTreeMap<PathBuf, PathBuf>,
+    /// The folders with an audio file in them or below them, or that may have one.
+    with_audio: BTreeSet<PathBuf>,
 }
 
 /// What is on the disk in the candidate folders and below them.
@@ -192,14 +201,12 @@ impl Disk {
             || companion_of(file).is_some_and(|owner| self.files.contains(&owner))
     }
 
-    /// For each candidate whose audio files all move into one folder with their subfolders kept,
-    /// that folder.
     fn targets(
         &self,
         candidates: &BTreeSet<PathBuf>,
         moves: &BTreeMap<PathBuf, PathBuf>,
         is_audio: impl Fn(&Path) -> bool,
-    ) -> BTreeMap<PathBuf, PathBuf> {
+    ) -> Targets {
         // `None` once two audio files disagree, or one does not move.
         let mut targets: BTreeMap<&Path, Option<&Path>> = BTreeMap::new();
         for folder in &self.unreadable {
@@ -219,13 +226,15 @@ impl Disk {
                     .or_insert(target);
             }
         }
-        targets
+        let with_audio = targets.keys().map(|folder| folder.to_path_buf()).collect();
+        let taking = targets
             .into_iter()
             .filter(|(folder, _)| candidates.contains(*folder))
             .filter_map(|(folder, target)| Some((folder, target?)))
             .filter(|(folder, target)| folder != target)
             .map(|(folder, target)| (folder.to_owned(), target.to_owned()))
-            .collect()
+            .collect();
+        Targets { taking, with_audio }
     }
 
     /// The folders `moves` leave empty, each after the one it is in.
