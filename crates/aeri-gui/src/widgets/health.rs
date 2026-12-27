@@ -163,6 +163,10 @@ impl Health {
             }) => (Some(finding), Some(files)),
             _ => (None, None),
         };
+        // Choosing nothing over nothing would still bring the selection back on screen.
+        if self.chosen.is_none() && chosen.is_none() {
+            return;
+        }
         self.chosen = chosen;
         let part = Part::Health(cx.entity_id());
         self.browse
@@ -266,17 +270,19 @@ impl Render for Health {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.as_ref().map_or(0, Vec::len);
         let nothing = self.rows.as_ref().is_some_and(Vec::is_empty);
+        // The files are not known to be fine until they have been checked.
+        let none = if self.checked.is_some() {
+            "No problems found"
+        } else {
+            "No problems found in the tags"
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(self.bar(cx))
             .when(nothing, |tab| {
-                tab.child(
-                    div()
-                        .px(tokens::SPACE_2)
-                        .child(Label::new("No problems found")),
-                )
+                tab.child(div().px(tokens::SPACE_2).child(Label::new(none)))
             })
             .child(
                 uniform_list(

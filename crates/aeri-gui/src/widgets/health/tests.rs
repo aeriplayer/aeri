@@ -2,10 +2,13 @@ use std::sync::Arc;
 
 use aeri_core::PlaybackState;
 use aeri_player::{Job, JobKind, Stopper};
+use aeri_script::{Fallbacks, Query};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use super::{Health, Row};
+use crate::browse::Part;
 use crate::commands::Commands;
+use crate::models::Viewed;
 use crate::testing::{Library, Rig, click_id, labels, redraw, rig, seed};
 use crate::widget::Widget as _;
 
@@ -135,7 +138,7 @@ fn a_finding_is_gone_once_the_tags_are_fixed_and_its_tracks_stay_chosen(app: &mu
     redraw(cx);
 
     assert_eq!(rows(cx, &view), Vec::<String>::new());
-    assert!(labels(cx).contains(&"No problems found".to_owned()));
+    assert!(labels(cx).contains(&"No problems found in the tags".to_owned()));
     assert_eq!(chosen(cx, &rig).map(|files| files.len()), Some(2));
 
     click_id(cx, "health-clear");
@@ -192,4 +195,25 @@ fn the_stop_button_stops_the_running_check(app: &mut TestAppContext) {
     click_id(cx, "health-stop");
 
     assert!(stopper.stop_requested());
+}
+
+#[gpui_kit::test]
+fn choosing_nothing_when_nothing_is_chosen_leaves_the_playlist_on_screen(app: &mut TestAppContext) {
+    let library = two_dates();
+    let (rig, view, cx) = harness(app, &library, |commands| commands);
+    let elsewhere = Query::parse("title:a", &Fallbacks::default()).expect("a query");
+    rig.browse.update(cx, |browse, cx| {
+        browse.set(Part::Search, Some(elsewhere), cx);
+    });
+    redraw(cx);
+    rig.viewed
+        .update(cx, |viewed, _| *viewed = Viewed::default());
+
+    view.update(cx, |view, cx| view.choose(None, cx));
+    redraw(cx);
+
+    assert_eq!(
+        cx.read_entity(&rig.viewed, |viewed, _| *viewed),
+        Viewed::default()
+    );
 }
