@@ -1,4 +1,5 @@
-//! `playlist`: the playlist on screen, as rows of columns under group headers.
+//! `playlist`: the playlist on screen, as rows of columns under group headers. Files dropped
+//! on an ordinary playlist are added where they land.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -14,10 +15,10 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    Pixels, Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use serde::Deserialize;
 
@@ -28,6 +29,7 @@ use crate::actions::{
 };
 use crate::browse::Browse;
 use crate::commands::{Command, Commands, LastError};
+use crate::file_drop::{self, Onto};
 use crate::models::{Models, Viewed, shown_playlist};
 use crate::replay_gain;
 use crate::tag_editor;
@@ -158,6 +160,16 @@ impl Source {
     fn is_editable(&self) -> bool {
         self.playlist()
             .is_some_and(|playlist| !playlist.is_autoplaylist())
+    }
+
+    /// Where files dropped before the row's entry at `at` go, the length for the end; `None`
+    /// when they cannot be added here.
+    fn files_onto(&self, at: usize) -> Option<Onto> {
+        let playlist = self.playlist().filter(|_| self.is_editable())?;
+        Some(Onto::Playlist {
+            playlist: playlist.id(),
+            before: playlist.entries().get(at).map(|entry| entry.id),
+        })
     }
 
     fn same_as(&self, other: &Self) -> bool {
@@ -631,10 +643,34 @@ impl PlaylistView {
         self.commands.send(command, cx);
     }
 
-    /// `row` as a place the dragged selection can be dropped before the entry at `at`.
-    fn drop_zone(row: Stateful<Div>, at: usize, cx: &Context<Self>) -> Stateful<Div> {
-        row.drag_over::<Drag>(|style, _, _, cx| style.border_t_2().border_color(cx.theme().primary))
-            .on_drop(cx.listener(move |this, drag: &Drag, _, cx| this.dropped(drag, at, cx)))
+    /// `row` as a place the dragged selection, or files where they can be added, can be dropped
+    /// before the entry at `at`.
+    fn drop_zone(
+        &self,
+        row: Stateful<Div>,
+        source: &Source,
+        at: usize,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let row = row
+            .drag_over::<Drag>(|style, _, _, cx| {
+                style.border_t_2().border_color(cx.theme().primary)
+            })
+            .on_drop(cx.listener(move |this, drag: &Drag, _, cx| this.dropped(drag, at, cx)));
+        let Some(onto) = source.files_onto(at) else {
+            return row;
+        };
+        let row = row.drag_over::<ExternalPaths>(|style, _, _, cx| {
+            style.border_t_2().border_color(cx.theme().primary)
+        });
+        file_drop::target(row, onto, &self.commands)
+    }
+
+    /// `element` as a place to drop files, which go `onto`.
+    fn files_target<E: InteractiveElement>(&self, element: E, onto: Onto) -> E {
+        let element =
+            element.drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target));
+        file_drop::target(element, onto, &self.commands)
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -683,7 +719,7 @@ impl PlaylistView {
         let mut elements = Vec::with_capacity(places.len());
         for (index, place) in range.zip(places) {
             let element = match place {
-                None => Self::end_zone(index, source.len(), cx),
+                None => self.end_zone(index, &source, cx),
                 Some(Row::Header(first)) => self.group_row(index, first, &source, cx),
                 Some(Row::Entry(at)) => {
                     let marked = is_current(current, source.playlist(), at);
@@ -695,13 +731,10 @@ impl PlaylistView {
         elements
     }
 
-    fn end_zone(index: usize, len: usize, cx: &Context<Self>) -> AnyElement {
-        Self::drop_zone(
-            div().id(("end", index)).w_full().h(tokens::ROW_HEIGHT),
-            len,
-            cx,
-        )
-        .into_any_element()
+    fn end_zone(&self, index: usize, source: &Source, cx: &Context<Self>) -> AnyElement {
+        let row = div().id(("end", index)).w_full().h(tokens::ROW_HEIGHT);
+        self.drop_zone(row, source, source.len(), cx)
+            .into_any_element()
     }
 
     fn group_row(
@@ -728,7 +761,7 @@ impl PlaylistView {
             .border_b_1()
             .border_color(theme.table_row_border)
             .child(SharedString::from(self.scratch.clone()));
-        Self::drop_zone(row, first, cx).into_any_element()
+        self.drop_zone(row, source, first, cx).into_any_element()
     }
 
     fn entry_row(&mut self, place: Place, source: &Source, cx: &Context<Self>) -> AnyElement {
@@ -786,7 +819,7 @@ impl PlaylistView {
             });
         }
         let (view, session) = (cx.entity().downgrade(), self.session.clone());
-        Self::drop_zone(row, at, cx)
+        self.drop_zone(row, source, at, cx)
             .context_menu(move |menu, window, cx| {
                 let view = view.clone();
                 let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| {
@@ -863,7 +896,25 @@ impl Render for PlaylistView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
         let rows = self.shown.as_ref().map_or(0, |shown| shown.rows.len());
-        div()
+        // The space under the rows takes files to the end. With no playlist, all of the view
+        // takes them, as `+` does.
+        let below = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.source.files_onto(shown.source.len()));
+        let nowhere = self.shown.is_none() && matches!(*self.viewed.read(cx), Viewed::Playlist(_));
+        let list = uniform_list(
+            "playlist-rows",
+            rows + 1,
+            cx.processor(|this, range, _, cx| this.rows_in(range, cx)),
+        )
+        .track_scroll(&self.scroll)
+        .flex_1();
+        let list = match below {
+            Some(onto) => self.files_target(list, onto),
+            None => list,
+        };
+        let view = div()
             .id("playlist")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -883,15 +934,12 @@ impl Render for PlaylistView {
             .on_action(cx.listener(Self::edit_tags))
             .on_action(cx.listener(Self::scan_replay_gain))
             .child(self.header(cx))
-            .child(
-                uniform_list(
-                    "playlist-rows",
-                    rows + 1,
-                    cx.processor(|this, range, _, cx| this.rows_in(range, cx)),
-                )
-                .track_scroll(&self.scroll)
-                .flex_1(),
-            )
+            .child(list);
+        if nowhere {
+            self.files_target(view, Onto::NewPlaylists)
+        } else {
+            view
+        }
     }
 }
 

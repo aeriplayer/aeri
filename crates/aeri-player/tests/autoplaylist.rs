@@ -296,6 +296,13 @@ mod tests {
         let file = world.music().join("beta").join("sine.flac");
 
         assert!(matches!(
+            world
+                .player
+                .insert_before(list, Some(entries[0]), vec![file.clone()])
+                .await,
+            Err(PlayerError::ReadOnly(id)) if id == list
+        ));
+        assert!(matches!(
             world.player.append(list, vec![file]).await,
             Err(PlayerError::ReadOnly(id)) if id == list
         ));

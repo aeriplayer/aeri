@@ -21,6 +21,8 @@ use aeri_script::{Query, SortKey};
 use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
 use tokio::sync::oneshot;
 
+use crate::file_drop::{self, Onto};
+
 /// What a new playlist is called until it is renamed.
 pub(crate) const NEW_PLAYLIST: &str = "New playlist";
 
@@ -89,6 +91,8 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         tracks: Arc<[Arc<Track>]>,
     },
+    /// Add what `paths` hold, as files dropped from the file manager do.
+    AddFiles { paths: Vec<PathBuf>, onto: Onto },
     /// Make an empty playlist.
     CreatePlaylist { name: String },
     /// Make a playlist that `query` fills.
@@ -498,12 +502,25 @@ fn answering<R: 'static>(
     })
 }
 
+/// Why a command did not do all it was asked.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Failed {
+    /// The player refused it, or failed.
+    #[error(transparent)]
+    Player(#[from] PlayerError),
+    /// What a drop of files left out or could not do, each with why. The rest was done.
+    #[error("{}", .0.join("; "))]
+    LeftOut(Vec<String>),
+}
+
 /// Carries `command` out, and returns the playlist it made for the user to name, if any.
-pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made, PlayerError> {
+pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made, Failed> {
     let done = match command {
-        Command::CreatePlaylist { name } => return player.create_playlist(name).await.map(Some),
+        Command::CreatePlaylist { name } => {
+            return Ok(Some(player.create_playlist(name).await?));
+        }
         Command::CreateAutoplaylist { name, query } => {
-            return player.create_autoplaylist(name, query).await.map(Some);
+            return Ok(Some(player.create_autoplaylist(name, query).await?));
         }
         Command::PlayEntry { playlist, entry } => player.play_entry(playlist, entry).await,
         Command::Remove { playlist, entries } => player.remove(playlist, entries).await,
@@ -533,6 +550,13 @@ pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made,
                 None => Ok(()),
             }
         }
+        Command::AddFiles { paths, onto } => {
+            let problems = file_drop::add(player, paths, onto).await;
+            if !problems.is_empty() {
+                return Err(Failed::LeftOut(problems));
+            }
+            Ok(())
+        }
         Command::Append { playlist, tracks } => {
             player.append(playlist, files(&tracks)).await.map(drop)
         }
@@ -543,7 +567,8 @@ pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made,
         }
         Command::SetQuery { playlist, query } => player.set_query(playlist, query).await,
     };
-    done.map(|()| None)
+    done?;
+    Ok(None)
 }
 
 fn files(tracks: &[Arc<Track>]) -> Vec<PathBuf> {

@@ -386,9 +386,30 @@ impl Player {
         to: PlaylistId,
         paths: Vec<PathBuf>,
     ) -> Result<Vec<EntryId>, PlayerError> {
+        self.insert_before(to, None, paths).await
+    }
+
+    /// As [`append`](Self::append), but the entries go just before `before`, as one edit. When
+    /// `before` is `None`, or is no longer in `to` once the files have been read, they go at the
+    /// end.
+    ///
+    /// # Errors
+    ///
+    /// As for [`append`](Self::append).
+    pub async fn insert_before(
+        &self,
+        to: PlaylistId,
+        before: Option<EntryId>,
+        paths: Vec<PathBuf>,
+    ) -> Result<Vec<EntryId>, PlayerError> {
         let tracks = self.library.tracks(paths).await?;
-        self.request(|reply| PlaylistCommand::Append { to, tracks, reply })
-            .await
+        self.request(|reply| PlaylistCommand::Insert {
+            to,
+            before,
+            tracks,
+            reply,
+        })
+        .await
     }
 
     /// As [`append`](Self::append), for tracks already built: the library is not asked to read
@@ -404,8 +425,13 @@ impl Player {
         to: PlaylistId,
         tracks: Vec<Arc<Track>>,
     ) -> Result<Vec<EntryId>, PlayerError> {
-        self.request(|reply| PlaylistCommand::Append { to, tracks, reply })
-            .await
+        self.request(|reply| PlaylistCommand::Insert {
+            to,
+            before: None,
+            tracks,
+            reply,
+        })
+        .await
     }
 
     /// Adds `root` to the library and scans it. The library then follows changes

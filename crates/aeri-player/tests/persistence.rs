@@ -117,6 +117,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_inserted_track_keeps_its_place_after_a_restart() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+
+        let inserted = session
+            .player
+            .insert_before(
+                lists[0],
+                Some(entries[1]),
+                vec!["new.flac".into(), "newer.flac".into()],
+            )
+            .await
+            .expect("inserted");
+        drop(session);
+        let reopened = open(&database(&directory));
+
+        let state = state(&reopened.player);
+        assert_eq!(
+            entry_ids(&state, 0),
+            [entries[0], inserted[0], inserted[1], entries[1], entries[2]]
+        );
+        assert_eq!(
+            sources(&state, 0),
+            [
+                "sine.flac",
+                "new.flac",
+                "newer.flac",
+                "sine.mp3",
+                "sine-48k.flac"
+            ]
+            .map(|file| Source::File(file.into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_insert_before_an_entry_that_has_gone_goes_at_the_end() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .remove(lists[0], vec![entries[0]])
+            .await
+            .expect("removed");
+
+        let inserted = session
+            .player
+            .insert_before(lists[0], Some(entries[0]), vec!["new.flac".into()])
+            .await
+            .expect("inserted");
+        drop(session);
+        let reopened = open(&database(&directory));
+
+        assert_eq!(
+            entry_ids(&state(&reopened.player), 0),
+            [entries[1], entries[2], inserted[0]]
+        );
+    }
+
+    #[tokio::test]
     async fn a_new_database_opens_an_empty_player_with_the_defaults() {
         let directory = tempfile::tempdir().expect("a directory");
 

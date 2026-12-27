@@ -2,7 +2,8 @@
 //!
 //! Clicking a tab chooses which playlist the playlist view shows and leaves the active one, the
 //! one whose order plays next, alone. `+` opens a menu of the playlists that can be made or
-//! imported, and a tab's menu can export its playlist.
+//! imported, and a tab's menu can export its playlist. Files dropped on a tab are added to its
+//! playlist; on `+` or the empty part of the strip they make new ones.
 
 use aeri_layout::{Drop, Selection};
 use aeri_player::{PlayerState, PlaylistId};
@@ -13,12 +14,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths,
+    InteractiveElement, IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 
 use crate::commands::{Command, Commands, LastError, NEW_AUTOPLAYLIST, NEW_PLAYLIST};
+use crate::file_drop::{self, Onto};
 use crate::models::{Models, Request, Viewed, shown_playlist};
 use crate::playlist_files;
 use crate::tokens;
@@ -329,6 +331,15 @@ impl PlaylistTabs {
         #[cfg(test)]
         let base = base.debug_selector(|| format!("tab-{}", tab.index));
         let id = playlist.id();
+        let base = if playlist.is_autoplaylist() {
+            base
+        } else {
+            let end = Onto::Playlist {
+                playlist: id,
+                before: None,
+            };
+            self.files_target(base, end)
+        };
         if let Some(editing) = self
             .editing
             .as_ref()
@@ -340,6 +351,13 @@ impl PlaylistTabs {
         } else {
             Self::plain_tab(base, tab, playlist, cx)
         }
+    }
+
+    /// `element` as a place to drop files, which go `onto`.
+    fn files_target<E: InteractiveElement>(&self, element: E, onto: Onto) -> E {
+        let element =
+            element.drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target));
+        file_drop::target(element, onto, &self.commands)
     }
 
     fn editing_tab(base: Stateful<Div>, editing: &Editing, cx: &Context<Self>) -> AnyElement {
@@ -534,7 +552,7 @@ impl Render for PlaylistTabs {
         let menu = div().flex_none();
         #[cfg(test)]
         let menu = menu.debug_selector(|| "add-menu".to_owned());
-        let menu = menu.child(
+        let menu = self.files_target(menu, Onto::NewPlaylists).child(
             Button::new("add-menu")
                 .label("+")
                 .ghost()
@@ -556,7 +574,8 @@ impl Render for PlaylistTabs {
             .children(new_query)
             .child(menu)
             .child(
-                add.h_full()
+                self.files_target(add, Onto::NewPlaylists)
+                    .h_full()
                     .flex_1()
                     .drag_over::<DragTab>(|style, _, _, cx| {
                         style.border_l_2().border_color(cx.theme().primary)

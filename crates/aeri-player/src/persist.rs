@@ -147,7 +147,12 @@ pub(crate) fn move_playlist_before(id: PlaylistId, before: Option<PlaylistId>) -
 }
 
 /// The entries added, each with the file its track is: a track that is not a file is not stored.
-pub(crate) fn append(playlist: PlaylistId, ids: &[EntryId], tracks: &[Arc<Track>]) -> Edit {
+pub(crate) fn insert(
+    playlist: PlaylistId,
+    before: Option<EntryId>,
+    ids: &[EntryId],
+    tracks: &[Arc<Track>],
+) -> Edit {
     let entries = ids
         .iter()
         .zip(tracks)
@@ -156,8 +161,9 @@ pub(crate) fn append(playlist: PlaylistId, ids: &[EntryId], tracks: &[Arc<Track>
             _ => None,
         })
         .collect();
-    Edit::Append {
+    Edit::Insert {
         playlist: playlist.get(),
+        before: before.map(EntryId::get),
         entries,
     }
 }

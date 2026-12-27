@@ -689,7 +689,12 @@ impl Actor {
             self.send(persist::remove(playlist, &change.removed));
         }
         if !change.added.is_empty() {
-            self.send(persist::append(playlist, &change.added, &change.tracks));
+            self.send(persist::insert(
+                playlist,
+                None,
+                &change.added,
+                &change.tracks,
+            ));
         }
         if let Some(order) = &change.order {
             self.send(persist::reorder(playlist, order));
@@ -698,15 +703,27 @@ impl Actor {
         self.refill();
     }
 
-    fn append(&mut self, to: PlaylistId, tracks: Vec<Arc<Track>>, reply: Reply<Vec<EntryId>>) {
+    fn insert(
+        &mut self,
+        to: PlaylistId,
+        before: Option<EntryId>,
+        tracks: Vec<Arc<Track>>,
+        reply: Reply<Vec<EntryId>>,
+    ) {
         if let Err(error) = self.manual(to) {
             return self.answer(reply, Err(error));
         }
         let tracks = self.current_versions(tracks);
         let kept = tracks.clone();
-        let result = self.sequence.append(to, tracks);
+        // Stored as before the entry only while it is there, as the sequence places them.
+        let before = before.filter(|&before| {
+            self.sequence
+                .playlist(to)
+                .is_some_and(|list| list.contains(before))
+        });
+        let result = self.sequence.insert_before(to, before, tracks);
         if let Ok(ids) = &result {
-            self.send(persist::append(to, ids, &kept));
+            self.send(persist::insert(to, before, ids, &kept));
         }
         self.refill();
         self.answer(reply, result.map_err(PlayerError::from));
@@ -815,7 +832,12 @@ impl Actor {
                 before,
                 reply,
             } => self.move_playlist_before(playlist, before, reply),
-            PlaylistCommand::Append { to, tracks, reply } => self.append(to, tracks, reply),
+            PlaylistCommand::Insert {
+                to,
+                before,
+                tracks,
+                reply,
+            } => self.insert(to, before, tracks, reply),
             PlaylistCommand::Remove {
                 from,
                 entries,

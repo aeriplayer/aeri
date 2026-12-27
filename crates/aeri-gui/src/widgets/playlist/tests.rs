@@ -15,9 +15,11 @@ use super::{
     PlaylistView, Source, can_sort, drag_label, header_title, is_current, narrows_to_row, unchanged,
 };
 use crate::commands::Command;
+use crate::file_drop::Onto;
 use crate::models::Viewed;
 use crate::testing::{
-    Rig, add_to_playlist, block_on, browse_rig, click, playlists, press, redraw, rig, seed,
+    Library, Rig, add_to_playlist, block_on, browse_rig, click, drop_files, playlists, press,
+    redraw, rig, seed,
 };
 use crate::widget::Widget as _;
 
@@ -910,4 +912,88 @@ fn choosing_other_tracks_selects_none_of_them(app: &mut TestAppContext) {
     redraw(cx);
 
     assert_eq!(harness.selected(cx), [0_usize; 0]);
+}
+
+/// The command that adds `a.flac` there.
+fn added(onto: Onto) -> Command {
+    Command::AddFiles {
+        paths: vec!["a.flac".into()],
+        onto,
+    }
+}
+
+#[gpui_kit::test]
+fn files_dropped_on_a_row_are_added_before_it(app: &mut TestAppContext) {
+    let seed = seed();
+    let (harness, cx) = harness(app, seed.state, SETTINGS);
+    redraw(cx);
+
+    drop_files(cx, row(entry_row(1)), &["a.flac"]);
+    // A group header stands for its first entry.
+    drop_files(cx, row(4), &["a.flac"]);
+
+    let before = |at: usize| {
+        added(Onto::Playlist {
+            playlist: seed.playlist,
+            before: Some(seed.entries[at]),
+        })
+    };
+    assert_eq!(harness.sent(), [before(1), before(3)]);
+}
+
+#[gpui_kit::test]
+fn files_dropped_below_the_last_row_are_added_at_the_end(app: &mut TestAppContext) {
+    let seed = seed();
+    let (harness, cx) = harness(app, seed.state, SETTINGS);
+    redraw(cx);
+
+    // The zone after the last row, and the empty space far below it.
+    drop_files(cx, row(7), &["a.flac"]);
+    drop_files(cx, row(20), &["a.flac"]);
+
+    let end = added(Onto::Playlist {
+        playlist: seed.playlist,
+        before: None,
+    });
+    assert_eq!(harness.sent(), [end.clone(), end]);
+}
+
+#[gpui_kit::test]
+fn files_dropped_when_there_is_no_playlist_make_new_ones(app: &mut TestAppContext) {
+    let empty = Library::new(&[]).player.subscribe().borrow().clone();
+    let (harness, cx) = harness(app, empty, SETTINGS);
+    redraw(cx);
+
+    drop_files(cx, row(3), &["a.flac"]);
+
+    assert_eq!(harness.sent(), [added(Onto::NewPlaylists)]);
+}
+
+#[gpui_kit::test]
+fn files_cannot_be_dropped_on_an_autoplaylist_or_the_column_titles(app: &mut TestAppContext) {
+    let (state, _) = playlists();
+    let auto = state.playlists[1].id();
+    let (harness, cx) = harness(app, state, SETTINGS);
+    redraw(cx);
+
+    drop_files(cx, point(px(100.0), px(ROW / 2.0)), &["a.flac"]);
+    harness.viewed.update(cx, |viewed, cx| {
+        *viewed = Viewed::Playlist(Some(auto));
+        cx.notify();
+    });
+    redraw(cx);
+    drop_files(cx, row(1), &["a.flac"]);
+    drop_files(cx, row(20), &["a.flac"]);
+
+    assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
+fn files_cannot_be_dropped_on_the_tracks_of_the_library(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+
+    drop_files(cx, row(1), &["a.flac"]);
+    drop_files(cx, row(20), &["a.flac"]);
+
+    assert_eq!(harness.sent(), []);
 }

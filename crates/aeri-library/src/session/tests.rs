@@ -20,8 +20,9 @@ fn playlist(world: &World, id: u64, name: &str) {
 fn append(world: &World, playlist: u64, entries: &[(u64, &PathBuf)]) {
     world
         .library
-        .edit(Edit::Append {
+        .edit(Edit::Insert {
             playlist,
+            before: None,
             entries: entries
                 .iter()
                 .map(|(id, path)| (*id, (*path).clone()))
@@ -464,8 +465,9 @@ async fn an_edit_that_cannot_be_written_changes_nothing_and_later_edits_still_ar
 
     world
         .library
-        .edit(Edit::Append {
+        .edit(Edit::Insert {
             playlist: 99,
+            before: None,
             entries: vec![(50, paths[0].clone())],
         })
         .expect("queued");
