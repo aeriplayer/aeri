@@ -1,5 +1,7 @@
 //! The permutation a shuffled playlist is played in.
 
+use std::collections::HashSet;
+
 use fastrand::Rng;
 
 use crate::ids::EntryId;
@@ -9,11 +11,15 @@ use crate::ids::EntryId;
 ///
 /// Both are permutations of the playlist's entries. `taken` is how many of `pass` have been
 /// played, so `pass[taken - 1]` is the last of them.
+///
+/// The pass played before is kept, so that one entered by an entry nobody heard can be left
+/// again. It is empty until a pass has ended.
 #[derive(Debug)]
 pub(crate) struct Shuffle {
     pass: Vec<EntryId>,
     taken: usize,
     following: Vec<EntryId>,
+    previous: Vec<EntryId>,
 }
 
 fn draw(entries: &[EntryId], avoid_first: Option<EntryId>, rng: &mut Rng) -> Vec<EntryId> {
@@ -33,6 +39,7 @@ impl Shuffle {
             pass: draw(entries, None, rng),
             taken: 0,
             following: Vec::new(),
+            previous: Vec::new(),
         };
         if let Some(played) = played {
             shuffle.take(played, rng);
@@ -80,7 +87,8 @@ impl Shuffle {
         if self.pass.get(self.taken) == Some(&entry) {
             self.taken += 1;
         } else if self.taken >= self.pass.len() && self.following.first() == Some(&entry) {
-            self.pass = std::mem::take(&mut self.following);
+            let next = std::mem::take(&mut self.following);
+            self.previous = std::mem::replace(&mut self.pass, next);
             self.taken = 1;
             self.following = draw(&self.pass, self.pass.last().copied(), rng);
         } else if self.taken >= 2 && self.pass.get(self.taken - 2) == Some(&entry) {
@@ -90,6 +98,32 @@ impl Shuffle {
             self.pass.insert(self.taken, entry);
             self.taken += 1;
         }
+    }
+
+    /// Undoes the taking of `entry`, which was never heard: it is the next one again. The
+    /// entries taken ahead are given back last first. One that is not the last taken, having
+    /// been removed since, is ignored.
+    pub(crate) fn give_back(&mut self, entry: EntryId) {
+        if self.last_taken() == Some(entry) {
+            self.taken -= 1;
+        }
+        if self.taken == 0 {
+            self.reopen_previous();
+        }
+    }
+
+    /// Goes back to the end of the pass before, if there was one, so that this one is again
+    /// the one after it, in the order it was drawn.
+    fn reopen_previous(&mut self) {
+        if self.previous.is_empty() {
+            return;
+        }
+        let mut pass = std::mem::take(&mut self.previous);
+        self.taken = pass.len();
+        let known: HashSet<EntryId> = pass.iter().copied().collect();
+        // Added since that pass ended: still to be played in it.
+        pass.extend(self.pass.iter().filter(|entry| !known.contains(entry)));
+        self.following = std::mem::replace(&mut self.pass, pass);
     }
 
     /// Takes the entry at `at` out of this pass, keeping `taken` pointing at the same place.
@@ -113,6 +147,7 @@ impl Shuffle {
             self.pull(at);
         }
         self.following.retain(|&other| other != entry);
+        self.previous.retain(|&other| other != entry);
     }
 
     #[cfg(test)]

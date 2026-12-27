@@ -849,6 +849,51 @@ mod tests {
         rig.stopped().await;
     }
 
+    #[tokio::test]
+    async fn a_device_lost_after_the_next_pass_was_entered_unheard_still_plays_all_of_it() {
+        let titles = ["a", "b", "c", "d"];
+        let mut model = Sequence::new(SEED);
+        let list = model.create_playlist("list".to_owned());
+        model
+            .append(list, titles.map(good).to_vec())
+            .expect("exists");
+        model.set_order(PlaybackOrder::Shuffle);
+        let passes: Vec<Item> = std::iter::from_fn(|| model.advance()).take(8).collect();
+
+        let mut rig = rig(titles.map(good).to_vec()).await;
+        rig.player
+            .set_order(PlaybackOrder::Shuffle)
+            .await
+            .expect("the player is running");
+        rig.player.play().await.expect("the fixture plays");
+        for _ in 1..titles.len() {
+            rig.player.next().await.expect("the fixture plays");
+        }
+        rig.player
+            .enqueue_tracks(vec![good("queued")])
+            .await
+            .expect("the player is running");
+        rig.player.next().await.expect("the fixture plays");
+        heard(&mut rig, FRAMES - 100).await;
+        // Nothing published says that the engine took the first entry of the next pass. If it
+        // has not yet, there is nothing to give back and the test passes all the same.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        rig.observer.lose();
+        rig.stopped().await;
+        rig.player.play().await.expect("the fixture plays");
+
+        rig.observer.allow(600);
+        for wanted in &passes[titles.len()..] {
+            let wanted = Some(wanted.clone());
+            until_state(&mut rig.state, "the next pass, in order", |s| {
+                s.current == wanted
+            })
+            .await;
+            rig.observer.allow(FRAMES);
+        }
+    }
+
     /// The last block is in the output and the decoder has nothing left.
     #[tokio::test]
     async fn a_device_lost_in_the_last_moments_of_a_track_plays_what_was_left_of_it() {

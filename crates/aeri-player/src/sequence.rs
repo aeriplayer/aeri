@@ -9,8 +9,9 @@
 //! - The cursor is the last entry taken from the order. Taking a queued item leaves it alone, so
 //!   the order resumes where it was. Removing the cursor's entry moves it back one place.
 //! - A natural advance and a skip differ: stop-after-current and repeat-track apply to the first.
-//! - Shuffle keeps two passes, the one playing and the next, so what follows the end of a pass is
-//!   known without drawing.
+//! - Shuffle keeps the pass playing and the next, so what follows the end of a pass is known
+//!   without drawing, and the one before, to go back into it when the next was entered only by
+//!   an entry nobody heard.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -368,13 +369,21 @@ impl Sequence {
         Ok(())
     }
 
-    /// Puts the order back where it was, after it ran ahead to an entry that was never heard:
-    /// at `cursor` in the active playlist, or at its start. An entry that is no longer there is
-    /// ignored.
-    pub(crate) fn return_to(&mut self, cursor: Option<EntryId>) {
+    /// Puts the order back where it was, after it ran ahead to entries that were never heard:
+    /// at `cursor` in the active playlist, or at its start. `unheard` are those entries, in the
+    /// order they were taken, and shuffle has them still to play. An entry that is no longer
+    /// there is ignored.
+    pub(crate) fn return_to(&mut self, cursor: Option<EntryId>, unheard: &[Position]) {
         let Some(active) = self.active else {
             return;
         };
+        if let Some(shuffle) = &mut self.shuffle {
+            for position in unheard.iter().rev() {
+                if position.playlist == active {
+                    shuffle.give_back(position.entry);
+                }
+            }
+        }
         if let Some(entry) = cursor {
             let position = Position {
                 playlist: active,
