@@ -106,6 +106,16 @@ pub(crate) struct Known {
     pub(crate) missing: bool,
 }
 
+impl Known {
+    /// What to write when the file at this row's path, now of this size and time, cannot be read.
+    /// The row keeps its tags, and one marked missing stays so if the file differs: nothing says
+    /// that it is the same track.
+    pub(crate) fn unreadable(&self, size: i64, mtime_ns: i64) -> Option<Found> {
+        (self.missing && self.size == size && self.mtime_ns == mtime_ns)
+            .then_some(Found::Returned { id: self.id })
+    }
+}
+
 type KnownFiles = HashMap<Vec<u8>, Known>;
 
 /// What the scanner tells the writer.
@@ -561,12 +571,9 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "cannot read the file");
             batch.unreadable += 1;
-            // Never read, and back as it was: it is there, though still without tags.
-            if let Some(row) = same
-                && row.missing
-            {
-                batch.files.push(Found::Returned { id: row.id });
-            }
+            batch
+                .files
+                .extend(row.and_then(|row| row.unreadable(size, mtime_ns)));
         }
     }
 }

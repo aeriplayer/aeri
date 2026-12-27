@@ -54,8 +54,8 @@ pub fn resolved(path: &Path) -> PathBuf {
 }
 
 /// A track for each path, in order. A file the library has not read, or that changed, is read
-/// now. One that cannot be read still gets a row, without tags, and one that is not there gets a
-/// row marked missing, so that an entry can always point at it.
+/// now. One that cannot be read keeps the row it has, as in a scan, or gets one without tags, and
+/// one that is not there gets a row marked missing, so that an entry can always point at it.
 fn resolve(
     store: &mut Store,
     paths: &[PathBuf],
@@ -194,9 +194,11 @@ fn plan(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Plan {
     let read = match read {
         Ok(read) => read,
         Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "cannot read the file; its entry keeps no tags");
-            if row.is_some_and(|row| !row.missing) {
-                return Plan::Keep(row.map_or(0, |row| row.id));
+            tracing::warn!(%error, path = %path.display(), "cannot read the file");
+            if let Some(row) = row {
+                return row
+                    .unreadable(size, mtime_ns)
+                    .map_or(Plan::Keep(row.id), Plan::Write);
             }
             TrackRead {
                 track: Track::new(Source::File(path.to_owned())),
