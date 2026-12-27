@@ -17,7 +17,7 @@ use crate::write::{Normalization, WritableTags, WriteError, walk};
 mod tests;
 
 /// How much audio is kept next to the tags at each end: more than any parser looks ahead.
-const AUDIO: usize = 64 * 1024;
+const AUDIO: usize = 65_536;
 
 /// What [`check()`](crate::check) would answer for the file at `path`, which `source` reads.
 pub(super) fn check_from<R: Read + Seek>(
@@ -60,7 +60,7 @@ fn ends<R: Read + Seek>(source: &mut R) -> io::Result<Option<Vec<u8>>> {
             Some(start) if start + AUDIO <= head.len() => break,
             Some(start) => start + AUDIO,
             // The metadata goes on past what was read.
-            None => head.len() * 2,
+            None => head.len() + AUDIO,
         };
     }
 

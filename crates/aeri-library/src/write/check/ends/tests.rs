@@ -263,14 +263,18 @@ fn a_tag_whose_size_is_wrong_gets_the_answer_its_whole_file_gets() {
 
 #[test]
 fn metadata_larger_than_the_first_read_is_read_to_its_end_and_no_further_than_needed() {
+    // Just short of where a read ends, so that the audio has to be read for on its own.
+    let start = 5 * AUDIO - 10;
     let (tags, tag, audio) = mp3();
     let mut padded = tag;
-    padded.resize(padded.len() + 300_000, 0);
-    let length = padded.len() - 10;
-    padded[6..10].copy_from_slice(&syncsafe(length));
+    padded.resize(start, 0);
+    padded[6..10].copy_from_slice(&syncsafe(start - 10));
     let (flac_tags, mut flac) = flac();
     // A `PADDING` block after `STREAMINFO`, which starts the file.
-    let padding = [&[1, 0x04, 0x93, 0xE0][..], &vec![0; 300_000]].concat();
+    let blocks = flac.len() - walk::flac_audio(&flac).expect("its blocks").len();
+    let body = start - blocks - 4;
+    let length = u32::try_from(body).expect("short").to_be_bytes();
+    let padding = [&[1][..], &length[1..], &vec![0; body]].concat();
     flac.splice(42..42, padding);
 
     for (tags, mut bytes) in [(tags, [padded, audio].concat()), (flac_tags, flac)] {

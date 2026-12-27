@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aeri_core::FieldName;
 
@@ -249,6 +249,23 @@ pub enum WriteError {
         /// The frame, comment or picture.
         what: Box<str>,
     },
+}
+
+impl WriteError {
+    /// The file it is about.
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Io { path, .. }
+            | Self::Changed { path }
+            | Self::Unsupported { path }
+            | Self::NotStrict { path, .. }
+            | Self::OneValueOnly { path, .. }
+            | Self::Encode { path, .. }
+            | Self::ReadersDiffer { path, .. }
+            | Self::ReadBack { path, .. }
+            | Self::WouldLose { path, .. } => path,
+        }
+    }
 }
 
 /// Two errors are equal when they say the same of the same file. Of what the operating system

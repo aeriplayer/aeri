@@ -143,6 +143,12 @@ async fn a_file_a_write_would_refuse_is_reported_with_why() {
         panic!("one finding: {:?}", report.findings);
     };
     assert_eq!(finding.path, twice);
+    // The finding has the path beside it, so its words leave it out.
+    assert_eq!(
+        finding.problem.to_string(),
+        "cannot save tags to the file: its tags are damaged (it has more than one ID3v2 tag); \
+         repair them with another tool"
+    );
     assert!(
         matches!(&finding.problem, FileProblem::Refused(error) if matches!(
             &**error,

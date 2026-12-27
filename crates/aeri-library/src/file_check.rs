@@ -86,7 +86,7 @@ pub enum FileProblem {
     },
     /// Writing the file's own tags to it would be refused. A file whose tags cannot be written
     /// at all is not checked: what is wrong with them is in the tags.
-    #[error("{0}")]
+    #[error("{}", unnamed(.0))]
     Refused(Arc<WriteError>),
     /// The copy a write was working on, which a crash left beside the file.
     #[error("left by a write that did not finish; delete it once no write is running")]
@@ -100,6 +100,16 @@ pub enum FileProblem {
         /// What the panic said.
         reason: Box<str>,
     },
+}
+
+/// What `error` says, without the name of the file, which the finding has beside it.
+fn unnamed(error: &WriteError) -> String {
+    let said = error.to_string();
+    let named = format!("cannot write {}: ", error.path().display());
+    said.strip_prefix(&named).map_or_else(
+        || said.clone(),
+        |why| format!("cannot save tags to the file: {why}"),
+    )
 }
 
 /// What the check starts from, as the database has it.
