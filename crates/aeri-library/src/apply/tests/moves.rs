@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use aeri_core::{FolderNote, Source, StayReason};
-use rustix::fs::{XattrFlags, getxattr, setxattr};
+use rustix::fs::{XattrFlags, getxattr, listxattr_query, setxattr};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -389,6 +389,17 @@ fn only_a_move_onto_a_disk_without_attributes_has_a_companion_made() {
 
     assert!(makes_companion(&from, &away.join("Nails/a.flac")));
     assert!(!makes_companion(&from, &world.music().join("Nails/a.flac")));
+}
+
+#[test]
+fn a_file_without_attributes_has_no_companion_made() {
+    let world = World::new();
+    let from = world.put("no-tags.flac", "a.flac");
+    let away = other_disk(&world);
+    // macOS may give every new file an attribute of its own, which nothing can take off again.
+    let attributed = listxattr_query(&from).expect("listed") > 0;
+
+    assert_eq!(makes_companion(&from, &away.join("a.flac")), attributed);
 }
 
 #[tokio::test]
