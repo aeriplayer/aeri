@@ -886,6 +886,64 @@ mod folders {
     }
 
     #[test]
+    fn a_folder_holding_one_that_cannot_be_listed_keeps_its_name() {
+        let disk = Disk::with(&["nails/a.flac", "nails/shut/notes.txt"]);
+        let snapshot = disk.library(&[("nails/a.flac", "Nails")]);
+        let mode = |mode| {
+            fs_err::set_permissions(disk.path("nails/shut"), Permissions::from_mode(mode))
+                .expect("the mode");
+        };
+        mode(0o000);
+
+        let plan = respelled(
+            &snapshot,
+            &disk.paths(&["nails/a.flac"]),
+            "{artist}/{title}",
+        );
+
+        mode(0o700);
+        assert_eq!(disk.changes(&plan), []);
+        assert_eq!(
+            disk.folders(&plan),
+            [keeps("nails", KeepReason::NotAllMove)]
+        );
+    }
+
+    #[test]
+    fn a_link_spelled_another_way_is_not_taken_for_the_folder_it_leads_to() {
+        let disk = Disk::with(&["a.flac", "real/notes.txt"]);
+        fs_err::os::unix::fs::symlink(disk.path("real"), disk.path("nails")).expect("the link");
+        let snapshot = disk.library(&[("a.flac", "Nails")]);
+
+        let plan = respelled(&snapshot, &disk.paths(&["a.flac"]), "{artist}/{title}");
+
+        assert_eq!(disk.changes(&plan), pairs([("a.flac", "real/a.flac")]));
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
+    fn a_new_folder_inside_a_respelled_one_takes_one_spelling_without_a_note() {
+        let disk = Disk::with(&["nails/a.flac", "nails/b.flac"]);
+        let snapshot = disk.library(&[("nails/a.flac", "CD"), ("nails/b.flac", "cd")]);
+
+        let plan = respelled(
+            &snapshot,
+            &disk.paths(&["nails/a.flac", "nails/b.flac"]),
+            "Nails/{artist}/{title}",
+        );
+
+        assert_eq!(
+            disk.changes(&plan),
+            pairs([
+                ("nails/", "Nails/"),
+                ("nails/a.flac", "Nails/CD/a.flac"),
+                ("nails/b.flac", "Nails/CD/b.flac")
+            ])
+        );
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
     fn a_disk_says_whether_two_spellings_are_one_folder() {
         let disk = Disk::with(&[]);
         let (lower, upper) = (OsStr::new("x"), OsStr::new("X"));

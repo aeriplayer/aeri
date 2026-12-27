@@ -34,7 +34,8 @@ pub(crate) struct Intent {
 /// The folders on the disk, listed once each however many files go into them.
 pub(crate) struct Spelling<'a> {
     one_folder: OneFolder<'a>,
-    listed: HashMap<PathBuf, HashSet<OsString>>,
+    /// Each folder's entries, under their names as a disk that ignores case compares them.
+    listed: HashMap<PathBuf, HashMap<OsString, Vec<OsString>>>,
 }
 
 impl<'a> Spelling<'a> {
@@ -79,28 +80,38 @@ impl<'a> Spelling<'a> {
     /// none.
     fn on_disk(&mut self, parent: &Path, name: &OsStr) -> OsString {
         let entries = self.listed.entry(parent.to_owned()).or_insert_with(|| {
-            fs_err::read_dir(parent)
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| Some(entry.ok()?.file_name()))
-                .collect()
+            let mut entries: HashMap<OsString, Vec<OsString>> = HashMap::new();
+            for entry in fs_err::read_dir(parent).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                entries.entry(key(&name)).or_default().push(name);
+            }
+            entries
         });
-        if entries.contains(name) {
+        let Some(alike) = entries.get(&key(name)) else {
             return name.to_owned();
-        }
-        entries
+        };
+        alike
             .iter()
-            .find(|entry| same_name(entry, name) && (self.one_folder)(parent, entry, name))
+            .find(|entry| *entry == name)
+            .or_else(|| {
+                alike
+                    .iter()
+                    .find(|entry| (self.one_folder)(parent, entry, name))
+            })
             .map_or_else(|| name.to_owned(), Clone::clone)
     }
 }
 
+/// `name` as a disk that ignores case and Unicode form compares it; a name that is not text is
+/// its own.
+fn key(name: &OsStr) -> OsString {
+    name.to_str()
+        .map_or_else(|| name.to_owned(), |name| name_key(name).into())
+}
+
 /// Whether two names are one on a disk that ignores case and Unicode form.
 pub(crate) fn same_name(one: &OsStr, other: &OsStr) -> bool {
-    match (one.to_str(), other.to_str()) {
-        (Some(one), Some(other)) => name_key(one) == name_key(other),
-        _ => one == other,
-    }
+    key(one) == key(other)
 }
 
 /// Asks the disk. Where neither folder is there yet, the nearest one above that is says how
@@ -204,13 +215,14 @@ pub(crate) fn settle_new_folders(
             }
         }
         settled.push(name);
-        let differs = settled.as_os_str() != intent.to.as_os_str();
-        if differs {
-            if intent.wanted.as_os_str() == intent.to.as_os_str() {
-                intent.wanted.clone_from(&settled);
-            }
-            intent.to = settled;
-        }
+        // Where `wanted` had no spelling of its own, it takes the settled one.
+        intent.wanted = intent
+            .wanted
+            .components()
+            .zip(intent.to.components().zip(settled.components()))
+            .map(|(wanted, (was, now))| if wanted == was { now } else { wanted })
+            .collect();
+        intent.to = settled;
     }
 }
 
@@ -262,11 +274,8 @@ pub(crate) fn with_folder_names(
         }
     }
     notes.extend(planned.folders().iter().cloned());
-    for note in kept {
-        if !notes.contains(&note) {
-            notes.push(note);
-        }
-    }
+    // A folder kept before is not spelled anew here, so it has no second note.
+    notes.extend(kept);
     ChangeSet::new(changes)
         .expect("a folder is not a file")
         .with_staying(planned.staying().iter().cloned())
@@ -369,7 +378,7 @@ fn folder_names(
         let mut folder = PathBuf::new();
         for (depth, (now, new)) in to.iter().zip(&wanted).enumerate() {
             folder.push(now);
-            if now != new && depth + 1 < to.len() {
+            if now != new {
                 candidates.insert(folder.clone(), depth);
             }
         }

@@ -286,6 +286,20 @@ pub enum ApplyError {
         source: Box<LibraryError>,
     },
 
+    /// The folder has its new name, and the library could not record it.
+    #[error(
+        "{} is now {}, but the library did not record it; scan the library folder",
+        .path.display(), .to.display()
+    )]
+    FolderNotStored {
+        /// What the folder was.
+        path: PathBuf,
+        /// What it is.
+        to: PathBuf,
+        /// Why it was not recorded.
+        source: Box<LibraryError>,
+    },
+
     /// The file's tags cannot be written.
     #[error(transparent)]
     Write(#[from] WriteError),
@@ -438,7 +452,8 @@ fn check_all(
                 Ok(Box::default())
             }
             Change::FolderName { to, tracks } => {
-                prepare_folder(&plan, file.path(), to, tracks)?;
+                let to = in_folder(to, |parent| plan.before_renames(parent));
+                prepare_folder(&plan, file.path(), &to, tracks)?;
                 Ok(Box::default())
             }
         });
@@ -558,17 +573,20 @@ fn apply_all(
                         Ok(Box::default())
                     })
             }
-            Change::FolderName { to, tracks } => prepare_folder(&plan, &path, to, tracks)
-                .and_then(|current| relocate::rename_folder(&current, to))
-                .and_then(|(was, now)| {
-                    unpublished |= store_folder(was, now, writer)?;
-                    // A file may next move from a path only this change made.
-                    if unpublished {
-                        publish_moves(writer);
-                        unpublished = false;
-                    }
-                    Ok(Box::default())
-                }),
+            Change::FolderName { to, tracks } => {
+                let current = in_folder(&path, |parent| plan.after_renames(parent));
+                prepare_folder(&plan, &current, to, tracks)
+                    .and_then(|()| relocate::rename_folder(&current, to))
+                    .and_then(|(was, now)| {
+                        unpublished |= store_folder(was, now, writer)?;
+                        // A file may next move from a path only this change made.
+                        if unpublished {
+                            publish_moves(writer);
+                            unpublished = false;
+                        }
+                        Ok(Box::default())
+                    })
+            }
         };
         match written {
             Ok(normalizations) => {
@@ -647,7 +665,7 @@ fn store_folder(
     });
     answer
         .unwrap_or(Err(LibraryError::Stopped))
-        .map_err(|source| ApplyError::NotStored {
+        .map_err(|source| ApplyError::FolderNotStored {
             path: from,
             to,
             source: Box::new(source),
@@ -731,23 +749,26 @@ fn prepare<'a>(
     Ok(tags)
 }
 
-/// What is looked at before the folder the set names `path` takes the name `to` ends in. `tracks`
-/// are the audio files it was planned with. Returns where the folder is now.
+/// The entry `path` ends in, inside its parent as `named` has it.
+fn in_folder(path: &Path, named: impl FnOnce(&Path) -> PathBuf) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => named(parent).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+/// What is looked at before the folder at `path` takes the name `to` ends in. `tracks` are the
+/// audio files the change was planned with.
 fn prepare_folder(
     plan: &Plan<'_>,
     path: &Path,
     to: &Path,
     tracks: &[PathBuf],
-) -> Result<PathBuf, ApplyError> {
-    let current = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => plan.after_renames(parent).join(name),
-        _ => path.to_owned(),
-    };
+) -> Result<(), ApplyError> {
     let tracks: HashSet<&Path> = tracks.iter().map(PathBuf::as_path).collect();
-    relocate::prepare_folder(&current, to, |file| {
+    relocate::prepare_folder(path, to, |file| {
         tracks.contains(plan.before_renames(file).as_path())
-    })?;
-    Ok(current)
+    })
 }
 
 /// [`prepare`], for the move of the file at `index`, from where it is now to `to`.

@@ -370,15 +370,10 @@ fn is_audio(path: &Path) -> bool {
 /// Gives the folder at `path` the name `to` ends in, and replaces nothing. Returns the path it
 /// had and the one it has, with the symlinks above it resolved, as a scan stores them.
 pub(super) fn rename_folder(path: &Path, to: &Path) -> Result<(PathBuf, PathBuf), ApplyError> {
-    let failed = |source: io::Error| match source.kind() {
-        ErrorKind::AlreadyExists => ApplyError::Exists {
-            path: to.to_owned(),
-        },
-        _ => ApplyError::Move {
-            path: path.to_owned(),
-            to: to.to_owned(),
-            source,
-        },
+    let failed = |source| ApplyError::Move {
+        path: path.to_owned(),
+        to: to.to_owned(),
+        source,
     };
     let (Some(parent), Some(old), Some(new)) = (path.parent(), path.file_name(), to.file_name())
     else {

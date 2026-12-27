@@ -531,6 +531,15 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_changes_its_name_below_one_that_is_not_text() {
+        let path = |name: &[u8]| PathBuf::from(OsString::from_vec(name.to_vec()));
+
+        let change = FileChange::folder_name(path(b"/\xff/a"), STAMP, path(b"/\xff/A"), []);
+
+        assert!(change.is_some());
+    }
+
+    #[test]
     fn a_folder_change_and_a_folder_that_keeps_its_name_are_shown() {
         let change =
             FileChange::folder_name("/m/a".into(), STAMP, "/m/A".into(), []).expect("another case");

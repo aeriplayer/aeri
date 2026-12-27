@@ -384,8 +384,11 @@ async fn a_folder_takes_its_new_name_with_every_track_in_it() {
     let b = world.put("no-tags.mp3", "nails/old/b.mp3");
     // Beside the folder, though its path begins with the folder's.
     let beside = world.put("no-tags.flac", "nails.flac");
-    world.library.scan(world.music()).await.expect("scans");
+    // A cover is no track, nor is what macOS keeps beside one on a disk without attributes.
     let music = world.music();
+    fs_err::write(music.join("nails/cover.jpg"), "a cover").expect("written");
+    fs_err::write(music.join("nails/._a.flac"), "attributes").expect("written");
+    world.library.scan(world.music()).await.expect("scans");
 
     let report = applied(
         &world,
@@ -524,5 +527,30 @@ async fn only_a_folder_takes_a_folders_new_name() {
             ]
         ),
         "{errors:?}"
+    );
+}
+
+/// Where the disk keeps the two spellings apart.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_folder_does_not_take_the_name_of_another() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "nails/a.flac");
+    world.put("no-tags.flac", "Nails/b.flac");
+    let music = world.music();
+    let change = renaming(&music.join("nails"), &music.join("Nails"), &[&a]);
+
+    let checked = world
+        .library
+        .check(Arc::new(ChangeSet::new([change]).expect("one folder")))
+        .await
+        .expect("it is checked");
+
+    let [file] = &*checked.files else {
+        panic!("{checked:?}");
+    };
+    assert!(
+        matches!(file.result, Err(ApplyError::Exists { .. })),
+        "{checked:?}"
     );
 }
