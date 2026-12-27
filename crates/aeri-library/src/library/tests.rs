@@ -544,3 +544,30 @@ fn a_database_that_cannot_use_the_journal_logs_one_warning() {
 
     assert_eq!(warnings, 1);
 }
+
+#[tokio::test]
+async fn a_snapshot_has_the_folders_the_library_was_given_and_keeps_them() {
+    let tree = Tree::new();
+    let music = tree.0.path().join("music");
+    fs_err::create_dir(&music).expect("the folder");
+    let canonical = fs_err::canonicalize(&music).expect("it exists");
+    let library = Library::open(&tree.database(), silent()).expect("opens");
+    let snapshot = library.snapshot();
+    assert_eq!(snapshot.borrow().folders(), [] as [PathBuf; 0]);
+
+    // Nothing is in it: the folder shows all the same.
+    library.scan(music.clone()).await.expect("scans");
+    assert_eq!(
+        snapshot.borrow().folders(),
+        std::slice::from_ref(&canonical)
+    );
+    library.scan(music).await.expect("scans again");
+    assert_eq!(
+        snapshot.borrow().folders(),
+        std::slice::from_ref(&canonical)
+    );
+    drop(library);
+
+    let library = Library::open(&tree.database(), silent()).expect("opens");
+    assert_eq!(library.snapshot().borrow().folders(), [canonical]);
+}

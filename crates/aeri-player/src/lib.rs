@@ -24,6 +24,7 @@ mod actor;
 mod block_on;
 mod config_file;
 mod error;
+mod file_plan;
 mod health;
 mod ids;
 mod locations;
@@ -54,9 +55,10 @@ pub use aeri_library::{
     Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, LibraryError, Normalization, OtherTag,
     RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError, WriteError, copies,
 };
-pub use aeri_script::{Fallbacks, Query};
+pub use aeri_script::{EmptyName, Fallbacks, Format, Query};
 pub use config_file::{ConfigFile, ConfigFileError};
 pub use error::{PlayerError, SequenceError};
+pub use file_plan::{FileAction, FilePlan, PlaceError, Unplaced};
 pub use health::{AlbumField, Finding, FindingKind, tag_findings};
 pub use ids::{EntryId, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};

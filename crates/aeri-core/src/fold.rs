@@ -33,6 +33,12 @@ pub fn fold(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// `text` in composed Unicode (NFC), the form aeri names files in.
+#[must_use]
+pub fn nfc(text: &str) -> Cow<'_, str> {
+    ComposingNormalizer::new_nfc().normalize(text)
+}
+
 /// `name` as a disk that ignores case and Unicode form compares it.
 ///
 /// Two names with one key can be one file there. Accents stay, unlike in [`fold`], so
