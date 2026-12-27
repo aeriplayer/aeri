@@ -48,6 +48,17 @@ struct Offer {
     track: Arc<Track>,
 }
 
+/// How the first track of a start relates to the order and the queue.
+#[derive(Debug, Clone, Copy)]
+enum First {
+    /// The sequence's own choice: it leaves the queue, or moves the order to it.
+    Take,
+    /// The user's choice: the order moves to it, and the queue stays.
+    Jump,
+    /// Carrying on from a resume point: neither moves.
+    Resume,
+}
+
 /// What to do once an autoplaylist has been filled: answer the caller that asked for it.
 type Filled = Box<dyn FnOnce() + Send>;
 
@@ -830,15 +841,16 @@ impl Actor {
         let Some(target) = pick(as_heard.as_ref().unwrap_or(&self.sequence)) else {
             return Ok(());
         };
-        let ahead = as_heard.map(|sequence| std::mem::replace(&mut self.sequence, sequence));
-        let result = self.begin(target, false);
-        // Still holding what it took, the engine plays on: nothing could be started.
-        if let Some(ahead) = ahead
-            && !self.taken.is_empty()
-        {
-            self.sequence = ahead;
+        self.begin(target, false)
+    }
+
+    /// Makes the sequence what [`sequence_as_heard`](Self::sequence_as_heard) says, for good:
+    /// what the engine had only taken will not be played.
+    fn rewind_to_heard(&mut self) {
+        if let Some(sequence) = self.sequence_as_heard() {
+            self.sequence = sequence;
+            self.taken.clear();
         }
-        result
     }
 
     fn handle_playlist(&mut self, command: PlaylistCommand) {
@@ -987,7 +999,7 @@ impl Actor {
             None => {
                 self.prune_resume();
                 if let Some(resume) = self.resume.clone() {
-                    return self.begin_at(resume.item, true, resume.at);
+                    return self.begin_at(resume.item, First::Resume, resume.at);
                 }
                 let first = self
                     .sequence
@@ -1018,6 +1030,7 @@ impl Actor {
     fn stop(&mut self) -> Result<(), PlayerError> {
         block_on(self.engine.stop())?;
         block_on(self.engine.set_next(None))?;
+        self.rewind_to_heard();
         self.resume = None;
         self.forget_playback();
         Ok(())
@@ -1064,21 +1077,37 @@ impl Actor {
     /// Starts `start` now. A track that cannot be opened is skipped for the next one the
     /// order names, until as many have failed in a row as the playlist has entries.
     fn begin(&mut self, start: Item, jump: bool) -> Result<(), PlayerError> {
-        self.begin_at(start, jump, Duration::ZERO)
+        let first = if jump { First::Jump } else { First::Take };
+        self.begin_at(start, first, Duration::ZERO)
     }
 
-    /// As [`begin`](Self::begin), the first track starting `at` into it.
-    fn begin_at(&mut self, start: Item, jump: bool, at: Duration) -> Result<(), PlayerError> {
+    /// As [`begin`](Self::begin), the first track starting `at` into it. The order and the
+    /// queue count from what is being heard, and stay as they are if the engine plays on.
+    fn begin_at(&mut self, start: Item, first: First, at: Duration) -> Result<(), PlayerError> {
+        let ahead = self
+            .sequence_as_heard()
+            .map(|sequence| std::mem::replace(&mut self.sequence, sequence));
+        let result = self.start(start, first, at);
+        // Still holding what it took, the engine plays on: nothing could be started.
+        if let Some(ahead) = ahead
+            && !self.taken.is_empty()
+        {
+            self.sequence = ahead;
+        }
+        result
+    }
+
+    fn start(&mut self, start: Item, first: First, at: Duration) -> Result<(), PlayerError> {
         let mut item = start;
-        let mut first = true;
+        let mut first = Some(first);
         loop {
-            if first && jump {
-                self.sequence.jump_to(item.clone())?;
-            } else {
-                self.sequence.take(item.clone());
+            let how = first.take();
+            match how {
+                Some(First::Jump) => self.sequence.jump_to(item.clone())?,
+                Some(First::Resume) => self.sequence.resume(item.clone())?,
+                Some(First::Take) | None => self.sequence.take(item.clone()),
             }
-            let from = if first { at } else { Duration::ZERO };
-            first = false;
+            let from = if how.is_some() { at } else { Duration::ZERO };
             let Some(track) = self.track_at(&item) else {
                 // Only an entry can be gone.
                 let gone = item.entry().map(|position| position.entry);
@@ -1297,28 +1326,36 @@ impl Actor {
     /// open whatever output is the default now, such as the speakers once headphones are
     /// unplugged. Unlike after a stop, `play` then continues with `track` from `at`.
     fn output_failed(&mut self, track: &Arc<Track>, at: Option<Duration>) {
+        // The engine can name a track before it has said that it is playing it.
+        if self
+            .taken
+            .iter()
+            .any(|offer| Arc::ptr_eq(&offer.track, track))
+        {
+            self.now_playing(track);
+        }
         let Some((item, place)) = self
-            .heard_or_taken(track)
+            .playing
+            .as_ref()
+            .filter(|offer| Arc::ptr_eq(&offer.track, track))
             .map(|offer| (offer.item.clone(), offer.place))
         else {
             tracing::debug!("ignoring a stale output failure");
             return;
         };
-        // Asked before stopping forgets what the engine had taken.
-        let ran_ahead = !self.taken.is_empty();
-        let unheard = self.taken_from_order();
+        // Rewound before stopping, which fails when the engine is gone.
+        self.rewind_to_heard();
         if let Err(error) = self.stop() {
             tracing::warn!(%error, "cannot stop after the output failed");
         }
-        // The order moves on from the track heard, not from one only decoded. A track on its own
-        // has no place in the order to jump to, and nor has a removed entry, so the order first
-        // goes back to where it was.
-        if ran_ahead {
-            self.sequence.return_to(place, &unheard);
-        }
+        // Passing over a file that would not open moved the order past the entry heard, which
+        // was its own choice: it goes back there. A queued entry never was the order's place.
         if self.sequence.current().as_ref() != Some(&item)
-            && let Err(error) = self.sequence.jump_to(item.clone())
+            && item.entry().map(|position| position.entry) == place
         {
+            self.sequence.return_to(place, &[]);
+        }
+        if let Err(error) = self.sequence.resume(item.clone()) {
             tracing::debug!(%error, "the interrupted entry has been removed");
         }
         // Heard to its end: stop-after-current has been honored, as at a natural end.

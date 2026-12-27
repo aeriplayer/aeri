@@ -398,9 +398,9 @@ impl Sequence {
     }
 
     /// Puts the order back where it was, after it ran ahead to entries that were never heard:
-    /// at `cursor` in the active playlist, or at its start. `unheard` are those entries, in the
-    /// order they were taken, and shuffle has them still to play. An entry that is no longer
-    /// there is ignored.
+    /// at `cursor` in the active playlist, or at its start when `cursor` is not in it, as after
+    /// another playlist was made the active one. `unheard` are those entries, in the order they
+    /// were taken, and shuffle has them still to play.
     pub(crate) fn return_to(&mut self, cursor: Option<EntryId>, unheard: &[Position]) {
         let Some(active) = self.active else {
             return;
@@ -412,17 +412,30 @@ impl Sequence {
                 }
             }
         }
-        if let Some(entry) = cursor {
-            let position = Position {
+        let position = cursor
+            .map(|entry| Position {
                 playlist: active,
                 entry,
-            };
-            if self.require_entry(position).is_ok() {
-                self.enter(position);
-            }
-        } else {
-            self.cursor = None;
+            })
+            .filter(|&position| self.require_entry(position).is_ok());
+        match position {
+            Some(position) => self.enter(position),
+            None => self.cursor = None,
         }
+    }
+
+    /// Makes `item` current again, to be played from a resume point. Neither the order nor the
+    /// queue moves: both are already as they were when `item` was interrupted.
+    ///
+    /// # Errors
+    ///
+    /// [`SequenceError`] when the playlist or entry does not exist.
+    pub(crate) fn resume(&mut self, item: Item) -> Result<(), SequenceError> {
+        if let Some(position) = item.entry() {
+            self.require_entry(position)?;
+        }
+        self.current = Some(item);
+        Ok(())
     }
 
     /// Makes `heard` the current item again, and puts `unheard`, the queued items taken after
