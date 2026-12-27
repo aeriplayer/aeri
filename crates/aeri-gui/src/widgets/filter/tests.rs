@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
+use aeri_core::Track;
 use aeri_script::{Fallbacks, Query};
 use gpui_kit::{
-    AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+    AppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    VisualTestContext, point, px,
 };
 
 use super::{Filter, is_chosen};
 use crate::browse::Part;
 use crate::commands::Command;
-use crate::testing::{Rig, add_to_playlist, browse_rig, playlists, redraw};
+use crate::testing::{Rig, add_to_playlist, browse_rig, playlists, press, redraw};
 use crate::tokens;
 use crate::widget::Widget as _;
 use crate::widgets::add_to::Destination;
@@ -36,6 +38,32 @@ fn chosen_len(cx: &VisualTestContext, rig: &Rig) -> usize {
     cx.read_entity(&rig.browse, |browse, _| {
         browse.chosen().map_or(0, |tracks| tracks.len())
     })
+}
+
+/// The titles of the catalog by artist, album and number, which is not the order the library
+/// holds them in.
+const IN_ORDER: [&str; 6] = ["Believe", "Love", "Hate", "Say \"hi\"", "Wild", "Love"];
+
+fn titles(tracks: &[Arc<Track>]) -> Vec<&str> {
+    tracks
+        .iter()
+        .map(|track| track.tags.title().unwrap_or_default())
+        .collect()
+}
+
+/// The middle of the first row.
+fn all_row() -> Point<Pixels> {
+    point(px(100.0), tokens::ROW_HEIGHT * 0.5)
+}
+
+fn pick_add_to_queue(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in ["down", "down", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
 }
 
 #[gpui_kit::test]
@@ -151,25 +179,73 @@ fn one_click_chooses_a_value_and_two_send_it_to_a_new_playlist(app: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn a_double_click_on_all_sends_what_the_other_parts_choose_as_library(app: &mut TestAppContext) {
+fn a_double_click_on_all_sends_the_library_and_plays_it(app: &mut TestAppContext) {
+    let (rig, _view, cx) = harness(app);
+
+    press(cx, all_row(), Modifiers::none(), 2);
+    redraw(cx);
+
+    let sent = rig.sent();
+    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(name, "Library");
+    assert_eq!(titles(tracks), IN_ORDER);
+    assert_eq!(*play, Some(0));
+    assert_eq!(chosen_len(cx, &rig), 0, "nothing is chosen");
+}
+
+#[gpui_kit::test]
+fn all_gives_what_the_other_parts_choose(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app);
-
-    view.update(cx, |view, cx| view.clicked(None, 2, cx));
-    cx.run_until_parked();
-    assert_eq!(rig.sent(), [], "nothing is chosen, so nothing is sent");
-
     let search = Query::parse("title:love", &Fallbacks::default()).expect("a query");
     rig.browse
         .update(cx, |browse, cx| browse.set(Part::Search, Some(search), cx));
+
     view.update(cx, |view, cx| view.clicked(None, 2, cx));
     cx.run_until_parked();
 
     let sent = rig.sent();
-    let [Command::SendToNewPlaylist { name, tracks, .. }] = sent.as_slice() else {
+    let [Command::SendToNewPlaylist { tracks, .. }] = sent.as_slice() else {
         panic!("one send, got {sent:?}");
     };
-    assert_eq!(name, "Library");
     assert_eq!(tracks.len(), 2);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_all_adds_the_library_to_the_playlist_picked(app: &mut TestAppContext) {
+    let (rig, _view, cx) = harness(app);
+    let (state, other) = playlists();
+    rig.session.update(cx, |session, _| *session = state);
+    redraw(cx);
+    let viewed = cx.read_entity(&rig.viewed, |viewed, _| *viewed);
+
+    add_to_playlist(cx, all_row(), 2);
+
+    let sent = rig.sent();
+    let [Command::Append { playlist, tracks }] = sent.as_slice() else {
+        panic!("one append, got {sent:?}");
+    };
+    assert_eq!(*playlist, other);
+    assert_eq!(titles(tracks), IN_ORDER);
+    assert_eq!(chosen_len(cx, &rig), 0, "nothing is chosen");
+    assert_eq!(cx.read_entity(&rig.viewed, |viewed, _| *viewed), viewed);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_all_queues_the_library(app: &mut TestAppContext) {
+    let (rig, _view, cx) = harness(app);
+    let viewed = cx.read_entity(&rig.viewed, |viewed, _| *viewed);
+
+    pick_add_to_queue(cx, all_row());
+
+    let sent = rig.sent();
+    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+        panic!("one enqueue, got {sent:?}");
+    };
+    assert_eq!(titles(tracks), IN_ORDER);
+    assert_eq!(chosen_len(cx, &rig), 0, "nothing is chosen");
+    assert_eq!(cx.read_entity(&rig.viewed, |viewed, _| *viewed), viewed);
 }
 
 #[gpui_kit::test]
@@ -217,15 +293,7 @@ fn the_menu_adds_a_value_to_the_playlist_picked_and_chooses_nothing(app: &mut Te
 fn the_menu_queues_a_values_tracks(app: &mut TestAppContext) {
     let (rig, _view, cx) = harness(app);
     redraw(cx);
-    let at = point(px(100.0), tokens::ROW_HEIGHT * 3.5);
-
-    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-    redraw(cx);
-    for key in ["down", "down", "enter"] {
-        cx.simulate_keystrokes(key);
-        redraw(cx);
-    }
+    pick_add_to_queue(cx, point(px(100.0), tokens::ROW_HEIGHT * 3.5));
 
     let sent = rig.sent();
     let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
