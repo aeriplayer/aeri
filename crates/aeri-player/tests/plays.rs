@@ -153,7 +153,7 @@ mod tests {
 
     /// The folder of the track playing.
     fn playing(state: &PlayerState) -> Option<String> {
-        let current = state.current?;
+        let current = state.current.as_ref()?.entry()?;
         let playlist = state
             .playlists
             .iter()

@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{PlaybackOrder, ReplayGainMode, Volume};
+use aeri_core::{PlaybackOrder, ReplayGainMode, Track, Volume};
 
-use crate::ids::{PlaylistId, Position};
+use crate::ids::{Item, PlaylistId};
 use crate::playlist::Playlist;
 
 /// Where to move the playing track to.
@@ -19,12 +19,12 @@ pub enum Seek {
     Back(Duration),
 }
 
-/// Where a restored session, or a failure of the output, left off: the entry, and how far into
-/// its track. `play` starts it there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a restored session, or a failure of the output, left off: what was playing, and how
+/// far into its track. `play` starts it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumePoint {
-    /// The entry that was playing.
-    pub position: Position,
+    /// The entry or track that was playing.
+    pub item: Item,
     /// How far into its track.
     pub at: Duration,
 }
@@ -40,13 +40,13 @@ pub struct PlayerState {
     pub playlists: Arc<[Arc<Playlist>]>,
     /// The playlist the playback order is read from.
     pub active: Option<PlaylistId>,
-    /// The entry being heard. It may have been removed from its playlist since.
-    pub current: Option<Position>,
+    /// The entry or track being heard. An entry may have been removed from its playlist since.
+    pub current: Option<Item>,
     /// Where `play` will start, when the player was restored part-way through a track, or the
     /// output failed during one or could not be opened for one.
     pub resume: Option<ResumePoint>,
-    /// The queued entries, the first to play first.
-    pub queue: Arc<[Position]>,
+    /// What is queued, the first to play first.
+    pub queue: Arc<[Item]>,
     /// How the active playlist is played through.
     pub order: PlaybackOrder,
     /// Whether playback stops when the current entry ends.
@@ -55,4 +55,20 @@ pub struct PlayerState {
     pub volume: Volume,
     /// Which `ReplayGain` value is applied.
     pub replay_gain: ReplayGainMode,
+}
+
+impl PlayerState {
+    /// The track of `item`: its own, or that of the entry, unless the entry has been removed.
+    #[must_use]
+    pub fn track<'a>(&'a self, item: &'a Item) -> Option<&'a Arc<Track>> {
+        match item {
+            Item::Entry(position) => self
+                .playlists
+                .iter()
+                .find(|playlist| playlist.id() == position.playlist)?
+                .get(position.entry)
+                .map(|entry| &entry.track),
+            Item::Track(track) => Some(track),
+        }
+    }
 }

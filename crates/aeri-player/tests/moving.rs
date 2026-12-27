@@ -11,14 +11,19 @@ mod tests {
     use aeri_core::{FileChange, PlaybackState, Source};
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
-        ApplyError, ApplyReport, ChangeSet, EntryId, FileAction, FileStamp, Player, PlayerState,
-        PlaylistId, Query,
+        ApplyError, ApplyReport, ChangeSet, EntryId, FileAction, FileStamp, Item, Player,
+        PlayerState, PlaylistId, Query,
     };
     use aeri_script::Format;
     use tempfile::TempDir;
     use tokio::time::timeout;
 
     const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// The entry `item` is, unless it is a track on its own.
+    fn entry_of(item: &Item) -> Option<EntryId> {
+        item.entry().map(|position| position.entry)
+    }
 
     struct World {
         directory: TempDir,
@@ -211,8 +216,11 @@ mod tests {
         assert!(exists(&new) && !exists(&old));
         let moved = vec![(ids[0], new.clone()), (ids[1], new.clone())];
         assert_eq!(world.entries(list), moved);
-        assert_eq!(world.state().queue[0].entry, ids[1]);
-        assert_eq!(world.state().current.map(|at| at.entry), Some(ids[0]));
+        assert_eq!(world.state().queue.first().and_then(entry_of), Some(ids[1]));
+        assert_eq!(
+            world.state().current.as_ref().and_then(entry_of),
+            Some(ids[0])
+        );
         assert_eq!(world.library(), std::slice::from_ref(&new));
         world
             .until("the autoplaylist", |state| {
@@ -229,9 +237,12 @@ mod tests {
             .await;
         assert_eq!(world.entries(list), moved);
         assert_eq!(world.entries(auto), [(in_auto, new)]);
-        assert_eq!(world.state().queue[0].entry, ids[1]);
+        assert_eq!(world.state().queue.first().and_then(entry_of), Some(ids[1]));
         assert_eq!(
-            world.state().resume.map(|resume| resume.position.entry),
+            world
+                .state()
+                .resume
+                .and_then(|resume| entry_of(&resume.item)),
             Some(ids[0])
         );
     }
@@ -272,7 +283,7 @@ mod tests {
         // The engine says what it plays before the player has heard of it.
         world
             .until("the second entry", |state| {
-                state.current.map(|at| at.entry) == Some(ids[1])
+                state.current.as_ref().and_then(entry_of) == Some(ids[1])
             })
             .await;
     }

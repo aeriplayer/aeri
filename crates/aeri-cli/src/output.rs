@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use aeri_core::{PlaybackState, Transport, Volume};
 use aeri_player::{
-    Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind,
+    Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind, Item,
     Normalization, PlaybackOrder, PlayerState, Playlist, Position, Restored, UnmeasuredError,
     Unplaced,
 };
@@ -51,7 +51,10 @@ pub(crate) struct Status {
 impl Status {
     pub(crate) fn of(state: &PlayerState) -> Self {
         Self {
-            place: place(&state.playlists, state.current),
+            place: place(
+                &state.playlists,
+                state.current.as_ref().and_then(Item::entry),
+            ),
             order: state.order,
             volume: state.volume,
             stop_after_current: state.stop_after_current,
