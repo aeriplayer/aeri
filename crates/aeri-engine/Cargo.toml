@@ -25,14 +25,7 @@ tokio.workspace       = true
 tracing.workspace     = true
 
 [dev-dependencies]
-aeri-audio = { workspace = true, features = ["test-util"] }
-proptest   = { workspace = true }
-tokio      = { workspace = true, features = ["macros", "rt", "time"] }
-
-[[test]]
-name              = "engine"
-required-features = ["test-util"]
-
-[[test]]
-name              = "boundaries"
-required-features = ["test-util"]
+# The crate itself: turns `test-util` on for its test targets, and for no normal build.
+aeri-engine = { workspace = true, features = ["test-util"] }
+proptest    = { workspace = true }
+tokio       = { workspace = true, features = ["macros", "rt", "time"] }

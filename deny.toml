@@ -83,6 +83,7 @@ allow-wildcard-paths = true
 # Which crates may depend on which.
 deny = [
     { crate = "aeri-engine", wrappers = [
+        "aeri-engine",
         "aeri-player",
     ] },
     { crate = "aeri-audio", wrappers = [

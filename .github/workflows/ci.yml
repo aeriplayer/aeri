@@ -133,7 +133,7 @@ jobs:
       - name: cargo clippy
         run: prek run --all-files --stage pre-commit --group target
 
-      - name: Tests, doctests, rustdoc, feature powerset
+      - name: Tests, doctests, rustdoc, feature powerset, per-crate targets
         run: prek run --all-files --stage pre-push --group target
 
   coverage:

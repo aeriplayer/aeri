@@ -24,7 +24,8 @@ priorities:
   doctest: 31
   doc: 32
   features: 33
-  deny: 34
+  targets: 34
+  deny: 35
   manual: 40
 
 update:
@@ -207,6 +208,18 @@ repos:
         stages: [pre-push]
         groups: [target]
         priority: features
+
+      # Beside `cargo-hack`, not a flag on it: `--all-targets` would check its libraries with their
+      # dev-dependencies. The other hooks' `--all-features` hides a feature a crate's tests forget.
+      - id: cargo-hack-targets
+        name: cargo hack (each crate's targets on their own)
+        language: system
+        entry: cargo hack check --workspace --all-targets --locked
+        always_run: true
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [target]
+        priority: targets
 
       - id: coverage
         name: coverage (cargo llvm-cov)
