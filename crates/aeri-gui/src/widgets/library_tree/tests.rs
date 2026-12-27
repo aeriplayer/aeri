@@ -1,6 +1,7 @@
 use aeri_script::Fallbacks;
 use gpui_kit::{
-    AppContext as _, Entity, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    AppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    VisualTestContext, point, px,
 };
 
 use super::{LibraryTree, arrow};
@@ -354,4 +355,25 @@ fn a_node_closed_while_the_library_changes_is_counted_again_when_opened(app: &mu
         shown(cx, &view)[1],
         (vec!["Cher".to_owned(), "Believe".to_owned()], 1)
     );
+}
+
+#[gpui_kit::test]
+fn the_menu_queues_a_nodes_tracks(app: &mut TestAppContext) {
+    let (rig, _view, cx) = harness(app);
+    redraw(cx);
+    let at = row(2);
+
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in ["down", "down", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
+
+    let sent = rig.sent();
+    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+        panic!("one enqueue, got {sent:?}");
+    };
+    assert_eq!(tracks.len(), 1);
 }

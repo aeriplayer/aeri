@@ -19,6 +19,7 @@ use crate::intern::Interner;
 use crate::plays;
 use crate::read::TrackRead;
 use crate::scan;
+use crate::store;
 
 /// Every track whose file is present, immutable and shared by `Arc`.
 ///
@@ -30,6 +31,7 @@ pub struct Snapshot {
     stamps: Box<[Option<FileStamp>]>,
     /// Indices into `tracks`, ordered by path; built the first time a path is looked up.
     by_path: OnceLock<Box<[usize]>>,
+    folders: Arc<[PathBuf]>,
 }
 
 impl Snapshot {
@@ -53,7 +55,23 @@ impl Snapshot {
             tracks: tracks.into(),
             stamps: stamps.into(),
             by_path: OnceLock::new(),
+            folders: Arc::default(),
         }
+    }
+
+    /// This snapshot with `folders` as the library's.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn with_folders(mut self, folders: Vec<PathBuf>) -> Self {
+        self.folders = folders.into();
+        self
+    }
+
+    /// The folders the library has been given to scan, resolved, in the order they were added.
+    /// One may be inside another.
+    #[must_use]
+    pub fn folders(&self) -> &[PathBuf] {
+        &self.folders
     }
 
     /// The tracks, in the order they were first added to the library.
@@ -127,13 +145,17 @@ impl Entry {
 /// Every present track by its row id, in id order: what snapshots are built from, and what the
 /// writer updates as batches commit, so that publishing copies and queries nothing.
 #[derive(Debug, Default)]
-pub(crate) struct Catalog(BTreeMap<i64, Entry>);
+pub(crate) struct Catalog {
+    tracks: BTreeMap<i64, Entry>,
+    /// Shared with each snapshot, and replaced when a folder is added.
+    folders: Arc<[PathBuf]>,
+}
 
 impl Catalog {
     /// A snapshot of the catalog: one pointer and one stamp per track.
     pub(crate) fn snapshot(&self) -> Snapshot {
         let (tracks, stamps): (Vec<_>, Vec<_>) = self
-            .0
+            .tracks
             .values()
             .map(|entry| (Arc::clone(&entry.track), entry.stamp))
             .unzip();
@@ -141,25 +163,36 @@ impl Catalog {
             tracks: tracks.into(),
             stamps: stamps.into(),
             by_path: OnceLock::new(),
+            folders: Arc::clone(&self.folders),
         }
     }
 
+    /// Adds a folder of the library; whether it was not there yet.
+    pub(crate) fn add_folder(&mut self, folder: &Path) -> bool {
+        let new = !self.folders.iter().any(|known| known == folder);
+        if new {
+            let folders = self.folders.iter().cloned();
+            self.folders = folders.chain([folder.to_owned()]).collect();
+        }
+        new
+    }
+
     pub(crate) fn insert(&mut self, id: i64, entry: Entry) {
-        self.0.insert(id, entry);
+        self.tracks.insert(id, entry);
     }
 
     pub(crate) fn get(&self, id: i64) -> Option<&Arc<Track>> {
-        self.0.get(&id).map(|entry| &entry.track)
+        self.tracks.get(&id).map(|entry| &entry.track)
     }
 
     pub(crate) fn remove(&mut self, id: i64) {
-        self.0.remove(&id);
+        self.tracks.remove(&id);
     }
 
     /// Gives a track its plays. A snapshot already published keeps the track as it was.
     /// Whether the catalog has the track.
     pub(crate) fn set_plays(&mut self, id: i64, plays: Option<Plays>) -> bool {
-        self.0
+        self.tracks
             .get_mut(&id)
             .map(|entry| Arc::make_mut(&mut entry.track).plays = plays)
             .is_some()
@@ -221,7 +254,10 @@ pub(crate) fn load(
         })?
         .peekable();
 
-    let mut catalog = Catalog::default();
+    let mut catalog = Catalog {
+        folders: store::folders(connection)?.into(),
+        ..Catalog::default()
+    };
     for row in track_rows {
         let (id, (mut track, stamp)) = row?;
         let mut pairs = Vec::new();
@@ -397,5 +433,13 @@ mod tests {
             .map(|track| track.source.to_string())
             .collect();
         assert_eq!(order, ["/m/c.flac", "/m/a.flac"]);
+    }
+
+    #[cfg(feature = "test-util")]
+    #[test]
+    fn a_snapshot_made_for_a_test_has_the_folders_it_is_given() {
+        let snapshot = Snapshot::from_tracks(Vec::new()).with_folders(vec!["/music".into()]);
+
+        assert_eq!(snapshot.folders(), [PathBuf::from("/music")]);
     }
 }

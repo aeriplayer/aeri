@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::testing::{arrived_change, next_change, panic_on_read, silent};
-use crate::{Library, LibraryError};
+use crate::{Library, LibraryError, StoredItem};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -588,13 +588,13 @@ mod control {
         let (scan, _scan_reply) = scan_job();
         let (tracks, _tracks_reply) = oneshot::channel();
         for job in [
-            Job::Edit(Edit::SetQueue(vec![1])),
+            Job::Edit(Edit::SetQueue(vec![StoredItem::Entry(1)])),
             scan,
             Job::Tracks {
                 paths: Vec::new(),
                 reply: tracks,
             },
-            Job::Edit(Edit::SetQueue(vec![2])),
+            Job::Edit(Edit::SetQueue(vec![StoredItem::Entry(2)])),
             Job::Shutdown,
         ] {
             sender.send(job).expect("queued");
@@ -611,7 +611,7 @@ mod control {
                     Job::Edit(Edit::SetQueue(first)),
                     Job::Edit(Edit::SetQueue(second)),
                     Job::Shutdown,
-                ] if *first == [1] && *second == [2]
+                ] if *first == [StoredItem::Entry(1)] && *second == [StoredItem::Entry(2)]
             ),
             "{left:?}"
         );

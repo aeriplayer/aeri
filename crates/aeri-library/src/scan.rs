@@ -215,6 +215,8 @@ fn scan(
             return Some(Err(LibraryError::database(&canonical, source)));
         }
     };
+    let added = store.rooted(&canonical);
+    let published = store.published();
 
     let (sender, receiver) = sync_channel(IN_FLIGHT);
     let walker = canonical.clone();
@@ -270,6 +272,13 @@ fn scan(
     drop(receiver);
     if scanner.join().is_err() {
         tracing::error!("the library scan thread panicked");
+    }
+    // A new root shows in the snapshot even when the scan found nothing to publish.
+    if added
+        && store.published() == published
+        && let Err(source) = store.publish()
+    {
+        return Some(Err(LibraryError::database(&canonical, source)));
     }
     if let Some(Ok(done)) = &outcome {
         tracing::info!(report = ?done, root = %canonical.display(), "scan finished");

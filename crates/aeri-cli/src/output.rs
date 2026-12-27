@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use aeri_core::{PlaybackState, Transport, Volume};
 use aeri_player::{
-    Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind,
+    Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind, Item,
     Normalization, PlaybackOrder, PlayerState, Playlist, Position, Restored, UnmeasuredError,
+    Unplaced,
 };
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
@@ -50,7 +51,10 @@ pub(crate) struct Status {
 impl Status {
     pub(crate) fn of(state: &PlayerState) -> Self {
         Self {
-            place: place(&state.playlists, state.current),
+            place: place(
+                &state.playlists,
+                state.current.as_ref().and_then(Item::entry),
+            ),
             order: state.order,
             volume: state.volume,
             stop_after_current: state.stop_after_current,
@@ -348,6 +352,32 @@ pub(crate) fn refused(unwritable: usize, files: usize) -> String {
 /// A file that `--skip-unwritable` leaves as it is. Why is in the lines of the check.
 pub(crate) fn left_out(path: &Path) -> String {
     format!("left out {}", Quoted(path))
+}
+
+/// A file with a folder, now or where it goes, that the format spells differently only in case or Unicode form.
+pub(crate) fn kept_folder(path: &Path) -> String {
+    format!(
+        "{}: a folder of its path keeps its name, which differs from the format's only in \
+         case or Unicode form",
+        Quoted(path)
+    )
+}
+
+/// A file the format gives no destination, and why.
+pub(crate) fn unplaced(unplaced: &Unplaced) -> String {
+    format!(
+        "no destination for {}: {}",
+        Quoted(&unplaced.path),
+        unplaced.reason
+    )
+}
+
+/// Why nothing moved when some files have no destination.
+pub(crate) fn nothing_moved_without(files: usize) -> String {
+    format!(
+        "no destination for {}; nothing was written",
+        counted_files(files)
+    )
 }
 
 /// A file a `ReplayGain` scan has no values for, and why.

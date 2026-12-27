@@ -127,6 +127,29 @@ A function that tests something returns an empty text when true and nothing (mis
 - `strip_prefix` and `swap_prefix` look at the first word only, ignoring case and accents, and only when something follows it. `abbr` takes the first letter of each word and the whole number of a word that starts with a digit: `Blink 182` is `B182`, `AC/DC` is `AD`, `3rd Eye` is `3E`. `caps` and `abbr` use the words above, and neither was modeled on foobar2000, whose `$abbr` and `$caps` take a word to be whatever is between spaces.
 - `pad`'s fill is the first character of its argument, or a space when it is empty.
 
+## Path formats
+
+`aeri rename` and `aeri move` build each file's path from its tags with a format. It is an ordinary format with these rules on top.
+
+- **A `/` typed in the format separates folders.** A `/` that comes from a tag, or from anything inside braces, becomes `_`, so `AC/DC` never makes a folder. A `/` inside a section that is hidden goes with it.
+- **aeri adds the file's own extension,** unchanged.
+- **Names work on every common disk.** `\ : * ? " < > |` and control characters become `_`, as do a leading dot, a trailing dot or space, and a name Windows reserves (`CON`, `NUL`, `COM1` and the like, whatever follows a dot). So `What's Going On?` is `What's Going On_`. Names are written in composed Unicode (NFC).
+- **A name longer than 255 bytes is cut** at a character boundary, before the extension.
+- **An empty folder or file name is refused,** naming the track.
+- **Two files with the same destination are refused,** both named. Destinations are compared ignoring case and Unicode form. No file is ever replaced.
+- **A folder whose name differs only in case or Unicode form keeps its name,** and the file stays in it.
+
+**Rename** keeps the file in its folder and uses the last part of the path. **Move** puts the whole path under the library folder the track is in (the outermost one, when folders are inside one another), or under the folder `--to` gives.
+
+The format is `--format`, or else `format` in the `[files]` section of `config.toml` (see [Fields](#fields) for where that file is). A missing section takes the default:
+
+```toml
+[files]
+format = '{albumartist}[ \[{country}\]]/[({date}) ]{album} \[{codec}\]/[{if(gt(totaldiscs, 1), discnumber)}.][{num(tracknumber, 2)} ]{title}'
+```
+
+It gives `Nails/(2024) Every Bridge Burning [FLAC]/01 Imposing Will.flac`. The country is the `COUNTRY` tag, the disc number appears only when `TOTALDISCS` is above 1, and a track without a `DATE` leaves it out, brackets included.
+
 ## Queries
 
 ```text

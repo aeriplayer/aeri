@@ -1,6 +1,7 @@
 //! The matches a scan would not make by itself, for the owner of the library to accept.
 //!
-//! Only a track that a playlist holds, the queue's included, and whose file is gone has one. Its
+//! Only a track that a playlist or the queue holds, or that was playing on its own, and whose
+//! file is gone has one. Its
 //! candidates are the files there that have the same audio, and the same length when both are
 //! known. A track that lost its file before its audio was stored has those with the same
 //! format, length, title, artist and album. The matches are not stored: they are found when
@@ -50,22 +51,39 @@ struct Pair {
     file: (i64, PathBuf),
 }
 
-const SAME_AUDIO: &str = "SELECT gone.id, gone.path, found.id, found.path \
-    FROM track AS gone JOIN track AS found \
-    ON found.audio = gone.audio AND found.id <> gone.id AND found.missing = 0 \
-    AND coalesce(found.duration_ns = gone.duration_ns, 1) \
-    WHERE length(gone.audio) > 0 AND gone.id IN (SELECT track_id FROM playlist_entry)";
+/// The rows that something of the user's refers to, as the table `held`.
+macro_rules! held {
+    () => {
+        "held(id) AS (SELECT track_id FROM playlist_entry \
+         UNION SELECT track_id FROM queue WHERE track_id IS NOT NULL \
+         UNION SELECT current_track FROM player_state WHERE current_track IS NOT NULL) "
+    };
+}
+
+const SAME_AUDIO: &str = concat!(
+    "WITH ",
+    held!(),
+    "SELECT gone.id, gone.path, found.id, found.path \
+     FROM track AS gone JOIN track AS found \
+     ON found.audio = gone.audio AND found.id <> gone.id AND found.missing = 0 \
+     AND coalesce(found.duration_ns = gone.duration_ns, 1) \
+     WHERE length(gone.audio) > 0 AND gone.id IN (SELECT id FROM held)"
+);
 
 // The held rows are gathered first and the library is read once against them: joined the other
 // way, SQLite reads every row once for each held one, seconds for a large library.
-const BEFORE_AUDIO_WAS_STORED: &str = "WITH gone AS MATERIALIZED (\
-    SELECT id, path, codec, duration_ns FROM track \
-    WHERE audio IS NULL AND id IN (SELECT track_id FROM playlist_entry)) \
-    SELECT gone.id, gone.path, found.id, found.path \
-    FROM track AS found CROSS JOIN gone \
-    ON found.codec = gone.codec AND found.duration_ns = gone.duration_ns \
-    AND found.id <> gone.id \
-    WHERE found.missing = 0";
+const BEFORE_AUDIO_WAS_STORED: &str = concat!(
+    "WITH ",
+    held!(),
+    ", gone AS MATERIALIZED (\
+     SELECT id, path, codec, duration_ns FROM track \
+     WHERE audio IS NULL AND id IN (SELECT id FROM held)) \
+     SELECT gone.id, gone.path, found.id, found.path \
+     FROM track AS found CROSS JOIN gone \
+     ON found.codec = gone.codec AND found.duration_ns = gone.duration_ns \
+     AND found.id <> gone.id \
+     WHERE found.missing = 0"
+);
 
 fn joined(connection: &Connection, query: &str) -> rusqlite::Result<Vec<Pair>> {
     connection

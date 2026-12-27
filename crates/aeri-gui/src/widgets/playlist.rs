@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
-use aeri_player::{EntryId, Job, PlayerState, PlaylistId, Position, Seek, Snapshot};
+use aeri_player::{EntryId, Item, Job, PlayerState, PlaylistId, Position, Seek, Snapshot};
 use aeri_script::{Direction, Fallbacks, Format, Key, SortKey};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -481,11 +481,13 @@ impl PlaylistView {
 
     fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
         self.sync(cx);
+        let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist) else {
+            self.add_selected(Destination::Queue, cx);
+            return;
+        };
+        let playlist = playlist.id();
         let entries = self.selected_entries();
-        if let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist)
-            && !entries.is_empty()
-        {
-            let playlist = playlist.id();
+        if !entries.is_empty() {
             self.commands
                 .send(Command::Enqueue { playlist, entries }, cx);
         }
@@ -677,7 +679,7 @@ impl PlaylistView {
             .clone()
             .map(|index| shown.rows.get(index).copied())
             .collect();
-        let current = self.session.read(cx).current;
+        let current = self.session.read(cx).current.as_ref().and_then(Item::entry);
         let mut elements = Vec::with_capacity(places.len());
         for (index, place) in range.zip(places) {
             let element = match place {
@@ -784,17 +786,14 @@ impl PlaylistView {
             });
         }
         let (view, session) = (cx.entity().downgrade(), self.session.clone());
-        let queueable = source.playlist().is_some();
         Self::drop_zone(row, at, cx)
             .context_menu(move |menu, window, cx| {
                 let view = view.clone();
-                let mut menu = add_to::submenu(menu, &session, window, cx, move |to, cx| {
+                let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| {
                     view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
                 });
-                if queueable {
-                    menu = menu.menu("Add to queue", Box::new(AddToQueue));
-                }
-                menu.menu("Edit tags…", Box::new(EditTags))
+                menu.menu("Add to queue", Box::new(AddToQueue))
+                    .menu("Edit tags…", Box::new(EditTags))
                     .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
             })
             .into_any_element()

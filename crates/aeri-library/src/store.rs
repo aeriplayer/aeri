@@ -71,13 +71,12 @@ impl Store {
 
     /// The roots the library has been given, as they were stored.
     pub(crate) fn roots(&self) -> rusqlite::Result<Vec<PathBuf>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT path FROM root ORDER BY id")?;
-        let rows = statement.query_map([], |row| {
-            Ok(PathBuf::from(OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)))
-        })?;
-        rows.collect()
+        folders(&self.connection)
+    }
+
+    /// Takes a root the database now holds into the catalog; whether it is a new one.
+    pub(crate) fn rooted(&mut self, root: &Path) -> bool {
+        self.catalog.add_folder(root)
     }
 
     /// The roots and the paths of the rows, for a check of the files.
@@ -174,6 +173,15 @@ impl Store {
     pub(crate) const fn published(&self) -> u64 {
         self.published
     }
+}
+
+/// The roots the database holds, in the order they were added.
+pub(crate) fn folders(connection: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
+    let mut statement = connection.prepare("SELECT path FROM root ORDER BY id")?;
+    let rows = statement.query_map([], |row| {
+        Ok(PathBuf::from(OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)))
+    })?;
+    rows.collect()
 }
 
 #[cfg(test)]

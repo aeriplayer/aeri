@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
-use aeri_player::{Player, PlayerConfig, PlaylistId, ReplayGainOptions};
+use aeri_player::{FileAction, Player, PlayerConfig, PlaylistId, ReplayGainOptions};
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
 use crossterm::event::KeyEvent;
@@ -104,6 +104,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             )
             .await
         }
+        Command::Rename { files } => {
+            relocate(cli.database, cli.config, files, FileAction::Rename).await
+        }
+        Command::Move { files, to } => {
+            relocate(cli.database, cli.config, files, FileAction::Move { to }).await
+        }
         Command::Replaygain {
             query,
             again,
@@ -149,6 +155,15 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         ),
     }?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn relocate(
+    database: Option<PathBuf>,
+    config: Option<PathBuf>,
+    files: args::Files,
+    action: FileAction,
+) -> Result<()> {
+    commands::relocate(&open(database, config)?, files, action).await
 }
 
 /// A player on the library at `database` with the settings at `config`, each at its default place

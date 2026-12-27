@@ -62,17 +62,59 @@ async fn four_entries() -> (World, Vec<PathBuf>) {
     (world, paths)
 }
 
-fn state() -> State {
+fn state() -> State<PathBuf> {
     State {
         active: Some(1),
+        cursor: Some(12),
         resume: Some(Resume {
-            entry: 12,
+            item: StoredItem::Entry(12),
             position: Duration::from_millis(83_500),
         }),
         order: PlaybackOrder::RepeatPlaylist,
         volume: Volume::from_linear(0.5).expect("a volume"),
         replay_gain: ReplayGainMode::Track,
     }
+}
+
+fn entries(ids: &[u64]) -> Vec<StoredItem<PathBuf>> {
+    ids.iter().copied().map(StoredItem::Entry).collect()
+}
+
+/// The queued entries; a track on its own is not one.
+fn entry_queue(session: &Session) -> Vec<u64> {
+    session
+        .queue
+        .iter()
+        .filter_map(|item| match item {
+            StoredItem::Entry(id) => Some(*id),
+            StoredItem::Track(_) => None,
+        })
+        .collect()
+}
+
+fn queued(world: &World) -> Vec<u64> {
+    entry_queue(&world.library.session().expect("loads"))
+}
+
+/// The stored state with a track on its own named by its path, as it is written.
+fn stored_state(session: &Session) -> Option<State<PathBuf>> {
+    let state = session.state.clone()?;
+    Some(State {
+        active: state.active,
+        cursor: state.cursor,
+        resume: state.resume.map(|resume| Resume {
+            item: match resume.item {
+                StoredItem::Entry(id) => StoredItem::Entry(id),
+                StoredItem::Track(track) => {
+                    StoredItem::Track(track.source.file().expect("a file").to_owned())
+                }
+            },
+            position: resume.position,
+        }),
+        order: state.order,
+        volume: state.volume,
+        replay_gain: state.replay_gain,
+    })
 }
 
 #[test]
@@ -253,7 +295,7 @@ async fn removing_an_entry_removes_it_from_the_queue() {
     let (world, _) = four_entries().await;
     world
         .library
-        .edit(Edit::SetQueue(vec![12, 10, 12]))
+        .edit(Edit::SetQueue(entries(&[12, 10, 12])))
         .expect("queued");
 
     world
@@ -264,7 +306,7 @@ async fn removing_an_entry_removes_it_from_the_queue() {
         })
         .expect("queued");
 
-    assert_eq!(world.library.session().expect("loads").queue, [10]);
+    assert_eq!(queued(&world), [10]);
 }
 
 #[tokio::test]
@@ -273,15 +315,15 @@ async fn the_queue_is_replaced_whole_and_may_hold_an_entry_twice() {
 
     world
         .library
-        .edit(Edit::SetQueue(vec![13, 10, 13]))
+        .edit(Edit::SetQueue(entries(&[13, 10, 13])))
         .expect("queued");
-    assert_eq!(world.library.session().expect("loads").queue, [13, 10, 13]);
+    assert_eq!(queued(&world), [13, 10, 13]);
 
     world
         .library
-        .edit(Edit::SetQueue(vec![11]))
+        .edit(Edit::SetQueue(entries(&[11])))
         .expect("queued");
-    assert_eq!(world.library.session().expect("loads").queue, [11]);
+    assert_eq!(queued(&world), [11]);
 
     world
         .library
@@ -296,7 +338,10 @@ async fn the_state_comes_back_as_it_was_written() {
 
     world.library.edit(Edit::SetState(state())).expect("queued");
 
-    assert_eq!(world.library.session().expect("loads").state, Some(state()));
+    assert_eq!(
+        stored_state(&world.library.session().expect("loads")),
+        Some(state())
+    );
 }
 
 #[tokio::test]
@@ -308,9 +353,15 @@ async fn a_state_with_nothing_to_resume_comes_back_so() {
         ..state()
     };
 
-    world.library.edit(Edit::SetState(state)).expect("queued");
+    world
+        .library
+        .edit(Edit::SetState(state.clone()))
+        .expect("queued");
 
-    assert_eq!(world.library.session().expect("loads").state, Some(state));
+    assert_eq!(
+        stored_state(&world.library.session().expect("loads")),
+        Some(state)
+    );
 }
 
 #[tokio::test]
@@ -322,9 +373,15 @@ async fn writing_the_state_again_replaces_it() {
         ..state()
     };
 
-    world.library.edit(Edit::SetState(later)).expect("queued");
+    world
+        .library
+        .edit(Edit::SetState(later.clone()))
+        .expect("queued");
 
-    assert_eq!(world.library.session().expect("loads").state, Some(later));
+    assert_eq!(
+        stored_state(&world.library.session().expect("loads")),
+        Some(later)
+    );
     let rows: i64 = world
         .raw()
         .query_row("SELECT COUNT(*) FROM player_state", [], |row| row.get(0))
@@ -362,7 +419,7 @@ async fn everything_survives_closing_and_opening_the_library() {
     let (world, paths) = four_entries().await;
     world
         .library
-        .edit(Edit::SetQueue(vec![11, 13]))
+        .edit(Edit::SetQueue(entries(&[11, 13])))
         .expect("queued");
     world.library.edit(Edit::SetState(state())).expect("queued");
 
@@ -370,8 +427,8 @@ async fn everything_survives_closing_and_opening_the_library() {
     let session = world.library.session().expect("loads");
 
     assert_eq!(ids(&world, 0), [10, 11, 12, 13]);
-    assert_eq!(session.queue, [11, 13]);
-    assert_eq!(session.state, Some(state()));
+    assert_eq!(entry_queue(&session), [11, 13]);
+    assert_eq!(stored_state(&session), Some(state()));
     assert_eq!(
         session.playlists[0].entries[1].track.source,
         Source::File(paths[1].clone())
@@ -414,7 +471,7 @@ async fn an_edit_that_cannot_be_written_changes_nothing_and_later_edits_still_ar
         .expect("queued");
     world
         .library
-        .edit(Edit::SetQueue(vec![10, 777]))
+        .edit(Edit::SetQueue(entries(&[10, 777])))
         .expect("queued");
     append(&world, 1, &[(14, &paths[1])]);
 
@@ -516,7 +573,7 @@ async fn deleting_a_playlist_takes_its_entries_its_queue_places_and_its_hold_on_
     append(&world, 2, &[(20, &paths[1])]);
     world
         .library
-        .edit(Edit::SetQueue(vec![10, 20, 11]))
+        .edit(Edit::SetQueue(entries(&[10, 20, 11])))
         .expect("queued");
     world.library.edit(Edit::SetState(state())).expect("queued");
 
@@ -529,7 +586,7 @@ async fn deleting_a_playlist_takes_its_entries_its_queue_places_and_its_hold_on_
     assert_eq!(session.playlists.len(), 1);
     assert_eq!(session.playlists[0].id, 2);
     assert_eq!(ids(&world, 0), [20]);
-    assert_eq!(session.queue, [20]);
+    assert_eq!(entry_queue(&session), [20]);
     let kept = session.state.expect("the state is still stored");
     assert_eq!(kept.active, None);
     assert_eq!(kept.resume, None);

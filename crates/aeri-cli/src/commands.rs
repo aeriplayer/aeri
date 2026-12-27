@@ -8,12 +8,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_player::{
-    ChangeSet, Job, JobKind, PathKind, PlayerError, PlaylistId, ReplayGainOptions, ReplayGainPlan,
-    TagEdits, TagSelection, read_paths,
+    ChangeSet, FileAction, Job, JobKind, PathKind, PlayerError, PlaylistId, ReplayGainOptions,
+    ReplayGainPlan, TagEdits, TagSelection, read_paths,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::sync::watch;
 
+use crate::args::Files;
 use crate::log;
 use crate::output;
 use crate::script;
@@ -178,6 +179,45 @@ pub(crate) async fn tag(
         .filter_map(|track| track.source.file().map(Path::to_owned));
     let changes = TagSelection::new(&snapshot, paths)?.plan(edits);
     review(player, changes, write, skip_unwritable).await
+}
+
+/// Shows where `action` would put the files of the tracks the query matches, checks each
+/// move, and with `--write` makes them, as [`review`] does. One track with no destination stops
+/// them all.
+pub(crate) async fn relocate(
+    player: &aeri_player::Player,
+    files: Files,
+    action: FileAction,
+) -> Result<()> {
+    let Files {
+        query,
+        format,
+        write,
+    } = files;
+    let fallbacks = player.fallbacks();
+    let query = script::query(&query, &fallbacks)?;
+    let format = match format {
+        Some(format) => script::format(&format, &fallbacks)?,
+        None => player.files_format(),
+    };
+    // The paths, their tags and their stamps must all come from this one snapshot.
+    let snapshot = player.library().borrow().clone();
+    let paths = aeri_script::search(&query, snapshot.tracks())
+        .iter()
+        .filter_map(|track| track.source.file().map(Path::to_owned))
+        .collect();
+    let plan = player.plan_files(snapshot, paths, action, format).await?;
+    for path in &plan.kept_folders {
+        writeln!(io::stdout(), "{}", output::kept_folder(path))?;
+    }
+    if !plan.unplaced.is_empty() {
+        write!(io::stdout(), "{}", plan.changes)?;
+        for unplaced in &plan.unplaced {
+            writeln!(io::stderr(), "{}", output::unplaced(unplaced))?;
+        }
+        bail!(output::nothing_moved_without(plan.unplaced.len()));
+    }
+    review(player, plan.changes, write, false).await
 }
 
 /// Measures what [`ReplayGainPlan`] takes from the tracks `query` matches, names the files that
