@@ -4,7 +4,7 @@
 //! plays after what, and the playback engine, whose slot it keeps filled
 //!. Frontends depend on this crate and on nothing beneath it.
 //!
-//! [`tag_findings`] reports what is wrong in the tags of a library snapshot, duplicates included.
+//! [`tag_findings`] reports what is wrong in the tags of a library snapshot, duplicates included, and [`Player::check_files`] what is wrong on disk.
 //!
 //! What the tag editor decides is here too, as pure code, so that both frontends decide it
 //! alike: a [`TagSelection`] says what each field of some files holds, and turns [`TagEdits`]
@@ -24,6 +24,7 @@ mod actor;
 mod block_on;
 mod config_file;
 mod error;
+mod file_plan;
 mod health;
 mod ids;
 mod locations;
@@ -51,14 +52,16 @@ pub use aeri_core::{ChangeSet, FileStamp, Job, JobId, JobKind, PlaybackOrder, St
 pub use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};
 pub use aeri_library::{
     Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyReason,
-    Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, LibraryError, Normalization, OtherTag,
-    RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError, WriteError, copies,
+    Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, FileProblem, LibraryError,
+    Normalization, OtherTag, RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError,
+    WriteError, copies,
 };
-pub use aeri_script::{Fallbacks, Query};
+pub use aeri_script::{EmptyName, Fallbacks, Format, Query};
 pub use config_file::{ConfigEditError, ConfigFile, ConfigFileError};
 pub use error::{PlayerError, SequenceError};
-pub use health::{AlbumField, Finding, FindingKind, tag_findings};
-pub use ids::{EntryId, PlaylistId, Position};
+pub use file_plan::{FileAction, FilePlan, PlaceError, Unplaced};
+pub use health::{AlbumField, Finding, FindingKind, HealthReport, tag_findings};
+pub use ids::{EntryId, Item, PlaylistId, Position};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
 pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};
 pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, is_playlist, read_paths};

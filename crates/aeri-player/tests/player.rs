@@ -14,7 +14,7 @@ mod tests {
     };
     use aeri_engine::{EngineError, FakeSink, FakeSinkObserver, SinkCall};
     use aeri_player::{
-        EntryId, PlaybackOrder, Player, PlayerError, PlayerState, PlaylistId, Position, Seek,
+        EntryId, Item, PlaybackOrder, Player, PlayerError, PlayerState, PlaylistId, Position, Seek,
         Sequence,
     };
     use tokio::sync::watch;
@@ -52,11 +52,11 @@ mod tests {
     }
 
     impl Rig {
-        fn at(&self, index: usize) -> Position {
-            Position {
+        fn at(&self, index: usize) -> Item {
+            Item::Entry(Position {
                 playlist: self.list,
                 entry: self.ids[index],
-            }
+            })
         }
 
         async fn current_is(&mut self, index: usize) -> PlayerState {
@@ -248,7 +248,14 @@ mod tests {
             .expect("exists");
         model.set_order(PlaybackOrder::Shuffle);
         let expected: Vec<EntryId> = (0..4)
-            .map(|_| model.advance().expect("shuffle never ends").entry)
+            .map(|_| {
+                model
+                    .advance()
+                    .expect("shuffle never ends")
+                    .entry()
+                    .expect("an entry")
+                    .entry
+            })
             .collect();
 
         let mut rig = rig(vec![good("a"), good("b"), good("c"), good("d")]).await;
@@ -260,10 +267,10 @@ mod tests {
         rig.player.play().await.expect("the fixture plays");
 
         for (index, entry) in expected.iter().enumerate() {
-            let wanted = Some(Position {
+            let wanted = Some(Item::Entry(Position {
                 playlist: rig.list,
                 entry: *entry,
-            });
+            }));
             until_state(&mut rig.state, "the next shuffled entry", |s| {
                 s.current == wanted
             })
@@ -305,6 +312,130 @@ mod tests {
     }
 
     // ---- 4: stop after current ----
+
+    fn loose(state: &PlayerState) -> Option<&str> {
+        match &state.current {
+            Some(Item::Track(track)) => track.tags.first("TITLE"),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_state_gives_the_track_of_an_entry() {
+        let rig = rig(vec![good("a"), good("b")]).await;
+
+        let state = rig.state.borrow().clone();
+        let second = rig.at(1);
+        let found = state.track(&second).expect("the entry is there");
+
+        assert_eq!(found.tags.title(), Some("b"));
+    }
+
+    #[tokio::test]
+    async fn a_queued_file_plays_next_and_then_the_order_resumes() {
+        let mut rig = rig(vec![good("a"), good("b")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.current_is(0).await;
+        rig.player
+            .enqueue_tracks(vec![good("loose")])
+            .await
+            .expect("the player is running");
+
+        rig.observer.allow(FRAMES + 500);
+        let state = until_state(&mut rig.state, "the queued file", |s| {
+            loose(s) == Some("loose")
+        })
+        .await;
+        assert_eq!(state.queue.len(), 0);
+        rig.observer.allow(FRAMES);
+        rig.current_is(1).await;
+        rig.observer.release();
+        rig.stopped().await;
+
+        assert_eq!(frames(&rig.observer), 3 * FRAMES);
+    }
+
+    /// Playing `a`, the first of `a`, `b` and `c`, and then the queued file.
+    async fn playing_a_queued_file_after_the_first() -> Rig {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.current_is(0).await;
+        rig.player
+            .enqueue_tracks(vec![good("loose")])
+            .await
+            .expect("the player is running");
+        rig.player.next().await.expect("skips");
+        assert_eq!(loose(&rig.state.borrow()), Some("loose"));
+        rig
+    }
+
+    #[tokio::test]
+    async fn previous_from_a_queued_file_goes_to_where_the_order_was() {
+        let rig = playing_a_queued_file_after_the_first().await;
+
+        rig.player.previous().await.expect("goes back");
+
+        assert_eq!(rig.state.borrow().current, Some(rig.at(0)));
+    }
+
+    #[tokio::test]
+    async fn skipping_a_queued_file_goes_on_from_where_the_order_was() {
+        let rig = playing_a_queued_file_after_the_first().await;
+
+        rig.player.next().await.expect("skips");
+
+        assert_eq!(rig.state.borrow().current, Some(rig.at(1)));
+    }
+
+    #[tokio::test]
+    async fn stop_after_current_stops_at_the_end_of_a_queued_file() {
+        let mut rig = playing_a_queued_file_after_the_first().await;
+        rig.player
+            .set_stop_after_current(true)
+            .await
+            .expect("the player is running");
+
+        rig.observer.release();
+        rig.stopped().await;
+
+        assert!(!rig.state.borrow().stop_after_current);
+    }
+
+    #[tokio::test]
+    async fn a_queued_file_that_fails_is_skipped() {
+        let mut rig = rig(vec![good("a"), good("b")]).await;
+        rig.player
+            .enqueue_tracks(vec![missing("gone"), good("loose")])
+            .await
+            .expect("the player is running");
+
+        rig.player.play().await.expect("the next one plays");
+
+        until_state(&mut rig.state, "the file after it", |s| {
+            loose(s) == Some("loose")
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn queued_files_play_with_no_playlist_at_all_past_one_that_fails() {
+        let mut rig = rig(Vec::new()).await;
+        rig.player
+            .delete_playlist(rig.list)
+            .await
+            .expect("it exists");
+        rig.player
+            .enqueue_tracks(vec![missing("gone"), good("loose")])
+            .await
+            .expect("the player is running");
+
+        rig.player.play().await.expect("the next one plays");
+
+        until_state(&mut rig.state, "the file after it", |s| {
+            loose(s) == Some("loose")
+        })
+        .await;
+    }
 
     #[tokio::test]
     async fn stop_after_current_stops_at_the_end_of_the_track_and_the_flag_clears() {
@@ -423,15 +554,15 @@ mod tests {
     #[tokio::test]
     async fn shuffle_goes_back_within_the_pass_and_not_before_its_start() {
         let rig = playing(PlaybackOrder::Shuffle).await;
-        let first = rig.state.borrow().current.expect("playing");
+        let first = rig.state.borrow().current.clone().expect("playing");
 
         rig.player.previous().await.expect("nothing to do is fine");
-        assert_eq!(rig.state.borrow().current, Some(first));
+        assert_eq!(rig.state.borrow().current, Some(first.clone()));
         rig.player.next().await.expect("next plays");
-        let second = rig.state.borrow().current.expect("playing");
+        let second = rig.state.borrow().current.clone().expect("playing");
         assert_ne!(first, second);
         rig.player.previous().await.expect("previous plays");
-        assert_eq!(rig.state.borrow().current, Some(first));
+        assert_eq!(rig.state.borrow().current, Some(first.clone()));
         rig.player.stop().await.expect("stop is answered");
     }
 
@@ -618,8 +749,13 @@ mod tests {
         rig.stopped().await;
 
         assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
-        let resume = rig.state.borrow().resume.expect("somewhere to continue");
-        assert_eq!((resume.position, resume.at), (rig.at(0), at));
+        let resume = rig
+            .state
+            .borrow()
+            .resume
+            .clone()
+            .expect("somewhere to continue");
+        assert_eq!((resume.item, resume.at), (rig.at(0), at));
 
         rig.player.play().await.expect("the fixture plays");
         rig.current_is(0).await;
@@ -659,8 +795,13 @@ mod tests {
         rig.stopped().await;
 
         assert_eq!(configures(&rig.observer), 1, "it carried on by itself");
-        let resume = rig.state.borrow().resume.expect("somewhere to continue");
-        assert_eq!((resume.position, resume.at), (rig.at(0), at));
+        let resume = rig
+            .state
+            .borrow()
+            .resume
+            .clone()
+            .expect("somewhere to continue");
+        assert_eq!((resume.item, resume.at), (rig.at(0), at));
         rig.player.play().await.expect("the fixture plays");
         rig.observer.release();
         rig.stopped().await;
@@ -685,8 +826,13 @@ mod tests {
         rig.observer.lose();
         rig.stopped().await;
 
-        let resume = rig.state.borrow().resume.expect("somewhere to continue");
-        assert_eq!(resume.position, rig.at(0));
+        let resume = rig
+            .state
+            .borrow()
+            .resume
+            .clone()
+            .expect("somewhere to continue");
+        assert_eq!(resume.item, rig.at(0));
         rig.player.play().await.expect("the fixture plays");
         rig.current_is(0).await;
         rig.observer.allow(600);
@@ -791,8 +937,13 @@ mod tests {
         let mut rig = rig(vec![good("a"), good("b")]).await;
         rig.observer.refuse();
         cannot_open_the_output(&rig.player.play().await);
-        let resume = rig.state.borrow().resume.expect("somewhere to continue");
-        assert_eq!((resume.position, resume.at), (rig.at(0), Duration::ZERO));
+        let resume = rig
+            .state
+            .borrow()
+            .resume
+            .clone()
+            .expect("somewhere to continue");
+        assert_eq!((resume.item, resume.at), (rig.at(0), Duration::ZERO));
 
         rig.observer.accept();
         rig.player.play().await.expect("the fixture plays");
@@ -803,7 +954,7 @@ mod tests {
     #[tokio::test]
     async fn playing_with_still_no_output_keeps_where_the_lost_device_left_off() {
         let mut rig = interrupted_in_the_second().await;
-        let left_off = rig.state.borrow().resume;
+        let left_off = rig.state.borrow().resume.clone();
         rig.observer.refuse();
 
         cannot_open_the_output(&rig.player.play().await);

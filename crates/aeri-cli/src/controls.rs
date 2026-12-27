@@ -231,7 +231,10 @@ mod tests {
             let rig = rig(3).await;
             rig.player.play().await.expect("plays");
             let at = |index: usize| rig.state().playlists[0].entries()[index].id;
-            let current = |rig: &Rig| rig.state().current.map(|position| position.entry);
+            let current = |rig: &Rig| {
+                let item = rig.state().current?;
+                Some(item.entry()?.entry)
+            };
             assert_eq!(current(&rig), Some(at(0)));
 
             rig.apply(Action::Next).await.expect("applied");

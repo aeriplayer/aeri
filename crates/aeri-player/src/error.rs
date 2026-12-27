@@ -55,6 +55,14 @@ pub enum PlayerError {
     #[error(transparent)]
     ReadPaths(#[from] crate::paths::ReadPathsError),
 
+    /// Files a change cannot be planned for.
+    #[error(transparent)]
+    Unplannable(#[from] crate::tag_edit::UnplannableError),
+
+    /// The folder to move files to could not be made into a full path.
+    #[error("cannot use the folder to move to")]
+    Destination(#[source] std::io::Error),
+
     /// The playlist file exists and was not to be overwritten.
     #[error("{} already exists", .0.display())]
     Exists(std::path::PathBuf),

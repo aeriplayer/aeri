@@ -32,30 +32,15 @@ pub(crate) fn panic_on_read(path: &Path, reads: usize) {
 
 type Watch = Arc<dyn Fn() + Send + Sync>;
 
-/// What to run before each read of a file under a folder.
-static WATCHES: Mutex<Vec<(PathBuf, Watch)>> = Mutex::new(Vec::new());
-
-fn watches() -> MutexGuard<'static, Vec<(PathBuf, Watch)>> {
-    WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Runs `watch` as each file under `folder` is about to be read, on the thread reading it: how a
 /// test acts at a known point of a scan.
 pub(crate) fn on_read_under(folder: &Path, watch: impl Fn() + Send + Sync + 'static) {
-    watches().push((folder.to_owned(), Arc::new(watch)));
+    crate::hooks::on_read_under(folder, move |_| watch());
 }
 
 /// Called by the reader as it starts on `path`.
 pub(crate) fn trip(path: &Path) {
-    // The locks are released before a watch runs and before the panic.
-    let watching: Vec<Watch> = watches()
-        .iter()
-        .filter(|(folder, _)| path.starts_with(folder))
-        .map(|(_, watch)| Arc::clone(watch))
-        .collect();
-    for watch in watching {
-        watch();
-    }
+    // The lock is released before the panic.
     let due = match faults().entry(path.to_owned()) {
         Entry::Occupied(mut fault) if *fault.get() > 0 => {
             *fault.get_mut() -= 1;

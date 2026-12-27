@@ -215,6 +215,8 @@ fn scan(
             return Some(Err(LibraryError::database(&canonical, source)));
         }
     };
+    let added = store.rooted(&canonical);
+    let published = store.published();
 
     let (sender, receiver) = sync_channel(IN_FLIGHT);
     let walker = canonical.clone();
@@ -270,6 +272,13 @@ fn scan(
     drop(receiver);
     if scanner.join().is_err() {
         tracing::error!("the library scan thread panicked");
+    }
+    // A new root shows in the snapshot even when the scan found nothing to publish.
+    if added
+        && store.published() == published
+        && let Err(source) = store.publish()
+    {
+        return Some(Err(LibraryError::database(&canonical, source)));
     }
     if let Some(Ok(done)) = &outcome {
         tracing::info!(report = ?done, root = %canonical.display(), "scan finished");
@@ -339,16 +348,15 @@ struct Listing {
     complete: bool,
 }
 
-/// The walk of `root`. It passes over names that start with a dot, except on the way to a file
-/// that has a row.
-fn walk(root: &Path, known: &KnownFiles) -> jwalk::WalkDir {
+/// The walk of `root`, where `known` are the files that have a row. It passes over names that
+/// start with a dot, except on the way to such a file, and for the names `also` picks.
+pub(crate) fn walk<'a>(
+    root: &Path,
+    known: impl Iterator<Item = &'a Path>,
+    also: fn(&OsStr) -> bool,
+) -> jwalk::WalkDir {
     let kept: HashSet<PathBuf> = known
-        .keys()
-        .flat_map(|path| {
-            Path::new(OsStr::from_bytes(path))
-                .ancestors()
-                .take_while(|ancestor| *ancestor != root)
-        })
+        .flat_map(|path| path.ancestors().take_while(|ancestor| *ancestor != root))
         .filter(|path| path.file_name().is_some_and(is_dotted))
         .map(Path::to_owned)
         .collect();
@@ -359,7 +367,9 @@ fn walk(root: &Path, known: &KnownFiles) -> jwalk::WalkDir {
             if depth.is_some() {
                 children.retain(|child| {
                     child.as_ref().ok().is_none_or(|entry| {
-                        !is_dotted(entry.file_name()) || kept.contains(&entry.path())
+                        !is_dotted(entry.file_name())
+                            || kept.contains(&entry.path())
+                            || !entry.file_type().is_dir() && also(entry.file_name())
                     })
                 });
             }
@@ -368,6 +378,10 @@ fn walk(root: &Path, known: &KnownFiles) -> jwalk::WalkDir {
 
 fn is_dotted(name: &OsStr) -> bool {
     name.as_bytes().starts_with(b".")
+}
+
+fn known_paths(known: &KnownFiles) -> impl Iterator<Item = &Path> {
+    known.keys().map(|path| Path::new(OsStr::from_bytes(path)))
 }
 
 /// Collects the files among `entries`, a walk of `root`, that the scan looks at: those with a row,
@@ -427,7 +441,7 @@ fn scan_tree(
     let Some(Listing {
         candidates,
         complete,
-    }) = list(walk(root, known), root, known, halt)
+    }) = list(walk(root, known_paths(known), |_| false), root, known, halt)
     else {
         return send(Message::Stopped);
     };
@@ -470,7 +484,7 @@ fn scan_tree(
 struct Unheard;
 
 /// Whether a scan of `root` adds the file at `path`, which has no row.
-fn is_new_audio(path: &Path, root: &Path) -> bool {
+pub(crate) fn is_new_audio(path: &Path, root: &Path) -> bool {
     // A folder kept for a file with a row holds others that are still passed over.
     path.strip_prefix(root)
         .is_ok_and(|below| !below.iter().any(is_dotted))

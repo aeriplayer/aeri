@@ -18,6 +18,7 @@ test-util = []
 [dependencies]
 aeri-core.workspace          = true
 fs-err.workspace             = true
+jiff                         = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 jwalk.workspace              = true
 lofty.workspace              = true
 notify.workspace             = true

@@ -106,6 +106,35 @@ pub(crate) enum Command {
         skip_unwritable: bool,
     },
 
+    /// Rename the files of the tracks of the library that a query matches, each by the last part
+    /// of the path a format gives it. Shows what would change; nothing is renamed without
+    /// `--write`.
+    ///
+    /// The file stays in its folder and keeps its extension, and its track keeps its places in
+    /// the playlists and the queue. No file is replaced.
+    Rename {
+        #[command(flatten)]
+        files: Files,
+    },
+
+    /// Move the files of the tracks of the library that a query matches, each to the path a
+    /// format gives it. Shows what would change; nothing is moved without `--write`.
+    ///
+    /// The path starts at the library folder the track is in, or at `--to`. A file keeps its
+    /// extension, and its track keeps its places in the playlists and the queue. Folders are
+    /// made as needed. No file is replaced, and none is moved to another disk.
+    ///
+    /// A folder whose name differs from the format's only in case or Unicode form keeps its
+    /// name. Only the chosen files move: other files in their folders, such as covers, stay.
+    Move {
+        #[command(flatten)]
+        files: Files,
+
+        /// The folder to move under, in place of the library folder each track is in.
+        #[arg(long, value_name = "DIR")]
+        to: Option<PathBuf>,
+    },
+
     /// Measure how loud the tracks and albums of the library that a query matches are, and show
     /// the `ReplayGain` values each track would get. Nothing is written without `--write`, and a
     /// later run measures again.
@@ -145,11 +174,13 @@ pub(crate) enum Command {
         skip_unwritable: bool,
     },
 
-    /// Report what is wrong in the tags of the library: missing fields, values aeri refuses to
+    /// Report what is wrong in the library. In the tags: missing fields, values aeri refuses to
     /// write, numbers above their totals, albums whose tracks disagree, and tracks held more than
-    /// once, judged by their tags. Nothing is changed.
+    /// once, judged by their tags. In the library's folders: files and folders that cannot be
+    /// read, files that are not FLAC or MP3 or are damaged, and copies a crashed write left.
+    /// Nothing is changed.
     ///
-    /// It reports the tags as the last scan read them.
+    /// It reports the tags as the last scan read them, and reads every file in the folders.
     ///
     /// Exits with 0 when there is nothing to report, 1 when there is, and 2 when it could not do
     /// its work.
@@ -236,6 +267,24 @@ impl Command {
             _ => ExitCode::FAILURE,
         }
     }
+}
+
+/// The files `rename` and `move` act on, and how they are named.
+#[derive(Debug, Args)]
+pub(crate) struct Files {
+    /// The query, quoted so the shell passes it as one argument; `""` is the whole library.
+    /// One that starts with `-` must follow `--`.
+    #[arg(value_name = "QUERY")]
+    pub(crate) query: String,
+
+    /// The path, as a format in which a `/` makes a folder. By default `format` in the
+    /// `[files]` section of the settings file. Quote it in single quotes.
+    #[arg(long, value_name = "FORMAT")]
+    pub(crate) format: Option<String>,
+
+    /// Make the changes shown.
+    #[arg(long)]
+    pub(crate) write: bool,
 }
 
 /// What `tag` does to each matched track. Each flag can be repeated.

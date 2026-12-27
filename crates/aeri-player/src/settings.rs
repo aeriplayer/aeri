@@ -1,5 +1,5 @@
 //! The settings file, `config.toml`: what the user can change about aeri without
-//! rebuilding it. For now it holds the fallback table of the script language.
+//! rebuilding it: the fallback table of the script language, and the format that names files.
 //!
 //! The file is created with the defaults in full, and after that changed only as the user changes
 //! a setting in aeri (see [`ConfigFile`]). A section missing from it
@@ -8,12 +8,34 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use aeri_script::Fallbacks;
+use aeri_script::{Fallbacks, Format};
 use serde::Deserialize;
+use toml::Spanned;
 
 use crate::config_file::{ConfigFile, ConfigFileError};
+
+/// Where a file goes when the user gives no format.
+const DEFAULT_FILES_FORMAT: &str = r"{albumartist}[ \[{country}\]]/[({date}) ]{album} \[{codec}\]/[{if(gt(totaldiscs, 1), discnumber)}.][{num(tracknumber, 2)} ]{title}";
+
+/// What the settings file says.
+#[derive(Debug, Clone)]
+pub(crate) struct Settings {
+    pub(crate) fallbacks: Fallbacks,
+    /// Where a renamed or moved file goes.
+    pub(crate) files: Format,
+}
+
+impl Settings {
+    /// `fallbacks`, and every other setting as a file without its section has it.
+    pub(crate) fn with_fallbacks(fallbacks: Fallbacks) -> Self {
+        let files = Format::parse(DEFAULT_FILES_FORMAT, &fallbacks)
+            .expect("the default format parses with any fallbacks");
+        Self { fallbacks, files }
+    }
+}
 
 /// Why the settings file could not be used.
 #[derive(Debug, thiserror::Error)]
@@ -70,15 +92,22 @@ pub enum SettingsError {
 struct File {
     /// `None` when the file has no such section, which is not the same as an empty one.
     fallbacks: Option<BTreeMap<String, Vec<String>>>,
+    files: Option<Files>,
 }
 
-/// The fallback table in the file at `path`. A file that does not exist is created first, holding
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Files {
+    format: Spanned<String>,
+}
+
+/// The settings in the file at `path`. A file that does not exist is created first, holding
 /// the defaults.
 ///
 /// # Errors
 ///
 /// [`SettingsError`], naming the file and, for a file that is not valid, the line.
-pub(crate) fn load(path: &Path) -> Result<Fallbacks, SettingsError> {
+pub(crate) fn load(path: &Path) -> Result<Settings, SettingsError> {
     let file = ConfigFile::open(path, &default_text())?;
     parse(path, file.text())
 }
@@ -92,21 +121,37 @@ impl From<ConfigFileError> for SettingsError {
     }
 }
 
-fn parse(path: &Path, text: &str) -> Result<Fallbacks, SettingsError> {
-    let file: File = toml::from_str(text).map_err(|error| SettingsError::Parse {
+fn parse(path: &Path, text: &str) -> Result<Settings, SettingsError> {
+    let invalid = |span: Option<Range<usize>>, message: String| SettingsError::Parse {
         path: path.to_owned(),
-        line: error
-            .span()
+        line: span
             .and_then(|span| text.get(..span.start))
             .map_or(1, |before| before.matches('\n').count() + 1),
-        message: error.message().to_owned(),
-    })?;
-
-    let Some(entries) = file.fallbacks else {
-        return Ok(Fallbacks::defaults());
+        message,
     };
+    let file: File =
+        toml::from_str(text).map_err(|error| invalid(error.span(), error.message().to_owned()))?;
+
+    let fallbacks = match file.fallbacks {
+        Some(entries) => table(path, &entries)?,
+        None => Fallbacks::defaults(),
+    };
+    let Some(Files { format }) = file.files else {
+        return Ok(Settings::with_fallbacks(fallbacks));
+    };
+    let files = Format::parse(format.get_ref(), &fallbacks).map_err(|error| {
+        invalid(
+            Some(format.span()),
+            format!("`format` is not a format: {error}"),
+        )
+    })?;
+    Ok(Settings { fallbacks, files })
+}
+
+/// The `[fallbacks]` section as a table.
+fn table(path: &Path, entries: &BTreeMap<String, Vec<String>>) -> Result<Fallbacks, SettingsError> {
     let mut fallbacks = Fallbacks::default();
-    for (name, chain) in &entries {
+    for (name, chain) in entries {
         if name.is_empty() || chain.iter().any(String::is_empty) {
             return Err(SettingsError::EmptyName {
                 path: path.to_owned(),
@@ -129,6 +174,12 @@ fn default_text() -> String {
          [fallbacks]\n",
     );
     text.push_str(&table_text(&Fallbacks::defaults()));
+    text.push_str(
+        "\n# Where `aeri rename` and `aeri move` put a file when no format is given. A `/` makes a\n\
+         # folder. Keep the single quotes, so that each backslash stays as written.\n\
+         [files]\n",
+    );
+    let _ = writeln!(text, "format = '{DEFAULT_FILES_FORMAT}'");
     text
 }
 
