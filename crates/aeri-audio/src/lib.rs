@@ -9,7 +9,7 @@
 mod bridge;
 #[cfg(target_os = "macos")]
 mod coreaudio;
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 mod fake;
 #[cfg(test)]
 mod no_alloc;
@@ -23,6 +23,6 @@ pub use coreaudio::CoreAudioSink;
 #[cfg(target_os = "linux")]
 pub use pipewire::PipeWireSink;
 
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 pub use fake::{FakeSink, FakeSinkObserver, SinkCall};
 pub use sink::{OutputSink, SinkError};

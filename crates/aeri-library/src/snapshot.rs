@@ -37,7 +37,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// A snapshot of `tracks`, in that order, for tests of what reads a snapshot: the library
     /// publishes the real ones.
-    #[cfg(feature = "test-util")]
+    #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn from_tracks(tracks: Vec<Arc<Track>>) -> Self {
         Self::from_stamped_tracks(tracks.into_iter().map(|track| (track, None)).collect())
@@ -47,7 +47,7 @@ impl Snapshot {
     ///
     /// Each stamp is stored as given, even for a track with no codec, which the library's own
     /// snapshots never give one.
-    #[cfg(feature = "test-util")]
+    #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn from_stamped_tracks(tracks: Vec<(Arc<Track>, Option<FileStamp>)>) -> Self {
         let (tracks, stamps): (Vec<_>, Vec<_>) = tracks.into_iter().unzip();
@@ -60,7 +60,7 @@ impl Snapshot {
     }
 
     /// This snapshot with `folders` as the library's.
-    #[cfg(feature = "test-util")]
+    #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn with_folders(mut self, folders: Vec<PathBuf>) -> Self {
         self.folders = folders.into();
@@ -357,7 +357,6 @@ mod tests {
         catalog.snapshot()
     }
 
-    #[cfg(feature = "test-util")]
     #[test]
     fn a_snapshot_made_from_tracks_holds_them_in_order() {
         let snapshot = Snapshot::from_tracks(vec![track("/m/b.flac"), track("/m/a.flac")]);
@@ -371,7 +370,6 @@ mod tests {
         assert_eq!(snapshot.stamp(Path::new("/m/a.flac")), None);
     }
 
-    #[cfg(feature = "test-util")]
     #[test]
     fn a_snapshot_made_from_stamped_tracks_keeps_each_stamp_as_given() {
         let snapshot = Snapshot::from_stamped_tracks(vec![
@@ -435,7 +433,6 @@ mod tests {
         assert_eq!(order, ["/m/c.flac", "/m/a.flac"]);
     }
 
-    #[cfg(feature = "test-util")]
     #[test]
     fn a_snapshot_made_for_a_test_has_the_folders_it_is_given() {
         let snapshot = Snapshot::from_tracks(Vec::new()).with_folders(vec!["/music".into()]);
