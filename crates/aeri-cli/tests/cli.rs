@@ -104,6 +104,20 @@ mod tests {
     }
 
     #[test]
+    fn a_query_that_starts_with_a_dash_leaves_out_what_it_matches() {
+        let world = World::new();
+        world.put("no-tags.flac", "live.flac");
+        world.put("no-tags.flac", "studio.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+
+        let unplayed = world.stdout(&["search", "-has:last_played", "--format", "{title}"]);
+        let studio = world.stdout(&["search", "-title:live"]);
+
+        assert_eq!(unplayed, "live\nstudio\n");
+        assert_eq!(studio, "studio\n");
+    }
+
+    #[test]
     fn health_prints_each_finding_with_its_files_and_exits_with_1() {
         let world = World::new();
         let path = world.put("no-tags.flac", "a.flac");
