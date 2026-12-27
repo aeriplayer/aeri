@@ -330,9 +330,10 @@ impl Library {
     }
 
     /// A track for each path, in order. A file the library has not read (never, or not yet
-    /// successfully), or that changed, is read now; one that cannot be read is given a row without
-    /// tags, and one that is not there a row marked missing, so that a playlist entry can always
-    /// point at it.
+    /// successfully), or that changed, is read now. One that cannot be read keeps the row it has,
+    /// tags and all, and stays missing if it was and the file differs; without a row it is given
+    /// one with no tags. One that is not there is given a row marked missing, so that a playlist
+    /// entry can always point at it.
     ///
     /// A track's path is the one a scan stores, with symlinks resolved, so it can differ from the
     /// path given: a file reached two ways is one track.

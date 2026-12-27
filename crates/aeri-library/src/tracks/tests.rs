@@ -328,6 +328,74 @@ async fn a_file_that_changed_into_something_unreadable_keeps_the_tags_it_had() {
     assert_eq!(world.snapshot().len(), 1);
 }
 
+/// A tagged file a scan has read, and then marked missing.
+async fn scanned_then_missing(world: &World) -> PathBuf {
+    let path = world.put("id3v23-utf16.mp3", "a.mp3");
+    world.library.scan(world.music()).await.expect("scans");
+    fs_err::remove_file(&path).expect("the file is removed");
+    world.library.scan(world.music()).await.expect("scans");
+    assert_eq!(missing_flag(world, &path), Some(1));
+    path
+}
+
+#[tokio::test]
+async fn a_missing_track_whose_file_returns_unreadable_keeps_its_tags_and_stays_missing() {
+    let world = World::new();
+    let path = scanned_then_missing(&world).await;
+    fs_err::write(&path, b"no longer audio").expect("another file takes its place");
+
+    let tracks = world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+
+    assert!(tracks[0].tags.title().is_some());
+    assert_eq!(missing_flag(&world, &path), Some(1));
+    let report = world.library.scan(world.music()).await.expect("scans");
+    assert_eq!((report.added, report.unreadable), (0, 1));
+    assert_eq!(missing_flag(&world, &path), Some(1));
+}
+
+#[tokio::test]
+async fn a_missing_track_whose_returned_file_panics_the_parser_keeps_its_tags_and_stays_missing() {
+    let world = World::new();
+    let path = scanned_then_missing(&world).await;
+    fs_err::copy(fixture("no-tags.mp3"), &path).expect("another file takes its place");
+    panic_on_read(&path, 0);
+
+    let tracks = world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+
+    assert!(tracks[0].tags.title().is_some());
+    assert_eq!(missing_flag(&world, &path), Some(1));
+}
+
+#[tokio::test]
+async fn an_unreadable_file_where_a_missing_row_was_leaves_it_missing_as_a_scan_does() {
+    let world = World::new();
+    let path = world.music().join("later.flac");
+    world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+    fs_err::write(&path, b"this is not audio").expect("the file appears");
+
+    world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+
+    assert_eq!(missing_flag(&world, &path), Some(1));
+    world.library.scan(world.music()).await.expect("scans");
+    assert_eq!(missing_flag(&world, &path), Some(1));
+}
+
 #[tokio::test]
 async fn a_file_that_could_not_be_read_is_read_when_it_is_added_again() {
     let world = World::new();
