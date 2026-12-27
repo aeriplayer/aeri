@@ -8,6 +8,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use aeri_core::FileStamp;
+use rustix::io::Errno;
 use tempfile::NamedTempFile;
 
 use crate::write::check::{contents, rewrite, verify};
@@ -21,13 +22,23 @@ const SUFFIX: &str = ".aeri-tmp";
 
 /// Flushes a file or a folder to disk, so that a crash cannot lose it.
 #[cfg(not(all(test, target_os = "macos")))]
-const FLUSH: fn(&fs_err::File) -> io::Result<()> = fs_err::File::sync_all;
+const FLUSH: fn(&fs_err::File) -> io::Result<()> =
+    |file| or_plain(file.file().sync_all(), || Ok(rustix::fs::fsync(file)?));
 
 /// This crate's tests on macOS ask only for `fsync`, which leaves the drive's cache alone:
 /// `sync_all` empties it too, which macOS does one at a time for the whole machine, so the tests
 /// that write hundreds of files take seconds. No test can see the difference.
 #[cfg(all(test, target_os = "macos"))]
 const FLUSH: fn(&fs_err::File) -> io::Result<()> = |file| Ok(rustix::fs::fsync(file)?);
+
+/// What a full flush came to, or a `plain` one where the disk cannot be asked to empty its
+/// cache: macOS refuses that of a network share.
+fn or_plain(full: io::Result<()>, plain: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    match full {
+        Err(error) if Errno::from_io_error(&error) == Some(Errno::NOTSUP) => plain(),
+        full => full,
+    }
+}
 
 /// Flushes a file or a folder to disk, so that a crash cannot lose it.
 pub(crate) fn flush(file: &fs_err::File) -> io::Result<()> {

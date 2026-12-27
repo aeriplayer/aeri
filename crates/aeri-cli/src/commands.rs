@@ -182,8 +182,8 @@ pub(crate) async fn tag(
 }
 
 /// Shows where `action` would put the files of the tracks the query matches, checks each
-/// move or copy, and with `--write` makes them, as [`review`] does. One track with no destination stops
-/// them all.
+/// move or copy, and with `--write` makes them, as [`review`] does. One track with no
+/// destination stops them all.
 pub(crate) async fn relocate(
     player: &aeri_player::Player,
     files: Files,

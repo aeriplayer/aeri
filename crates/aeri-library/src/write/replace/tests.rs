@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use aeri_core::{FieldName, Tags};
 use rustix::fs::{XattrFlags, getxattr, setxattr};
+use rustix::io::Errno;
 use tempfile::TempDir;
 
 use super::*;
@@ -293,4 +294,30 @@ fn a_copy_is_named_for_its_file_and_fits_the_filesystem() {
         assert!(prefix.len() + 6 + SUFFIX.len() <= 255, "{length}");
         assert!(prefix.len() >= 236.min(length), "{length}");
     }
+}
+
+#[test]
+fn a_disk_that_cannot_empty_its_cache_gets_a_plain_flush() {
+    let refused = Err(Errno::NOTSUP.into());
+    let mut plain = 0;
+
+    let flushed = or_plain(refused, || {
+        plain += 1;
+        Ok(())
+    });
+
+    assert!(flushed.is_ok(), "{flushed:?}");
+    assert_eq!(plain, 1);
+}
+
+#[test]
+fn a_flush_that_fails_is_not_tried_another_way() {
+    let failed = Err(Errno::IO.into());
+
+    let flushed = or_plain(failed, || panic!("a failed write may then look flushed"));
+
+    assert_eq!(
+        flushed.map_err(|error| Errno::from_io_error(&error)),
+        Err(Some(Errno::IO))
+    );
 }

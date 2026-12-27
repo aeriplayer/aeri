@@ -225,7 +225,7 @@ pub enum ApplyError {
     },
 
     /// The destination is not a full path to a file.
-    #[error("{} cannot move to {}; give a full path that ends in a file name", .path.display(), .to.display())]
+    #[error("{} cannot go to {}; give a full path that ends in a file name", .path.display(), .to.display())]
     NotAPlace {
         /// The file.
         path: PathBuf,
@@ -240,8 +240,8 @@ pub enum ApplyError {
         path: PathBuf,
     },
 
-    /// A symlink is not moved.
-    #[error("{} is a link to {}; move that file instead", .path.display(), .target.display())]
+    /// A symlink is neither moved nor copied.
+    #[error("{} is a link to {}; choose that file instead", .path.display(), .target.display())]
     Symlink {
         /// The link.
         path: PathBuf,

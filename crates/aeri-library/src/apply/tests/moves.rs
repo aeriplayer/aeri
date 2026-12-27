@@ -559,12 +559,12 @@ async fn a_folder_does_not_take_the_name_of_another() {
     );
 }
 
-/// The music folder of `world`, and beside it a folder that is another disk.
-fn two_disks(world: &World) -> (PathBuf, PathBuf) {
+/// A folder in the music folder of `world` that is another disk.
+fn other_disk(world: &World) -> PathBuf {
     let away = world.music().join("away");
     fs_err::create_dir(&away).expect("made");
     another_disk(&away, Duration::ZERO);
-    (world.music(), away)
+    away
 }
 
 fn names(folder: &Path) -> Vec<OsString> {
@@ -586,7 +586,7 @@ fn modified(path: &Path) -> SystemTime {
 async fn a_move_to_another_disk_keeps_the_time_the_permissions_and_the_attributes() {
     let world = World::new();
     let from = world.put("no-tags.flac", "a.flac");
-    let (_, away) = two_disks(&world);
+    let away = other_disk(&world);
     let to = away.join("Nails/a.flac");
     let planned_time = SystemTime::UNIX_EPOCH + Duration::new(1_000_000_000, 123_456_789);
     fs_err::File::options()
@@ -623,7 +623,7 @@ async fn a_move_to_another_disk_keeps_the_time_the_permissions_and_the_attribute
 async fn a_move_to_another_disk_asked_to_stop_leaves_the_rest_where_it_was() {
     let world = World::new();
     let [a, b, c] = ["a.flac", "b.flac", "c.flac"].map(|name| world.put("no-tags.flac", name));
-    let (_, away) = two_disks(&world);
+    let away = other_disk(&world);
     let to = ["a.flac", "b.flac", "c.flac"].map(|name| away.join(name));
     let (library, events) = listening(&world);
     let _stopper = stop_at(&b, events);

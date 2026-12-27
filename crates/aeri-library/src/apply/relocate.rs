@@ -1,6 +1,6 @@
-//! Moving a file: the order that frees each destination, what a move needs of the disk, the
-//! rename that replaces nothing, and the copy and delete that takes its place across disks. The same for a folder whose name changes in case
-//! or Unicode form, which goes before every file.
+//! Moving a file: the order that frees each destination, what a move needs of the disk, and the
+//! rename that replaces nothing. The same for a folder whose name changes in case or Unicode
+//! form, which goes before every file. Across disks, a copy and a delete take the rename's place.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -444,8 +444,7 @@ pub(super) fn perform(path: &Path, to: &Path) -> Result<Performed, ApplyError> {
     .map(|(path, stamp)| Performed { path, stamp })
 }
 
-/// Copies the file at `path` to `to`, making the folders it needs,
-/// and replaces nothing. A copy that fails leaves neither a file nor those folders.
+/// Copies the file at `path` to `to`, making the folders it needs, and replaces nothing. A copy that fails leaves neither a file nor those folders.
 pub(super) fn duplicate(path: &Path, to: &Path) -> Result<(), ApplyError> {
     let failed = |source: io::Error| match source.kind() {
         ErrorKind::AlreadyExists => ApplyError::Exists {
@@ -458,16 +457,7 @@ pub(super) fn duplicate(path: &Path, to: &Path) -> Result<(), ApplyError> {
         },
     };
     in_new_folders(to, failed, |now, made| {
-        let copied = copy::into_place(path, now, made, failed)?;
-        let original = fs_err::symlink_metadata(path).map_err(failed)?;
-        if !unchanged(&copied.original, &original) {
-            copy::remove(now);
-            return Err(WriteError::Changed {
-                path: path.to_owned(),
-            }
-            .into());
-        }
-        Ok(())
+        copy::into_place(path, now, made, failed)
     })
     .map(drop)
 }
@@ -480,10 +470,7 @@ fn in_new_folders<T>(
     put: impl FnOnce(&Path, &[PathBuf]) -> Result<T, ApplyError>,
 ) -> Result<(PathBuf, T), ApplyError> {
     let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else {
-        return Err(ApplyError::NotAPlace {
-            path: to.to_owned(),
-            to: to.to_owned(),
-        });
+        return Err(failed(ErrorKind::InvalidInput.into()));
     };
     let mut made = Vec::new();
     let done = make_folders(folder, &mut made)
