@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::fmt::{self, Display, Write as _};
 use std::sync::Arc;
 
+use jiff::ZonedDateTime;
+
 use crate::text;
 
 /// A present value. A missing one is `None` where a value is expected, never a variant.
@@ -15,6 +17,8 @@ pub(crate) enum Value<'a> {
     Number(i64),
     /// Whole seconds, shown as `m:ss`, or `h:mm:ss` from an hour up.
     Clock(u64),
+    /// A moment, shown as `YYYY-MM-DD HH:MM:SS` on the clock of its time zone.
+    Time(&'a ZonedDateTime),
 }
 
 impl<'a> Value<'a> {
@@ -44,6 +48,7 @@ impl<'a> Value<'a> {
             Self::Tag(values) => values
                 .first()
                 .and_then(|first| text::leading_integer(first)),
+            Self::Time(time) => Some(i64::from(time.year())),
         }
     }
 
@@ -53,6 +58,19 @@ impl<'a> Value<'a> {
             Self::Text(text) => text,
             Self::Tag([only]) => Cow::Borrowed(&**only),
             other => Cow::Owned(other.to_string()),
+        }
+    }
+
+    /// The text a sort orders by. A moment is ordered as it reads in UTC, which only goes
+    /// forward, unlike a clock that is turned back.
+    pub(crate) fn into_sort_text(self) -> Cow<'a, str> {
+        match self {
+            Self::Time(time) => Cow::Owned(
+                time.timestamp()
+                    .strftime("%Y-%m-%d %H:%M:%S.%9f")
+                    .to_string(),
+            ),
+            other => other.into_text(),
         }
     }
 
@@ -78,6 +96,7 @@ impl Display for Value<'_> {
                 Ok(())
             }
             Self::Text(text) => f.write_str(text),
+            Self::Time(time) => Display::fmt(&time.strftime("%Y-%m-%d %H:%M:%S"), f),
             Self::Number(number) => write!(f, "{number}"),
             Self::Clock(seconds) if *seconds >= 3_600 => write!(
                 f,
