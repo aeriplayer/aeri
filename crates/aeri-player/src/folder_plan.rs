@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use aeri_core::{Change, ChangeSet, FileChange, FileStamp, FolderNote};
@@ -163,8 +163,6 @@ impl Disk {
                 Ok(()) => {
                     disk.folders.insert(folder);
                 }
-                // The folder of a file that is missing: there is nothing to take along.
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(error) => {
                     tracing::warn!(%error, "a folder that cannot be listed keeps its files");
                     disk.folders.insert(folder.clone());
