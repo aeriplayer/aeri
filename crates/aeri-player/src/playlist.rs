@@ -1,6 +1,6 @@
 //! An ordered list of entries.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use aeri_core::Track;
@@ -140,9 +140,9 @@ impl Playlist {
         self.entries.insert(at.min(self.entries.len()), entry);
     }
 
-    pub(crate) fn remove(&mut self, id: EntryId) -> Option<Entry> {
-        let at = self.position(id)?;
-        Some(self.entries.remove(at))
+    /// Takes out each entry named in `gone`.
+    pub(crate) fn remove(&mut self, gone: &HashSet<EntryId>) {
+        self.entries.retain(|entry| !gone.contains(&entry.id));
     }
 
     /// Moves `id` to just before `before`, or to the end when `before` is `None`. Does
@@ -306,14 +306,14 @@ mod tests {
     }
 
     #[test]
-    fn remove_takes_out_one_entry_by_id_and_reports_an_unknown_one() {
-        let (mut playlist, ids) = playlist(&["a", "b", "c"]);
+    fn remove_takes_out_the_named_entries_and_keeps_the_others_in_order() {
+        let (mut playlist, ids) = playlist(&["a", "b", "c", "d"]);
 
-        assert_eq!(playlist.remove(ids[1]).map(|entry| entry.id), Some(ids[1]));
-        assert_eq!(order(&playlist), [ids[0], ids[2]]);
-        assert!(playlist.remove(ids[1]).is_none());
-        assert!(!playlist.contains(ids[1]));
-        assert!(playlist.contains(ids[0]));
+        playlist.remove(&HashSet::from([ids[2], ids[0]]));
+
+        assert_eq!(order(&playlist), [ids[1], ids[3]]);
+        assert!(!playlist.contains(ids[0]));
+        assert!(playlist.contains(ids[1]));
     }
 
     #[test]
