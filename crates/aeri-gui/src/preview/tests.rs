@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use aeri_core::{ChangeSet, FileChange, FileStamp, FolderNote, StayReason, StayingFile, Tags};
+use aeri_core::{
+    ChangeSet, FileChange, FileStamp, FolderNote, StayReason, StayingFile, Tags, Tally,
+};
 use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError, Stopper};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
@@ -781,6 +783,42 @@ fn a_write_that_succeeds_says_how_many_files_were_written(app: &TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_folders_rename_is_counted_apart_from_the_files(app: &TestAppContext) {
+    let library = Library::new(&[("nails/a.flac", "no-tags.flac"), ("b.flac", "no-tags.flac")]);
+    let folder = library.path("nails");
+    let stamp = FileStamp::of(&fs_err::metadata(&folder).expect("there")).expect("a time");
+    let renamed = FileChange::folder_name(
+        folder,
+        stamp,
+        library.path("Nails"),
+        [library.path("nails/a.flac")],
+    )
+    .expect("another case");
+    let retitled = library.retitle(&["b.flac"]).files()[0].clone();
+    let both = changes([renamed, retitled]);
+    let answers = Answers {
+        check: Some(Ok(library.check(&both))),
+        apply: Some(Ok(library.apply(&both))),
+    };
+    let (_calls, cx) = harness(app, both, answers);
+
+    assert_eq!(
+        button(cx, "accept-preview").as_deref(),
+        Some("Write 1 file and rename 1 folder")
+    );
+
+    click_id(cx, "accept-preview");
+
+    assert_eq!(
+        labels(cx),
+        [
+            "Preview changes to 1 file and 1 folder",
+            "1 file written and 1 folder renamed"
+        ]
+    );
+}
+
+#[gpui_kit::test]
 fn a_write_without_a_report_says_why(app: &TestAppContext) {
     let (_library, changes, answers) = passing();
     let answers = Answers {
@@ -797,7 +835,29 @@ fn a_write_without_a_report_says_why(app: &TestAppContext) {
 
 #[test]
 fn the_counts_agree_with_their_nouns() {
-    assert_eq!(super::title(1), "Preview changes to 1 file");
+    let tally = |files, folders| Tally { files, folders };
+    assert_eq!(super::title(tally(1, 0)), "Preview changes to 1 file");
+    assert_eq!(super::title(tally(0, 2)), "Preview changes to 2 folders");
+    assert_eq!(super::write_label(tally(2, 0)), "Write 2 files");
+    assert_eq!(super::write_label(tally(0, 1)), "Rename 1 folder");
+    assert_eq!(
+        super::cannot_be_written(tally(2, 0)),
+        "2 files cannot be written"
+    );
+    assert_eq!(
+        super::cannot_be_written(tally(0, 1)),
+        "1 folder cannot be renamed"
+    );
+    assert_eq!(
+        super::cannot_be_written(tally(1, 1)),
+        "1 file cannot be written and 1 folder cannot be renamed"
+    );
+    assert_eq!(
+        super::leave_out_label(tally(1, 1)),
+        "Leave out 1 file and 1 folder"
+    );
+    assert_eq!(super::written(tally(0, 0)), "0 files written");
+    assert_eq!(super::written(tally(0, 1)), "1 folder renamed");
     assert_eq!(super::warning(2), "2 other links keep the old tags");
 }
 

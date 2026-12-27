@@ -1,6 +1,7 @@
 //! Planned changes to files, as plain values: what would change is built and shown in full
 //! before anything is written.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt;
@@ -232,6 +233,15 @@ pub struct FieldChange<'a> {
     pub after: &'a [Arc<str>],
 }
 
+/// How many of some changes are to files, and how many rename a folder, which is not a file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// The changes to files.
+    pub files: usize,
+    /// The folders renamed.
+    pub folders: usize,
+}
+
 /// What the moves of a [`ChangeSet`] mean for a folder they take files from.
 ///
 /// Deliberately not `#[non_exhaustive]`, as [`Change`] is not.
@@ -377,6 +387,36 @@ impl ChangeSet {
     #[must_use]
     pub fn files(&self) -> &[FileChange] {
         &self.files
+    }
+
+    /// How many of the changes are to files, and how many rename a folder.
+    #[must_use]
+    pub fn tally(&self) -> Tally {
+        self.tally_of(self.files.iter().map(FileChange::path))
+    }
+
+    /// The [`tally`](Self::tally) of the changes at `paths`, such as those a write made or could
+    /// not make.
+    #[must_use]
+    pub fn tally_of<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> Tally {
+        let folders: BTreeSet<&Path> = self
+            .files
+            .iter()
+            .filter(|file| match file.change {
+                Change::FolderName { .. } => true,
+                Change::Tags(_) | Change::Move { .. } | Change::Copy { .. } => false,
+            })
+            .map(FileChange::path)
+            .collect();
+        let mut tally = Tally::default();
+        for path in paths {
+            if folders.contains(path) {
+                tally.folders += 1;
+            } else {
+                tally.files += 1;
+            }
+        }
+        tally
     }
 
     /// The files that would go along with a move but cannot, and why.
@@ -569,6 +609,28 @@ mod tests {
         let change = FileChange::folder_name(path(b"/\xff/a"), STAMP, path(b"/\xff/A"), []);
 
         assert!(change.is_some());
+    }
+
+    #[test]
+    fn a_folders_rename_is_tallied_apart_from_the_files() {
+        let folder = FileChange::folder_name("/m/a".into(), STAMP, "/m/A".into(), []);
+        let moved = FileChange::moved("/m/b".into(), STAMP, "/m/c".into());
+        let set = ChangeSet::new(folder.into_iter().chain(moved)).expect("each path once");
+
+        assert_eq!(
+            set.tally(),
+            Tally {
+                files: 1,
+                folders: 1
+            }
+        );
+        assert_eq!(
+            set.tally_of([Path::new("/m/a")]),
+            Tally {
+                files: 0,
+                folders: 1
+            }
+        );
     }
 
     #[test]

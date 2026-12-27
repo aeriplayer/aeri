@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use aeri_core::{Change, ChangeSet, FileChange, FolderNote, StayingFile, TagChange};
+use aeri_core::{Change, ChangeSet, FileChange, FolderNote, StayingFile, TagChange, Tally};
 use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, Job, JobKind, PlayerError};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
@@ -55,12 +55,12 @@ pub(crate) fn open(
     });
     window.open_dialog(cx, move |dialog, _, cx| {
         let state = shown.read(cx);
-        let files = state.changes.files().len();
+        let tally = state.changes.tally();
         // Behind a closed dialog the write would go on, and its report would be lost.
         let writing = state.writing();
         dialog
             .w(WIDTH)
-            .title(Label::new(title(files)))
+            .title(Label::new(title(tally)))
             .child(shown.clone())
             .footer(footer(&shown, cx))
             .overlay_closable(!writing)
@@ -106,27 +106,29 @@ fn dismiss(preview: &Entity<Preview>, window: &mut Window, cx: &mut App) -> bool
 
 fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
     let state = preview.read(cx);
-    let files = state.changes.files().len();
+    let all = state.changes.tally();
     // `None` once there is nothing left to accept.
     let (blocked, ready) = match &state.stage {
-        Stage::Checking | Stage::Writing => (0, Some(false)),
+        Stage::Checking | Stage::Writing => (Tally::default(), Some(false)),
         Stage::Checked(report) => {
             let failed = report.files.iter().filter(|file| file.result.is_err());
-            (failed.count(), Some(report.passed()))
+            let failed = state.changes.tally_of(failed.map(|file| &*file.path));
+            (failed, Some(report.passed()))
         }
-        Stage::Done(_) | Stage::Failed => (0, None),
+        Stage::Done(_) | Stage::Failed => (Tally::default(), None),
     };
-    let leave_out = (blocked > 0).then(|| {
+    let is_blocked = blocked != Tally::default();
+    let leave_out = is_blocked.then(|| {
         let preview = preview.clone();
         Button::new("leave-out")
             .label(leave_out_label(blocked))
             // There would be nothing left to write.
-            .disabled(blocked == files)
+            .disabled(blocked == all)
             .on_click(move |_, window, cx| {
                 preview.update(cx, |preview, cx| preview.leave_out(window, cx));
             })
     });
-    let blocked = (blocked > 0).then(|| {
+    let blocked = is_blocked.then(|| {
         Label::new(cannot_be_written(blocked))
             .flex_1()
             .min_w_0()
@@ -160,10 +162,10 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             })
     };
     // Once every file has been left out there is nothing to write.
-    let accept = ready.filter(|_| files > 0).map(|ready| {
+    let accept = ready.filter(|_| all != Tally::default()).map(|ready| {
         let preview = preview.clone();
         Button::new("accept-preview")
-            .label(write_label(files))
+            .label(write_label(all))
             .disabled(!ready)
             .on_click(move |_, window, cx| {
                 preview.update(cx, |preview, cx| preview.accept(window, cx));
@@ -374,7 +376,7 @@ impl Preview {
                 if !report.applied.is_empty() {
                     cx.emit(Written);
                 }
-                self.rows = report_rows(&report);
+                self.rows = report_rows(&self.changes, &report);
                 self.stage = Stage::Done(report);
             }
             Err(error) => self.fail(&error),
@@ -466,38 +468,63 @@ impl Render for Preview {
     }
 }
 
-fn title(files: usize) -> String {
-    match files {
-        1 => "Preview changes to 1 file".to_owned(),
-        files => format!("Preview changes to {files} files"),
+/// `count` of `noun`.
+fn counted(count: usize, noun: &str) -> String {
+    match count {
+        1 => format!("1 {noun}"),
+        count => format!("{count} {noun}s"),
     }
 }
 
-fn write_label(files: usize) -> String {
-    match files {
-        1 => "Write 1 file".to_owned(),
-        files => format!("Write {files} files"),
+/// The files and folders of `tally`, naming only what there is.
+fn files_and_folders(tally: Tally) -> String {
+    match tally {
+        Tally { files, folders: 0 } => counted(files, "file"),
+        Tally { files: 0, folders } => counted(folders, "folder"),
+        Tally { files, folders } => {
+            format!(
+                "{} and {}",
+                counted(files, "file"),
+                counted(folders, "folder")
+            )
+        }
     }
 }
 
-fn cannot_be_written(files: usize) -> String {
-    match files {
-        1 => "1 file cannot be written".to_owned(),
-        files => format!("{files} files cannot be written"),
+fn title(tally: Tally) -> String {
+    format!("Preview changes to {}", files_and_folders(tally))
+}
+
+fn write_label(tally: Tally) -> String {
+    let folders = || counted(tally.folders, "folder");
+    match tally {
+        Tally { files, folders: 0 } => format!("Write {}", counted(files, "file")),
+        Tally { files: 0, .. } => format!("Rename {}", folders()),
+        Tally { files, .. } => format!("Write {} and rename {}", counted(files, "file"), folders()),
     }
 }
 
-fn leave_out_label(files: usize) -> String {
-    match files {
-        1 => "Leave out 1 file".to_owned(),
-        files => format!("Leave out {files} files"),
+fn cannot_be_written(tally: Tally) -> String {
+    let files = || format!("{} cannot be written", counted(tally.files, "file"));
+    let folders = || format!("{} cannot be renamed", counted(tally.folders, "folder"));
+    match tally {
+        Tally { folders: 0, .. } => files(),
+        Tally { files: 0, .. } => folders(),
+        Tally { .. } => format!("{} and {}", files(), folders()),
     }
 }
 
-fn written(files: usize) -> String {
-    match files {
-        1 => "1 file written".to_owned(),
-        files => format!("{files} files written"),
+fn leave_out_label(tally: Tally) -> String {
+    format!("Leave out {}", files_and_folders(tally))
+}
+
+fn written(tally: Tally) -> String {
+    let folders = || format!("{} renamed", counted(tally.folders, "folder"));
+    let files = || format!("{} written", counted(tally.files, "file"));
+    match tally {
+        Tally { folders: 0, .. } => files(),
+        Tally { files: 0, .. } => folders(),
+        Tally { .. } => format!("{} and {}", files(), folders()),
     }
 }
 
@@ -611,9 +638,10 @@ fn field_rows(change: &TagChange) -> impl Iterator<Item = Row> {
 
 /// How far the write got: the count, the file it stopped at, and the files it never reached. A
 /// write that was stopped names the files written too: no failed file marks where it got to.
-fn report_rows(report: &ApplyReport) -> Vec<Row> {
+fn report_rows(changes: &ChangeSet, report: &ApplyReport) -> Vec<Row> {
     let path = |path: &Path| Row::File(one_line(&path.display().to_string()).into());
-    let written = written(report.applied.len()).into();
+    let applied = report.applied.iter().map(|file| &*file.path);
+    let written = written(changes.tally_of(applied)).into();
     let mut rows = vec![Row::Note(Tone::Plain, written)];
     if report.failed.is_none() && !report.not_attempted.is_empty() {
         rows.extend(report.applied.iter().map(|file| path(&file.path)));

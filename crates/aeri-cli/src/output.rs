@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{Change, FileChange, PlaybackState, Transport, Volume};
+use aeri_core::{PlaybackState, Tally, Transport, Volume};
 use aeri_player::{
     Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind, Item,
     Normalization, PlaybackOrder, PlayerState, Playlist, Position, Restored, UnmeasuredError,
@@ -305,29 +305,6 @@ pub(crate) fn restored(restored: &Restored) -> String {
     }
 }
 
-/// How many of some changes are to files, and how many rename a folder, which is not a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Tally {
-    pub(crate) files: usize,
-    pub(crate) folders: usize,
-}
-
-impl Tally {
-    pub(crate) fn of<'a>(changes: impl IntoIterator<Item = &'a FileChange>) -> Self {
-        let mut tally = Self {
-            files: 0,
-            folders: 0,
-        };
-        for change in changes {
-            match change.change() {
-                Change::Tags(_) | Change::Move { .. } | Change::Copy { .. } => tally.files += 1,
-                Change::FolderName { .. } => tally.folders += 1,
-            }
-        }
-        tally
-    }
-}
-
 /// What `--write` would do.
 pub(crate) fn would_change(tally: Tally) -> String {
     let (changes, them) = match tally {
@@ -386,11 +363,17 @@ pub(crate) fn checked(
 }
 
 /// Why nothing was written.
-pub(crate) fn refused(unwritable: usize, files: usize) -> String {
-    format!(
-        "{unwritable} of {} cannot be written; nothing was written",
-        counted_files(files)
-    )
+pub(crate) fn refused(unwritable: Tally, all: Tally) -> String {
+    let files = (unwritable.files > 0).then(|| {
+        let all = counted_files(all.files);
+        format!("{} of {all} cannot be written", unwritable.files)
+    });
+    let folders = (unwritable.folders > 0).then(|| {
+        let all = counted_folders(all.folders);
+        format!("{} of {all} cannot be renamed", unwritable.folders)
+    });
+    let why: Vec<_> = files.into_iter().chain(folders).collect();
+    format!("{}; nothing was written", why.join(" and "))
 }
 
 /// A file that `--skip-unwritable` leaves as it is. Why is in the lines of the check.
@@ -988,12 +971,20 @@ mod tests {
         assert_eq!(wrote(tally(0, 1)), "renamed 1 folder");
         assert_eq!(wrote(tally(1, 2)), "wrote 1 file and renamed 2 folders");
         assert_eq!(
-            refused(1, 3),
+            refused(tally(1, 0), tally(3, 0)),
             "1 of 3 files cannot be written; nothing was written"
         );
         assert_eq!(
-            refused(1, 1),
+            refused(tally(1, 0), tally(1, 1)),
             "1 of 1 file cannot be written; nothing was written"
+        );
+        assert_eq!(
+            refused(tally(0, 1), tally(2, 1)),
+            "1 of 1 folder cannot be renamed; nothing was written"
+        );
+        assert_eq!(
+            refused(tally(2, 1), tally(3, 2)),
+            "2 of 3 files cannot be written and 1 of 2 folders cannot be renamed; nothing was written"
         );
     }
 
