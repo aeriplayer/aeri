@@ -221,8 +221,8 @@ impl fmt::Display for StayReason {
 ///
 /// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, or the
 /// path it moves to, then each file that stays and why, and then each folder and what happens to
-/// it, one line each, with every line ended. Paths, names and values come from outside aeri, so they are escaped and can send no
-/// control character to a terminal.
+/// it, one line each, with every line ended. Paths, names and values come from outside aeri, so
+/// they are escaped and can send no control character to a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeSet {
     files: Box<[FileChange]>,
@@ -284,8 +284,9 @@ impl ChangeSet {
         &self.folders
     }
 
-    /// The changes `keep` accepts, with the same staying files and folder notes. It does not know that some moves
-    /// only make sense together, as those of one folder do: `Player::leave_out` does.
+    /// The changes `keep` accepts, with the same staying files and folder notes. It does not know
+    /// that some moves only make sense together, as those of one folder do: `Player::leave_out`
+    /// does.
     #[must_use]
     pub fn filtered(&self, mut keep: impl FnMut(&FileChange) -> bool) -> Self {
         Self {
