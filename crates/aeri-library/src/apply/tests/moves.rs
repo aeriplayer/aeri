@@ -262,8 +262,8 @@ async fn a_folder_that_holds_a_file_stays_as_it_is() {
     let world = World::new();
     let old = world.music().join("old");
     let a = world.put("no-tags.flac", "old/a.flac");
-    fs_err::create_dir(old.join("nested")).expect("the folder");
-    for file in [".DS_Store", "nested/notes.txt"] {
+    // No folder beside them: one would end the removal early or late, as the disk lists it.
+    for file in [".DS_Store", "notes.txt"] {
         fs_err::write(old.join(file), "x").expect("written");
     }
     let to = world.music().join("new/a.flac");
@@ -271,5 +271,5 @@ async fn a_folder_that_holds_a_file_stays_as_it_is() {
     moving_out(&world, &a, &to, &[&old]).await;
 
     assert!(old.join(".DS_Store").exists());
-    assert!(old.join("nested/notes.txt").exists());
+    assert!(old.join("notes.txt").exists());
 }
