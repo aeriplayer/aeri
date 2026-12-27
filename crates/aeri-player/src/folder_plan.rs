@@ -67,12 +67,7 @@ pub(crate) fn with_folders(
                 let to = to.join(within);
                 match stamp(file) {
                     Ok(stamp) => {
-                        if let Some(change) =
-                            FileChange::moved_along(file.clone(), stamp, to.clone())
-                        {
-                            moves.insert(file.clone(), to);
-                            changes.push(change);
-                        }
+                        changes.extend(FileChange::moved_along(file.clone(), stamp, to));
                     }
                     Err(error) => tracing::warn!(%error, "a file that cannot be looked at stays"),
                 }
@@ -87,14 +82,27 @@ pub(crate) fn with_folders(
         }
     }
 
+    let changes =
+        ChangeSet::new(changes).expect("a file that goes along is not one that was chosen");
+    let staying = aeri_library::staying(&changes);
+    let stays: HashSet<&Path> = staying.iter().map(|file| file.path.as_path()).collect();
+    let changes = changes.filtered(|file| !stays.contains(file.path()));
+    moves.extend(
+        changes
+            .files()
+            .iter()
+            .filter_map(|file| match file.change() {
+                Change::Move { to } => Some((file.path().to_owned(), to.clone())),
+                Change::Tags(_) => None,
+            }),
+    );
+
     let emptied = disk.emptied(snapshot.folders(), &moves);
     let notes = emptied
         .into_iter()
         .map(FolderNote::Emptied)
         .chain(stay.into_iter().map(FolderNote::OthersStay));
-    ChangeSet::new(changes)
-        .expect("a file that goes along is not one that was chosen")
-        .with_folders(notes)
+    changes.with_staying(staying).with_folders(notes)
 }
 
 /// The outermost library folder `path` is in: one inside another is part of it.

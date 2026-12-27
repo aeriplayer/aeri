@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use aeri_core::{ChangeSet, FileChange, FileStamp, FolderNote, Tags};
+use aeri_core::{ChangeSet, FileChange, FileStamp, FolderNote, StayReason, StayingFile, Tags};
 use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError, Stopper};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
@@ -1084,6 +1084,24 @@ fn what_a_move_does_to_a_folder_is_shown(app: &TestAppContext) {
     let drawn = labels(cx);
     assert!(
         drawn.contains(&"removed, left empty".to_owned()),
+        "{drawn:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_file_that_stays_is_shown_with_why(app: &TestAppContext) {
+    let (both, _rest, report) = a_refused_move();
+    let both = both.with_staying([StayingFile {
+        path: "/m/old/cover.jpg".into(),
+        reason: StayReason::ReadOnly,
+    }]);
+    let (_calls, cx) = harness(app, both, checked(report));
+
+    let drawn = labels(cx);
+    assert!(
+        drawn
+            .windows(2)
+            .any(|rows| rows == ["/m/old/cover.jpg", "stays: it is read-only"]),
         "{drawn:?}"
     );
 }

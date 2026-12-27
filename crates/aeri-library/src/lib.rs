@@ -31,7 +31,7 @@ mod tracks;
 mod watch;
 mod write;
 
-pub use apply::{Applied, ApplyError, ApplyReport, CheckReport, Checked, Failed};
+pub use apply::{Applied, ApplyError, ApplyReport, CheckReport, Checked, Failed, staying};
 pub use backup::{BackupCopy, Contents, CopyReason, Restored, copies, restore};
 pub use cover::{Cover, CoverError, CoverFormat, MAX_COVER_BYTES, cover};
 pub use error::{BackupError, DatabaseError, LibraryError, RestoreError};
