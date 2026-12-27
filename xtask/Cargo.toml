@@ -7,11 +7,18 @@ repository.workspace   = true
 authors.workspace      = true
 rust-version.workspace = true
 publish.workspace      = true
+autobins               = false
 description            = "Build and release automation (cargo xtask)"
 
-[[bin]]
-name = "xtask"
-path = "src/main.rs"
+# A test target, because on macOS every `cargo run` deletes and copies `target/debug/xtask`, even
+# when nothing was rebuilt, and a start of xtask at that moment is killed or finds no file. Cargo
+# runs a test where it was built. `test = false` leaves it out of `cargo test` and nextest;
+# `harness = false` keeps its own `main`.
+[[test]]
+name    = "xtask"
+path    = "src/main.rs"
+harness = false
+test    = false
 
 [lints]
 workspace = true

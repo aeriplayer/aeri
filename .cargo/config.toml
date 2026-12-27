@@ -1,5 +1,6 @@
 [alias]
-xtask = "run --package xtask --"
+# Not `run`: xtask/Cargo.toml says why.
+xtask = "test --package xtask --test xtask --"
 
 # A security fix younger than this limit takes two steps, because lifting the limit lifts it for every
 # package the update changes, not only the fix:
