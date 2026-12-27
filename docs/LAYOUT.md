@@ -49,6 +49,7 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 | `playlist-tabs` | none | One tab per playlist, and `+`. |
 | `library-tree` | `levels` | The library grouped level by level. |
 | `filter` | `key` | The values of one key as a list. |
+| `health` | none | What is wrong in the library, by kind, and a button that checks the files. |
 | `search` | none | A search box. |
 | `transport` | none | Previous, play or pause, stop, next, and a menu of playback order and stop after current. |
 | `seekbar` | none | Where playback is in the track, and a slider to move it. |
@@ -63,6 +64,20 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 - **A header click sorts the playlist itself** by the column, and a second click reverses it. `sort` names the key to sort by; without it the column's `format` is used when it is a key, such as `{title}`, and a column whose format is more than a key, such as `[{artist} — ]{title}`, does not sort. An autoplaylist, whose order is its query's, and the library selection do not sort.
 - **`group`** is a format; a header row stands before each run of tracks for which it renders the same text. Without it there are no headers.
 - **Selection:** click, shift-click to extend, secondary-click (cmd on macOS, ctrl elsewhere) to add or take out. A double-click or Return plays the entry. Dragging the selection moves it as one edit; Delete removes it from the playlist. A right-click selects its row, unless the row is already selected, and its menu opens the tag editor on the selection. The library selection is read-only, and playing from it makes a new playlist of all of it.
+
+#### `health`
+
+- **What it lists** is what `aeri health` reports, under a heading for each kind. The problems in tags are worked out again when the library changes. The problems in files are those the last **Check files** found, and the tab says when that was. **Stop** ends a check between two files and lists what it had found.
+- **Choosing a finding** chooses its tracks, together with what the tree, the filters and the search box choose, so they can be edited. Choosing it again, or **Clear**, lets them go; they stay chosen after the finding is fixed. A finding about something that is not a track of the library chooses nothing.
+- **A `layout.toml` written before this widget existed** does not have it: aeri never rewrites the file. Add a page to a `tabs` node, with a title in `titles` and the widget in `children`, at the same place in each. In the default layout the node becomes:
+
+```toml
+{ kind = "tabs", titles = ["Library", "Genres", "Health"], children = [
+    { kind = "widget", widget = "library-tree", settings = { levels = ["{albumartist}", "{album}"] } },
+    { kind = "widget", widget = "filter", settings = { key = "{genre}" } },
+    { kind = "widget", widget = "health" },
+] }
+```
 
 #### `library-tree`, `filter` and `search`
 

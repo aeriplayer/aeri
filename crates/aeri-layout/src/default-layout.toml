@@ -16,12 +16,14 @@ children = [
         { kind = "tabs", titles = [
             "Library",
             "Genres",
+            "Health",
         ], children = [
             { kind = "widget", widget = "library-tree", settings = { levels = [
                 "{albumartist}",
                 "{album}",
             ] } },
             { kind = "widget", widget = "filter", settings = { key = "{genre}" } },
+            { kind = "widget", widget = "health" },
         ] },
         { kind = "widget", widget = "search" },
     ] },

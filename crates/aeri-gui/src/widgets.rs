@@ -5,6 +5,7 @@ use crate::widget::{SettingsError, WidgetEntry};
 mod add_to;
 mod cover;
 mod filter;
+mod health;
 mod library_tree;
 pub(crate) mod playlist;
 pub(crate) mod search;
@@ -36,6 +37,7 @@ pub(crate) static REGISTRY: &[WidgetEntry] = &[
     WidgetEntry::of::<tabs::PlaylistTabs>(),
     WidgetEntry::of::<search::Search>(),
     WidgetEntry::of::<filter::Filter>(),
+    WidgetEntry::of::<health::Health>(),
     WidgetEntry::of::<library_tree::LibraryTree>(),
     WidgetEntry::of::<transport::Transport>(),
     WidgetEntry::of::<seekbar::Seekbar>(),

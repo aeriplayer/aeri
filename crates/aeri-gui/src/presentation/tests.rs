@@ -105,3 +105,23 @@ fn moved_tracks_are_counted_in_the_singular_and_the_plural() {
     assert_eq!(reconnect_label(1), "Reconnect 1 track");
     assert_eq!(reconnect_label(0), "Reconnect 0 tracks");
 }
+
+#[test]
+fn a_check_says_how_long_ago_it_was_and_whether_it_was_stopped() {
+    for (seconds, said) in [
+        (59, "Files checked just now"),
+        (60, "Files checked 1 minute ago"),
+        (59 * 60, "Files checked 59 minutes ago"),
+        (2 * 3600, "Files checked 2 hours ago"),
+        (25 * 3600, "Files checked 1 day ago"),
+    ] {
+        assert_eq!(
+            super::files_checked(std::time::Duration::from_secs(seconds), false),
+            said
+        );
+    }
+    assert_eq!(
+        super::files_checked(std::time::Duration::ZERO, true),
+        "Check stopped before every file, just now"
+    );
+}
