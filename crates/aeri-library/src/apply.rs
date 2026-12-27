@@ -364,7 +364,8 @@ pub(crate) fn serve(
 /// The files of `changes` that only go along with a move, such as covers, and cannot.
 ///
 /// What is in the place of one does not move away, or another file has the same destination, or it
-/// is a link or read-only. Looks at the disk and changes nothing.
+/// is a link or read-only, or a folder it is in or would go into is. Looks at the disk and changes
+/// nothing.
 #[must_use]
 pub fn staying(changes: &ChangeSet) -> Vec<StayingFile> {
     let plan = Plan::of(changes);
@@ -393,6 +394,7 @@ pub fn staying(changes: &ChangeSet) -> Vec<StayingFile> {
             Some(ApplyError::SameDestination { .. }) => StayReason::SharedDestination(to.clone()),
             Some(ApplyError::Symlink { .. }) => StayReason::Symlink,
             Some(ApplyError::ReadOnlyFile { .. }) => StayReason::ReadOnly,
+            Some(ApplyError::ReadOnlyFolder { path }) => StayReason::ReadOnlyFolder(path),
             // Anything else is the check's to say.
             _ => continue,
         };

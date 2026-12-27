@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt;
+use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -291,6 +292,11 @@ pub enum StayReason {
     Symlink,
     /// It is read-only.
     ReadOnly,
+    /// This folder, the one it is in or one it would go into, is read-only.
+    ReadOnlyFolder(PathBuf),
+    /// The system would not say what it is, for this reason, as in a folder that cannot be
+    /// searched.
+    Unreadable(io::ErrorKind),
 }
 
 impl fmt::Display for StayReason {
@@ -307,6 +313,11 @@ impl fmt::Display for StayReason {
             }
             Self::Symlink => f.write_str("stays: it is a link"),
             Self::ReadOnly => f.write_str("stays: it is read-only"),
+            Self::ReadOnlyFolder(folder) => {
+                f.write_str("stays: this folder is read-only: ")?;
+                fmt::Debug::fmt(folder, f)
+            }
+            Self::Unreadable(error) => write!(f, "stays: it cannot be looked at: {error}"),
         }
     }
 }
@@ -699,6 +710,11 @@ mod tests {
             ("/m/d", StayReason::SharedDestination("/n/d".into())),
             ("/m/e", StayReason::Symlink),
             ("/m/f", StayReason::ReadOnly),
+            ("/m/g", StayReason::ReadOnlyFolder("/n\n".into())),
+            (
+                "/m/h",
+                StayReason::Unreadable(io::ErrorKind::PermissionDenied),
+            ),
         ]
         .map(|(path, reason)| StayingFile {
             path: path.into(),
@@ -718,6 +734,8 @@ mod tests {
              \"/m/d\"\n  stays: another file would also move to \"/n/d\"\n\
              \"/m/e\"\n  stays: it is a link\n\
              \"/m/f\"\n  stays: it is read-only\n\
+             \"/m/g\"\n  stays: this folder is read-only: \"/n\\n\"\n\
+             \"/m/h\"\n  stays: it cannot be looked at: permission denied\n\
              \"/m/x\"\n  removed, left empty\n"
         );
     }
