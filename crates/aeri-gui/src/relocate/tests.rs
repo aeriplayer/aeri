@@ -2,6 +2,8 @@
 //! plans, checks and moves.
 
 use std::cell::RefCell;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use gpui_kit::{
 };
 use tokio::sync::oneshot;
 
-use super::{Relocate, destination, title};
+use super::{NO_FOLDER, Relocate, destination, title};
 use crate::actions::MoveOrRename;
 use crate::testing::{
     Library, Rig, Rooted, bind_default_keys, click, click_id, labels, press, redraw,
@@ -282,14 +284,23 @@ fn a_mistake_in_the_format_is_shown_and_blocks_the_preview(app: &TestAppContext)
 }
 
 #[gpui_kit::test]
-fn rename_has_no_folder_to_give(app: &TestAppContext) {
+fn each_action_asks_for_what_it_takes(app: &TestAppContext) {
     let (_library, cx) = harness(app, &ALBUM);
+    let asked = |cx: &mut VisualTestContext| {
+        let drawn = labels(cx);
+        (
+            drawn.contains(&"Folder".to_owned()),
+            drawn.contains(&NO_FOLDER.to_owned()),
+        )
+    };
     open(cx, 1);
-    assert!(!labels(cx).contains(&"Folder".to_owned()));
+    assert_eq!(asked(cx), (false, false));
+
+    click_label(cx, "Move");
+    assert_eq!(asked(cx), (true, true));
 
     click_label(cx, "Copy");
-
-    assert!(labels(cx).contains(&"Folder".to_owned()));
+    assert_eq!(asked(cx), (true, false));
 }
 
 #[gpui_kit::test]
@@ -339,6 +350,31 @@ fn a_folder_dialog_that_is_canceled_changes_nothing(app: &TestAppContext) {
     assert_eq!(
         example(cx).as_deref(),
         Some(&*first_track(&library.path("Album/One.flac")))
+    );
+}
+
+#[gpui_kit::test]
+fn a_chosen_folder_that_is_not_text_is_refused_until_another_is_typed(app: &TestAppContext) {
+    let (_library, cx) = harness(app, &ALBUM);
+    open(cx, 1);
+    click_label(cx, "Move");
+
+    click_id(cx, "choose-folder");
+    cx.simulate_path_prompt_response(|_| {
+        Some(vec![PathBuf::from(OsString::from_vec(b"/m/\xff".to_vec()))])
+    });
+    redraw(cx);
+
+    assert_eq!(
+        example(cx).as_deref(),
+        Some("cannot use a folder whose name is not UTF-8")
+    );
+
+    type_folder(cx, Path::new("/m"));
+
+    assert_eq!(
+        example(cx),
+        Some(first_track(Path::new("/m/Album/One.flac")))
     );
 }
 
@@ -432,6 +468,10 @@ fn a_file_with_no_destination_is_shown_with_why_and_blocks_until_left_out(app: &
     assert!(drawn.windows(2).any(|rows| rows == why), "{drawn:?}");
     assert!(drawn.contains(&"1 file cannot be written".to_owned()));
     click_id(cx, "accept-preview");
+    assert!(library.path("a.flac").exists());
+    // Neither does Enter, which accepts a preview that nothing blocks.
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
     assert!(library.path("a.flac").exists());
 
     click_id(cx, "leave-out");

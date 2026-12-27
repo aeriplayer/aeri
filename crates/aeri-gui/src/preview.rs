@@ -125,26 +125,25 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
     let state = preview.read(cx);
     let all = state.changes.tally();
     // `None` once there is nothing left to accept.
-    let (blocked, ready) = match &state.stage {
-        Stage::Checking | Stage::Writing => (Tally::default(), Some(false)),
+    let (failed, unplaced, ready) = match &state.stage {
+        Stage::Checking | Stage::Writing => (Tally::default(), 0, Some(false)),
         Stage::Checked(report) => {
             let failed = report.files.iter().filter(|file| file.result.is_err());
-            let mut failed = state.changes.tally_of(failed.map(|file| &*file.path));
-            failed.files += state.unplaced.len();
-            (failed, Some(report.passed() && state.unplaced.is_empty()))
+            let failed = state.changes.tally_of(failed.map(|file| &*file.path));
+            let unplaced = state.unplaced.len();
+            (failed, unplaced, Some(report.passed() && unplaced == 0))
         }
-        Stage::Done(_) | Stage::Failed => (Tally::default(), None),
+        Stage::Done(_) | Stage::Failed => (Tally::default(), 0, None),
     };
-    // What would still be written with everything blocked left out.
-    let rest_is_empty = blocked.files - state.unplaced.len().min(blocked.files) == all.files
-        && blocked.folders == all.folders;
+    let mut blocked = failed;
+    blocked.files += unplaced;
     let is_blocked = blocked != Tally::default();
     let leave_out = is_blocked.then(|| {
         let preview = preview.clone();
         Button::new("leave-out")
             .label(leave_out_label(blocked))
             // There would be nothing left to write.
-            .disabled(rest_is_empty)
+            .disabled(failed == all)
             .on_click(move |_, window, cx| {
                 preview.update(cx, |preview, cx| preview.leave_out(window, cx));
             })

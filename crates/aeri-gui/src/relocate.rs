@@ -31,6 +31,7 @@ use crate::tokens;
 
 const WIDTH: Pixels = px(640.0);
 const NAME_WIDTH: Pixels = px(80.0);
+const NO_FOLDER: &str = "Without a folder, each file stays in its library folder";
 
 /// What the dialog takes from the widget that opens it.
 pub(crate) struct Host<'a> {
@@ -327,7 +328,7 @@ impl Relocate {
             folder
                 .into_os_string()
                 .into_string()
-                .map_err(|_| "the folder's name is not UTF-8".to_owned())
+                .map_err(|_| "cannot use a folder whose name is not UTF-8".to_owned())
         });
         match folder {
             Ok(folder) => {
@@ -389,10 +390,8 @@ impl Render for Relocate {
                 )
         });
         // A move with no folder takes each track's library folder.
-        let note = (self.kind == Kind::Move).then(|| {
-            Label::new("Without a folder, each file stays in its library folder")
-                .text_color(cx.theme().muted_foreground)
-        });
+        let note = (self.kind == Kind::Move)
+            .then(|| Label::new(NO_FOLDER).text_color(cx.theme().muted_foreground));
         let (example, color) = match self.example() {
             Ok(example) => (example.unwrap_or_default(), cx.theme().foreground),
             Err(problem) => (problem.to_string(), cx.theme().danger),
