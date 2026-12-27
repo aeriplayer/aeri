@@ -58,10 +58,11 @@ pub(crate) enum Property {
     Bitrate,
     Codec,
     PlayCount,
+    LastPlayed,
 }
 
 impl Property {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Path,
         Self::Filename,
         Self::Ext,
@@ -74,6 +75,7 @@ impl Property {
         Self::Bitrate,
         Self::Codec,
         Self::PlayCount,
+        Self::LastPlayed,
     ];
 
     /// The name a script writes, in lower case.
@@ -91,6 +93,7 @@ impl Property {
             Self::Bitrate => "bitrate",
             Self::Codec => "codec",
             Self::PlayCount => "play_count",
+            Self::LastPlayed => "last_played",
         }
     }
 

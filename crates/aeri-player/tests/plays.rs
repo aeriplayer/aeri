@@ -138,7 +138,7 @@ mod tests {
                 playlist
                     .entries()
                     .iter()
-                    .map(|entry| entry.track.play_count)
+                    .map(|entry| entry.track.play_count())
                     .collect()
             })
     }
@@ -360,6 +360,12 @@ mod tests {
     #[tokio::test]
     async fn an_autoplaylist_with_the_most_played_first_plays_each_once_in_order() {
         let (listed, heard) = heard_in("sort:-play_count", 6).await;
+        assert_eq!(heard, listed);
+    }
+
+    #[tokio::test]
+    async fn an_autoplaylist_with_the_last_played_first_plays_each_once_in_order() {
+        let (listed, heard) = heard_in("sort:-last_played", 6).await;
         assert_eq!(heard, listed);
     }
 
