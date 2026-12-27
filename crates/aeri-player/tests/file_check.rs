@@ -172,6 +172,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_library_folder_left_empty_with_tracks_known_under_it_is_one_finding() {
+        let world = World::new();
+        let track = world.put("album/a.flac");
+        let player = world.scanned().await;
+        let music = world.music();
+        fs_err::remove_file(track).expect("removed");
+        fs_err::remove_dir(music.join("album")).expect("removed");
+        // As a scan leaves it, with every track under it marked missing.
+        player.scan(music.clone()).await.expect("it scans");
+
+        let report = checked(&player).await;
+
+        assert_eq!(*report.findings, [finding(FileProblem::FolderGone, music)]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_library_folder_with_no_known_track_is_no_finding() {
+        let world = World::new();
+        let player = world.scanned().await;
+
+        let report = checked(&player).await;
+
+        assert_eq!(*report.findings, []);
+    }
+
+    #[tokio::test]
     async fn a_file_with_a_row_is_checked_whatever_its_name() {
         let world = World::new();
         let hidden = world.put(".kept/song.txt");

@@ -232,9 +232,7 @@ fn place_is_there(path: &Path, roots: &[PathBuf]) -> bool {
         .max_by_key(|root| root.as_os_str().as_bytes().len());
     root.map(PathBuf::as_path)
         .or_else(|| path.parent())
-        .is_some_and(|place| {
-            fs_err::read_dir(place).is_ok_and(|mut entries| entries.next().is_some())
-        })
+        .is_some_and(|place| scan::holds_anything(place).unwrap_or(false))
 }
 
 /// The one-to-one matches between `tracks` whose files are gone and `files` with the same audio,

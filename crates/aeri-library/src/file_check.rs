@@ -72,7 +72,8 @@ pub enum FileProblem {
         /// What the system reported.
         reason: Box<str>,
     },
-    /// A library folder is not there, or is not a folder.
+    /// A library folder is not there, is not a folder, or is empty though the library knows files
+    /// under it, as the mount folder of a disk that is not mounted can be.
     #[error("the library folder is not there; connect its disk, or put it back")]
     FolderGone,
     /// A file is not FLAC or MP3.
@@ -234,7 +235,17 @@ fn list(
     listing: &mut Listing,
 ) -> bool {
     match rustix::fs::stat(root) {
-        Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::Directory => {}
+        // One that cannot be listed is the walk's to report.
+        Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::Directory => {
+            if matches!(scan::holds_anything(root), Ok(false))
+                && known.iter().any(|path| path.starts_with(root))
+            {
+                listing
+                    .folders
+                    .insert(root.to_owned(), FileProblem::FolderGone);
+                return true;
+            }
+        }
         Ok(_) => {
             listing
                 .folders
