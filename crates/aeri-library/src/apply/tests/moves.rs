@@ -362,6 +362,24 @@ async fn a_file_that_goes_along_stays_when_a_folder_it_would_go_into_cannot_be_s
     assert_eq!(held, [("q".to_owned(), StayReason::ReadOnlyFolder(shut))]);
 }
 
+#[tokio::test]
+async fn a_file_that_has_gone_is_not_said_to_stay_for_its_read_only_folder() {
+    let world = World::new();
+    let music = world.music();
+    let shut = music.join("shut");
+    fs_err::create_dir(&shut).expect("made");
+    let file = shut.join("q");
+    fs_err::write(&file, "x").expect("written");
+    let change = along(&file, &music.join("new/q"));
+    fs_err::remove_file(&file).expect("removed");
+    set_mode(&shut, 0o555);
+
+    let held = stays([change]);
+    set_mode(&shut, 0o755);
+
+    assert_eq!(held, []);
+}
+
 /// Moves `from` to `to`, listing `folders` as left empty by it.
 async fn moving_out(world: &World, from: &Path, to: &Path, folders: &[&Path]) {
     let file =

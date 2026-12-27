@@ -285,7 +285,7 @@ impl fmt::Display for KeepReason {
 /// or a folder that cannot be listed, for which its own files and those around it stay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StayingFile {
-    /// The file.
+    /// The file or folder.
     pub path: PathBuf,
     /// Why it stays.
     pub reason: StayReason,
