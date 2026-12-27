@@ -799,19 +799,6 @@ mod tests {
                 .expect("planned")
                 .changes
         }
-
-        /// The names in the folder `file`, as the disk spells them.
-        fn names(&self, file: &str) -> Vec<String> {
-            let mut names: Vec<_> = fs_err::read_dir(self.path(file))
-                .expect("it lists")
-                .map(|entry| {
-                    let name = entry.expect("it lists").file_name();
-                    name.into_string().expect("UTF-8")
-                })
-                .collect();
-            names.sort();
-            names
-        }
     }
 
     #[cfg(target_os = "linux")]
@@ -835,6 +822,21 @@ mod tests {
         use aeri_player::{FolderNote, KeepReason};
 
         use super::*;
+
+        impl World {
+            /// The names in the folder `file`, as the disk spells them.
+            fn names(&self, file: &str) -> Vec<String> {
+                let mut names: Vec<_> = fs_err::read_dir(self.path(file))
+                    .expect("it lists")
+                    .map(|entry| {
+                        let name = entry.expect("it lists").file_name();
+                        name.into_string().expect("UTF-8")
+                    })
+                    .collect();
+                names.sort();
+                names
+            }
+        }
 
         #[tokio::test]
         async fn a_folder_takes_its_new_case_and_its_tracks_keep_their_places() {
