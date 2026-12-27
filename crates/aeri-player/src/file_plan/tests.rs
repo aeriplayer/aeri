@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::Permissions;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -156,57 +156,6 @@ fn a_rename_needs_no_folder_names() {
 }
 
 #[test]
-fn a_folder_that_differs_only_in_case_or_form_keeps_its_name() {
-    let snapshot = library(
-        &["/m"],
-        &[
-            // Stays where it is.
-            ("/m/nails/T.flac", "Nails", "T"),
-            // Takes its new name inside the folder.
-            ("/m/Mo\u{308}l/a.flac", "M\u{f6}l", "U"),
-            // Does not hold the others up.
-            ("/m/in/a.flac", "A", "V"),
-            // Already as the format says.
-            ("/m/A/W.flac", "A", "W"),
-        ],
-    );
-
-    let plan = planned(&snapshot, &IN_LIBRARY);
-
-    assert_eq!(
-        moves(&plan),
-        [
-            ("/m/Mo\u{308}l/a.flac", "/m/Mo\u{308}l/U.flac"),
-            ("/m/in/a.flac", "/m/A/V.flac"),
-        ]
-    );
-    let kept: Vec<_> = plan.kept_folders.iter().map(|path| path.to_str()).collect();
-    assert_eq!(
-        kept,
-        [Some("/m/nails/T.flac"), Some("/m/Mo\u{308}l/a.flac")]
-    );
-}
-
-#[test]
-fn only_the_leading_folders_a_file_is_in_keep_their_names() {
-    let snapshot = library(&["/m"], &[("/m/nails/old/a.flac", "Nails", "T")]);
-    let format = Format::parse("{artist}/Old/{title}", &Fallbacks::default()).expect("a format");
-    let other = Format::parse("X/{artist}/{title}", &Fallbacks::default()).expect("a format");
-    let path = PathBuf::from("/m/nails/old/a.flac");
-
-    for (format, to) in [
-        (format, "/m/nails/old/T.flac"),
-        (other, "/m/X/Nails/T.flac"),
-    ] {
-        let plan = plan(&snapshot, vec![path.clone()], &IN_LIBRARY, &format)
-            .expect("nothing to resolve")
-            .expect("the track is there");
-
-        assert_eq!(moves(&plan), [("/m/nails/old/a.flac", to)]);
-    }
-}
-
-#[test]
 fn a_file_the_library_has_not_read_cannot_be_planned() {
     let snapshot = library(&["/m"], &[]);
     let format = Format::parse("{title}", &Fallbacks::default()).expect("a format");
@@ -238,7 +187,7 @@ fn a_destination_is_shown_as_the_disk_has_its_folders() {
 
     let to = format!("{folder}/real/T.flac");
     assert_eq!(moves(&plan), [(track.as_str(), to.as_str())]);
-    assert!(plan.kept_folders.is_empty());
+    assert_eq!(plan.changes.folders(), []);
 }
 
 #[test]
@@ -266,7 +215,10 @@ fn a_folder_whose_name_is_not_text_is_not_taken_for_another() {
 }
 
 mod folders {
+    use aeri_core::KeepReason;
+
     use super::*;
+    use crate::folder_case::{one_folder_on_disk, same_name};
 
     /// A library folder on the disk, holding what [`Disk::put`] writes.
     struct Disk {
@@ -346,6 +298,10 @@ mod folders {
                     FolderNote::OthersStay(path) => {
                         FolderNote::OthersStay(path.strip_prefix(&self.root).expect("in it").into())
                     }
+                    FolderNote::KeepsName(path, reason) => FolderNote::KeepsName(
+                        path.strip_prefix(&self.root).expect("in it").into(),
+                        *reason,
+                    ),
                 })
                 .collect()
         }
@@ -635,5 +591,324 @@ mod folders {
 
         assert_eq!(disk.moves(&plan), pairs([("old/a.flac", "old/A.flac")]));
         assert_eq!(disk.folders(&plan), []);
+    }
+
+    /// A disk that ignores case and Unicode form, whatever this one does.
+    fn ignoring_case(_: &Path, one: &OsStr, other: &OsStr) -> bool {
+        same_name(one, other)
+    }
+
+    /// Plans the move of `paths` within their library folder, on a disk that ignores case.
+    fn respelled(snapshot: &Snapshot, paths: &[PathBuf], format: &str) -> ChangeSet {
+        let format = Format::parse(format, &Fallbacks::default()).expect("a format");
+        plan_on(
+            snapshot,
+            paths.to_vec(),
+            &IN_LIBRARY,
+            &format,
+            &ignoring_case,
+        )
+        .expect("the folders resolve")
+        .expect("every track is in the snapshot")
+        .changes
+    }
+
+    impl Disk {
+        /// Each change of `plan` as paths within the folder, a folder's name ending in `/`.
+        fn changes(&self, plan: &ChangeSet) -> Vec<(String, String)> {
+            let within = |path: &Path| {
+                let path = path.strip_prefix(&self.root).unwrap_or(path);
+                path.to_str().expect("UTF-8").to_owned()
+            };
+            plan.files()
+                .iter()
+                .map(|file| match file.change() {
+                    Change::Move { to } => (within(file.path()), within(to)),
+                    Change::FolderName { to, .. } => (within(file.path()) + "/", within(to) + "/"),
+                    Change::Tags(_) => panic!("{file:?} is not a move"),
+                })
+                .collect()
+        }
+
+        fn paths(&self, files: &[&str]) -> Vec<PathBuf> {
+            files.iter().map(|file| self.path(file)).collect()
+        }
+    }
+
+    fn keeps(path: &str, reason: KeepReason) -> FolderNote {
+        FolderNote::KeepsName(path.into(), reason)
+    }
+
+    fn tracks_of(plan: &ChangeSet) -> Vec<PathBuf> {
+        plan.files()
+            .iter()
+            .filter_map(|file| match file.change() {
+                Change::FolderName { tracks, .. } => Some(tracks.to_vec()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_whose_audio_all_moves_takes_the_new_spelling_as_one_change() {
+        let disk = Disk::with(&["nails/a.flac", "nails/b.flac", "nails/cover.jpg"]);
+        let snapshot = disk.library(&[("nails/a.flac", "Nails"), ("nails/b.flac", "Nails")]);
+        let all = disk.paths(&["nails/a.flac", "nails/b.flac"]);
+
+        let plan = respelled(&snapshot, &all, "{artist}/{title}");
+
+        assert_eq!(disk.changes(&plan), pairs([("nails/", "Nails/")]));
+        assert_eq!(tracks_of(&plan), all);
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
+    fn a_file_that_also_takes_another_name_moves_under_the_new_folder() {
+        let disk = Disk::with(&["nails/a.flac"]);
+        let snapshot = disk.library(&[("nails/a.flac", "Nails")]);
+
+        let plan = respelled(
+            &snapshot,
+            &disk.paths(&["nails/a.flac"]),
+            "{artist}/{title} x",
+        );
+
+        assert_eq!(
+            disk.changes(&plan),
+            pairs([("nails/", "Nails/"), ("nails/a.flac", "Nails/a x.flac")])
+        );
+    }
+
+    #[test]
+    fn a_folder_inside_one_that_changes_changes_too() {
+        let disk = Disk::with(&["nails/old/a.flac"]);
+        let snapshot = disk.library(&[("nails/old/a.flac", "Nails")]);
+
+        let plan = respelled(
+            &snapshot,
+            &disk.paths(&["nails/old/a.flac"]),
+            "{artist}/Old/{title}",
+        );
+
+        assert_eq!(
+            disk.changes(&plan),
+            pairs([("nails/", "Nails/"), ("nails/old/", "Nails/Old/")])
+        );
+    }
+
+    #[test]
+    fn a_folder_with_audio_that_does_not_move_keeps_its_name_and_the_others_move() {
+        for other in ["nails/b.flac", "nails/deeper/b.mp3"] {
+            for in_library in [true, false] {
+                let disk = Disk::with(&["nails/a.flac", other, "in/c.flac"]);
+                let mut tracks = vec![("nails/a.flac", "Nails"), ("in/c.flac", "C")];
+                if in_library {
+                    tracks.push((other, "Nails"));
+                }
+                let snapshot = disk.library(&tracks);
+                let chosen = disk.paths(&["nails/a.flac", "in/c.flac"]);
+
+                let plan = respelled(&snapshot, &chosen, "{artist}/{title}");
+
+                assert_eq!(disk.changes(&plan), pairs([("in/c.flac", "C/c.flac")]));
+                assert!(
+                    disk.folders(&plan)
+                        .contains(&keeps("nails", KeepReason::NotAllMove)),
+                    "{other} {in_library}: {plan:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_whose_tracks_disagree_on_the_spelling_keeps_its_name() {
+        let disk = Disk::with(&["nails/a.flac", "nails/b.flac"]);
+        let snapshot = disk.library(&[("nails/a.flac", "Nails"), ("nails/b.flac", "NAILS")]);
+
+        let plan = respelled(
+            &snapshot,
+            &disk.paths(&["nails/a.flac", "nails/b.flac"]),
+            "{artist}/{title}",
+        );
+
+        assert_eq!(disk.changes(&plan), []);
+        assert_eq!(disk.folders(&plan), [keeps("nails", KeepReason::Disagree)]);
+    }
+
+    #[test]
+    fn a_track_that_moves_elsewhere_has_no_say_in_the_folders_spelling() {
+        let disk = Disk::with(&["nails/a.flac", "nails/b.flac"]);
+        let snapshot = disk.library(&[("nails/a.flac", "Nails"), ("nails/b.flac", "Other")]);
+
+        let plan = respelled(
+            &snapshot,
+            &disk.paths(&["nails/a.flac", "nails/b.flac"]),
+            "{artist}/{title}",
+        );
+
+        assert_eq!(
+            disk.changes(&plan),
+            pairs([("nails/", "Nails/"), ("nails/b.flac", "Other/b.flac")])
+        );
+    }
+
+    #[test]
+    fn a_library_folder_and_a_folder_outside_every_one_keep_their_names() {
+        let disk = Disk::with(&["lib/a.flac", "out/a.flac", "lib/out/b.flac"]);
+        let library_folder = disk.path("lib");
+        for (to, folder) in [(disk.root.clone(), "lib"), (disk.path("out"), "out/lib")] {
+            fs_err::create_dir_all(disk.path(folder)).expect("the folder");
+            let snapshot = Snapshot::from_stamped_tracks(
+                disk.library(&[("lib/a.flac", "A")])
+                    .tracks()
+                    .iter()
+                    .map(|track| (Arc::clone(track), Some(STAMP)))
+                    .collect(),
+            )
+            .with_folders(vec![library_folder.clone()]);
+            let format = Format::parse("Lib/{title}", &Fallbacks::default()).expect("a format");
+
+            let plan = plan_on(
+                &snapshot,
+                vec![disk.path("lib/a.flac")],
+                &FileAction::Move { to: Some(to) },
+                &format,
+                &ignoring_case,
+            )
+            .expect("the folders resolve")
+            .expect("the track is there")
+            .changes;
+
+            assert!(
+                disk.folders(&plan)
+                    .contains(&keeps(folder, KeepReason::NotInALibrary)),
+                "{plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaving_out_a_track_that_only_the_folders_change_names_keeps_the_folders_name() {
+        let disk = Disk::with(&["nails/a.flac", "nails/b.flac"]);
+        let snapshot = disk.library(&[("nails/a.flac", "Nails"), ("nails/b.flac", "Nails")]);
+        let plan = respelled(
+            &snapshot,
+            &disk.paths(&["nails/a.flac", "nails/b.flac"]),
+            "{artist}/{title} x",
+        );
+
+        let rest = leave_out(&snapshot, &plan, vec![disk.path("nails/b.flac")]);
+
+        assert_eq!(
+            disk.changes(&rest),
+            pairs([("nails/a.flac", "nails/a x.flac")])
+        );
+        assert_eq!(
+            disk.folders(&rest),
+            [keeps("nails", KeepReason::NotAllMove)]
+        );
+    }
+
+    #[test]
+    fn a_folders_change_can_be_left_out_and_its_files_still_move_within_it() {
+        let disk = Disk::with(&["nails/a.flac", "nails/b.flac"]);
+        let snapshot = disk.library(&[("nails/a.flac", "Nails"), ("nails/b.flac", "Nails")]);
+        let plan = respelled(
+            &snapshot,
+            &disk.paths(&["nails/a.flac", "nails/b.flac"]),
+            "{artist}/{title} x",
+        );
+
+        let rest = leave_out(&snapshot, &plan, vec![disk.path("nails")]);
+
+        assert_eq!(
+            disk.changes(&rest),
+            pairs([
+                ("nails/a.flac", "nails/a x.flac"),
+                ("nails/b.flac", "nails/b x.flac")
+            ])
+        );
+        assert_eq!(disk.folders(&rest), []);
+    }
+
+    #[test]
+    fn leaving_out_an_unrelated_file_keeps_the_folders_change_and_the_reasons() {
+        let disk = Disk::with(&["nails/a.flac", "kept/b.flac", "kept/c.flac", "x.flac"]);
+        let snapshot = disk.library(&[
+            ("nails/a.flac", "Nails"),
+            ("kept/b.flac", "Kept"),
+            ("x.flac", "X"),
+        ]);
+        let chosen = disk.paths(&["nails/a.flac", "kept/b.flac", "x.flac"]);
+        let plan = respelled(&snapshot, &chosen, "{artist}/{title}");
+
+        let rest = leave_out(&snapshot, &plan, vec![disk.path("x.flac")]);
+
+        assert_eq!(disk.changes(&rest), pairs([("nails/", "Nails/")]));
+        assert_eq!(disk.folders(&rest), [keeps("kept", KeepReason::NotAllMove)]);
+    }
+
+    #[test]
+    fn folders_the_moves_would_make_under_two_spellings_are_one() {
+        let disk = Disk::with(&["a.flac", "b.flac"]);
+        let snapshot = disk.library(&[("a.flac", "Nails"), ("b.flac", "NAILS")]);
+        let both = disk.paths(&["a.flac", "b.flac"]);
+
+        let plan = respelled(&snapshot, &both, "{artist}/{title}");
+
+        assert_eq!(
+            disk.changes(&plan),
+            pairs([("a.flac", "Nails/a.flac"), ("b.flac", "Nails/b.flac")])
+        );
+        let format = Format::parse("{artist}/{title}", &Fallbacks::default()).expect("a format");
+        let two = plan_on(&snapshot, both, &IN_LIBRARY, &format, &|_, _, _| false)
+            .expect("the folders resolve")
+            .expect("every track is in the snapshot");
+        assert_eq!(
+            disk.changes(&two.changes),
+            pairs([("a.flac", "Nails/a.flac"), ("b.flac", "NAILS/b.flac")])
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_there_is_spelled_as_the_disk_has_it_wherever_the_file_comes_from() {
+        let disk = Disk::with(&["a.flac", "Nails/b.flac"]);
+        let snapshot = disk.library(&[("a.flac", "NAILS")]);
+
+        let plan = respelled(&snapshot, &disk.paths(&["a.flac"]), "{artist}/{title}");
+
+        assert_eq!(disk.changes(&plan), pairs([("a.flac", "Nails/a.flac")]));
+        assert_eq!(
+            disk.folders(&plan),
+            [keeps("Nails", KeepReason::NotAllMove)]
+        );
+    }
+
+    #[test]
+    fn a_disk_says_whether_two_spellings_are_one_folder() {
+        let disk = Disk::with(&[]);
+        let (lower, upper) = (OsStr::new("x"), OsStr::new("X"));
+        fs_err::create_dir(disk.path("x")).expect("the folder");
+        // Fails where the two are one name.
+        let ignores = fs_err::create_dir(disk.path("X")).is_err();
+
+        assert_eq!(one_folder_on_disk(&disk.root, lower, upper), ignores);
+        assert_eq!(
+            one_folder_on_disk(&disk.path("x/new"), lower, upper),
+            ignores
+        );
+        assert!(!one_folder_on_disk(&disk.root, lower, OsStr::new("y")));
+    }
+
+    /// A hard link stands for the other spelling on a disk that keeps them apart.
+    #[test]
+    fn folders_not_there_yet_are_compared_as_the_disk_above_them_does() {
+        let disk = Disk::with(&["abc"]);
+        let _there = fs_err::hard_link(disk.path("abc"), disk.path("ABC"));
+        let (lower, upper) = (OsStr::new("x"), OsStr::new("X"));
+
+        assert!(one_folder_on_disk(&disk.root, lower, upper));
+        assert!(one_folder_on_disk(&disk.path("new/newer"), lower, upper));
     }
 }

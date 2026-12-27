@@ -1354,17 +1354,22 @@ mod tests {
         assert!(flac.exists());
     }
 
+    /// The disk ignores case here: `IN` and `in` are one folder.
+    #[cfg(target_os = "macos")]
     #[test]
-    fn a_folder_that_differs_only_in_case_is_named_and_the_rest_moves() {
-        let (world, [flac, mp3]) = loose();
+    fn a_folder_takes_the_case_the_format_gives_it_when_all_its_audio_moves() {
+        let (world, _) = loose();
         let format = "{if(eq(ext, \"flac\"), \"IN\", \"out\")}/{filename}";
 
         let shown = world.stdout(&["move", "", "--format", format, "--write"]);
 
-        assert!(shown.contains("keeps its name"), "{shown}");
-        assert!(shown.ends_with("wrote 1 file\n"), "{shown}");
-        assert!(flac.exists() && !mp3.exists());
-        assert!(world.music().join("out/b.mp3").exists());
+        assert!(shown.contains("/IN\""), "{shown}");
+        assert!(shown.ends_with("wrote 2 files\n"), "{shown}");
+        let names: Vec<_> = fs_err::read_dir(world.music())
+            .expect("it lists")
+            .map(|entry| entry.expect("it lists").file_name())
+            .collect();
+        assert!(names.contains(&"IN".into()), "{names:?}");
     }
 
     #[test]

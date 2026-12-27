@@ -121,6 +121,13 @@ pub(crate) enum Job {
         to: PathBuf,
         done: oneshot::Sender<Result<bool, LibraryError>>,
     },
+    /// A folder the apply thread gave another name: every track in it moves with it, as
+    /// [`Moved`](Self::Moved) moves one.
+    FolderMoved {
+        from: PathBuf,
+        to: PathBuf,
+        done: oneshot::Sender<Result<bool, LibraryError>>,
+    },
     /// Publishes the moves stored; `done` is answered once that is done.
     Publish {
         done: oneshot::Sender<()>,
@@ -608,6 +615,20 @@ pub(crate) struct Writer {
     pub(crate) notify: Notify,
 }
 
+/// Tells the apply thread how storing what it moved went.
+fn answer_move(
+    store: &Store,
+    result: rusqlite::Result<bool>,
+    done: oneshot::Sender<Result<bool, LibraryError>>,
+) {
+    if done
+        .send(result.map_err(|source| store.error(source)))
+        .is_err()
+    {
+        tracing::debug!("nobody was waiting for what was moved");
+    }
+}
+
 fn write(mut store: Store, mut writer: Writer) {
     while let Some(job) = writer.queue.next() {
         let published = store.published();
@@ -672,11 +693,12 @@ fn write(mut store: Store, mut writer: Writer) {
                 }
             }
             Job::Moved { from, to, done } => {
-                let result = reconnect::moved(&mut store, &from, &to, &writer.notify)
-                    .map_err(|source| store.error(source));
-                if done.send(result).is_err() {
-                    tracing::debug!("nobody was waiting for the moved file");
-                }
+                let result = reconnect::moved(&mut store, &from, &to, &writer.notify);
+                answer_move(&store, result, done);
+            }
+            Job::FolderMoved { from, to, done } => {
+                let result = reconnect::folder_moved(&mut store, &from, &to, &writer.notify);
+                answer_move(&store, result, done);
             }
             Job::Publish { done } => {
                 if let Err(source) = store.publish() {

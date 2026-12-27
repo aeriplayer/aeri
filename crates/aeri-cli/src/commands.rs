@@ -207,9 +207,6 @@ pub(crate) async fn relocate(
         .filter_map(|track| track.source.file().map(Path::to_owned))
         .collect();
     let plan = player.plan_files(snapshot, paths, action, format).await?;
-    for path in &plan.kept_folders {
-        writeln!(io::stdout(), "{}", output::kept_folder(path))?;
-    }
     if !plan.unplaced.is_empty() {
         write!(io::stdout(), "{}", plan.changes)?;
         for unplaced in &plan.unplaced {

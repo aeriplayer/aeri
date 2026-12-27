@@ -354,15 +354,6 @@ pub(crate) fn left_out(path: &Path) -> String {
     format!("left out {}", Quoted(path))
 }
 
-/// A file with a folder, now or where it goes, that the format spells differently only in case or Unicode form.
-pub(crate) fn kept_folder(path: &Path) -> String {
-    format!(
-        "{}: a folder of its path keeps its name, which differs from the format's only in \
-         case or Unicode form",
-        Quoted(path)
-    )
-}
-
 /// A file the format gives no destination, and why.
 pub(crate) fn unplaced(unplaced: &Unplaced) -> String {
     format!(
