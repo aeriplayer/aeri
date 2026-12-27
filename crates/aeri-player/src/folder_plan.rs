@@ -104,6 +104,12 @@ pub(crate) fn with_folders(
 
     let emptied = disk.emptied(snapshot.folders(), &moves);
     staying.extend(unreadable);
+    // A folder that cannot be listed may hold audio, so nothing above it gives up its other
+    // files: it is why, and is named.
+    staying.extend(disk.unreadable.iter().map(|(folder, &error)| StayingFile {
+        path: folder.clone(),
+        reason: StayReason::Unreadable(error),
+    }));
     staying.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let notes = emptied
         .into_iter()
@@ -162,8 +168,8 @@ pub(crate) struct Disk {
     folders: BTreeSet<PathBuf>,
     /// Everything else, links included, which are not followed.
     files: BTreeSet<PathBuf>,
-    /// The folders that could not be listed, which may hold anything.
-    unreadable: Vec<PathBuf>,
+    /// The folders that could not be listed, which may hold anything, and why.
+    unreadable: BTreeMap<PathBuf, io::ErrorKind>,
 }
 
 impl Disk {
@@ -186,7 +192,7 @@ impl Disk {
                 Err(error) => {
                     tracing::warn!(%error, "a folder that cannot be listed keeps its files");
                     disk.folders.insert(folder.clone());
-                    disk.unreadable.push(folder);
+                    disk.unreadable.insert(folder, error.kind());
                 }
             }
         }
@@ -210,7 +216,7 @@ impl Disk {
         self.folders.contains(folder)
             && !self
                 .unreadable
-                .iter()
+                .keys()
                 .any(|other| other.starts_with(folder))
     }
 
@@ -248,7 +254,7 @@ impl Disk {
     ) -> Targets {
         // `None` once two audio files disagree, or one does not move.
         let mut targets: BTreeMap<&Path, Option<&Path>> = BTreeMap::new();
-        for folder in &self.unreadable {
+        for folder in self.unreadable.keys() {
             targets.insert(folder, None);
             targets.extend(self.above(folder).map(|above| (above, None)));
         }
@@ -280,7 +286,7 @@ impl Disk {
     fn emptied(&self, library: &[PathBuf], moves: &BTreeMap<PathBuf, PathBuf>) -> Vec<PathBuf> {
         let mut kept: HashSet<&Path> = HashSet::new();
         let mut left: HashSet<&Path> = HashSet::new();
-        for folder in &self.unreadable {
+        for folder in self.unreadable.keys() {
             kept.insert(folder);
             kept.extend(self.above(folder));
         }

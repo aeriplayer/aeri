@@ -281,10 +281,11 @@ impl fmt::Display for KeepReason {
     }
 }
 
-/// A file that would go along with a move, such as a cover, but cannot, and stays where it is.
+/// A file that would go along with a move, such as a cover, but cannot, and stays where it is;
+/// or a folder that cannot be listed, for which its own files and those around it stay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StayingFile {
-    /// The file.
+    /// The file or folder.
     pub path: PathBuf,
     /// Why it stays.
     pub reason: StayReason,

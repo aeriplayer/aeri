@@ -792,6 +792,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_folder_that_cannot_be_listed_is_named_as_why_the_other_files_stay() {
+        let world = World::new();
+        world.put("Old/a.flac");
+        let cover = world.image("Old/cover.jpg");
+        fs_err::create_dir(world.path("Old/Scans")).expect("the folder");
+        let shut = world.path("Old/Scans");
+        let set_mode = |mode| {
+            fs_err::set_permissions(&shut, std::fs::Permissions::from_mode(mode)).expect("set");
+        };
+        set_mode(0o000);
+
+        let plan = world.planned("").await;
+        let shown = plan.to_string();
+        let report = world.apply(plan).await;
+        set_mode(0o755);
+
+        let line = format!(
+            "\"{}\"\n  stays: it cannot be looked at: permission denied\n",
+            shut.display()
+        );
+        assert!(shown.contains(&line), "{shown}");
+        assert_done(&report, 1);
+        assert!(exists(&cover));
+    }
+
+    #[tokio::test]
     async fn two_tracks_planned_to_one_place_are_still_refused_naming_both() {
         let world = World::new();
         let one = world.put("CD1/a.flac");
