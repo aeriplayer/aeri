@@ -4,6 +4,7 @@ mod actions;
 mod browse;
 mod commands;
 mod failure;
+mod file_drop;
 mod keys;
 mod launch;
 mod load;

@@ -25,9 +25,9 @@ use crate::moved::{Moved, Sources};
 use crate::tokens;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Empty, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, WindowOptions,
-    open_window,
+    AppContext as _, Empty, Entity, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
+    VisualTestContext, WindowOptions, open_window,
 };
 
 /// A player with one playlist of five tracks in two albums, and a state that has them.
@@ -302,6 +302,25 @@ pub(crate) fn press(
 
 pub(crate) fn click(cx: &mut VisualTestContext, at: Point<Pixels>) {
     press(cx, at, Modifiers::none(), 1);
+}
+
+/// Drags `names` in from the file manager and lets go of them at `at`.
+pub(crate) fn drop_files(cx: &mut VisualTestContext, at: Point<Pixels>, names: &[&str]) {
+    drop_files_at(cx, at, names.iter().map(PathBuf::from).collect());
+}
+
+/// As [`drop_files`], for paths.
+pub(crate) fn drop_files_at(cx: &mut VisualTestContext, at: Point<Pixels>, paths: Vec<PathBuf>) {
+    let paths = ExternalPaths(paths.into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered {
+        position: at,
+        paths,
+    });
+    redraw(cx);
+    cx.simulate_event(FileDropEvent::Pending { position: at });
+    redraw(cx);
+    cx.simulate_event(FileDropEvent::Submit { position: at });
+    redraw(cx);
 }
 
 /// A state with the playlists `list`, one filled by a query, and `other`, in that tab order, and

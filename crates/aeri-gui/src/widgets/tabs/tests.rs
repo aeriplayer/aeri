@@ -10,8 +10,9 @@ use gpui_kit::{
 
 use super::{PlaylistTabs, Tab, Target, tab_states};
 use crate::commands::Command;
+use crate::file_drop::Onto;
 use crate::models::{Request, Viewed};
-use crate::testing::{Rig, Seed, block_on, click, press, redraw, rig, seed};
+use crate::testing::{Rig, Seed, block_on, click, drop_files, playlists, press, redraw, rig, seed};
 use crate::widget::Widget as _;
 
 struct Harness {
@@ -492,4 +493,56 @@ fn losing_focus_ends_an_edit_and_a_cancel_for_another_playlist_does_not(app: &mu
     input.update(cx, |_, cx| cx.emit(InputEvent::Blur));
     cx.run_until_parked();
     assert!(!editing(cx), "losing focus ends the edit");
+}
+
+/// The command that adds `a.flac` there.
+fn added(onto: Onto) -> Command {
+    Command::AddFiles {
+        paths: vec!["a.flac".into()],
+        onto,
+    }
+}
+
+#[gpui_kit::test]
+fn files_dropped_on_a_tab_are_added_at_the_end_of_its_playlist(app: &mut TestAppContext) {
+    let (state, ids) = state_with(&["second"]);
+    let (harness, cx) = harness(app, state);
+    let second = tab_at(cx, 1);
+
+    drop_files(cx, second, &["a.flac"]);
+
+    assert_eq!(
+        harness.sent(),
+        [added(Onto::Playlist {
+            playlist: ids[1],
+            before: None,
+        })]
+    );
+}
+
+#[gpui_kit::test]
+fn files_cannot_be_dropped_on_the_tab_of_an_autoplaylist(app: &mut TestAppContext) {
+    let (state, _) = playlists();
+    let (harness, cx) = harness(app, state);
+    let auto = tab_at(cx, 1);
+
+    drop_files(cx, auto, &["a.flac"]);
+
+    assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
+fn files_dropped_on_the_plus_or_the_empty_strip_make_new_playlists(app: &mut TestAppContext) {
+    let (state, _) = state_with(&[]);
+    let (harness, cx) = harness(app, state);
+    let plus = cx.debug_bounds("add-menu").expect("drawn").center();
+    let strip = cx.debug_bounds("add-playlist").expect("drawn").center();
+
+    drop_files(cx, plus, &["a.flac"]);
+    drop_files(cx, strip, &["a.flac"]);
+
+    assert_eq!(
+        harness.sent(),
+        [added(Onto::NewPlaylists), added(Onto::NewPlaylists)]
+    );
 }
