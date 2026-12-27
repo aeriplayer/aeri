@@ -29,6 +29,36 @@ const FLUSH: fn(&fs_err::File) -> io::Result<()> = fs_err::File::sync_all;
 #[cfg(all(test, target_os = "macos"))]
 const FLUSH: fn(&fs_err::File) -> io::Result<()> = |file| Ok(rustix::fs::fsync(file)?);
 
+/// Flushes a file or a folder to disk, so that a crash cannot lose it.
+pub(crate) fn flush(file: &fs_err::File) -> io::Result<()> {
+    FLUSH(file)
+}
+
+/// A copy of the file at `from` under a temporary name in `folder`, made from `name`. It has the
+/// permissions and attributes of the original, and is removed when dropped.
+pub(crate) fn temporary_copy(
+    from: &Path,
+    folder: &Path,
+    name: &OsStr,
+) -> io::Result<NamedTempFile<()>> {
+    let copy = tempfile::Builder::new()
+        .prefix(&prefix(name))
+        .suffix(SUFFIX)
+        .make_in(folder, |copy| {
+            // `std::fs::copy` keeps the permissions, and on macOS the attributes and ACLs.
+            fs_err::copy(from, copy).map(drop).inspect_err(|_| {
+                // What a full disk cuts short is not yet `tempfile`'s to remove.
+                drop(fs_err::remove_file(copy));
+            })
+        })?;
+    #[cfg(target_os = "linux")]
+    attributes::copy(
+        &fs_err::File::open(from)?,
+        &fs_err::File::open(copy.path())?,
+    )?;
+    Ok(copy)
+}
+
 /// Whether `name` is that of the copy a write works on.
 pub(crate) fn is_leftover(name: &OsStr) -> bool {
     let name = name.as_bytes();
@@ -92,8 +122,6 @@ pub(crate) fn stage(
     // Only read, but opened for writing too, so that a read-only or locked file is refused before
     // there is a copy of it: the copy would be as locked, and could not be removed.
     let original = open(&target).map_err(failed_at(path))?;
-    #[cfg(target_os = "linux")]
-    let attributed = original.try_clone().map_err(failed_at(path))?;
     let before = contents(original.into_file(), path)?;
 
     let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
@@ -101,20 +129,8 @@ pub(crate) fn stage(
             path: path.to_owned(),
         });
     };
-    let copy = tempfile::Builder::new()
-        .prefix(&prefix(name))
-        .suffix(SUFFIX)
-        .make_in(folder, |copy| {
-            // `std::fs::copy` keeps the permissions, and on macOS the attributes and ACLs.
-            fs_err::copy(&target, copy).map(drop).inspect_err(|_| {
-                // What a full disk cuts short is not yet `tempfile`'s to remove.
-                drop(fs_err::remove_file(copy));
-            })
-        })
-        .map_err(failed_at(folder))?;
+    let copy = temporary_copy(&target, folder, name).map_err(failed_at(folder))?;
     let mut file = open(copy.path()).map_err(failed_at(path))?;
-    #[cfg(target_os = "linux")]
-    attributes::copy(&attributed, &file).map_err(failed_at(path))?;
 
     let normalizations = rewrite(file.file_mut(), &before, tags)?;
     let written = fs_err::File::open(copy.path()).map_err(failed_at(path))?;
@@ -183,7 +199,7 @@ fn prefix(name: &OsStr) -> String {
 }
 
 /// Whether `now` is the file `first` was, with the same contents as far as a stat tells.
-fn unchanged(first: &Metadata, now: &Metadata) -> bool {
+pub(crate) fn unchanged(first: &Metadata, now: &Metadata) -> bool {
     let of = |file: &Metadata| {
         (
             file.dev(),
@@ -205,6 +221,7 @@ mod attributes {
     use rustix::fs::{
         XattrFlags, fgetxattr, fgetxattr_query, flistxattr, flistxattr_query, fsetxattr,
     };
+    use rustix::io::Errno;
 
     /// Gives `to` the `user.*` attributes and the access ACL of `from`.
     pub(super) fn copy(from: &impl AsFd, to: &impl AsFd) -> io::Result<()> {
@@ -217,7 +234,11 @@ mod attributes {
             }
             let mut value = vec![0; fgetxattr_query(from, name)?];
             let length = fgetxattr(from, name, value.as_mut_slice())?;
-            fsetxattr(to, name, &value[..length], XattrFlags::empty())?;
+            match fsetxattr(to, name, &value[..length], XattrFlags::empty()) {
+                // A disk without attributes, such as a FAT one, can only be copied to.
+                Err(Errno::NOTSUP) => tracing::warn!("an attribute the disk cannot hold is left"),
+                set => set?,
+            }
         }
         Ok(())
     }

@@ -283,7 +283,7 @@ pub(crate) fn intents_of(snapshot: &Snapshot, changes: &ChangeSet) -> BTreeMap<P
         .iter()
         .filter_map(|file| match file.change() {
             Change::FolderName { to, .. } => Some((to.clone(), file.path().to_owned())),
-            Change::Tags(_) | Change::Move { .. } => None,
+            Change::Tags(_) | Change::Move { .. } | Change::Copy { .. } => None,
         })
         .collect();
     let new_names: BTreeMap<PathBuf, PathBuf> = renames
@@ -311,7 +311,7 @@ pub(crate) fn intents_of(snapshot: &Snapshot, changes: &ChangeSet) -> BTreeMap<P
         .iter()
         .filter_map(|file| match file.change() {
             Change::FolderName { tracks, .. } => Some(tracks),
-            Change::Tags(_) | Change::Move { .. } => None,
+            Change::Tags(_) | Change::Move { .. } | Change::Copy { .. } => None,
         });
     for track in tracks.flatten() {
         // A file the folder's change names alone only takes the folder's new name.

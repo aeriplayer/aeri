@@ -122,7 +122,8 @@ pub(crate) enum Command {
     ///
     /// The path starts at the library folder the track is in, or at `--to`. A file keeps its
     /// extension, and its track keeps its places in the playlists and the queue. Folders are
-    /// made as needed. No file is replaced, and none is moved to another disk.
+    /// made as needed, and no file is replaced. To another disk, a file is copied and the
+    /// original removed only once the copy is safe.
     ///
     /// Inside a library folder, a folder's other files, such as covers and logs, move with them
     /// when every audio file in it and below it moves and the subfolders keep their names;
@@ -141,6 +142,23 @@ pub(crate) enum Command {
         /// The folder to move under, in place of the library folder each track is in.
         #[arg(long, value_name = "DIR")]
         to: Option<PathBuf>,
+    },
+
+    /// Copy the files of the tracks of the library that a query matches, each to the path a
+    /// format gives it under a folder. Shows what would change; nothing is copied without
+    /// `--write`.
+    ///
+    /// The originals, and the playlists and the queue, stay as they are. A copy keeps the
+    /// file's extension, modification time, permissions and attributes, as far as the disk
+    /// holds them. Folders are made as needed, and no file is replaced. Only the chosen tracks
+    /// are copied, not the covers beside them.
+    Copy {
+        #[command(flatten)]
+        files: Files,
+
+        /// The folder to copy under.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
     },
 
     /// Measure how loud the tracks and albums of the library that a query matches are, and show
@@ -277,7 +295,7 @@ impl Command {
     }
 }
 
-/// The files `rename` and `move` act on, and how they are named.
+/// The files `rename`, `move` and `copy` act on, and how they are named.
 #[derive(Debug, Args)]
 pub(crate) struct Files {
     /// The query, quoted so the shell passes it as one argument; `""` is the whole library.

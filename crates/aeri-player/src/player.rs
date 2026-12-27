@@ -529,7 +529,7 @@ impl Player {
 
     /// `changes` without the files at `left_out`, planned again: a folder's other files stay if
     /// one of its audio files does, and only folders that are still emptied are removed. A
-    /// change of tags is only filtered.
+    /// change of tags, or a copy, is only filtered.
     ///
     /// # Errors
     ///

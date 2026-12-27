@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{self, Path, PathBuf};
 
-use aeri_core::{ChangeSet, FileChange, FolderNote};
+use aeri_core::{Change, ChangeSet, FileChange, FolderNote};
 use aeri_library::{Snapshot, resolved};
 use aeri_script::{EmptyName, Format};
 
@@ -26,16 +26,22 @@ pub enum FileAction {
         /// folders are inside one another.
         to: Option<PathBuf>,
     },
+    /// Each file is copied to its whole path under a folder, and the original stays as it is.
+    Copy {
+        /// The folder.
+        to: PathBuf,
+    },
 }
 
-/// The moves a [`FileAction`] makes. Nothing is judged here that the disk has to say:
+/// The moves or copies a [`FileAction`] makes. Nothing is judged here that the disk has to say:
 /// [`Player::check`](crate::Player::check) does that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FilePlan {
     /// One move for each file that gets another path, the other files that go along, the
     /// folders whose names change in case or Unicode form, and what becomes of the folders the
-    /// moves leave. A folder that is spelled another way but keeps its name has a note.
+    /// moves leave. A folder that is spelled another way but keeps its name has a note. A copy
+    /// has only the chosen files.
     pub changes: ChangeSet,
     /// Files that have no destination. A plan with any is not to be applied in part without
     /// the user's say.
@@ -87,7 +93,9 @@ fn plan_on(
     one_folder: OneFolder<'_>,
 ) -> io::Result<Result<FilePlan, UnplannableError>> {
     let given = match action {
-        FileAction::Move { to: Some(to) } => Some(resolved(&path::absolute(to)?)),
+        FileAction::Move { to: Some(to) } | FileAction::Copy { to } => {
+            Some(resolved(&path::absolute(to)?))
+        }
         FileAction::Move { to: None } | FileAction::Rename => None,
     };
     let base_of = |path: &Path| {
@@ -120,7 +128,7 @@ fn plan_on(
                     reason: error.into(),
                 }),
             },
-            FileAction::Move { .. } => {
+            FileAction::Move { .. } | FileAction::Copy { .. } => {
                 let destination =
                     base_of(&path)
                         .ok_or(PlaceError::OutsideLibrary)
@@ -149,6 +157,13 @@ fn plan_on(
             settle_new_folders(&mut intents, base_of, one_folder);
             with_folder_names(snapshot, &intents, &HashSet::new(), [])
         }
+        FileAction::Copy { .. } => {
+            settle_new_folders(&mut intents, base_of, one_folder);
+            let copies = intents
+                .into_iter()
+                .filter_map(|(from, intent)| FileChange::copied(from, intent.stamp, intent.to));
+            ChangeSet::new(copies).expect("each path once")
+        }
     };
     Ok(Ok(FilePlan {
         changes,
@@ -164,6 +179,14 @@ pub(crate) fn leave_out(
     left_out: Vec<PathBuf>,
 ) -> ChangeSet {
     let left_out: HashSet<PathBuf> = left_out.into_iter().collect();
+    // A copy takes nothing along, so there is nothing to plan again.
+    let copies = changes.files().iter().any(|file| match file.change() {
+        Change::Copy { .. } => true,
+        Change::Tags(_) | Change::Move { .. } | Change::FolderName { .. } => false,
+    });
+    if copies {
+        return changes.filtered(|file| !left_out.contains(file.path()));
+    }
     let mut intents = intents_of(snapshot, changes);
     intents.retain(|path, _| !left_out.contains(path));
     let kept = changes

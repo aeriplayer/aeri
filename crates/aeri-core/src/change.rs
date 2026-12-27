@@ -52,6 +52,19 @@ impl FileChange {
         })
     }
 
+    /// Copies the file at `path` to `to`, and leaves the original as it is.
+    ///
+    /// `None` when `to` equals `path`.
+    #[must_use]
+    pub fn copied(path: PathBuf, stamp: FileStamp, to: PathBuf) -> Option<Self> {
+        (path.as_os_str() != to.as_os_str()).then_some(Self {
+            path,
+            stamp,
+            change: Change::Copy { to },
+            along: false,
+        })
+    }
+
     /// Gives the folder at `path` the name `to` has, which differs from it in case or Unicode
     /// form alone. `tracks` are the audio files in it and below it: all of them must still be
     /// all there are when the name changes, so that no other file gets another path.
@@ -140,6 +153,11 @@ pub enum Change {
     /// Gives the file another path. Its contents stay as they are.
     Move {
         /// The absolute path the file is to have, name and all.
+        to: PathBuf,
+    },
+    /// Puts a copy of the file at another path. The file itself stays as it is.
+    Copy {
+        /// The absolute path the copy is to have, name and all.
         to: PathBuf,
     },
     /// Changes the case or Unicode form of a folder's name, on a disk that has one folder for
@@ -297,7 +315,7 @@ impl fmt::Display for StayReason {
 /// for folders.
 ///
 /// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, or the
-/// path it moves to, then each file that stays and why, and then each folder and what happens to
+/// path it moves or is copied to, then each file that stays and why, and then each folder and what happens to
 /// it, one line each, with every line ended. Paths, names and values come from outside aeri, so
 /// they are escaped and can send no control character to a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -401,7 +419,7 @@ impl fmt::Display for ChangeSet {
                         f.write_str("\n")?;
                     }
                 }
-                Change::Move { to } | Change::FolderName { to, .. } => {
+                Change::Move { to } | Change::Copy { to } | Change::FolderName { to, .. } => {
                     f.write_str("  → ")?;
                     fmt::Debug::fmt(to, f)?;
                     f.write_str("\n")?;
@@ -487,7 +505,9 @@ mod tests {
     fn tag_change(file: &FileChange) -> &TagChange {
         match file.change() {
             Change::Tags(tags) => tags,
-            Change::Move { .. } | Change::FolderName { .. } => panic!("{file:?} moves"),
+            Change::Move { .. } | Change::Copy { .. } | Change::FolderName { .. } => {
+                panic!("{file:?} moves")
+            }
         }
     }
 
@@ -787,6 +807,20 @@ mod tests {
 
             assert_eq!(file.change(), &Change::Move { to: to.into() }, "{to}");
         }
+    }
+
+    #[test]
+    fn a_copy_is_another_path_for_the_same_file_and_prints_like_a_move() {
+        let copy = |to: &str| FileChange::copied("/m/a".into(), STAMP, to.into());
+        assert_eq!(copy("/m/a"), None);
+        let file = copy("/n/a").expect("another path");
+
+        assert_eq!(file.change(), &Change::Copy { to: "/n/a".into() });
+        assert!(!file.is_along());
+        assert_eq!(
+            ChangeSet::new([file]).expect("one path").to_string(),
+            "\"/m/a\"\n  → \"/n/a\"\n"
+        );
     }
 
     #[test]

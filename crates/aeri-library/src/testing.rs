@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aeri_core::Track;
 use rusqlite::Connection;
@@ -30,7 +31,70 @@ pub(crate) fn panic_on_read(path: &Path, reads: usize) {
     faults().insert(path.to_owned(), reads);
 }
 
+/// The folders a test has made other disks, each with how finely it keeps time.
+static DISKS: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
+
+fn disks() -> MutexGuard<'static, Vec<(PathBuf, Duration)>> {
+    DISKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Makes `folder` a disk of its own, which a rename does not cross and which keeps times in steps
+/// of `step`: what no test can count on the machine to have.
+pub(crate) fn another_disk(folder: &Path, step: Duration) {
+    disks().push((folder.to_owned(), step));
+}
+
+/// Whether a test says that `from` and `to` are on two disks.
+pub(crate) fn crosses_disks(from: &Path, to: &Path) -> bool {
+    disks()
+        .iter()
+        .any(|(disk, _)| from.starts_with(disk) != to.starts_with(disk))
+}
+
+/// `time` as the disk `path` is on keeps it.
+pub(crate) fn kept_time(path: &Path, time: SystemTime) -> SystemTime {
+    let step = disks()
+        .iter()
+        .find(|(disk, _)| path.starts_with(disk))
+        .map(|&(_, step)| step);
+    let since = time.duration_since(UNIX_EPOCH);
+    match (step, since) {
+        (Some(step), Ok(since)) if !step.is_zero() => {
+            let rest = since.as_nanos() % step.as_nanos();
+            time - Duration::from_nanos(u64::try_from(rest).expect("a step is short"))
+        }
+        _ => time,
+    }
+}
+
 type Watch = Arc<dyn Fn() + Send + Sync>;
+
+/// What to run once a copy has its name in a folder.
+static PLACED: Mutex<Vec<(PathBuf, Watch)>> = Mutex::new(Vec::new());
+
+/// Runs `watch` once a copy has its name under `folder`, before anything else is done with its
+/// original.
+pub(crate) fn on_placed(folder: &Path, watch: impl Fn() + Send + Sync + 'static) {
+    PLACED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((folder.to_owned(), Arc::new(watch)));
+}
+
+/// Called by a copy once it has its name at `path`.
+pub(crate) fn placed(path: &Path) {
+    // The lock is released before a watch runs.
+    let watching: Vec<Watch> = PLACED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(folder, _)| path.starts_with(folder))
+        .map(|(_, watch)| Arc::clone(watch))
+        .collect();
+    for watch in watching {
+        watch();
+    }
+}
 
 /// Runs `watch` as each file under `folder` is about to be read, on the thread reading it: how a
 /// test acts at a known point of a scan.

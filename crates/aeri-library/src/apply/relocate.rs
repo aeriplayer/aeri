@@ -1,5 +1,5 @@
-//! Moving a file on one disk: the order that frees each destination, what a move needs of the
-//! disk, and the rename that replaces nothing. The same for a folder whose name changes in case
+//! Moving a file: the order that frees each destination, what a move needs of the disk, the
+//! rename that replaces nothing, and the copy and delete that takes its place across disks. The same for a folder whose name changes in case
 //! or Unicode form, which goes before every file.
 
 use std::collections::HashMap;
@@ -13,12 +13,21 @@ use aeri_core::{Change, ChangeSet, Codec, FileChange, FileStamp, FolderNote, nam
 use rustix::fs::{Access, CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 
-use crate::apply::{Applied, ApplyError, writable};
+use crate::apply::{Applied, ApplyError, copy, writable};
 use crate::tracks::resolved;
-use crate::write::WriteError;
+use crate::write::{WriteError, unchanged};
 
 #[cfg(test)]
 mod tests;
+
+/// What [`perform`] did.
+#[derive(Debug)]
+pub(super) struct Performed {
+    /// The path the file has now.
+    pub(super) path: PathBuf,
+    /// The file's stamp, when it was copied to another disk.
+    pub(super) stamp: Option<FileStamp>,
+}
 
 /// The order to act on a change set's files in, and what its moves ask of one another.
 pub(super) struct Plan<'a> {
@@ -47,11 +56,20 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-/// Where a file moves to. A folder's new name is no destination: nothing waits for it.
+/// Where a file moves to or is copied. A folder's new name is no destination: nothing waits
+/// for it.
 fn destination(file: &FileChange) -> Option<&Path> {
     match file.change() {
-        Change::Move { to } => Some(to),
+        Change::Move { to } | Change::Copy { to } => Some(to),
         Change::Tags(_) | Change::FolderName { .. } => None,
+    }
+}
+
+/// Where a file moves to: only a move leaves its place for another.
+fn moves_to(file: &FileChange) -> Option<&Path> {
+    match file.change() {
+        Change::Move { to } => Some(to),
+        Change::Tags(_) | Change::Copy { .. } | Change::FolderName { .. } => None,
     }
 }
 
@@ -80,7 +98,7 @@ impl<'a> Plan<'a> {
         let files = changes.files();
         let mut sources = HashMap::new();
         for (index, file) in files.iter().enumerate() {
-            if destination(file).is_some()
+            if moves_to(file).is_some()
                 && let Ok(metadata) = fs_err::symlink_metadata(file.path())
             {
                 sources.insert(identity(&metadata), index);
@@ -90,7 +108,7 @@ impl<'a> Plan<'a> {
             .iter()
             .filter_map(|file| match file.change() {
                 Change::FolderName { to, .. } => Some((file.path(), to.as_path())),
-                Change::Tags(_) | Change::Move { .. } => None,
+                Change::Tags(_) | Change::Move { .. } | Change::Copy { .. } => None,
             })
             .collect();
         let holders: Vec<Option<usize>> = files
@@ -98,7 +116,7 @@ impl<'a> Plan<'a> {
             .enumerate()
             .map(|(index, file)| {
                 // Where the destination is while its folders still have their old names.
-                let now = renamed_path(destination(file)?, renamed.iter().map(|&(a, b)| (b, a)));
+                let now = renamed_path(moves_to(file)?, renamed.iter().map(|&(a, b)| (b, a)));
                 let metadata = fs_err::symlink_metadata(now).ok()?;
                 sources
                     .get(&identity(&metadata))
@@ -207,13 +225,22 @@ fn order(holders: &[Option<usize>]) -> (Vec<usize>, Vec<usize>) {
     (order, cyclic)
 }
 
-/// What a move needs of the disk, looked at without changing it. `freed` says that another move
-/// of the set leaves the destination first.
+/// What is done with a file at its destination, and so what that asks of the disk.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Transfer {
+    Move {
+        /// Another move of the set leaves the destination first.
+        freed: bool,
+    },
+    Copy,
+}
+
+/// What a move or a copy needs of the disk, looked at without changing it.
 pub(super) fn prepare(
     path: &Path,
     planned: FileStamp,
     to: &Path,
-    freed: bool,
+    transfer: Transfer,
 ) -> Result<(), ApplyError> {
     let io = |at: &Path| {
         let path = at.to_owned();
@@ -246,7 +273,8 @@ pub(super) fn prepare(
             path: path.to_owned(),
         }
     })?;
-    if let Some(from) = resolved_path.parent() {
+    // A copy takes nothing out of the folder the file is in.
+    if let (Transfer::Move { .. }, Some(from)) = (transfer, resolved_path.parent()) {
         writable_folder(from)?;
     }
 
@@ -268,19 +296,12 @@ pub(super) fn prepare(
                 path: ancestor.to_owned(),
             });
         }
-        if metadata.dev() != source.dev() {
-            return Err(ApplyError::OtherDisk {
-                path: path.to_owned(),
-                to: to.to_owned(),
-            });
-        }
         writable_folder(ancestor)?;
     }
 
-    match occupant(to).map_err(io(to))? {
-        None => Ok(()),
+    match (occupant(to).map_err(io(to))?, transfer) {
         // The file itself under another spelling.
-        Some(there) if is_own_entry(path, &source, to, &there) => {
+        (Some(there), Transfer::Move { .. }) if is_own_entry(path, &source, to, &there) => {
             if resolved(folder).join(name) == resolved_path {
                 return Err(ApplyError::SamePlace {
                     path: path.to_owned(),
@@ -289,8 +310,8 @@ pub(super) fn prepare(
             }
             Ok(())
         }
-        Some(_) if freed => Ok(()),
-        Some(_) => Err(ApplyError::Exists {
+        (None, _) | (Some(_), Transfer::Move { freed: true }) => Ok(()),
+        (Some(_), _) => Err(ApplyError::Exists {
             path: to.to_owned(),
         }),
     }
@@ -399,10 +420,10 @@ fn occupant(path: &Path) -> io::Result<Option<Metadata>> {
     }
 }
 
-/// Moves the file at `path` to `to`, making the folders it needs, and replaces nothing. A move
-/// that fails leaves none of those folders, unless something else is in them by then. Returns
-/// the path the file has now, with the symlinks of its folders resolved, as a scan would store it.
-pub(super) fn perform(path: &Path, to: &Path) -> Result<PathBuf, ApplyError> {
+/// Moves the file at `path` to `to`, making the folders it needs, and replaces nothing. To
+/// another disk it is copied, and the original removed once the copy is safe. A move that fails
+/// leaves none of those folders, unless something else is in them by then.
+pub(super) fn perform(path: &Path, to: &Path) -> Result<Performed, ApplyError> {
     let failed = |source: io::Error| match source.kind() {
         ErrorKind::AlreadyExists => ApplyError::Exists {
             path: to.to_owned(),
@@ -413,22 +434,99 @@ pub(super) fn perform(path: &Path, to: &Path) -> Result<PathBuf, ApplyError> {
             source,
         },
     };
+    in_new_folders(to, failed, |now, made| match rename(path, now) {
+        Ok(()) => Ok(None),
+        Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+            move_across(path, now, made, failed).map(Some)
+        }
+        Err(error) => Err(failed(error)),
+    })
+    .map(|(path, stamp)| Performed { path, stamp })
+}
+
+/// Copies the file at `path` to `to`, making the folders it needs,
+/// and replaces nothing. A copy that fails leaves neither a file nor those folders.
+pub(super) fn duplicate(path: &Path, to: &Path) -> Result<(), ApplyError> {
+    let failed = |source: io::Error| match source.kind() {
+        ErrorKind::AlreadyExists => ApplyError::Exists {
+            path: to.to_owned(),
+        },
+        _ => ApplyError::Copy {
+            path: path.to_owned(),
+            to: to.to_owned(),
+            source,
+        },
+    };
+    in_new_folders(to, failed, |now, made| {
+        let copied = copy::into_place(path, now, made, failed)?;
+        let original = fs_err::symlink_metadata(path).map_err(failed)?;
+        if !unchanged(&copied.original, &original) {
+            copy::remove(now);
+            return Err(WriteError::Changed {
+                path: path.to_owned(),
+            }
+            .into());
+        }
+        Ok(())
+    })
+    .map(drop)
+}
+
+/// Makes the folders `to` needs and runs `put` with the path the file is to have, their symlinks
+/// resolved, as a scan would store it, and the folders made. They go again if it fails.
+fn in_new_folders<T>(
+    to: &Path,
+    failed: impl Fn(io::Error) -> ApplyError,
+    put: impl FnOnce(&Path, &[PathBuf]) -> Result<T, ApplyError>,
+) -> Result<(PathBuf, T), ApplyError> {
     let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else {
         return Err(ApplyError::NotAPlace {
-            path: path.to_owned(),
+            path: to.to_owned(),
             to: to.to_owned(),
         });
     };
     let mut made = Vec::new();
-    let moved = make_folders(folder, &mut made).and_then(|()| {
-        let now = fs_err::canonicalize(folder)?.join(name);
-        rename(path, &now)?;
-        Ok(now)
+    let done = make_folders(folder, &mut made)
+        .and_then(|()| fs_err::canonicalize(folder))
+        .map_err(failed)
+        .and_then(|folder| {
+            let now = folder.join(name);
+            let done = put(&now, &made)?;
+            Ok((now, done))
+        });
+    done.inspect_err(|_| remove_folders(&made))
+}
+
+/// Copies the file to another disk and removes it, or leaves it as it was and no copy.
+fn move_across(
+    path: &Path,
+    to: &Path,
+    made: &[PathBuf],
+    failed: impl Fn(io::Error) -> ApplyError,
+) -> Result<FileStamp, ApplyError> {
+    let copied = copy::into_place(path, to, made, &failed)?;
+    let removed = fs_err::symlink_metadata(path).and_then(|now| {
+        if !unchanged(&copied.original, &now) {
+            return Ok(false);
+        }
+        fs_err::remove_file(path).map(|()| true)
     });
-    moved.map_err(|error| {
-        remove_folders(&made);
-        failed(error)
-    })
+    match removed {
+        Ok(true) => Ok(copied.stamp),
+        Ok(false) => {
+            copy::remove(to);
+            Err(WriteError::Changed {
+                path: path.to_owned(),
+            }
+            .into())
+        }
+        // Another program removed it, so the copy is the only one there is.
+        Err(error) if is_absent(&error) => Ok(copied.stamp),
+        Err(error) => {
+            copy::remove(to);
+            Err(failed(error))
+        }
+    }
 }
 
 /// Makes `folder` and those above it that are not there, and adds each one it makes to `made`,
@@ -523,7 +621,13 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+/// Renames on one disk, replacing nothing. To another disk it is
+/// [`CrossesDevices`](ErrorKind::CrossesDevices).
+pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if crate::testing::crosses_disks(from, to) {
+        return Err(Errno::XDEV.into());
+    }
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         Ok(()) => Ok(()),
         // exFAT, among others, cannot be asked not to replace, and Linux calls a change of case

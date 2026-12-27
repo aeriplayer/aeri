@@ -26,7 +26,7 @@ pub use check::check;
 pub use check::check_bytes;
 pub(crate) use check::check_file;
 pub use replace::{Written, write};
-pub(crate) use replace::{is_leftover, stage};
+pub(crate) use replace::{flush, is_leftover, stage, temporary_copy, unchanged};
 pub use report::{Normalization, OtherTag, WriteError};
 
 #[cfg(test)]

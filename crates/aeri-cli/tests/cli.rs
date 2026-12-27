@@ -1324,6 +1324,41 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_is_made_only_with_write_and_leaves_the_library_as_it_was() {
+        let (world, [flac, mp3]) = loose();
+        let to = world.directory.path().join("player");
+        let to = to.to_str().expect("UTF-8");
+        let found = world.stdout(&["search", "", "--format", "{filename}"]);
+
+        let shown = world.stdout(&["copy", "", "--to", to, "--format", BY_NAME]);
+
+        assert!(
+            shown.contains(&format!("\"{}\"\n  → ", flac.display())),
+            "{shown}"
+        );
+        assert!(!std::path::Path::new(to).exists());
+
+        let written = world.stdout(&["copy", "", "--to", to, "--format", BY_NAME, "--write"]);
+
+        assert!(written.ends_with("wrote 2 files\n"), "{written}");
+        assert!(std::path::Path::new(to).join("by-a/A.flac").exists());
+        assert!(flac.exists() && mp3.exists());
+        assert_eq!(
+            world.stdout(&["search", "", "--format", "{filename}"]),
+            found
+        );
+    }
+
+    #[test]
+    fn a_copy_needs_a_folder() {
+        let output = aeri(&["copy", ""]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains("--to"), "{stderr}");
+    }
+
+    #[test]
     fn two_files_with_one_destination_are_both_named_and_neither_moves() {
         let (world, [flac, mp3]) = loose();
         let third = world.put("custom-field.flac", "in/c.flac");
@@ -1414,6 +1449,9 @@ mod tests {
 
         let rename = String::from_utf8_lossy(&rename.stdout);
         let moved = String::from_utf8_lossy(&moved.stdout);
+        let copied = aeri(&["copy", "--help"]);
+        let copied = String::from_utf8_lossy(&copied.stdout);
+        assert!(copied.contains("--to") && copied.contains("--write"));
         assert!(rename.contains("--format") && rename.contains("--write"));
         assert!(!rename.contains("--to"), "{rename}");
         assert!(moved.contains("--to") && moved.contains("--write"));

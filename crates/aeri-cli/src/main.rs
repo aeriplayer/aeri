@@ -110,6 +110,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Move { files, to } => {
             relocate(cli.database, cli.config, files, FileAction::Move { to }).await
         }
+        Command::Copy { files, to } => {
+            relocate(cli.database, cli.config, files, FileAction::Copy { to }).await
+        }
         Command::Replaygain {
             query,
             again,
@@ -134,11 +137,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Restore { copy } => commands::restore(&database_or_default(cli.database)?, copy),
         Command::Reconnect { named, write } => {
-            let player = open(cli.database, cli.config.clone())?;
-            match named {
-                Some(args::Named { old, new }) => commands::reconnect(&player, &old, &new).await,
-                None => commands::doubtful(&player, write).await,
-            }
+            reconnect(&open(cli.database, cli.config.clone())?, named, write).await
         }
         Command::Import { file } => {
             commands::import(&open(cli.database, cli.config.clone())?, &file).await
@@ -155,6 +154,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         ),
     }?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn reconnect(player: &Player, named: Option<args::Named>, write: bool) -> Result<()> {
+    match named {
+        Some(args::Named { old, new }) => commands::reconnect(player, &old, &new).await,
+        None => commands::doubtful(player, write).await,
+    }
 }
 
 async fn relocate(

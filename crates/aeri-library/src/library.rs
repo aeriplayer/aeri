@@ -464,8 +464,11 @@ impl Library {
     /// rollback: the report says which files were written. New tags replace the file whole, as
     /// [`write()`](crate::write()) does.
     ///
-    /// A move renames the file on its disk, making the folders it needs, and replaces nothing.
-    /// Its track moves with it, keeping its entries, before the next file is touched, and a
+    /// A move renames the file, making the folders it needs, and replaces nothing. To another
+    /// disk it is copied, and the original is removed only once the copy is on the disk for good;
+    /// the copy keeps the times, permissions and attributes. A copy is made the same way, leaves
+    /// the original and the library as they are, and takes nothing the disk cannot hold from the
+    /// original with it. A move's track moves with it, keeping its entries, before the next file is touched, and a
     /// [`LibraryEvent::Moved`] says so. Files move in the order that frees each destination.
     ///
     /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
