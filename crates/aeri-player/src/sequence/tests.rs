@@ -1870,6 +1870,19 @@ fn a_selection_naming_something_gone_changes_nothing() {
 }
 
 #[test]
+fn a_move_names_the_first_unknown_entry_given_before_an_unknown_target() {
+    let (mut sequence, list, ids) = five();
+    sequence
+        .remove(list, &[ids[1], ids[2], ids[3]])
+        .expect("they exist");
+
+    assert_eq!(
+        sequence.move_entries_before(list, &[ids[0], ids[3], ids[1]], Some(ids[2])),
+        Err(SequenceError::UnknownEntry(ids[3]))
+    );
+}
+
+#[test]
 fn moving_entries_other_than_the_current_one_leaves_what_follows_it_alone() {
     let (mut sequence, list, ids) = five();
     sequence.advance();
