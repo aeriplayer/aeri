@@ -117,17 +117,13 @@ pub(crate) fn items(
     )
 }
 
-/// Sends what `command` makes of the tracks `found`, once they are. `None` is nothing to find,
-/// and sends nothing.
+/// Sends what `command` makes of the tracks `found`, once they are.
 pub(crate) fn send_found(
-    found: Option<Task<Arc<[Arc<Track>]>>>,
+    found: Task<Arc<[Arc<Track>]>>,
     commands: &Commands,
     command: impl FnOnce(Arc<[Arc<Track>]>) -> Command + 'static,
     cx: &App,
 ) {
-    let Some(found) = found else {
-        return;
-    };
     let commands = commands.clone();
     cx.spawn(async move |cx| {
         let tracks = found.await;

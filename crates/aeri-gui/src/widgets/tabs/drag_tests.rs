@@ -107,6 +107,20 @@ fn a_filter_value_dropped_on_a_tab_adds_its_tracks_and_chooses_nothing(app: &mut
 }
 
 #[gpui_kit::test]
+fn all_dropped_on_a_tab_adds_the_library_and_chooses_nothing(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let (other, _, cx) = above::<Filter>(app, &rig, "key = '{genre}'");
+    let viewed = cx.read_entity(&rig.viewed, |viewed, _| *viewed);
+
+    let to = tab(cx, 2);
+    drag(cx, row(0), to);
+
+    assert_eq!(appended(&rig), (other, 6));
+    assert!(cx.read_entity(&rig.browse, |browse, _| browse.chosen().is_none()));
+    assert_eq!(cx.read_entity(&rig.viewed, |viewed, _| *viewed), viewed);
+}
+
+#[gpui_kit::test]
 fn an_autoplaylists_tab_refuses_dragged_tracks(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     let (_, _, cx) = above::<LibraryTree>(app, &rig, TREE);

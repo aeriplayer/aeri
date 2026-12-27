@@ -143,33 +143,31 @@ impl Browse {
         }
     }
 
-    /// The tracks that would be chosen if `part` chose `query`, found on the background
-    /// executor. Nothing is chosen for it. `None` when nothing would be.
+    /// The tracks that `part` choosing `query` would leave, found on the background executor:
+    /// the whole library when neither it nor any other part narrows anything. Nothing is chosen
+    /// for it.
     pub(crate) fn tracks_if(
         &self,
         part: Part,
         query: Option<Query>,
         cx: &App,
-    ) -> Option<Task<Arc<[Arc<Track>]>>> {
+    ) -> Task<Arc<[Arc<Track>]>> {
         let mut scope = self.scope_without(part);
         scope.query = combine([scope.query, query]);
         self.find(scope, cx)
     }
 
     /// The tracks in `scope`, in the order they are chosen in.
-    fn find(&self, scope: Scope, cx: &App) -> Option<Task<Arc<[Arc<Track>]>>> {
-        if scope.query.is_none() && scope.files.is_empty() {
-            return None;
-        }
+    fn find(&self, scope: Scope, cx: &App) -> Task<Arc<[Arc<Track>]>> {
         let query = combine([scope.query.clone(), self.order.clone()]);
         let library = Arc::clone(self.library.read(cx));
-        Some(cx.background_spawn(async move {
+        cx.background_spawn(async move {
             let tracks = scope.of(library.tracks());
             match query {
                 Some(query) => search(&query, &tracks).into(),
                 None => tracks.into(),
             }
-        }))
+        })
     }
 
     /// Makes `query` what `part` chooses, or nothing when it is `None`.
@@ -197,7 +195,8 @@ impl Browse {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(found) = self.find(self.scope(None), cx) else {
+        let scope = self.scope(None);
+        if scope.query.is_none() && scope.files.is_empty() {
             self.running = None;
             self.chosen = None;
             self.viewed.update(cx, |viewed, _| {
@@ -207,7 +206,8 @@ impl Browse {
             });
             cx.notify();
             return;
-        };
+        }
+        let found = self.find(scope, cx);
         let choice = self.choices;
         self.running = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
