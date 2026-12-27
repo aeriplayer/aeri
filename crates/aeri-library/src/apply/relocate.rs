@@ -329,12 +329,14 @@ pub(super) fn prepare_folder(
             file,
         });
     }
-    match occupant(to).map_err(io(to))? {
-        Some(there) if !is_own_entry(path, &source, to, &there) => Err(ApplyError::Exists {
+    if let Some(there) = occupant(to).map_err(io(to))?
+        && !is_own_entry(path, &source, to, &there)
+    {
+        return Err(ApplyError::Exists {
             path: to.to_owned(),
-        }),
-        _ => Ok(()),
+        });
     }
+    Ok(())
 }
 
 /// An audio file in `folder` or below it that `takes` does not. The `._` companion macOS keeps

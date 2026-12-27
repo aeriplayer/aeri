@@ -968,5 +968,11 @@ mod folders {
 
         assert!(one_folder_on_disk(&disk.root, lower, upper));
         assert!(one_folder_on_disk(&disk.path("new/newer"), lower, upper));
+        assert!(!one_folder_on_disk(&disk.root, lower, OsStr::new("y")));
+        assert!(one_folder_on_disk(
+            &disk.root,
+            OsStr::new("abc"),
+            OsStr::new("ABC")
+        ));
     }
 }

@@ -87,17 +87,14 @@ impl<'a> Spelling<'a> {
             }
             entries
         });
-        let Some(alike) = entries.get(&key(name)) else {
+        let alike = entries.get(&key(name)).map_or(&[][..], Vec::as_slice);
+        // The name as given comes first: where the disk keeps spellings apart, both can be there.
+        if alike.iter().any(|entry| entry == name) {
             return name.to_owned();
-        };
+        }
         alike
             .iter()
-            .find(|entry| *entry == name)
-            .or_else(|| {
-                alike
-                    .iter()
-                    .find(|entry| (self.one_folder)(parent, entry, name))
-            })
+            .find(|entry| (self.one_folder)(parent, entry, name))
             .map_or_else(|| name.to_owned(), Clone::clone)
     }
 }
@@ -409,9 +406,7 @@ fn folder_names(
         let agreed = first.filter(|first| votes.all(|vote| vote == *first));
         let all_move = disk
             .audio_below(folder, |file| {
-                intents.contains_key(file)
-                    || snapshot.get(file).is_some()
-                    || is_audio_on_disk(&disk, file)
+                snapshot.get(file).is_some() || is_audio_on_disk(&disk, file)
             })
             .all(|file| intents.contains_key(file));
         let reason = if !inside(folder) {
