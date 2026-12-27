@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::Edit;
-use crate::testing::another_disk;
+use crate::testing::{another_disk, next_change};
 
 /// A change set moving each of `pairs`.
 fn moving<const N: usize>(pairs: [(&Path, &Path); N]) -> Arc<ChangeSet> {
@@ -63,7 +63,8 @@ async fn told<const N: usize>(
     let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
     let library = Library::open_quiet(&database, Duration::from_secs(600), events).expect("opens");
     library.scan(music).await.expect("scans");
-    while inbox.try_recv().is_ok() {}
+    // The scan answers before its change is told, so wait for that rather than drain.
+    next_change(&mut inbox).await.expect("the scan is told");
 
     let report = library.apply(moving(pairs)).await.expect("it is applied");
 
@@ -422,7 +423,8 @@ async fn a_folders_tracks_are_told_of_in_one_move() {
     let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
     let library = Library::open_quiet(&database, Duration::from_secs(600), events).expect("opens");
     library.scan(music.clone()).await.expect("scans");
-    while inbox.try_recv().is_ok() {}
+    // The scan answers before its change is told, so wait for that rather than drain.
+    next_change(&mut inbox).await.expect("the scan is told");
     let change = renaming(&music.join("nails"), &music.join("Nails"), &[&a, &b]);
 
     library
@@ -698,7 +700,8 @@ async fn a_copy_leaves_the_original_and_its_playlists_alone() {
         entries: vec![(1, from.clone())],
     };
     library.edit(entry).expect("sent");
-    while inbox.try_recv().is_ok() {}
+    // The scan answers before its change is told, so wait for that rather than drain.
+    next_change(&mut inbox).await.expect("the scan is told");
     let changes = copying([(&from, &to)]);
 
     let checked = library.check(Arc::clone(&changes)).await.expect("checked");
