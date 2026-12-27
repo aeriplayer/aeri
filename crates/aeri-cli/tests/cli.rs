@@ -1234,4 +1234,131 @@ mod tests {
 
         assert!(stderr.contains(" restore`"), "{stderr}");
     }
+
+    /// The two tagged files in `music/in`, scanned.
+    fn loose() -> (World, [std::path::PathBuf; 2]) {
+        let world = World::new();
+        fs_err::create_dir(world.music().join("in")).expect("a folder");
+        let flac = world.put("custom-field.flac", "in/a.flac");
+        let mp3 = world.put("id3v23-utf16.mp3", "in/b.mp3");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        (world, [flac, mp3])
+    }
+
+    const BY_NAME: &str = "by-{filename}/{upper(filename)}";
+
+    #[test]
+    fn a_rename_is_shown_and_made_only_with_write() {
+        let (world, [flac, mp3]) = loose();
+        let line = ["rename", "", "--format", BY_NAME];
+
+        let shown = world.stdout(&line);
+
+        let moved = world.music().join("in/A.flac");
+        let change = format!("\"{}\"\n  → \"{}\"\n", flac.display(), moved.display());
+        assert!(shown.contains(&change), "{shown}");
+        assert!(shown.contains("2 files would change"), "{shown}");
+        assert!(flac.exists() && mp3.exists());
+
+        let written = world.stdout(&["rename", "", "--format", BY_NAME, "--write"]);
+
+        assert!(written.ends_with("wrote 2 files\n"), "{written}");
+        let names: Vec<_> = fs_err::read_dir(world.music().join("in"))
+            .expect("the folder")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert!(names.contains(&"A.flac".into()), "{names:?}");
+        assert!(names.contains(&"B.mp3".into()), "{names:?}");
+        let found = world.stdout(&["search", "", "--format", "{filename}"]);
+        assert_eq!(found.lines().count(), 2, "{found}");
+        assert!(found.contains('A') && found.contains('B'), "{found}");
+    }
+
+    #[test]
+    fn a_move_starts_at_the_library_folder_and_is_made_only_with_write() {
+        let (world, [flac, _]) = loose();
+
+        let shown = world.stdout(&["move", "ext:flac", "--format", BY_NAME]);
+
+        let moved = world.music().join("by-a/A.flac");
+        let change = format!("\"{}\"\n  → \"{}\"\n", flac.display(), moved.display());
+        assert!(shown.contains(&change), "{shown}");
+        assert!(flac.exists() && !moved.exists());
+
+        world.stdout(&["move", "ext:flac", "--format", BY_NAME, "--write"]);
+
+        assert!(moved.exists() && !flac.exists());
+    }
+
+    #[test]
+    fn a_move_to_a_folder_takes_the_format_of_the_settings() {
+        let (world, _) = loose();
+        fs_err::write(
+            world.directory.path().join("config.toml"),
+            "[files]\nformat = 'named/{filename}'\n",
+        )
+        .expect("the settings");
+        let to = world.directory.path().join("sorted");
+
+        world.stdout(&["move", "", "--to", to.to_str().expect("UTF-8"), "--write"]);
+
+        assert!(to.join("named/a.flac").exists());
+        assert!(to.join("named/b.mp3").exists());
+    }
+
+    #[test]
+    fn two_files_with_one_destination_are_both_named_and_neither_moves() {
+        let (world, [flac, mp3]) = loose();
+        let third = world.put("custom-field.flac", "in/c.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+
+        let output = world.aeri(&["move", "ext:flac", "--format", "same", "--write"]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stdout}");
+        let both = format!("{} and {} would both be", flac.display(), third.display());
+        assert!(stdout.contains(&both), "{stdout}");
+        assert!(flac.exists() && mp3.exists());
+    }
+
+    #[test]
+    fn a_track_with_no_destination_is_named_and_nothing_moves() {
+        let (world, [flac, _]) = loose();
+
+        let stderr =
+            world.stderr_of_failure(&["move", "", "--format", "{nothing}/{filename}", "--write"]);
+
+        assert!(stderr.contains(&flac.display().to_string()), "{stderr}");
+        assert!(stderr.contains("empty folder name"), "{stderr}");
+        assert!(
+            stderr.contains("no destination for 2 files; nothing was written"),
+            "{stderr}"
+        );
+        assert!(flac.exists());
+    }
+
+    #[test]
+    fn a_folder_that_differs_only_in_case_is_named_and_the_rest_moves() {
+        let (world, [flac, mp3]) = loose();
+        let format = "{if(eq(ext, \"flac\"), \"IN\", \"out\")}/{filename}";
+
+        let shown = world.stdout(&["move", "", "--format", format, "--write"]);
+
+        assert!(shown.contains("keeps its name"), "{shown}");
+        assert!(shown.ends_with("wrote 1 file\n"), "{shown}");
+        assert!(flac.exists() && !mp3.exists());
+        assert!(world.music().join("out/b.mp3").exists());
+    }
+
+    #[test]
+    fn help_describes_rename_and_move() {
+        let rename = aeri(&["rename", "--help"]);
+        let moved = aeri(&["move", "--help"]);
+
+        let rename = String::from_utf8_lossy(&rename.stdout);
+        let moved = String::from_utf8_lossy(&moved.stdout);
+        assert!(rename.contains("--format") && rename.contains("--write"));
+        assert!(!rename.contains("--to"), "{rename}");
+        assert!(moved.contains("--to") && moved.contains("--write"));
+    }
 }

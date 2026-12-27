@@ -42,7 +42,8 @@ pub(crate) fn run(store: &mut Store, paths: &[PathBuf], reply: Reply, notify: &N
 
 /// `path` as a scan would store it, with its symlinks resolved. For a file that is not there,
 /// those of the folders that are; a path none of which can be resolved stays as given.
-pub(crate) fn resolved(path: &Path) -> PathBuf {
+#[must_use]
+pub fn resolved(path: &Path) -> PathBuf {
     path.ancestors()
         .find_map(|ancestor| {
             let mut canonical = fs_err::canonicalize(ancestor).ok()?;
