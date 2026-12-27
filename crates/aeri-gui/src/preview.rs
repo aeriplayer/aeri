@@ -130,8 +130,7 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
         Stage::Checked(report) => {
             let failed = report.files.iter().filter(|file| file.result.is_err());
             let failed = state.changes.tally_of(failed.map(|file| &*file.path));
-            let unplaced = state.unplaced.len();
-            (failed, unplaced, Some(report.passed() && unplaced == 0))
+            (failed, state.unplaced.len(), Some(state.may_write()))
         }
         Stage::Done(_) | Stage::Failed => (Tally::default(), 0, None),
     };
@@ -383,12 +382,14 @@ impl Preview {
         self.stage = Stage::Failed;
     }
 
+    /// Whether the check has passed and every chosen file has its place in the change set.
+    fn may_write(&self) -> bool {
+        self.unplaced.is_empty() && matches!(&self.stage, Stage::Checked(report) if report.passed())
+    }
+
     /// Starts the write, if the check passed and no write has started.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.changes.is_empty()
-            || !self.unplaced.is_empty()
-            || !matches!(&self.stage, Stage::Checked(report) if report.passed())
-        {
+        if self.changes.is_empty() || !self.may_write() {
             return;
         }
         self.focus.focus(window, cx);
