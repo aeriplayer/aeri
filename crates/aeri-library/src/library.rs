@@ -485,7 +485,8 @@ impl Library {
     }
 
     /// Says what is wrong with the files in the library's folders: what cannot be opened or
-    /// read as FLAC or MP3, and the copies a crashed write left. Nothing is changed.
+    /// read as FLAC or MP3, what a write of its own tags would refuse, and the copies a crashed
+    /// write left. Nothing is changed.
     ///
     /// It walks the folders by the rules of a [`scan`](Self::scan), so files that were never in
     /// the library are looked at too, and hidden ones only for a write's leftovers.
