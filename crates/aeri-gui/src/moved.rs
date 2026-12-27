@@ -13,6 +13,7 @@ use gpui_kit::{Context, Entity, SharedString};
 
 use crate::commands::{Commands, LastError};
 use crate::presentation::left_behind;
+use crate::startup::chain;
 
 pub(crate) struct Moved {
     jobs: Entity<Arc<[Job]>>,
@@ -109,7 +110,7 @@ impl Moved {
                         this.matches = matches.into();
                         cx.notify();
                     }
-                    Some(Err(error)) => this.fail(error.to_string(), cx),
+                    Some(Err(error)) => this.fail(chain(&error), cx),
                     None => {}
                 }
                 this.ask(cx);
@@ -129,7 +130,7 @@ impl Moved {
                     Some(Ok(moved)) if moved.len() < asked => {
                         this.fail(left_behind(asked - moved.len(), asked), cx);
                     }
-                    Some(Err(error)) => this.fail(error.to_string(), cx),
+                    Some(Err(error)) => this.fail(chain(&error), cx),
                     Some(Ok(_)) | None => {}
                 }
                 this.ask_again(cx);
@@ -145,7 +146,7 @@ impl Moved {
             let answer = answer.await;
             this.update(cx, |this, cx| {
                 if let Some(Err(error)) = answer {
-                    this.fail(error.to_string(), cx);
+                    this.fail(chain(&error), cx);
                 }
                 this.ask_again(cx);
             })

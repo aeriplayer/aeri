@@ -198,6 +198,10 @@ impl Library {
     }
 }
 
+/// What a command made to fail by one of `Commands`' `failing_to_*` shows: the error, then its
+/// cause.
+pub(crate) const FAILURE: &str = "cannot read or write the playlist file: the disk is gone";
+
 /// Where [`pause_part_way`] leaves the player.
 pub(crate) const PAUSED_AT: Duration = Duration::from_millis(500);
 

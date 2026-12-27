@@ -15,7 +15,7 @@ use crate::browse::Part;
 use crate::commands::Commands;
 use crate::models::Viewed;
 use crate::testing::{
-    Library, Rig, block_on, catalog, click_id, labels, redraw, rig, seed, snapshot,
+    FAILURE, Library, Rig, block_on, catalog, click_id, labels, redraw, rig, seed, snapshot,
 };
 use crate::widget::Widget as _;
 
@@ -183,6 +183,17 @@ fn the_button_checks_the_files_and_a_leftover_shows_its_path_and_chooses_nothing
     assert!(labels(cx).contains(&"Files checked just now".to_owned()));
     choose(cx, &view, &path);
     assert_eq!(chosen(cx, &rig), None);
+}
+
+#[gpui_kit::test]
+fn a_check_of_the_files_that_fails_says_why(app: &mut TestAppContext) {
+    let library = two_dates();
+    let (rig, _, cx) = harness(app, &library, Commands::failing_to_check_files);
+
+    click_id(cx, "health-check");
+
+    let error = cx.read_entity(&rig.models.error, |error, _| error.clone());
+    assert_eq!(error.as_deref(), Some(FAILURE));
 }
 
 #[gpui_kit::test]

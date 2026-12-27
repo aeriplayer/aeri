@@ -429,6 +429,28 @@ impl Commands {
         self
     }
 
+    /// The same commands, whose search for moved files fails, for a test.
+    #[cfg(test)]
+    pub(crate) fn failing_to_find_moves(mut self) -> Self {
+        self.find = Rc::new(|_| failed());
+        self
+    }
+
+    /// The same commands, which fail to accept or dismiss a match, for a test.
+    #[cfg(test)]
+    pub(crate) fn failing_to_change_moves(mut self) -> Self {
+        self.accept = Rc::new(|_, _| failed());
+        self.dismiss = Rc::new(|_, _| failed());
+        self
+    }
+
+    /// The same commands, whose check of the files fails, for a test.
+    #[cfg(test)]
+    pub(crate) fn failing_to_check_files(mut self) -> Self {
+        self.check_files = Rc::new(|_| failed());
+        self
+    }
+
     /// The tracks whose files may have moved, as [`Player::doubtful_matches`] finds them.
     pub(crate) fn doubtful_matches(&self, cx: &mut App) -> Task<Answer<Vec<DoubtfulMatch>>> {
         (self.find)(cx)
@@ -532,6 +554,13 @@ impl Commands {
     pub(crate) fn release(&self) {
         self.lender.recall();
     }
+}
+
+/// An answer that is an error with a cause, which [`FAILURE`](crate::testing::FAILURE) spells out.
+#[cfg(test)]
+fn failed<R: 'static>() -> Task<Answer<R>> {
+    let cause = std::io::Error::other("the disk is gone");
+    Task::ready(Some(Err(PlayerError::Io(cause))))
 }
 
 #[cfg(test)]
