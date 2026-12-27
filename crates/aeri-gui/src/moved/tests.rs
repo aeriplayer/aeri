@@ -4,14 +4,17 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use aeri_core::{PlaybackState, Source};
 use aeri_player::{FakeSink, Job, JobKind, Player};
 use aeri_script::{Fallbacks, Format};
+use gpui_kit::base::test_support::{self, TextSnapshot};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, ElementId, TestAppContext, VisualTestContext, WindowOptions, open_window, px,
+    AppContext as _, ElementId, Modifiers, TestAppContext, VisualTestContext, WindowOptions,
+    open_window, px,
 };
 
 use super::{Moved, Sources};
@@ -408,4 +411,73 @@ fn the_new_folder_is_on_a_line_under_the_old_one(app: &TestAppContext) {
         assert!(new.top() > old.bottom());
         assert_eq!(arrow.left(), old.left());
     });
+}
+
+/// Every text drawn now, each whole, however much of it is cut off.
+fn texts(cx: &mut VisualTestContext) -> Vec<TextSnapshot> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        test_support::texts(window)
+    })
+}
+
+/// A library whose one held file, in a folder since renamed, has had `added` put into its long
+/// name. Returns its old and new paths, and what the names share.
+fn retitled_file(added: &str) -> (Library, [PathBuf; 2], String) {
+    let shared = "A Title That Goes On ".repeat(5);
+    let (old, new) = (format!("{shared}.flac"), format!("{shared}{added}.flac"));
+    let mut library = Library::new(&[(&old, OTHER)]);
+    library.hold(&[&old]);
+    let was = library.path(&old);
+    fs_err::rename(&was, library.path(&new)).expect("renamed");
+    library.rename_root("renamed");
+    let now = library.path(&new);
+    (library, [was, now], shared)
+}
+
+#[gpui_kit::test]
+fn long_names_are_shown_from_near_where_they_part(app: &TestAppContext) {
+    let (library, _, alike) = retitled_file("(2024 Remaster)");
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = status(app, &mut rig, &shared(&library));
+
+    press(cx, "review-moved");
+
+    let end = &alike[alike.len() - 20..];
+    let drawn = texts(cx);
+    let [old, new] = [".flac", "(2024 Remaster).flac"].map(|rest| {
+        let name = format!("…{end}{rest}");
+        let found = drawn.iter().find(|text| text.text() == name);
+        found.expect("the name is drawn").bounds()
+    });
+    // Each on its own line, in one column, so that the two read against each other.
+    assert!(new.top() >= old.bottom());
+    assert_eq!(new.left(), old.left());
+    // The rows are the two folder lines, the old name, and the new one.
+    assert!(fits(cx, ("moved-new-name", 3)));
+}
+
+#[gpui_kit::test]
+fn resting_the_pointer_on_a_new_name_shows_both_paths_whole(app: &TestAppContext) {
+    let (library, [old, new], alike) = retitled_file("(2024 Remaster)");
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = status(app, &mut rig, &shared(&library));
+    press(cx, "review-moved");
+    let end = &alike[alike.len() - 20..];
+    let whole = format!("{}\n→ {}", old.display(), new.display());
+
+    for name in [
+        format!("…{end}.flac"),
+        format!("…{end}(2024 Remaster).flac"),
+    ] {
+        let drawn = texts(cx);
+        let found = drawn.iter().find(|text| text.text() == name);
+        let at = found.expect("the name is drawn").bounds().center();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(2));
+        redraw(cx);
+
+        let drawn = texts(cx);
+        assert!(drawn.iter().any(|text| text.text() == whole), "{name:?}");
+    }
 }

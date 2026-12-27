@@ -13,7 +13,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::Radio;
-use gpui_kit::component::{Disableable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Styled as _,
@@ -29,6 +30,10 @@ const WIDTH: Pixels = px(760.0);
 const ROW_HEIGHT: Pixels = px(28.0);
 /// How much of the window's height the list may take.
 const LIST_HEIGHT: f32 = 0.5;
+/// The most characters a file name has and is still always shown from its start.
+const WHOLE_NAME: usize = 48;
+/// How much of what two longer names begin with alike is still shown before they part.
+const KEPT: usize = 20;
 
 /// Opens the dialog over the matches `moved` mentions now.
 pub(crate) fn open(moved: &Entity<Moved>, window: &mut Window, cx: &mut App) {
@@ -114,16 +119,46 @@ impl Choice {
         self.candidates.get(self.file.filter(|_| self.included)?)
     }
 
+    /// The file the track would take, if there is a certain one.
+    fn certain(&self) -> Option<&PathBuf> {
+        self.candidates.first().filter(|_| !self.asks)
+    }
+
     /// The track's file name, and the one it would take, if that is certain and another.
-    fn label(&self) -> String {
+    fn names(&self) -> (String, Option<String>) {
         let old = name(&self.track);
         let new = self
-            .candidates
-            .first()
-            .filter(|_| !self.asks)
+            .certain()
             .map(|new| name(new))
             .filter(|new| *new != old);
+        (old, new)
+    }
+
+    /// Both names, for a screen reader.
+    fn label(&self) -> String {
+        let (old, new) = self.names();
         new.map_or_else(|| old.clone(), |new| format!("{old} → {new}"))
+    }
+
+    /// The names as their two lines show them.
+    fn lines(&self) -> (String, Option<String>) {
+        let (old, new) = self.names();
+        match new {
+            Some(new) => {
+                let (old, new) = from_near_where_they_part(old, new);
+                (old, Some(new))
+            }
+            None => (old, None),
+        }
+    }
+
+    /// The track's path, and under it the one it would take, if that is certain.
+    fn paths(&self) -> String {
+        let old = shown(&self.track);
+        match self.certain() {
+            Some(new) => format!("{old}\n→ {}", shown(new)),
+            None => old,
+        }
     }
 
     /// The folder the track was in, and the one every candidate is in, if they agree.
@@ -170,6 +205,9 @@ enum Row {
     /// other.
     NewFolder(SharedString),
     Track(usize),
+    /// The line under a track whose file has another name now, so that neither name crowds out
+    /// the other.
+    NewName(usize),
     Candidate {
         choice: usize,
         candidate: usize,
@@ -203,6 +241,9 @@ impl Review {
             for choice in group {
                 let at = review.choices.len();
                 review.rows.push(Row::Track(at));
+                if choice.names().1.is_some() {
+                    review.rows.push(Row::NewName(at));
+                }
                 if choice.asks {
                     let candidates = 0..choice.candidates.len();
                     review
@@ -283,7 +324,9 @@ impl Review {
             .flex()
             .items_center()
             .overflow_hidden()
-            .whitespace_nowrap();
+            .whitespace_nowrap()
+            // The size of the boxes' labels, for the lines that have no box.
+            .text_sm();
         Some(match row {
             Row::OldFolder { folder, choices } => {
                 let state = GroupBox::of(self.choices.get(choices.clone())?);
@@ -316,17 +359,36 @@ impl Review {
                 ),
             &Row::Track(at) => {
                 let choice = self.choices.get(at)?;
-                let whole = shown(&choice.track).into();
-                with_tooltip(line.id(("moved-row", index)), whole)
+                // A box greys its own label when it is disabled, but not what it is given to hold.
+                let old = Label::new(choice.lines().0).when(choice.file.is_none(), |old| {
+                    old.text_color(cx.theme().muted_foreground)
+                });
+                with_tooltip(line.id(("moved-row", index)), choice.paths().into())
                     .pl(tokens::SPACE_3)
                     .child(
                         Checkbox::new(("moved-track", at))
-                            .label(choice.label())
+                            .min_w_0()
+                            .accessibility_label(choice.label())
+                            .child(name_line(old))
                             .checked(choice.taken().is_some())
                             .disabled(choice.file.is_none())
                             .on_click(cx.listener(move |review, checked: &bool, _, cx| {
                                 review.include(at..at + 1, *checked, cx);
                             })),
+                    )
+            }
+            &Row::NewName(at) => {
+                let choice = self.choices.get(at)?;
+                let new = choice.lines().1?;
+                with_tooltip(line.id(("moved-row", index)), choice.paths().into())
+                    .pl(tokens::SPACE_3)
+                    // Under the old name: the arrow is as wide as the box, and as far from it.
+                    .gap(rems(0.5))
+                    .child(div().w(rems(1.0)).flex_shrink_0().child("→"))
+                    .child(
+                        name_line(Label::new(new))
+                            .id(("moved-new-name", index))
+                            .test_support(),
                     )
             }
             &Row::Candidate {
@@ -378,6 +440,31 @@ fn path_line(path: SharedString) -> Div {
         .whitespace_nowrap()
         .text_ellipsis_start()
         .child(path)
+}
+
+/// A file name on one line, cut at its end.
+fn name_line(name: Label) -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(name)
+}
+
+/// `old` and `new` with most of what long names begin with alike left out of both, so that the
+/// place where they part is near the start of each line, where the cut at its end cannot reach it.
+fn from_near_where_they_part(old: String, new: String) -> (String, String) {
+    if old.chars().count().max(new.chars().count()) <= WHOLE_NAME {
+        return (old, new);
+    }
+    let alike = old.chars().zip(new.chars()).take_while(|(a, b)| a == b);
+    let left_out = alike.count().saturating_sub(KEPT);
+    if left_out == 0 {
+        return (old, new);
+    }
+    let rest = |name: &str| format!("…{}", name.chars().skip(left_out).collect::<String>());
+    (rest(&old), rest(&new))
 }
 
 fn shown(path: &Path) -> String {
@@ -444,6 +531,29 @@ mod tests {
         assert_eq!(label("/old/a", &["/new/b"], false), "a → b");
         assert_eq!(label("/old/a", &["/new/b", "/new/c"], true), "a");
         assert_eq!(label("/old/line\nbreak", &[], true), "line\\nbreak");
+    }
+
+    #[test]
+    fn long_names_leave_out_most_of_what_they_begin_with_alike() {
+        let cut = |old: &str, new: &str| from_near_where_they_part(old.into(), new.into());
+        let whole = |old: &str, new: &str| assert_eq!(cut(old, new), (old.into(), new.into()));
+        let alike = "é".repeat(60);
+
+        assert_eq!(
+            cut(&format!("{alike}.flac"), &format!("{alike} (new).flac")),
+            (
+                format!("…{}.flac", "é".repeat(20)),
+                format!("…{} (new).flac", "é".repeat(20))
+            )
+        );
+        // Short enough to be shown from the start.
+        whole(&"a".repeat(48), &format!("{}b", "a".repeat(47)));
+        // They part near the start already.
+        whole(&format!("1 {alike}"), &format!("2 {alike}"));
+        whole(
+            &format!("{}1{alike}", "a".repeat(20)),
+            &format!("{}2", "a".repeat(20)),
+        );
     }
 
     #[test]
