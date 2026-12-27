@@ -5,7 +5,8 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use super::Search;
 use crate::commands::{Command, carry_out};
-use crate::testing::{Library, Rig, block_on, browse_rig, click, redraw};
+use crate::models::Viewed;
+use crate::testing::{Library, Rig, block_on, browse_rig, click, click_before_parking, redraw};
 use crate::widget::Widget as _;
 
 fn harness(app: &mut TestAppContext) -> (Rig, Entity<Search>, &mut VisualTestContext) {
@@ -145,6 +146,37 @@ fn there_is_nothing_to_save_while_nothing_is_typed(app: &mut TestAppContext) {
     save(cx);
 
     assert_eq!(rig.sent(), []);
+}
+
+#[gpui_kit::test]
+fn a_playlist_saved_while_the_search_is_running_stays_on_screen(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app);
+    let button = cx
+        .debug_bounds("save-autoplaylist")
+        .expect("the button is drawn")
+        .center();
+    let made = rig.session.read_with(cx, |state, _| state.active);
+    let input = cx.read_entity(&view, |view, _| view.input.clone());
+
+    cx.update(|window, app| {
+        input.update(app, |input, cx| input.set_value("love", window, cx));
+        view.update(app, |view, cx| view.typed("love", cx));
+        click_before_parking(window, app, button);
+        assert!(rig.browse.read(app).chosen().is_none(), "still searching");
+        // The player answers before the search ends.
+        rig.made.update(app, |it, cx| {
+            *it = made;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(saved(&rig).starts_with("love sort:"));
+    assert_eq!(chosen(cx, &rig), 2);
+    assert_eq!(
+        cx.read_entity(&rig.viewed, |viewed, _| *viewed),
+        Viewed::Playlist(made)
+    );
 }
 
 /// The files of the playlist `id`, in its order.

@@ -82,6 +82,9 @@ pub(crate) struct Browse {
     /// How many times a part has chosen. `chosen` holds it too, so that the tracks of a new
     /// choice are told apart from the same choice found again in a changed library.
     choices: u64,
+    /// The view when a part last chose. The new choice is shown only if the view is still there
+    /// when its tracks are found; `None` once the user has asked for what is on screen.
+    asked_from: Option<Viewed>,
     /// The search that is running; replacing it cancels the one before, so the newest answer
     /// wins.
     running: Option<Task<()>>,
@@ -103,6 +106,7 @@ impl Browse {
             parts: Vec::new(),
             chosen: None,
             choices: 0,
+            asked_from: None,
             running: None,
         }
     }
@@ -170,6 +174,12 @@ impl Browse {
         })
     }
 
+    /// Keeps the view on screen when the running search ends. For a click on the playlist
+    /// already shown, which leaves the view as it was.
+    pub(crate) fn keep_view(&mut self) {
+        self.asked_from = None;
+    }
+
     /// Makes `query` what `part` chooses, or nothing when it is `None`.
     pub(crate) fn set(&mut self, part: Part, query: Option<Query>, cx: &mut Context<Self>) {
         self.replace(part, query.map(Choice::Query), cx);
@@ -191,6 +201,7 @@ impl Browse {
             self.parts.push((part, choice));
         }
         self.choices += 1;
+        self.asked_from = Some(*self.viewed.read(cx));
         self.refresh(cx);
     }
 
@@ -212,8 +223,9 @@ impl Browse {
         self.running = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| {
-                // A new choice is shown; a changed library leaves the view where it is.
-                if this.choice() != Some(choice) {
+                // A new choice is shown unless another view was opened meanwhile; a changed
+                // library leaves the view where it is.
+                if this.choice() != Some(choice) && this.asked_from == Some(*this.viewed.read(cx)) {
                     this.viewed
                         .update(cx, |viewed, _| *viewed = Viewed::Selection);
                 }

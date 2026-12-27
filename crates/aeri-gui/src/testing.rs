@@ -25,9 +25,9 @@ use crate::moved::{Moved, Sources};
 use crate::tokens;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Empty, Entity, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
-    VisualTestContext, WindowOptions, open_window,
+    App, AppContext as _, Empty, Entity, ExternalPaths, FileDropEvent, InputEvent as _,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Point, TestAppContext, VisualTestContext, Window, WindowOptions, open_window,
 };
 
 /// A player with one playlist of five tracks in two albums, and a state that has them.
@@ -306,6 +306,28 @@ pub(crate) fn press(
 
 pub(crate) fn click(cx: &mut VisualTestContext, at: Point<Pixels>) {
     press(cx, at, Modifiers::none(), 1);
+}
+
+/// Clicks at `at` without letting what runs in the background run, as a click made while a
+/// search is running does.
+pub(crate) fn click_before_parking(window: &mut Window, cx: &mut App, at: Point<Pixels>) {
+    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+    let down = MouseDownEvent {
+        position: at,
+        modifiers,
+        button,
+        click_count,
+        first_mouse: false,
+    };
+    let up = MouseUpEvent {
+        position: at,
+        modifiers,
+        button,
+        click_count,
+    };
+    window.draw(cx).clear(cx);
+    window.dispatch_event(down.to_platform_input(), cx);
+    window.dispatch_event(up.to_platform_input(), cx);
 }
 
 /// Presses at `from`, moves the pointer to `to` far enough to drag, and lets go there.
@@ -598,11 +620,7 @@ pub(crate) struct Rooted {
 }
 
 impl Rooted {
-    pub(crate) fn new(
-        view: gpui_kit::AnyView,
-        window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::App,
-    ) -> Self {
+    pub(crate) fn new(view: gpui_kit::AnyView, window: &mut Window, cx: &mut App) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self { view, focus }
@@ -612,7 +630,7 @@ impl Rooted {
 impl gpui_kit::Render for Rooted {
     fn render(
         &mut self,
-        _: &mut gpui_kit::Window,
+        _: &mut Window,
         _: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};

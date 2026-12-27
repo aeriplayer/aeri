@@ -2,17 +2,21 @@
 
 use aeri_core::PlaybackState;
 use aeri_player::{PlayerState, PlaylistId};
-use aeri_script::Query;
+use aeri_script::{Fallbacks, Query};
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
 };
 
 use super::{PlaylistTabs, Tab, Target, tab_states};
+use crate::browse::Part;
 use crate::commands::Command;
 use crate::file_drop::Onto;
 use crate::models::{Request, Viewed};
-use crate::testing::{Rig, Seed, block_on, click, drop_files, playlists, press, redraw, rig, seed};
+use crate::testing::{
+    Rig, Seed, block_on, click, click_before_parking, drop_files, playlists, press, redraw, rig,
+    seed,
+};
 use crate::widget::Widget as _;
 
 struct Harness {
@@ -76,6 +80,25 @@ fn a_click_shows_that_playlist_and_changes_nothing_in_the_player(app: &mut TestA
 
     assert_eq!(harness.viewed(cx), Some(ids[1]));
     assert_eq!(harness.sent(), [], "the active playlist is not changed");
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_playlist_shown_keeps_it_when_a_search_ends_after(app: &mut TestAppContext) {
+    let (state, ids) = state_with(&["second"]);
+    let (harness, cx) = harness(app, state);
+    let at = tab_at(cx, 1);
+    click(cx, at);
+    let search = Query::parse("love", &Fallbacks::default()).expect("a query");
+
+    cx.update(|window, app| {
+        harness.browse.update(app, |browse, cx| {
+            browse.set(Part::Search, Some(search), cx);
+        });
+        click_before_parking(window, app, at);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(harness.viewed(cx), Some(ids[1]));
 }
 
 #[gpui_kit::test]
@@ -393,7 +416,7 @@ fn the_view_falls_back_when_the_chosen_playlist_is_gone() {
 fn tabs_take_no_settings() {
     let read = |source: &str| {
         let table: toml::Table = source.parse().expect("TOML");
-        PlaylistTabs::settings(&table, &aeri_script::Fallbacks::default())
+        PlaylistTabs::settings(&table, &Fallbacks::default())
             .err()
             .map(|error| error.to_string())
     };
