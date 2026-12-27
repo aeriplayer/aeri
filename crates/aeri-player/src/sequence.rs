@@ -959,10 +959,9 @@ impl Sequence {
         before: Option<EntryId>,
     ) -> Result<Vec<EntryId>, SequenceError> {
         let list = self.require(playlist)?;
-        for &id in entries.iter().chain(&before) {
-            if !list.contains(id) {
-                return Err(SequenceError::UnknownEntry(id));
-            }
+        require_all(list, entries)?;
+        if let Some(entry) = before {
+            self.require_entry(Position { playlist, entry })?;
         }
         let current: Vec<EntryId> = list.entries().iter().map(|entry| entry.id).collect();
         let moving: HashSet<EntryId> = entries.iter().copied().collect();
