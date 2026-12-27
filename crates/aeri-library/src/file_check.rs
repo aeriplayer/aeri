@@ -235,7 +235,10 @@ fn list(
         }
     }
     let under_root = known.iter().map(PathBuf::as_path);
-    for entry in scan::walk(root, under_root, is_leftover) {
+    // Serial: on the shared pool, a scan's readers can keep the walk waiting until it gives up,
+    // and a folder that is fine would be reported.
+    let walk = scan::walk(root, under_root, is_leftover).parallelism(jwalk::Parallelism::Serial);
+    for entry in walk {
         if asked() {
             return false;
         }
@@ -311,5 +314,36 @@ fn look_at(path: &Path, interner: &mut Interner) -> Option<FileProblem> {
         }),
         Ok(Err(ReadError::Unsupported { .. })) => Some(FileProblem::NotAudio),
         Ok(Err(ReadError::Corrupt { reason, .. })) => Some(FileProblem::Damaged { reason }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use crate::testing::World;
+
+    #[tokio::test]
+    async fn a_check_beside_a_busy_thread_pool_reports_no_folder_as_unreadable() {
+        let world = World::new();
+        world
+            .library
+            .scan(world.directory.path().join("music"))
+            .await
+            .expect("it scans");
+        // Every thread of the pool a scan reads on, held until the sender is dropped.
+        let (release, released) = mpsc::channel::<()>();
+        let released = Arc::new(Mutex::new(released));
+        for _ in 0..rayon::current_num_threads() {
+            let released = Arc::clone(&released);
+            rayon::spawn(move || {
+                released.lock().expect("not poisoned").recv().ok();
+            });
+        }
+
+        let report = world.library.check_files().await.expect("it checks");
+        drop(release);
+
+        assert_eq!(*report.findings, []);
     }
 }

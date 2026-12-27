@@ -179,8 +179,8 @@ impl Library {
     /// Only one library may have a database open: `aeri-player` holds a lock to see to it.
     /// `events` is the caller's own channel: the writer sends a [`LibraryEvent`] on it,
     /// converted to the caller's message type, each time a job publishes a new snapshot and as
-    /// each scan, check and write starts, gets further and ends, the last two from
-    /// `aeri-library-apply`.
+    /// each scan, check, write and check of the files starts, gets further and ends: checks and
+    /// writes from `aeri-library-apply`, checks of the files from `aeri-library-health`.
     /// A send to a receiver that has gone is ignored.
     ///
     /// Blocks while it does: on an async executor, call it where blocking is acceptable.
