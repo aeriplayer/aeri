@@ -104,6 +104,16 @@ pub enum PlayerError {
     #[error("the settings file cannot be used")]
     Settings(#[from] crate::settings::SettingsError),
 
+    /// The track could not be opened or decoded, and nothing after it could be tried.
+    #[error("cannot play {track}")]
+    CannotPlay {
+        /// The last track that was tried.
+        track: aeri_core::Source,
+        /// Why it could not be played.
+        #[source]
+        source: aeri_engine::EngineError,
+    },
+
     /// The playback engine refused the command.
     #[error("playback failed")]
     Engine(#[from] aeri_engine::EngineError),

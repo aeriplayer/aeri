@@ -1,5 +1,6 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aeri_core::{ReplayGainMode, Volume};
 use aeri_player::{FakeSink, Player};
@@ -162,5 +163,40 @@ fn appending_adds_the_tracks_at_the_end_even_twice() {
     assert_eq!(
         held,
         ["a.flac", "b.flac", "a.flac"].map(|name| library.path(name))
+    );
+}
+
+#[gpui_kit::test]
+fn a_command_that_fails_says_why(app: &TestAppContext) {
+    // The answer comes from the player's threads, which the test scheduler does not run.
+    app.executor().allow_parking();
+    // The test player's decoder refuses this name as it would a file that is not audio.
+    let library = Library::new(&[("not-audio.flac", "cover-embedded.flac")]);
+    library.hold(&["not-audio.flac"]);
+    let (playlist, entry) = {
+        let state = library.player.subscribe();
+        let held = &state.borrow().playlists[0];
+        (held.id(), held.entries()[0].id)
+    };
+    let error = app.update(|cx| cx.new(|_| None));
+    let made = app.update(|cx| cx.new(|_| None));
+    let commands = Commands::to(library.player, error.clone(), made);
+
+    app.update(|cx| commands.send(Command::PlayEntry { playlist, entry }, cx));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let shown = loop {
+        app.run_until_parked();
+        if let Some(shown) = app.read_entity(&error, |error, _| error.clone()) {
+            break shown;
+        }
+        assert!(Instant::now() < deadline, "the command never ended");
+        std::thread::yield_now();
+    };
+    commands.release();
+
+    assert!(shown.contains("not-audio.flac"), "{shown}");
+    assert!(
+        shown.ends_with("unsupported audio: not a FLAC or MP3 stream"),
+        "{shown}"
     );
 }

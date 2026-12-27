@@ -22,6 +22,7 @@ use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, T
 use tokio::sync::oneshot;
 
 use crate::file_drop::{self, Onto};
+use crate::startup::chain;
 
 /// What a new playlist is called until it is renamed.
 pub(crate) const NEW_PLAYLIST: &str = "New playlist";
@@ -281,7 +282,7 @@ impl Commands {
                                 }
                                 None
                             }
-                            Err(error) => Some(format!("{error}").into()),
+                            Err(error) => Some(chain(&error).into()),
                         };
                         error.update(&mut app, |error, cx| {
                             *error = message;
