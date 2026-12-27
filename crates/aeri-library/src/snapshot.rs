@@ -426,4 +426,12 @@ mod tests {
             .collect();
         assert_eq!(order, ["/m/c.flac", "/m/a.flac"]);
     }
+
+    #[cfg(feature = "test-util")]
+    #[test]
+    fn a_snapshot_made_for_a_test_has_the_folders_it_is_given() {
+        let snapshot = Snapshot::from_tracks(Vec::new()).with_folders(vec!["/music".into()]);
+
+        assert_eq!(snapshot.folders(), [PathBuf::from("/music")]);
+    }
 }

@@ -105,6 +105,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nfc_composes_and_changes_nothing_else() {
+        assert_eq!(nfc("Mo\u{308}tley AC/DC"), "M\u{f6}tley AC/DC");
+    }
+
+    #[test]
     fn a_name_key_ignores_case_and_unicode_form_and_keeps_accents() {
         for (one, other) in [
             ("A.flac", "a.flac"),

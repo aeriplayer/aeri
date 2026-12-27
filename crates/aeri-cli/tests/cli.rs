@@ -1330,6 +1330,10 @@ mod tests {
 
         assert!(stderr.contains(&flac.display().to_string()), "{stderr}");
         assert!(stderr.contains("empty folder name"), "{stderr}");
+        assert!(
+            stderr.contains("no destination for 2 files; nothing was written"),
+            "{stderr}"
+        );
         assert!(flac.exists());
     }
 

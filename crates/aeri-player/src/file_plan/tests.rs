@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -235,4 +237,28 @@ fn a_destination_is_shown_as_the_disk_has_its_folders() {
     let to = format!("{folder}/real/T.flac");
     assert_eq!(moves(&plan), [(track.as_str(), to.as_str())]);
     assert!(plan.kept_folders.is_empty());
+}
+
+#[test]
+fn a_folder_whose_name_is_not_text_is_not_taken_for_another() {
+    let path = PathBuf::from(OsString::from_vec(b"/m/\xff/a.flac".to_vec()));
+    let mut track = Track::new(Source::File(path.clone()));
+    track.properties.codec = Some(Codec::Flac);
+    let snapshot = Snapshot::from_stamped_tracks(vec![(Arc::new(track), Some(STAMP))])
+        .with_folders(vec!["/m".into()]);
+    let format = Format::parse("new/{filename}", &Fallbacks::default()).expect("a format");
+
+    let plan = plan(&snapshot, vec![path], &IN_LIBRARY, &format)
+        .expect("nothing to resolve")
+        .expect("the track is there");
+
+    let [file] = plan.changes.files() else {
+        panic!("{:?}", plan.changes);
+    };
+    assert_eq!(
+        file.change(),
+        &Change::Move {
+            to: "/m/new/a.flac".into()
+        }
+    );
 }
