@@ -1,7 +1,12 @@
 [alias]
 xtask = "run --package xtask --"
 
-# For a security fix, run that one command with CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow.
+# A security fix younger than this limit takes two steps, because lifting the limit lifts it for every
+# package the update changes, not only the fix:
+#   CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate>@<locked version>
+#   cargo update -p <other>@<new version> --precise <older version>
+# Run the second for each package the first marks "minimum age 7 days" that is not the fix. If cargo
+# refuses, the fix requires that version.
 # A lockfile that already holds a young version is not checked: review hand-edited Cargo.lock.
 [registry]
 global-min-publish-age = "7 days"
