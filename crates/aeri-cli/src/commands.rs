@@ -334,11 +334,11 @@ async fn review(
     let said = writeln!(io::stdout(), "{}", output::wrote(tally));
     // A closed stdout must not hide where a write stopped.
     if let Some(failed) = report.failed {
-        bail!(output::stopped(
+        bail!(output::Escaped(output::stopped(
             &failed.path,
             &failed.error,
             &report.not_attempted
-        ));
+        )));
     }
     Ok(said?)
 }

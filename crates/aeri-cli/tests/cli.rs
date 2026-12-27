@@ -347,6 +347,107 @@ mod tests {
         );
     }
 
+    /// Lines, with no control character but their endings.
+    fn assert_printable(said: &str) {
+        assert!(
+            said.lines().all(|line| !line.contains(char::is_control)),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn an_error_and_its_causes_escape_a_hostile_name_and_keep_their_lines() {
+        let world = World::new();
+        let missing = world.music().join("a\n\x1b[31mred.flac");
+        let missing = missing.to_str().expect("UTF-8");
+
+        for (args, first) in [
+            (&["play", missing][..], "Error: cannot play"),
+            (&["scan", missing], "Error: cannot scan "),
+            (
+                &["reconnect", missing, "new.flac"],
+                "Error: cannot reconnect ",
+            ),
+        ] {
+            let stderr = world.stderr_of_failure(args);
+
+            assert_printable(&stderr);
+            assert!(stderr.starts_with(first), "{stderr}");
+            assert!(stderr.contains("\n\nCaused by:\n    "), "{stderr}");
+            assert!(stderr.contains("a\\n\\u{1b}[31mred.flac"), "{stderr}");
+            assert!(!stderr.to_lowercase().contains("backtrace"), "{stderr}");
+        }
+    }
+
+    #[test]
+    fn a_reconnected_line_escapes_hostile_names() {
+        let world = World::new();
+        let old = world.put("no-tags.flac", "a\n\x1b[31mred.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let new = world.music().join("c\n\x1b[31mred.flac");
+        fs_err::rename(&old, &new).expect("renamed");
+
+        let said = world.stdout(&[
+            "reconnect",
+            old.to_str().expect("UTF-8"),
+            new.to_str().expect("UTF-8"),
+        ]);
+
+        let music = world.music().display().to_string();
+        assert_eq!(
+            said,
+            format!(
+                "reconnected {music}/a\\n\\u{{1b}}[31mred.flac to {music}/c\\n\\u{{1b}}[31mred.flac\n"
+            )
+        );
+    }
+
+    #[test]
+    fn restoring_a_copy_escapes_a_hostile_name() {
+        let world = World::new();
+        import(&world, "first");
+        let copy = world.directory.path().join("a\n\x1b[31mred.db");
+        fs_err::copy(world.directory.path().join("library.db"), &copy).expect("copied");
+
+        let said = world.stdout(&["restore", copy.to_str().expect("UTF-8")]);
+        let none = aeri(&["--database", copy.to_str().expect("UTF-8"), "restore"]);
+
+        assert_eq!(said.lines().count(), 1, "{said:?}");
+        assert_printable(&said);
+        let none = String::from_utf8_lossy(&none.stdout);
+        assert!(none.starts_with("there are no copies of "), "{none:?}");
+        assert_eq!(none.lines().count(), 1, "{none:?}");
+        assert_printable(&none);
+    }
+
+    #[test]
+    fn a_log_line_escapes_a_hostile_name() {
+        let world = World::new();
+        fs_err::write(world.music().join("a\n\r\x1b[31mred.flac"), "not audio").expect("written");
+
+        let output = world.aeri(&["scan", world.music().to_str().expect("UTF-8")]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_printable(&stderr);
+        assert!(
+            stderr.lines().any(|line| line.contains(" WARN ")
+                && line.ends_with("a\\n\\r\\u{1b}[31mred.flac")),
+            "{stderr:?}"
+        );
+    }
+
+    #[test]
+    fn an_export_to_a_hostile_name_escapes_it() {
+        let world = World::new();
+        import(&world, "first");
+        let out = world.music().join("a\n\x1b[31mred.m3u8");
+
+        let said = world.stdout(&["export", "first", out.to_str().expect("UTF-8")]);
+
+        assert_eq!(said.lines().count(), 1, "{said:?}");
+        assert_printable(&said);
+    }
+
     #[test]
     fn exporting_when_the_library_has_no_playlists_says_so() {
         let world = World::new();

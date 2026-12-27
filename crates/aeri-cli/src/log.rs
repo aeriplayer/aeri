@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::output::Printable;
+
 /// What the terminal looks like to a log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
@@ -106,7 +108,14 @@ impl<W: Write> Line<W> {
 
 impl<W: Write> Write for Line<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let framed = frame(self.screen, !self.started, buf);
+        // An event comes in one piece, and colors are not compiled in, so but for the end of the
+        // line a control character is from what is logged, such as a file name.
+        let text = String::from_utf8_lossy(buf);
+        let (line, end) = text
+            .strip_suffix('\n')
+            .map_or((&*text, ""), |line| (line, "\n"));
+        let escaped = format!("{}{end}", Printable(line));
+        let framed = frame(self.screen, !self.started, escaped.as_bytes());
         self.started = true;
         self.out.write_all(&framed)?;
         Ok(buf.len())

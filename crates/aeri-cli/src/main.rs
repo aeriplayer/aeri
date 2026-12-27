@@ -48,7 +48,7 @@ async fn main() -> ExitCode {
             // prefix and its causes.
             let report = error
                 .downcast_ref::<script::Rejected>()
-                .map_or_else(|| format!("Error: {error:?}"), ToString::to_string);
+                .map_or_else(|| output::failure(&error), ToString::to_string);
             // Nowhere to say it if stderr is closed.
             writeln!(io::stderr(), "{report}").ok();
             failure

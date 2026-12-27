@@ -1,6 +1,7 @@
 //! Everything `aeri` shows the user, written to whatever the caller passes (stdout in
 //! `main`, a buffer in tests). Diagnostics go to stderr through `tracing`.
 
+use std::backtrace::BacktraceStatus;
 use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
@@ -147,6 +148,46 @@ pub(crate) fn now_playing(out: &mut impl Write, style: Style, name: &str) -> io:
     write!(out, "{name}{}", style.newline)
 }
 
+/// An error whose text is escaped already, so that its line breaks are its own.
+#[derive(Debug)]
+pub(crate) struct Escaped(pub(crate) String);
+
+impl fmt::Display for Escaped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for Escaped {}
+
+/// Why a command failed and its causes, laid out as `anyhow` does, each escaped: the text of an
+/// error can hold a file name.
+pub(crate) fn failure(error: &anyhow::Error) -> String {
+    let what = error.downcast_ref::<Escaped>().map_or_else(
+        || Printable(&error.to_string()).to_string(),
+        ToString::to_string,
+    );
+    let mut said = format!("Error: {what}");
+    let causes: Vec<String> = error.chain().skip(1).map(ToString::to_string).collect();
+    // Writing to a String cannot fail.
+    match causes.as_slice() {
+        [] => {}
+        [only] => {
+            write!(said, "\n\nCaused by:\n    {}", Printable(only)).ok();
+        }
+        several => {
+            said.push_str("\n\nCaused by:");
+            for (number, cause) in several.iter().enumerate() {
+                write!(said, "\n{number:>5}: {}", Printable(cause)).ok();
+            }
+        }
+    }
+    if error.backtrace().status() == BacktraceStatus::Captured {
+        write!(said, "\n\nStack backtrace:\n{}", error.backtrace()).ok();
+    }
+    said
+}
+
 /// What `autoplaylist` made.
 pub(crate) fn autoplaylist(count: usize, name: &str) -> String {
     format!("made the autoplaylist {name:?}: {}", tracks(count))
@@ -167,7 +208,7 @@ pub(crate) fn scan_report(report: &aeri_player::ScanReport) -> String {
 
 /// What a reconnect did.
 pub(crate) fn reconnected(old: &Path, new: &Path) -> String {
-    format!("reconnected {} to {}", old.display(), new.display())
+    format!("reconnected {} to {}", Unquoted(old), Unquoted(new))
 }
 
 pub(crate) fn nothing_moved() -> &'static str {
@@ -225,7 +266,7 @@ pub(crate) fn imported(count: usize, playlist: &str) -> String {
 
 /// What an export wrote.
 pub(crate) fn exported(count: usize, file: &str) -> String {
-    format!("wrote {} to {file}", tracks(count))
+    format!("wrote {} to {}", tracks(count), Printable(file))
 }
 
 /// How many files a dry run found to change.
@@ -251,7 +292,7 @@ fn shell_word(text: &str) -> String {
 }
 
 pub(crate) fn no_copies(database: &Path) -> String {
-    format!("there are no copies of {}", database.display())
+    format!("there are no copies of {}", Unquoted(database))
 }
 
 /// One copy in the list: its name, how old it is, why it was made and what it holds.
@@ -295,11 +336,11 @@ fn counted(count: u32, unit: &str) -> String {
 
 /// What a restore did, ending with the name that undoes it.
 pub(crate) fn restored(restored: &Restored) -> String {
-    let done = format!("restored {}", restored.copy.display());
+    let done = format!("restored {}", Unquoted(&restored.copy));
     match restored.kept.as_deref().and_then(Path::file_name) {
         Some(name) => format!(
             "{done}; the database it replaced is kept as {}",
-            name.display()
+            Unquoted(Path::new(name))
         ),
         None => done,
     }
@@ -554,8 +595,17 @@ impl fmt::Display for Quoted<'_> {
     }
 }
 
-/// Text with each control character escaped: an error can quote a tag.
-struct Printable<'a>(&'a str);
+/// A path escaped but not quoted.
+struct Unquoted<'a>(&'a Path);
+
+impl fmt::Display for Unquoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Printable(&self.0.display().to_string()).fmt(f)
+    }
+}
+
+/// Text with each control character escaped: an error can quote a tag or a path.
+pub(crate) struct Printable<'a>(pub(crate) &'a str);
 
 impl fmt::Display for Printable<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -800,6 +850,41 @@ mod tests {
     #[test]
     fn finish_ends_the_line() {
         assert_eq!(shown(|out| finish(out, Style::PLAIN)), "\n");
+    }
+
+    #[test]
+    fn a_failure_is_laid_out_as_anyhow_does_with_each_cause_escaped() {
+        let of = |causes: &[&'static str]| {
+            let (first, rest) = causes.split_first().expect("one at least");
+            rest.iter()
+                .fold(anyhow::Error::msg(*first), |error, cause| {
+                    error.context(*cause)
+                })
+        };
+        // CI asks for backtraces.
+        let without_backtrace = |text: String| {
+            text.split_once("\n\nStack backtrace:")
+                .map_or_else(|| text.clone(), |(said, _)| said.to_owned())
+        };
+
+        for causes in [&["a"][..], &["a", "b"], &["a", "b", "c"]] {
+            let error = of(causes);
+            assert_eq!(
+                without_backtrace(failure(&error)),
+                without_backtrace(format!("Error: {error:?}"))
+            );
+        }
+        assert_eq!(
+            without_backtrace(failure(&of(&["a\n\x1b", "b\n", "c\r"]))),
+            "Error: c\\r\n\nCaused by:\n    0: b\\n\n    1: a\\n\\u{1b}"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_is_escaped_already_keeps_its_line_breaks() {
+        let said = failure(&anyhow::Error::new(Escaped("a\\n\nb".to_owned())));
+
+        assert!(said.starts_with("Error: a\\n\nb"), "{said}");
     }
 
     #[test]
