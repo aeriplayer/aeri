@@ -501,3 +501,55 @@ fn a_file_removed_once_it_is_copied_has_moved() {
     assert!(performed.is_ok(), "{performed:?}");
     assert_eq!(names(&away), ["a"]);
 }
+
+#[test]
+fn a_move_that_fails_on_one_disk_is_not_tried_as_a_copy() {
+    let (_directory, root) = directory();
+    let kept = root.join("kept");
+    fs_err::create_dir(&kept).expect("made");
+    let path = kept.join("a");
+    file(&path);
+    fs_err::set_permissions(&kept, Permissions::from_mode(0o500)).expect("made read-only");
+    on_read_under(&kept, || panic!("a file that stays is not read"));
+
+    let performed = perform(&path, &root.join("b"));
+
+    fs_err::set_permissions(&kept, Permissions::from_mode(0o700)).expect("made writable");
+    assert!(
+        matches!(performed, Err(ApplyError::Move { .. })),
+        "{performed:?}"
+    );
+}
+
+#[test]
+fn a_copy_never_replaces_a_file_and_says_one_is_there() {
+    let (_directory, root) = directory();
+    let (path, taken) = (root.join("a"), root.join("b"));
+    file(&path);
+    file(&taken);
+
+    let copied = duplicate(&path, &taken);
+
+    assert!(
+        matches!(copied, Err(ApplyError::Exists { .. })),
+        "{copied:?}"
+    );
+    assert_eq!(names(&root), ["a", "b"]);
+}
+
+#[test]
+fn a_copy_whose_name_cannot_be_flushed_is_removed() {
+    let (_directory, root) = directory();
+    let path = root.join("a");
+    file(&path);
+    // A folder that can be written to but not opened, so that nothing can flush it.
+    let shut = root.join("shut");
+    fs_err::create_dir(&shut).expect("made");
+    fs_err::set_permissions(&shut, Permissions::from_mode(0o300)).expect("made unreadable");
+
+    let copied = duplicate(&path, &shut.join("a"));
+
+    fs_err::set_permissions(&shut, Permissions::from_mode(0o700)).expect("made readable");
+    assert!(matches!(copied, Err(ApplyError::Copy { .. })), "{copied:?}");
+    assert_eq!(names(&shut), [] as [OsString; 0]);
+}

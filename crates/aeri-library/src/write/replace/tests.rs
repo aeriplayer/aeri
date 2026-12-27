@@ -1,4 +1,5 @@
 use std::io::Write as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -320,4 +321,13 @@ fn a_flush_that_fails_is_not_tried_another_way() {
         flushed.map_err(|error| Errno::from_io_error(&error)),
         Err(Some(Errno::IO))
     );
+}
+
+#[test]
+fn a_flush_the_disk_refuses_is_reported() {
+    // A pipe is on no disk, so there is nothing to flush it to.
+    let (reader, _writer) = io::pipe().expect("a pipe is made");
+    let pipe = fs_err::File::from_parts(OwnedFd::from(reader).into(), "pipe");
+
+    assert!(flush(&pipe).is_err());
 }
