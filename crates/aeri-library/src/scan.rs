@@ -27,6 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::io;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -294,7 +295,7 @@ fn resolve(root: &Path) -> Result<PathBuf, LibraryError> {
     };
     let canonical = fs_err::canonicalize(root).map_err(root_error)?;
     if !fs_err::metadata(&canonical).map_err(root_error)?.is_dir() {
-        return Err(root_error(std::io::ErrorKind::NotADirectory.into()));
+        return Err(root_error(io::ErrorKind::NotADirectory.into()));
     }
     Ok(canonical)
 }
@@ -339,6 +340,15 @@ pub(crate) fn under(root: &Path) -> [Vec<u8>; 2] {
     let bytes = root.as_os_str().as_bytes();
     let base = bytes.strip_suffix(b"/").unwrap_or(bytes);
     [[base, b"/"].concat(), [base, b"0"].concat()]
+}
+
+/// Whether `folder` has an entry of any name. A disk that is not mounted can leave an empty folder
+/// behind, so a folder with none does not show that its files are gone.
+pub(crate) fn holds_anything(folder: &Path) -> io::Result<bool> {
+    fs_err::read_dir(folder)?
+        .next()
+        .transpose()
+        .map(|entry| entry.is_some())
 }
 
 /// The files a walk found for the scan to look at.
