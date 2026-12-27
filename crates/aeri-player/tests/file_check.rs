@@ -249,7 +249,9 @@ mod tests {
         tokio::spawn(async move { player.check_files().await })
     }
 
-    /// The list of jobs once `condition` holds of it.
+    /// The list of jobs once `condition` holds of it. A call that has answered may not have
+    /// reached the list yet, so an empty list does not say its job has been and gone: wait for
+    /// the job meant.
     async fn jobs_when(
         player: &Player,
         what: &str,
@@ -263,6 +265,10 @@ mod tests {
         found.to_vec()
     }
 
+    fn is_check(job: &Job) -> bool {
+        job.kind == JobKind::FileCheck
+    }
+
     /// Three files that are not audio.
     fn three_bad_files(world: &World) -> [PathBuf; 3] {
         ["a.flac", "b.flac", "c.flac"].map(|name| world.write(name, b"not audio"))
@@ -273,13 +279,12 @@ mod tests {
         let world = World::new();
         let [_, second, _] = three_bad_files(&world);
         let player = world.scanned().await;
-        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
         let mut watched = Watched::at(&world, second);
 
         let running = checking(&player);
         watched.reached().await;
         let jobs = jobs_when(&player, "one file done", |jobs| {
-            jobs.iter().any(|job| job.done == 1)
+            jobs.iter().any(|job| is_check(job) && job.done == 1)
         })
         .await;
         watched.release();
@@ -297,13 +302,14 @@ mod tests {
         let world = World::new();
         let [first, second, _] = three_bad_files(&world);
         let player = world.scanned().await;
-        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
         let mut watched = Watched::at(&world, second.clone());
 
         let running = checking(&player);
         watched.reached().await;
-        let jobs = jobs_when(&player, "the check", |jobs| !jobs.is_empty()).await;
-        jobs[0]
+        let jobs = jobs_when(&player, "the check", |jobs| jobs.iter().any(is_check)).await;
+        jobs.iter()
+            .find(|job| is_check(job))
+            .expect("listed")
             .stopper
             .as_ref()
             .expect("a caller started it")
@@ -395,12 +401,11 @@ mod tests {
         let world = World::new();
         let [first, _, _] = three_bad_files(&world);
         let player = world.scanned().await;
-        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
         let mut watched = Watched::at(&world, first.clone());
 
         let running = checking(&player);
         watched.reached().await;
-        jobs_when(&player, "the check", |jobs| !jobs.is_empty()).await;
+        jobs_when(&player, "the check", |jobs| jobs.iter().any(is_check)).await;
         running.abort();
         assert!(running.await.expect_err("it was dropped").is_cancelled());
         watched.release();
