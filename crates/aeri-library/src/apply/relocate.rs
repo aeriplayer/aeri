@@ -344,6 +344,8 @@ pub(super) fn prepare_folder(
     if let Some(parent) = path.parent() {
         writable_folder(parent)?;
     }
+    // Linux asks nothing of the folder itself, only of the one around it.
+    #[cfg(target_os = "macos")]
     renamable(path)?;
     if let Some(file) = other_audio(path, &takes).map_err(io(path))? {
         return Err(ApplyError::FolderHasMore {
@@ -685,12 +687,6 @@ fn renamable(folder: &Path) -> Result<(), ApplyError> {
                 path: folder.to_owned(),
             })
         })
-}
-
-/// Linux asks nothing of the folder itself, only of the one around it.
-#[cfg(not(target_os = "macos"))]
-fn renamable(_folder: &Path) -> Result<(), ApplyError> {
-    Ok(())
 }
 
 fn writable_folder(folder: &Path) -> Result<(), ApplyError> {
