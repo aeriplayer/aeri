@@ -471,7 +471,7 @@ mod folders {
     }
 
     #[test]
-    fn a_companion_of_an_exfat_disk_is_left_to_the_system() {
+    fn a_companion_goes_with_its_file_and_has_no_line() {
         let disk = Disk::with(&["old/a.flac", "old/._a.flac", "old/c.jpg", "old/._c.jpg"]);
         let snapshot = disk.library(&[("old/a.flac", "A")]);
 
@@ -482,6 +482,58 @@ mod folders {
             pairs([("old/a.flac", "A/a.flac"), ("old/c.jpg", "A/c.jpg")])
         );
         assert_eq!(disk.folders(&plan), [emptied("old")]);
+    }
+
+    #[test]
+    fn a_folder_inside_a_read_only_one_is_not_emptied() {
+        let disk = Disk::with(&["old/a.flac", "old/Scans/sub/q.jpg"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+        let scans = disk.path("old/Scans");
+        let mode = |mode| {
+            fs_err::set_permissions(&scans, Permissions::from_mode(mode)).expect("the mode is set");
+        };
+        mode(0o555);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        mode(0o755);
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([
+                ("old/Scans/sub/q.jpg", "A/Scans/sub/q.jpg"),
+                ("old/a.flac", "A/a.flac"),
+            ])
+        );
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    // The Finder's file has to be removed first, which the folder does not allow.
+    #[test]
+    fn a_read_only_folder_with_the_finders_file_is_not_emptied() {
+        let disk = Disk::with(&["old/a.flac", "old/Scans/.DS_Store"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+        let scans = disk.path("old/Scans");
+        let mode = |mode| {
+            fs_err::set_permissions(&scans, Permissions::from_mode(mode)).expect("the mode is set");
+        };
+        mode(0o555);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        mode(0o755);
+        assert_eq!(disk.moves(&plan), pairs([("old/a.flac", "A/a.flac")]));
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
+    fn a_companion_with_its_place_taken_keeps_its_folder() {
+        let disk = Disk::with(&["old/a.flac", "old/._a.flac", "A/._a.flac"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(disk.moves(&plan), pairs([("old/a.flac", "A/a.flac")]));
+        assert_eq!(disk.folders(&plan), []);
     }
 
     #[test]

@@ -444,6 +444,34 @@ fn occupant(path: &Path) -> io::Result<Option<Metadata>> {
 /// another disk it is copied, and the original removed once the copy is safe. A move that fails
 /// leaves none of those folders, unless something else is in them by then.
 pub(super) fn perform(path: &Path, to: &Path) -> Result<Performed, ApplyError> {
+    let performed = transfer(path, to)?;
+    bring_companion(path, &performed.path);
+    Ok(performed)
+}
+
+/// Moves the `._` file macOS keeps beside the file that was at `from` to beside `to`, where that
+/// file went. A disk without attributes has moved it already. On any other it is an ordinary
+/// file, which the preview counts as going with its file all the same.
+fn bring_companion(from: &Path, to: &Path) {
+    let (Some(from), Some(to)) = (companion(from), companion(to)) else {
+        return;
+    };
+    if fs_err::symlink_metadata(&from).is_ok()
+        && let Err(error) = transfer(&from, &to)
+    {
+        tracing::warn!(%error, "a `._` file stays without its file");
+    }
+}
+
+/// Where macOS keeps the `._` companion of the file at `path`.
+fn companion(path: &Path) -> Option<PathBuf> {
+    let mut name = OsString::from("._");
+    name.push(path.file_name()?);
+    Some(path.with_file_name(name))
+}
+
+/// Moves one file, as [`perform`] does.
+fn transfer(path: &Path, to: &Path) -> Result<Performed, ApplyError> {
     let failed = |source: io::Error| match source.kind() {
         ErrorKind::AlreadyExists => ApplyError::Exists {
             path: to.to_owned(),
@@ -689,7 +717,7 @@ fn is_absent(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
-fn writable_folder(folder: &Path) -> Result<(), ApplyError> {
+pub(super) fn writable_folder(folder: &Path) -> Result<(), ApplyError> {
     writable(folder, Access::WRITE_OK.union(Access::EXEC_OK), || {
         ApplyError::ReadOnlyFolder {
             path: folder.to_owned(),

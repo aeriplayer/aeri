@@ -371,6 +371,13 @@ pub(crate) fn serve(
     }
 }
 
+/// Whether the permissions of `folder` let what is in it be removed. Looks at the disk and
+/// changes nothing.
+#[must_use]
+pub fn can_remove_from(folder: &Path) -> bool {
+    relocate::writable_folder(folder).is_ok()
+}
+
 /// The files of `changes` that only go along with a move, such as covers, and cannot.
 ///
 /// What is in the place of one does not move away, or another file has the same destination, or it
