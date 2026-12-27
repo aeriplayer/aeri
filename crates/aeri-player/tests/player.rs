@@ -913,6 +913,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn next_plays_the_queued_track_already_taken() {
+        let mut rig = rig(vec![good("a"), good("b"), good("c"), good("d")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[3]])
+            .await
+            .expect("it exists");
+        heard(&mut rig, FRAMES - 100).await;
+        until_state(&mut rig.state, "the queued track to be taken", |s| {
+            s.queue.is_empty()
+        })
+        .await;
+
+        rig.player.next().await.expect("skips");
+
+        rig.current_is(3).await;
+    }
+
+    #[tokio::test]
     async fn stopping_after_a_lost_device_forgets_where_it_was() {
         let mut rig = interrupted_in_the_second().await;
 
