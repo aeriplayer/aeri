@@ -253,6 +253,7 @@ dependencies = [
  "jwalk",
  "proptest",
  "rusqlite",
+ "rustix",
  "serde",
  "tempfile",
  "thiserror 2.0.21",

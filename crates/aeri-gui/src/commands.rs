@@ -14,11 +14,12 @@ use std::task::Poll;
 
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
-    ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, PlaybackOrder, Player, PlayerError,
-    PlaylistId, ReplayGainPlan, ReplayGainReport, Seek,
+    ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, Imported, PlaybackOrder,
+    Player, PlayerError, PlaylistId, ReplayGainPlan, ReplayGainReport, Seek,
 };
 use aeri_script::{Query, SortKey};
-use gpui_kit::{App, Entity, SharedString, Task};
+use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
+use tokio::sync::oneshot;
 
 /// What a new playlist is called until it is renamed.
 pub(crate) const NEW_PLAYLIST: &str = "New playlist";
@@ -133,7 +134,7 @@ pub(crate) enum Review {
 
 /// Where widgets send commands, and every handle on the player that the window has.
 ///
-/// The handle is held here, and a clone of it only by work lent from here, so that
+/// The handle is held here, and a clone of it only by work lent or started from here, so that
 /// [`release`](Self::release) is the last drop of the [`Player`], which stores where playback was
 /// and waits for the library to write it.
 #[derive(Clone)]
@@ -154,6 +155,8 @@ pub(crate) struct Commands {
 struct Lender {
     player: RefCell<Option<Player>>,
     lent: RefCell<Vec<Weak<dyn Recall>>>,
+    /// The work that runs on background threads, each job with a handle of its own.
+    jobs: RefCell<Vec<(ForegroundExecutor, Task<()>)>>,
 }
 
 impl Lender {
@@ -176,10 +179,36 @@ impl Lender {
         cx.spawn(async move |_| poll_fn(move |cx| loan.poll(cx)).await)
     }
 
-    /// Drops all the work, then the window's handle, which is then the last.
+    /// Runs what `work` makes of a handle on the player on a background thread, for work that
+    /// reads or writes files on the thread that calls it. Unlike [`lend`](Self::lend)'s, a job
+    /// runs to its end: [`recall`](Self::recall) waits for it, since a task whose thread is in
+    /// the middle of it cannot be dropped. `None` once the player is released.
+    fn in_background<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
+        &self,
+        cx: &App,
+        work: impl FnOnce(Player) -> F,
+    ) -> Task<Option<T>> {
+        let Some(player) = self.player.borrow().clone() else {
+            return Task::ready(None);
+        };
+        let (reply, answer) = oneshot::channel();
+        let work = work(player);
+        // Nobody may be waiting for the answer: the window can close first.
+        let job = cx.background_spawn(async move { drop(reply.send(work.await)) });
+        let mut jobs = self.jobs.borrow_mut();
+        jobs.retain(|(_, job)| !job.is_ready());
+        jobs.push((cx.foreground_executor().clone(), job));
+        cx.spawn(async move |_| answer.await.ok())
+    }
+
+    /// Drops the work it can and waits for the rest, then drops the window's handle, which is
+    /// then the last.
     fn recall(&self) {
         for loan in self.lent.take().iter().filter_map(Weak::upgrade) {
             loan.recall();
+        }
+        for (executor, job) in self.jobs.take() {
+            executor.block_on(job);
         }
         drop(self.player.take());
     }
@@ -395,6 +424,27 @@ impl Commands {
         (self.measure)(plan, cx)
     }
 
+    /// Makes a playlist from `file` as [`Player::import_m3u`] does, on a background thread.
+    /// `None` after [`release`](Self::release).
+    pub(crate) fn import_playlist(&self, file: PathBuf, cx: &App) -> Task<Answer<Imported>> {
+        self.lender
+            .in_background(cx, |player| async move { player.import_m3u(&file).await })
+    }
+
+    /// Writes `playlist` to `to` as [`Player::export_m3u`] does, on a background thread. `None`
+    /// after [`release`](Self::release).
+    pub(crate) fn export_playlist(
+        &self,
+        playlist: PlaylistId,
+        to: PathBuf,
+        overwrite: bool,
+        cx: &App,
+    ) -> Task<Answer<Exported>> {
+        self.lender.in_background(cx, move |player| async move {
+            player.export_m3u(playlist, &to, overwrite)
+        })
+    }
+
     /// The cover of `track`, read on a thread of its own, or `None` when it has none.
     pub(crate) fn cover(&self, track: Arc<Track>, cx: &mut App) -> Task<Option<Cover>> {
         (self.fetch)(track, cx)
@@ -418,7 +468,8 @@ impl Commands {
     }
 
     /// Lets go of the player and drops what is in flight, and returns once the player has
-    /// stopped. A write ends after the file it is on, which this waits for.
+    /// stopped. A write ends after the file it is on, and an import or export after its
+    /// playlist, which this waits for.
     pub(crate) fn release(&self) {
         self.lender.recall();
     }

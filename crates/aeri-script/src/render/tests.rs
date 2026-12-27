@@ -39,6 +39,16 @@ fn with_length(duration: Duration) -> Track {
 }
 
 #[test]
+fn the_play_count_is_a_property_that_hides_a_tag_of_the_same_name() {
+    let mut tagged = track(&[("PLAY_COUNT", "99")]);
+    let format = "{play_count}|{raw(play_count)}";
+    assert_eq!(render(format, &tagged), "0|99");
+
+    tagged.play_count = 12;
+    assert_eq!(render(format, &tagged), "12|99");
+}
+
+#[test]
 fn text_renders_as_itself() {
     assert_eq!(render("a — b é", &track(&[])), "a — b é");
     assert_eq!(render("", &track(&[])), "");

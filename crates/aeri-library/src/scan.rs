@@ -678,7 +678,7 @@ pub(crate) fn remember_one(store: &mut Store, found: &Found, id: i64) -> rusqlit
             mtime_ns,
             read,
             ..
-        } => store.written(id, read, stamp_of(*size, *mtime_ns)),
+        } => store.written(id, read, stamp_of(*size, *mtime_ns))?,
         Found::Returned { .. } => store.returned(id)?,
         Found::Identified { .. } => {}
     }

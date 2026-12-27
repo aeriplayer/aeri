@@ -5,9 +5,11 @@ mod browse;
 mod commands;
 mod failure;
 mod keys;
+mod launch;
 mod load;
 mod models;
 mod moved;
+mod playlist_files;
 mod presentation;
 mod preview;
 mod replay_gain;
@@ -26,6 +28,7 @@ use gpui_kit::{
 };
 
 use crate::failure::{Failure, FailureView};
+use crate::launch::launch;
 use crate::load::Loaded;
 use crate::models::Models;
 use crate::presentation::{error_title, window_title};
@@ -39,7 +42,7 @@ const FAILURE_EXTENT: Extent = Extent {
 };
 
 fn main() {
-    application().run(|cx| {
+    launch(application(), |cx| {
         init(cx);
         tokens::install(cx);
         cx.on_window_closed(|cx, _| {

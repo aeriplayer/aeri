@@ -146,6 +146,8 @@ mod tests {
                     heard.ended += 1;
                     return heard;
                 }
+                // What was heard of a track has its own tests, in `engine.rs`.
+                EngineEvent::Heard { .. } => {}
                 other => panic!("an event this test does not know: {other:?}"),
             }
         }
@@ -200,6 +202,8 @@ mod tests {
                     heard.ended += 1;
                     return heard;
                 }
+                // What was heard of a track has its own tests, in `engine.rs`.
+                EngineEvent::Heard { .. } => {}
                 other => panic!("an event this test does not know: {other:?}"),
             }
         }

@@ -96,7 +96,8 @@ pub struct AudioProperties {
     pub codec: Option<Codec>,
 }
 
-/// A track: where its audio is, what the stream says about itself, and its tags.
+/// A track: where its audio is, what the stream says about itself, its tags, and how often it
+/// was played.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     /// Where the audio is read from.
@@ -105,16 +106,19 @@ pub struct Track {
     pub properties: AudioProperties,
     /// The track's tags.
     pub tags: Tags,
+    /// How many times aeri has played it.
+    pub play_count: u64,
 }
 
 impl Track {
-    /// A track at `source` with no known properties and no tags.
+    /// A track at `source` with no known properties, no tags and no plays.
     #[must_use]
     pub fn new(source: Source) -> Self {
         Self {
             source,
             properties: AudioProperties::default(),
             tags: Tags::default(),
+            play_count: 0,
         }
     }
 }
@@ -175,6 +179,7 @@ mod tests {
         assert_eq!(track.source, Source::File(PathBuf::from("a.flac")));
         assert_eq!(track.properties, AudioProperties::default());
         assert_eq!(track.tags, Tags::default());
+        assert_eq!(track.play_count, 0);
     }
 
     #[test]

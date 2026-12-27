@@ -13,7 +13,7 @@ aeri-audio      OutputSink, CoreAudioSink, PipeWireSink, the real-time bridge, F
 aeri-decode     Decoder over symphonia: FLAC and MP3
 aeri-dsp        DspNode, the chain, the registry
 aeri-engine     the engine actor: decode, DSP, sink; a current track and a next slot
-aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot, tag writes
+aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot, tag writes and file moves
 aeri-player     the Player handle: playlists, queue, order, settings, tag edits and checks; owns engine and library
 aeri-gui        the aeri-gui binary: GPUI views drawn from the layout
 aeri-cli        the aeri binary

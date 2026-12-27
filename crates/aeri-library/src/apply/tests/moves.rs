@@ -1,0 +1,219 @@
+//! Moves, checked and carried out by the library.
+
+use std::iter;
+use std::os::unix::fs::symlink;
+use std::time::Duration;
+
+use aeri_core::Source;
+use tokio::sync::mpsc;
+
+use super::*;
+
+/// A change set moving each of `pairs`.
+fn moving<const N: usize>(pairs: [(&Path, &Path); N]) -> Arc<ChangeSet> {
+    set(pairs.map(|(from, to)| {
+        FileChange::moved(from.to_owned(), stamp(from), to.to_owned()).expect("another path")
+    }))
+}
+
+async fn refusals<const N: usize>(
+    world: &World,
+    pairs: [(&Path, &Path); N],
+) -> Vec<Option<ApplyError>> {
+    let report = world
+        .library
+        .check(moving(pairs))
+        .await
+        .expect("it is checked");
+    report
+        .files
+        .into_iter()
+        .map(|file| file.result.err())
+        .collect()
+}
+
+fn stored(library: &Library) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = library
+        .snapshot()
+        .borrow()
+        .tracks()
+        .iter()
+        .filter_map(|track| match &track.source {
+            Source::File(path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// What the library tells of a move of `pairs`, scanned first, with no watcher in the way.
+async fn told<const N: usize>(
+    world: World,
+    pairs: [(&Path, &Path); N],
+) -> (Vec<LibraryEvent>, Vec<PathBuf>) {
+    let database = world.database();
+    let music = world.music();
+    let World { directory, library } = world;
+    drop(library);
+    let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
+    let library = Library::open_quiet(&database, Duration::from_secs(600), events).expect("opens");
+    library.scan(music).await.expect("scans");
+    while inbox.try_recv().is_ok() {}
+
+    let report = library.apply(moving(pairs)).await.expect("it is applied");
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    let told = iter::from_fn(|| inbox.try_recv().ok())
+        .filter(|event| matches!(event, LibraryEvent::Moved(_) | LibraryEvent::Changed))
+        .collect();
+    let paths = stored(&library);
+    drop(directory);
+    (told, paths)
+}
+
+fn moved(from: &Path, to: &Path) -> LibraryEvent {
+    LibraryEvent::Moved(vec![(from.to_owned(), to.to_owned())])
+}
+
+#[tokio::test]
+async fn each_move_is_told_at_once_and_shown_when_all_are_done() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "a.flac");
+    let b = world.put("no-tags.mp3", "b.mp3");
+    let (to_a, to_b) = (world.music().join("c.flac"), world.music().join("d.mp3"));
+
+    let (told, paths) = told(world, [(&a, &to_a), (&b, &to_b)]).await;
+
+    assert_eq!(
+        told,
+        [moved(&a, &to_a), moved(&b, &to_b), LibraryEvent::Changed]
+    );
+    assert_eq!(paths, [to_a, to_b]);
+}
+
+#[tokio::test]
+async fn a_move_onto_a_place_just_left_is_told_after_that_is_shown() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "a.flac");
+    let b = world.put("no-tags.mp3", "b.mp3");
+    let c = world.music().join("c.mp3");
+
+    let (told, paths) = told(world, [(&a, &b), (&b, &c)]).await;
+
+    assert_eq!(
+        told,
+        [
+            moved(&b, &c),
+            LibraryEvent::Changed,
+            moved(&a, &b),
+            LibraryEvent::Changed
+        ]
+    );
+    assert_eq!(paths, [b, c]);
+}
+
+#[tokio::test]
+async fn a_move_waiting_for_one_that_cannot_be_made_is_refused_with_it() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "a.flac");
+    let b = world.put("no-tags.flac", "b.flac");
+    let c = world.put("no-tags.flac", "c.flac");
+
+    let blocked = refusals(&world, [(&a, &b), (&b, &c)]).await;
+
+    assert!(
+        matches!(
+            blocked.as_slice(),
+            [Some(ApplyError::Exists { path: first }), Some(ApplyError::Exists { path: second })]
+                if *first == b && *second == c
+        ),
+        "{blocked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_chain_passes_and_a_circle_is_refused() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "a.flac");
+    let b = world.put("no-tags.flac", "b.flac");
+    let free = world.music().join("c.flac");
+
+    let chain = refusals(&world, [(&a, &b), (&b, &free)]).await;
+    let circle = refusals(&world, [(&a, &b), (&b, &a)]).await;
+
+    assert!(chain.iter().all(Option::is_none), "{chain:?}");
+    assert!(
+        matches!(
+            circle.as_slice(),
+            [
+                Some(ApplyError::Cycle { .. }),
+                Some(ApplyError::Cycle { .. })
+            ]
+        ),
+        "{circle:?}"
+    );
+}
+
+#[tokio::test]
+async fn one_destination_reached_through_a_linked_folder_is_still_one() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "a.flac");
+    let b = world.put("no-tags.flac", "b.flac");
+    let folder = world.music().join("folder");
+    fs_err::create_dir(&folder).expect("made");
+    let link = world.music().join("link");
+    symlink(&folder, &link).expect("linked");
+
+    let refused = refusals(&world, [(&a, &folder.join("c")), (&b, &link.join("C"))]).await;
+
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [
+                Some(ApplyError::SameDestination { other: of_a, .. }),
+                Some(ApplyError::SameDestination { other: of_b, .. })
+            ] if *of_a == b && *of_b == a
+        ),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn one_file_named_twice_and_a_link_are_refused() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "a.flac");
+    let music = world.music();
+    symlink(&music, music.join("again")).expect("linked");
+    let other_name = music.join("again/a.flac");
+    let link = music.join("b.flac");
+    symlink(&a, &link).expect("linked");
+
+    let twice = refusals(
+        &world,
+        [(&a, &music.join("x")), (&other_name, &music.join("y"))],
+    )
+    .await;
+    let linked = world
+        .library
+        .check(set([
+            retitled(&a),
+            FileChange::moved(link.clone(), stamp(&link), music.join("z")).expect("another path"),
+        ]))
+        .await
+        .expect("it is checked");
+
+    assert_eq!(
+        twice
+            .iter()
+            .filter(|refusal| matches!(refusal, Some(ApplyError::SameFile { .. })))
+            .count(),
+        1,
+        "{twice:?}"
+    );
+    assert!(
+        matches!(linked.files[1].result, Err(ApplyError::Symlink { .. })),
+        "{:?}",
+        linked.files[1].result
+    );
+}

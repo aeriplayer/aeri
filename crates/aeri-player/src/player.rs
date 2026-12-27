@@ -474,15 +474,19 @@ impl Player {
         Ok(self.library.check(changes).await?)
     }
 
-    /// Writes the files of `changes`, stopping at the first that fails, as [`Library::apply`]
-    /// does.
+    /// Carries out `changes`, stopping at the first file that fails, as [`Library::apply`]
+    /// does. A moved file's entries keep their ids and take its new path, in the playlists, the
+    /// queue and where playback is, and what is playing plays on.
     ///
     /// # Errors
     ///
     /// [`PlayerError::Library`] if the library has stopped. A file that cannot be written is in
     /// the report.
     pub async fn apply(&self, changes: Arc<ChangeSet>) -> Result<ApplyReport, PlayerError> {
-        Ok(self.library.apply(changes).await?)
+        let report = self.library.apply(changes).await?;
+        // So that the playlists have followed every file that moved.
+        self.request(Command::Settle).await?;
+        Ok(report)
     }
 
     /// Measures the gain and peak of each track and album of `plan`, and writes nothing: the

@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aeri_core::{Moves, PlaybackOrder, ReplayGainMode, Track, Volume};
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
+use crate::plays;
 use crate::reconnect;
 use crate::store::Store;
 
@@ -84,6 +85,13 @@ pub enum Edit {
     SetQueue(Vec<u64>),
     /// The rest of the player's state.
     SetState(State),
+    /// One play of the track at a path. The snapshot that has it is published.
+    AddPlay {
+        /// The track's path.
+        path: PathBuf,
+        /// When the play began.
+        began: SystemTime,
+    },
 }
 
 /// The player's state apart from its playlists and queue.
@@ -160,8 +168,9 @@ fn identifier(id: i64) -> rusqlite::Result<u64> {
     })
 }
 
-/// Writes `edit` in one transaction.
+/// Writes `edit` in one transaction. A play is then published.
 pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
+    let mut played = None;
     let transaction = store.connection.transaction()?;
     match edit {
         Edit::CreatePlaylist { id, name } => {
@@ -233,8 +242,18 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
             }
         }
         Edit::SetState(state) => set_state(&transaction, state)?,
+        Edit::AddPlay { path, began } => {
+            let path = reconnect::moved_to(&transaction, &store.moves, path)?.unwrap_or(path);
+            let track = track_row(&transaction, path)?;
+            plays::record(&transaction, track, *began)?;
+            played = Some(track);
+        }
     }
-    transaction.commit()
+    transaction.commit()?;
+    if let Some(track) = played {
+        store.played(track)?;
+    }
+    Ok(())
 }
 
 fn append(

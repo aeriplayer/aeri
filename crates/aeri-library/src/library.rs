@@ -7,7 +7,8 @@
 //!
 //! Change sets are checked and written on a second thread, `aeri-library-apply`. It reads each
 //! file it wrote again, sends the writer what it read, and waits until that is published before it
-//! answers. The writer never waits on it, and dropping the last handle joins it before stopping
+//! answers. It does the same for each file it moves, before it touches the next. The writer never
+//! waits on it, and dropping the last handle joins it before stopping
 //! the writer, so that the writer outlives it.
 //!
 //! A third, `aeri-library-backup`, makes the daily copy of the database through a read-only
@@ -42,7 +43,7 @@ use crate::watch::{QUIET, Watcher};
 #[non_exhaustive]
 pub enum LibraryEvent {
     /// A job published a new snapshot: a scan, a rescan, a read of files the library had not
-    /// seen, a reconnect, or a write of a change set. A job that changed nothing sends nothing.
+    /// seen, a reconnect, a write of a change set, or a play. A job that changed nothing sends nothing.
     Changed,
     /// Tracks moved to new paths, each as the path it had and the one it has. Sent before the
     /// [`Changed`](Self::Changed) of the snapshot that has them there.
@@ -106,6 +107,17 @@ pub(crate) enum Job {
     Accept {
         matches: doubtful::Moves,
         reply: doubtful::Accepted,
+    },
+    /// A file the apply thread moved: its track moves with it, unpublished until
+    /// [`Publish`](Self::Publish) or another job publishes. Answers whether a track moved.
+    Moved {
+        from: PathBuf,
+        to: PathBuf,
+        done: oneshot::Sender<Result<bool, LibraryError>>,
+    },
+    /// Publishes the moves stored; `done` is answered once that is done.
+    Publish {
+        done: oneshot::Sender<()>,
     },
     /// Files the apply thread wrote; `done` is answered once they are published.
     Rewritten {
@@ -390,7 +402,7 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
 
-    /// Says what [`apply`](Self::apply) would do to each file of `changes`, and writes nothing.
+    /// Says what [`apply`](Self::apply) would do to each file of `changes`, and changes nothing.
     ///
     /// Each file is checked in turn, a failure of one not stopping the next.
     ///
@@ -413,9 +425,13 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)
     }
 
-    /// Writes the files of `changes`, in order, each replaced whole as [`write()`](crate::write())
-    /// does, and stops at the first that fails. There is no rollback: the report says which
-    /// files were written.
+    /// Carries out `changes` file by file, and stops at the first that fails. There is no
+    /// rollback: the report says which files were written. New tags replace the file whole, as
+    /// [`write()`](crate::write()) does.
+    ///
+    /// A move renames the file on its disk, making the folders it needs, and replaces nothing.
+    /// Its track moves with it, keeping its entries, before the next file is touched, and a
+    /// [`LibraryEvent::Moved`] says so. Files move in the order that frees each destination.
     ///
     /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
     /// The files written that the library has are read again, and their new tags are in the
@@ -596,6 +612,27 @@ fn write(mut store: Store, mut writer: Writer) {
             Job::Edit(edit) => {
                 if let Err(source) = session::apply(&mut store, &edit) {
                     tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
+                }
+                if store.published() != published {
+                    (writer.notify)(LibraryEvent::Changed);
+                }
+            }
+            Job::Moved { from, to, done } => {
+                let result = reconnect::moved(&mut store, &from, &to, &writer.notify)
+                    .map_err(|source| store.error(source));
+                if done.send(result).is_err() {
+                    tracing::debug!("nobody was waiting for the moved file");
+                }
+            }
+            Job::Publish { done } => {
+                if let Err(source) = store.publish() {
+                    tracing::warn!(error = %store.error(source), "the moved files were not published");
+                }
+                if store.published() != published {
+                    (writer.notify)(LibraryEvent::Changed);
+                }
+                if done.send(()).is_err() {
+                    tracing::debug!("nobody was waiting for the moved files");
                 }
             }
             Job::Rewritten { rewrites, done } => {
