@@ -497,6 +497,22 @@ impl Player {
         Ok(planned?)
     }
 
+    /// `changes` without the files at `left_out`, planned again: a folder's other files stay if
+    /// one of its audio files does, and only folders that are still emptied are removed. A
+    /// change of tags is only filtered.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::ReadPaths`] if the folders cannot be read.
+    pub async fn leave_out(
+        &self,
+        changes: Arc<ChangeSet>,
+        left_out: Vec<PathBuf>,
+    ) -> Result<ChangeSet, PlayerError> {
+        let snapshot = self.library().borrow().clone();
+        Ok(on_reader_thread(move || file_plan::leave_out(&snapshot, &changes, left_out)).await?)
+    }
+
     /// Says what [`apply`](Self::apply) would do to each file of `changes`, and writes nothing,
     /// as [`Library::check`] does.
     ///

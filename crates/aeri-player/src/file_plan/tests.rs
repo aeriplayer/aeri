@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use aeri_core::{Change, Codec, FieldName, FileStamp, Source, Track};
+use aeri_core::{Change, Codec, FieldName, FileStamp, FolderNote, Source, Track};
 use aeri_script::Fallbacks;
 
 use super::*;
@@ -261,4 +261,288 @@ fn a_folder_whose_name_is_not_text_is_not_taken_for_another() {
             to: "/m/new/a.flac".into()
         }
     );
+}
+
+mod folders {
+    use super::*;
+
+    /// A library folder on the disk, holding what [`Disk::put`] writes.
+    struct Disk {
+        _directory: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    impl Disk {
+        fn with(files: &[&str]) -> Self {
+            let directory = tempfile::tempdir().expect("a directory");
+            let root = fs_err::canonicalize(directory.path()).expect("it exists");
+            let disk = Self {
+                _directory: directory,
+                root,
+            };
+            for file in files {
+                disk.put(file);
+            }
+            disk
+        }
+
+        fn put(&self, file: &str) {
+            let path = self.root.join(file);
+            fs_err::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+            fs_err::write(path, "x").expect("the file");
+        }
+
+        fn path(&self, file: &str) -> PathBuf {
+            self.root.join(file)
+        }
+
+        /// The library of this folder, with a track for each file and its `ARTIST`.
+        fn library(&self, tracks: &[(&str, &str)]) -> Snapshot {
+            let tracks: Vec<_> = tracks
+                .iter()
+                .map(|(file, artist)| {
+                    let path = self.path(file);
+                    let title = path.file_stem().and_then(OsStr::to_str).expect("a name");
+                    (
+                        path.to_str().expect("UTF-8").to_owned(),
+                        *artist,
+                        title.to_owned(),
+                    )
+                })
+                .collect();
+            let tracks: Vec<_> = tracks
+                .iter()
+                .map(|(path, artist, title)| (path.as_str(), *artist, title.as_str()))
+                .collect();
+            library(&[self.root.to_str().expect("UTF-8")], &tracks)
+        }
+
+        /// Each move of `plan`, as paths within the folder.
+        fn moves(&self, plan: &ChangeSet) -> Vec<(String, String)> {
+            let within = |path: &Path| {
+                let path = path.strip_prefix(&self.root).unwrap_or(path);
+                path.to_str().expect("UTF-8").to_owned()
+            };
+            plan.files()
+                .iter()
+                .map(|file| {
+                    let Change::Move { to } = file.change() else {
+                        panic!("{file:?} is not a move");
+                    };
+                    (within(file.path()), within(to))
+                })
+                .collect()
+        }
+
+        fn folders(&self, plan: &ChangeSet) -> Vec<FolderNote> {
+            plan.folders()
+                .iter()
+                .map(|note| match note {
+                    FolderNote::Emptied(path) => {
+                        FolderNote::Emptied(path.strip_prefix(&self.root).expect("in it").into())
+                    }
+                    FolderNote::OthersStay(path) => {
+                        FolderNote::OthersStay(path.strip_prefix(&self.root).expect("in it").into())
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// Moves every track of `snapshot` in its library folder, naming each by `format`.
+    fn moved(snapshot: &Snapshot, format: &str) -> ChangeSet {
+        let format = Format::parse(format, &Fallbacks::default()).expect("a format");
+        let paths = snapshot
+            .tracks()
+            .iter()
+            .filter_map(|track| track.source.file().map(Path::to_owned))
+            .collect();
+        plan(snapshot, paths, &IN_LIBRARY, &format)
+            .expect("the folders resolve")
+            .expect("every track is in the snapshot")
+            .changes
+    }
+
+    fn pairs<const N: usize>(pairs: [(&str, &str); N]) -> Vec<(String, String)> {
+        pairs.map(|(from, to)| (from.into(), to.into())).to_vec()
+    }
+
+    fn emptied(path: &str) -> FolderNote {
+        FolderNote::Emptied(path.into())
+    }
+
+    fn stay(path: &str) -> FolderNote {
+        FolderNote::OthersStay(path.into())
+    }
+
+    #[test]
+    fn one_track_leaves_the_other_files_and_the_plan_says_so() {
+        let disk = Disk::with(&["old/a.flac", "old/b.flac", "old/cover.jpg"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(disk.moves(&plan), pairs([("old/a.flac", "A/a.flac")]));
+        assert_eq!(disk.folders(&plan), [stay("old")]);
+    }
+
+    #[test]
+    fn a_whole_folder_takes_its_other_files_and_is_left_empty() {
+        let disk = Disk::with(&[
+            "old/a.flac",
+            "old/b.flac",
+            "old/cover.jpg",
+            "old/Scans/1.png",
+            "old/.DS_Store",
+        ]);
+        let snapshot = disk.library(&[("old/a.flac", "A"), ("old/b.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([
+                ("old/Scans/1.png", "A/Scans/1.png"),
+                ("old/a.flac", "A/a.flac"),
+                ("old/b.flac", "A/b.flac"),
+                ("old/cover.jpg", "A/cover.jpg"),
+            ])
+        );
+        assert_eq!(disk.folders(&plan), [emptied("old"), emptied("old/Scans")]);
+    }
+
+    #[test]
+    fn an_audio_file_the_library_does_not_have_keeps_the_others() {
+        let disk = Disk::with(&["old/a.flac", "old/new.mp3", "old/cover.jpg"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(disk.moves(&plan), pairs([("old/a.flac", "A/a.flac")]));
+        assert_eq!(disk.folders(&plan), [stay("old")]);
+    }
+
+    #[test]
+    fn discs_in_subfolders_keep_their_albums_cover() {
+        let disk = Disk::with(&["old/CD1/a.flac", "old/CD2/b.flac", "old/cover.jpg"]);
+        let snapshot = disk.library(&[("old/CD1/a.flac", "CD1"), ("old/CD2/b.flac", "CD2")]);
+
+        let plan = moved(&snapshot, "Album/{artist}/{title}");
+
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([
+                ("old/CD1/a.flac", "Album/CD1/a.flac"),
+                ("old/CD2/b.flac", "Album/CD2/b.flac"),
+                ("old/cover.jpg", "Album/cover.jpg"),
+            ])
+        );
+        assert_eq!(
+            disk.folders(&plan),
+            [emptied("old"), emptied("old/CD1"), emptied("old/CD2")]
+        );
+    }
+
+    #[test]
+    fn a_renamed_subfolder_keeps_the_album_cover_behind() {
+        let disk = Disk::with(&["old/CD1/a.flac", "old/CD1/log.txt", "old/cover.jpg"]);
+        let snapshot = disk.library(&[("old/CD1/a.flac", "Disc 1")]);
+
+        let plan = moved(&snapshot, "Album/{artist}/{title}");
+
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([
+                ("old/CD1/a.flac", "Album/Disc 1/a.flac"),
+                ("old/CD1/log.txt", "Album/Disc 1/log.txt"),
+            ])
+        );
+        assert_eq!(disk.folders(&plan), [emptied("old/CD1"), stay("old")]);
+    }
+
+    #[test]
+    fn outside_every_library_folder_only_the_chosen_file_moves() {
+        let disk = Disk::with(&["in/keep", "downloads/a.flac", "downloads/cover.jpg"]);
+        let inside = disk.path("in");
+        let file = disk.path("downloads/a.flac");
+        let file = file.to_str().expect("UTF-8");
+        let snapshot = library(&[inside.to_str().expect("UTF-8")], &[(file, "A", "a")]);
+        let to = FileAction::Move { to: Some(inside) };
+        let format = Format::parse("{artist}/{title}", &Fallbacks::default()).expect("a format");
+
+        let plan = plan(&snapshot, vec![file.into()], &to, &format)
+            .expect("the folders resolve")
+            .expect("the track is there")
+            .changes;
+
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([("downloads/a.flac", "in/A/a.flac")])
+        );
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
+    fn a_library_folder_keeps_its_own_other_files_and_stays() {
+        let disk = Disk::with(&["a.flac", "notes.txt"]);
+        let snapshot = disk.library(&[("a.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(disk.moves(&plan), pairs([("a.flac", "A/a.flac")]));
+        assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
+    fn emptied_folders_are_listed_up_to_the_library_folder() {
+        let disk = Disk::with(&["x/y/old/a.flac", "x/other.txt"]);
+        fs_err::create_dir(disk.path("x/y/old/empty")).expect("the folder");
+        let snapshot = disk.library(&[("x/y/old/a.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(
+            disk.folders(&plan),
+            [
+                emptied("x/y"),
+                emptied("x/y/old"),
+                emptied("x/y/old/empty"),
+                stay("x"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_companion_of_an_exfat_disk_is_left_to_the_system() {
+        let disk = Disk::with(&["old/a.flac", "old/._a.flac", "old/c.jpg", "old/._c.jpg"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([("old/a.flac", "A/a.flac"), ("old/c.jpg", "A/c.jpg")])
+        );
+        assert_eq!(disk.folders(&plan), [emptied("old")]);
+    }
+
+    #[test]
+    fn a_rename_takes_nothing_along() {
+        let disk = Disk::with(&["old/a.flac", "old/cover.jpg"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+        let format = Format::parse("{artist}", &Fallbacks::default()).expect("a format");
+
+        let plan = plan(
+            &snapshot,
+            vec![disk.path("old/a.flac")],
+            &FileAction::Rename,
+            &format,
+        )
+        .expect("nothing to resolve")
+        .expect("the track is there")
+        .changes;
+
+        assert_eq!(disk.moves(&plan), pairs([("old/a.flac", "old/A.flac")]));
+        assert_eq!(disk.folders(&plan), []);
+    }
 }

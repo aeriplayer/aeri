@@ -9,6 +9,7 @@ use aeri_core::{ChangeSet, FileChange, name_key};
 use aeri_library::{Snapshot, resolved};
 use aeri_script::{EmptyName, Format};
 
+use crate::folder_plan::{library_folder, with_folders};
 use crate::tag_edit::UnplannableError;
 
 /// What to do with the chosen files.
@@ -30,7 +31,8 @@ pub enum FileAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FilePlan {
-    /// One move for each file that gets another path.
+    /// One move for each file that gets another path, the other files that go along, and what
+    /// becomes of the folders they leave.
     pub changes: ChangeSet,
     /// Files with a folder, now or where they go, that the format spells in another case or
     /// Unicode form. The folder keeps its name: a file in it stays in it, though it may still
@@ -67,7 +69,7 @@ pub enum PlaceError {
 /// path given twice counts once.
 ///
 /// The folders of a move's destination are resolved on disk, so that the plan shows each as it
-/// is there. That is the only I/O here.
+/// is there, and the folders files leave are read for their other files.
 pub(crate) fn plan(
     snapshot: &Snapshot,
     paths: Vec<PathBuf>,
@@ -98,7 +100,7 @@ pub(crate) fn plan(
                 .map_err(PlaceError::from),
             FileAction::Move { .. } => given
                 .as_deref()
-                .or_else(|| library_folder(snapshot, &path))
+                .or_else(|| library_folder(snapshot.folders(), &path))
                 .ok_or(PlaceError::OutsideLibrary)
                 .and_then(|base| {
                     let relative = format.render_path(track)?;
@@ -128,10 +130,27 @@ pub(crate) fn plan(
         }));
     }
     Ok(Ok(FilePlan {
-        changes: ChangeSet::new(changes).expect("each path is planned once"),
+        changes: with_folders(snapshot, changes, &HashSet::new()),
         kept_folders: kept_folders.into(),
         unplaced: unplaced.into(),
     }))
+}
+
+/// The chosen changes of `changes` except those of `left_out`, with what goes along with them
+/// found again.
+pub(crate) fn leave_out(
+    snapshot: &Snapshot,
+    changes: &ChangeSet,
+    left_out: Vec<PathBuf>,
+) -> ChangeSet {
+    let left_out: HashSet<PathBuf> = left_out.into_iter().collect();
+    let chosen = changes
+        .files()
+        .iter()
+        .filter(|file| !file.is_along() && !left_out.contains(file.path()))
+        .cloned()
+        .collect();
+    with_folders(snapshot, chosen, &left_out)
 }
 
 /// `to` with the folders it already has spelled as the disk has them, links resolved: where a
@@ -141,16 +160,6 @@ fn as_on_disk(to: &Path) -> PathBuf {
         (Some(folder), Some(name)) => resolved(folder).join(name),
         _ => to.to_owned(),
     }
-}
-
-/// The outermost library folder `path` is in: one inside another is part of it.
-fn library_folder<'a>(snapshot: &'a Snapshot, path: &Path) -> Option<&'a Path> {
-    snapshot
-        .folders()
-        .iter()
-        .filter(|folder| path.starts_with(folder))
-        .min_by_key(|folder| folder.as_os_str().len())
-        .map(PathBuf::as_path)
 }
 
 /// `wanted`, but with each leading folder that `now` has under another case or Unicode form

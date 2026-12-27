@@ -1351,6 +1351,41 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_folder_is_shown_and_moved_with_its_cover_and_then_removed() {
+        let (world, _) = loose();
+        let cover = world.music().join("in/cover.jpg");
+        fs_err::write(&cover, "a cover").expect("written");
+        let format = "new/{filename}";
+
+        let shown = world.stdout(&["move", "", "--format", format]);
+
+        let moved = world.music().join("new/cover.jpg");
+        let change = format!("\"{}\"\n  → \"{}\"\n", cover.display(), moved.display());
+        assert!(shown.contains(&change), "{shown}");
+        let folder = world.music().join("in");
+        let left = format!("\"{}\"\n  removed, left empty\n", folder.display());
+        assert!(shown.contains(&left), "{shown}");
+
+        world.stdout(&["move", "", "--format", format, "--write"]);
+
+        assert!(moved.exists() && !folder.exists());
+    }
+
+    #[test]
+    fn one_track_of_a_folder_leaves_its_cover_and_the_preview_says_so() {
+        let (world, _) = loose();
+        let cover = world.music().join("in/cover.jpg");
+        fs_err::write(&cover, "a cover").expect("written");
+
+        let shown = world.stdout(&["move", "ext:flac", "--format", "new/{filename}"]);
+
+        let folder = world.music().join("in");
+        let stays = format!("\"{}\"\n  its other files stay\n", folder.display());
+        assert!(shown.contains(&stays), "{shown}");
+        assert!(!shown.contains("cover.jpg"), "{shown}");
+    }
+
+    #[test]
     fn help_describes_rename_and_move() {
         let rename = aeri(&["rename", "--help"]);
         let moved = aeri(&["move", "--help"]);

@@ -11,9 +11,10 @@ mod tests {
     use aeri_core::{FileChange, PlaybackState, Source};
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
-        ApplyError, ApplyReport, ChangeSet, EntryId, FileStamp, Player, PlayerState, PlaylistId,
-        Query,
+        ApplyError, ApplyReport, ChangeSet, EntryId, FileAction, FileStamp, Player, PlayerState,
+        PlaylistId, Query,
     };
+    use aeri_script::Format;
     use tempfile::TempDir;
     use tokio::time::timeout;
 
@@ -530,5 +531,138 @@ mod tests {
             })
             .await;
         assert_eq!(world.entries(list), [(ids[0], new)]);
+    }
+
+    const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0 a cover";
+
+    impl World {
+        /// Scans the music folder and plans the move of the tracks `query` matches to `New/`.
+        async fn planned(&self, query: &str) -> ChangeSet {
+            self.player.scan(self.music()).await.expect("scans");
+            let fallbacks = self.player.fallbacks();
+            let query = Query::parse(query, &fallbacks).expect("parses");
+            let snapshot = self.player.library().borrow().clone();
+            let paths = aeri_script::search(&query, snapshot.tracks())
+                .iter()
+                .filter_map(|track| track.source.file().map(Path::to_owned))
+                .collect();
+            let format = Format::parse("New/{filename}", &fallbacks).expect("a format");
+            self.player
+                .plan_files(snapshot, paths, FileAction::Move { to: None }, format)
+                .await
+                .expect("planned")
+                .changes
+        }
+
+        fn image(&self, file: &str) -> PathBuf {
+            let path = self.path(file);
+            fs_err::write(&path, JPEG).expect("the image");
+            path
+        }
+    }
+
+    #[tokio::test]
+    async fn a_moved_album_takes_its_cover_and_leaves_no_folder() {
+        let world = World::new();
+        world.put("Artist/Old/a.flac");
+        world.put("Artist/Old/b.flac");
+        world.image("Artist/Old/cover.jpg");
+        world.image("Artist/Old/.DS_Store");
+
+        let plan = world.planned("").await;
+        let report = world.apply(plan).await;
+
+        assert_done(&report, 3);
+        assert!(!exists(&world.path("Artist")));
+        assert!(exists(&world.music()));
+        let snapshot = world.player.library().borrow().clone();
+        let track = snapshot
+            .get(&world.path("New/a.flac"))
+            .expect("the track is there");
+        let cover = world.player.cover(track).await.expect("looks");
+        assert_eq!(cover.expect("a cover").bytes.as_ref(), JPEG);
+    }
+
+    #[tokio::test]
+    async fn a_move_that_fails_removes_no_folder_that_still_holds_a_file() {
+        let world = World::new();
+        world.put("one/a.flac");
+        let second = world.put("two/b.flac");
+        let plan = world.planned("").await;
+        // Changed since it was planned.
+        fs_err::write(&second, "another").expect("written");
+
+        let report = world.apply(plan).await;
+
+        assert!(report.failed.is_some(), "{report:?}");
+        assert!(!exists(&world.path("one")), "it was emptied");
+        assert!(exists(&second));
+    }
+
+    #[tokio::test]
+    async fn moving_the_only_file_of_a_folder_outside_the_library_leaves_the_folder() {
+        let world = World::new();
+        let outside = world.directory.path().join("downloads/a.flac");
+        fs_err::create_dir_all(outside.parent().expect("a folder")).expect("the folder");
+        fs_err::copy(world.put("in/a.flac"), &outside).expect("copied");
+        world.player.scan(world.music()).await.expect("scans");
+        let outside = fs_err::canonicalize(outside).expect("it is there");
+        world.playlist("mine", &[&outside]).await;
+        let snapshot = world.player.library().borrow().clone();
+        let fallbacks = world.player.fallbacks();
+        let format = Format::parse("New/{filename}", &fallbacks).expect("a format");
+        let to = FileAction::Move {
+            to: Some(world.music()),
+        };
+        let plan = world
+            .player
+            .plan_files(snapshot, vec![outside.clone()], to, format)
+            .await
+            .expect("planned");
+
+        let report = world.apply(plan.changes).await;
+
+        assert_done(&report, 1);
+        assert!(exists(outside.parent().expect("a folder")));
+    }
+
+    #[tokio::test]
+    async fn a_track_left_out_keeps_the_cover_in_place() {
+        let world = World::new();
+        let kept = world.put("Old/a.flac");
+        world.put("Old/b.flac");
+        let cover = world.image("Old/cover.jpg");
+        let plan = world.planned("").await;
+        assert_eq!(plan.files().len(), 3);
+
+        let rest = world
+            .player
+            .leave_out(Arc::new(plan), vec![kept.clone()])
+            .await
+            .expect("planned again");
+
+        let report = world.apply(rest).await;
+        assert_done(&report, 1);
+        assert!(exists(&kept) && exists(&cover));
+        assert!(exists(&world.path("New/b.flac")));
+    }
+
+    #[tokio::test]
+    async fn a_file_that_goes_along_can_be_left_out() {
+        let world = World::new();
+        world.put("Old/a.flac");
+        let cover = world.image("Old/cover.jpg");
+        let plan = world.planned("").await;
+
+        let rest = world
+            .player
+            .leave_out(Arc::new(plan), vec![cover.clone()])
+            .await
+            .expect("planned again");
+
+        assert_eq!(rest.folders(), []);
+        let report = world.apply(rest).await;
+        assert_done(&report, 1);
+        assert!(exists(&cover));
     }
 }
