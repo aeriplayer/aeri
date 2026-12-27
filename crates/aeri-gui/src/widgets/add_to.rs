@@ -48,6 +48,13 @@ pub(crate) struct DraggedTracks {
     pub(crate) add: AddTracks,
 }
 
+impl DraggedTracks {
+    /// Whether dropping these among the rows of `playlist` moves them.
+    pub(crate) fn moves_within(&self, playlist: PlaylistId) -> bool {
+        self.moves_in == Some(playlist)
+    }
+}
+
 /// Lets `element` be dragged as `tracks`, with what `label` says following the pointer.
 pub(crate) fn draggable<E: StatefulInteractiveElement>(
     element: E,

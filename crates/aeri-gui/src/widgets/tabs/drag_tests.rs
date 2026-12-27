@@ -205,3 +205,46 @@ fn an_autoplaylists_rows_dragged_among_themselves_move_nothing(app: &mut TestApp
 
     assert_eq!(rig.sent(), []);
 }
+
+/// Two widgets side by side.
+struct Beside(AnyView, AnyView);
+
+impl Render for Beside {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .child(div().w(px(300.0)).h_full().child(self.0.clone()))
+            .child(div().flex_1().h_full().child(self.1.clone()))
+    }
+}
+
+#[gpui_kit::test]
+fn a_tree_node_dropped_on_an_ordinary_playlists_rows_moves_nothing(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let (state, _) = playlists();
+    let models = rig.models.clone();
+    let settings = |text: &str| text.parse::<toml::Table>().expect("the settings are TOML");
+    let fallbacks = Fallbacks::default();
+    let tree = LibraryTree::settings(&settings(TREE), &fallbacks).expect("they read");
+    let list = PlaylistView::settings(&settings(PLAYLIST), &fallbacks).expect("they read");
+    let (_, cx) = app.add_window_view(|window, cx| {
+        models.session.update(cx, |session, _| *session = state);
+        Beside(
+            cx.new(|cx| LibraryTree::new(tree, &models, window, cx))
+                .into(),
+            cx.new(|cx| PlaylistView::new(list, &models, window, cx))
+                .into(),
+        )
+    });
+    redraw(cx);
+    let on_list = |index: f32| point(px(400.0), tokens::ROW_HEIGHT * (index + 1.5));
+    // A selected row, which a drag of the list's own rows would move.
+    press(cx, on_list(0.0), Modifiers::none(), 1);
+    redraw(cx);
+
+    let node = point(px(100.0), tokens::ROW_HEIGHT * 0.5);
+    drag(cx, node, on_list(3.0));
+
+    assert_eq!(rig.sent(), []);
+}

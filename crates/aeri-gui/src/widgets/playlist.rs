@@ -602,7 +602,7 @@ impl PlaylistView {
         let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist) else {
             return;
         };
-        if drag.moves_in != Some(playlist.id()) {
+        if !drag.moves_within(playlist.id()) {
             return;
         }
         let before = match self.selection.drop_before(at, playlist.len()) {
@@ -632,10 +632,12 @@ impl PlaylistView {
         let Some(onto) = source.files_onto(at) else {
             return row;
         };
-        let playlist = source.playlist().map(|playlist| playlist.id());
+        let Onto::Playlist { playlist, .. } = onto else {
+            return row;
+        };
         let row = row
             .drag_over::<DraggedTracks>(move |style, drag, _, cx| {
-                if drag.moves_in == playlist {
+                if drag.moves_within(playlist) {
                     style.border_t_2().border_color(cx.theme().primary)
                 } else {
                     style
