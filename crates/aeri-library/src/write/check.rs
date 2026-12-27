@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use aeri_core::{Codec, FieldName, FileStamp, Source, Tags};
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::io::FileLike;
+use rustix::fs::{Mode, OFlags};
 use symphonia::core::io::MediaSource;
 use symphonia::core::meta::{MetadataRevision, RawValue, StandardTag, StandardVisualKey, Tag};
 
@@ -21,6 +22,7 @@ use crate::intern::Interner;
 use crate::read::{self, Origin, Raw, ReadError, TrackRead, map};
 use crate::write::{Normalization, WritableTags, WriteError, flac, mp3, walk};
 
+mod ends;
 #[cfg(test)]
 mod tests;
 
@@ -411,6 +413,21 @@ pub fn check(
     }
     let bytes = fs_err::read(&target).map_err(io)?;
     in_memory(bytes, path, tags)
+}
+
+/// Says why the file at `path` cannot be given `tags`, as [`check()`] would, for a file nothing
+/// was planned for.
+pub(crate) fn check_file(path: &Path, tags: &WritableTags) -> Result<(), WriteError> {
+    // Not through `fs_err`, whose errors have the path in their words. To read only is the flag
+    // of no bits.
+    let opened = rustix::fs::open(path, OFlags::CLOEXEC, Mode::empty());
+    let opened = opened.map_err(|source| WriteError::Io {
+        path: path.to_owned(),
+        source: source.into(),
+    })?;
+    // Its reads fail without the path too.
+    let mut file = fs_err::File::from_parts(opened.into(), path).into_file();
+    ends::check_from(&mut file, path, tags).map(drop)
 }
 
 /// The three steps of a write, made on the bytes of the file at `path`.

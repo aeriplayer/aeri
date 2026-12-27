@@ -177,8 +177,8 @@ pub(crate) enum Command {
     /// Report what is wrong in the library. In the tags: missing fields, values aeri refuses to
     /// write, numbers above their totals, albums whose tracks disagree, and tracks held more than
     /// once, judged by their tags. In the library's folders: files and folders that cannot be
-    /// read, files that are not FLAC or MP3 or are damaged, and copies a crashed write left.
-    /// Nothing is changed.
+    /// read, files that are not FLAC or MP3 or are damaged, files whose tags aeri could not save,
+    /// and copies a crashed write left. Nothing is changed.
     ///
     /// It reports the tags as the last scan read them, and reads every file in the folders.
     ///

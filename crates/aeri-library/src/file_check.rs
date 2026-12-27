@@ -4,7 +4,8 @@
 //! database's writer for the folders and for the files that have a row, so a check waits for the
 //! scan that is running before it starts. It walks the folders by the scanner's rules, and also
 //! looks at hidden files whose names a write gives its copies. Then it reads each file, on this
-//! thread alone, so that a long check holds up neither a write nor the writer.
+//! thread alone, so that a long check holds up neither a write nor the writer. A file that reads
+//! is then checked as a write of its own tags would check it.
 //!
 //! The check is a job its owner is told of. The thread looks at the job's [`Stopper`], and at
 //! whether anyone still awaits the report, between two entries of the listing and between two
@@ -15,10 +16,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use aeri_core::{JobKind, Stopper, caught};
+use aeri_core::{JobKind, Stopper, Tags, caught};
 use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 use tokio::sync::{mpsc, oneshot};
@@ -29,7 +31,7 @@ use crate::library::{self, Notify};
 use crate::read::{self, ReadError};
 use crate::running::Running;
 use crate::scan;
-use crate::write::is_leftover;
+use crate::write::{WritableTags, WriteError, check_file, is_leftover};
 
 #[cfg(test)]
 mod tests;
@@ -82,6 +84,10 @@ pub enum FileProblem {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// Writing the file's own tags to it would be refused. A file whose tags cannot be written
+    /// at all is not checked: what is wrong with them is in the tags.
+    #[error("{}", unnamed(.0))]
+    Refused(Arc<WriteError>),
     /// The copy a write was working on, which a crash left beside the file.
     #[error("left by a write that did not finish; delete it once no write is running")]
     Leftover,
@@ -94,6 +100,16 @@ pub enum FileProblem {
         /// What the panic said.
         reason: Box<str>,
     },
+}
+
+/// What `error` says, without the name of the file, which the finding has beside it.
+fn unnamed(error: &WriteError) -> String {
+    let said = error.to_string();
+    let named = format!("cannot write {}: ", error.path().display());
+    said.strip_prefix(&named).map_or_else(
+        || said.clone(),
+        |why| format!("cannot save tags to the file: {why}"),
+    )
 }
 
 /// What the check starts from, as the database has it.
@@ -284,6 +300,26 @@ fn list(
     true
 }
 
+/// Why a write of `tags`, which the file at `path` holds, would be refused.
+fn refusal(path: &Path, tags: &Tags) -> Option<FileProblem> {
+    let tags = WritableTags::try_from(tags).ok()?;
+    match caught(|| check_file(path, &tags)) {
+        Err(reason) => Some(panicked(path, reason)),
+        Ok(Ok(())) => None,
+        // Moved or removed since it was read.
+        Ok(Err(WriteError::Io { source, .. })) if source.kind() == io::ErrorKind::NotFound => None,
+        Ok(Err(WriteError::Io { source, .. })) => Some(FileProblem::CannotReadFile {
+            reason: reason(&source),
+        }),
+        Ok(Err(error)) => Some(FileProblem::Refused(Arc::new(error))),
+    }
+}
+
+fn panicked(path: &Path, reason: Box<str>) -> FileProblem {
+    tracing::error!(path = %path.display(), %reason, "panicked on a file");
+    FileProblem::Panicked { reason }
+}
+
 /// The system's own words, without the path that the finding already has.
 fn reason(error: &io::Error) -> Box<str> {
     error.to_string().into()
@@ -306,11 +342,8 @@ fn look_at(path: &Path, interner: &mut Interner) -> Option<FileProblem> {
     // A panic costs this file only: the interner's two caches are valid at any length, and the
     // rest is the read's own.
     match caught(|| read::read_with(path, interner)) {
-        Err(reason) => {
-            tracing::error!(path = %path.display(), %reason, "panicked on a file");
-            Some(FileProblem::Panicked { reason })
-        }
-        Ok(Ok(_)) => None,
+        Err(reason) => Some(panicked(path, reason)),
+        Ok(Ok(read)) => refusal(path, &read.track.tags),
         Ok(Err(ReadError::Io { source, .. })) => Some(FileProblem::CannotReadFile {
             reason: reason(&source),
         }),

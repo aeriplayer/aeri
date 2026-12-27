@@ -11,7 +11,7 @@ mod tests {
     use aeri_library::{on_read_under, read_track};
     use aeri_player::{
         ChangeSet, FileProblem, FileStamp, Finding, FindingKind, HealthReport, Job, JobKind,
-        Player, PlayerError,
+        Player, PlayerError, WriteError,
     };
     use tempfile::TempDir;
     use tokio::sync::oneshot;
@@ -127,6 +127,34 @@ mod tests {
             ]
         );
         assert!(!report.stopped);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_a_write_would_refuse_is_reported_with_why_and_one_it_accepts_is_not() {
+        let world = World::new();
+        world.put("good.flac");
+        // An `ID3v1` tag whose title holds a line break is taken for audio that starts with TAG.
+        let refused = world.put("refused.flac");
+        let mut bytes = fs_err::read(&refused).expect("it reads");
+        bytes.extend(b"TAG\n");
+        bytes.resize(bytes.len() + 124, 0);
+        fs_err::write(&refused, bytes).expect("written");
+        let player = world.scanned().await;
+
+        let report = checked(&player).await;
+
+        let [found] = &*report.findings else {
+            panic!("one finding: {:?}", report.findings);
+        };
+        assert_eq!(*found.paths, [refused]);
+        assert!(
+            matches!(&found.kind, FindingKind::File(FileProblem::Refused(error)) if matches!(
+                &**error,
+                WriteError::NotStrict { reason, .. } if reason.contains("start with TAG")
+            )),
+            "{:?}",
+            found.kind
+        );
     }
 
     #[tokio::test]
