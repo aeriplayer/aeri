@@ -126,8 +126,10 @@ pub(crate) enum Command {
     ///
     /// Inside a library folder, a folder's other files, such as covers and logs, move with them
     /// when every audio file in it and below it moves and the subfolders keep their names;
-    /// otherwise they stay, and the preview says so. Folders left empty are removed. A folder
-    /// whose name differs from the format's only in case or Unicode form keeps its name.
+    /// otherwise they stay, and the preview says so. One of them also stays, with the reason in
+    /// the preview, when its destination is taken or it is a link or read-only; the tracks still
+    /// move. Folders left empty are removed. A folder whose name differs from the format's only
+    /// in case or Unicode form keeps its name.
     Move {
         #[command(flatten)]
         files: Files,

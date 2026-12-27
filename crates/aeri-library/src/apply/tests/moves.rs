@@ -4,7 +4,7 @@ use std::iter;
 use std::os::unix::fs::symlink;
 use std::time::Duration;
 
-use aeri_core::{FolderNote, Source};
+use aeri_core::{FolderNote, Source, StayReason};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -216,6 +216,91 @@ async fn one_file_named_twice_and_a_link_are_refused() {
         "{:?}",
         linked.files[1].result
     );
+}
+
+/// A file that goes along with a move.
+fn along(from: &Path, to: &Path) -> FileChange {
+    FileChange::moved_along(from.to_owned(), stamp(from), to.to_owned()).expect("another path")
+}
+
+/// The name of each file of `changes` that stays, and why.
+fn stays(changes: impl IntoIterator<Item = FileChange>) -> Vec<(String, StayReason)> {
+    staying(&ChangeSet::new(changes).expect("one change per file"))
+        .into_iter()
+        .map(|file| {
+            let name = file.path.file_name().expect("a name").to_string_lossy();
+            (name.into_owned(), file.reason)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_that_goes_along_stays_when_its_place_stays_taken() {
+    let world = World::new();
+    let music = world.music();
+    let [a, b, c, free, loop_one, loop_two, behind] =
+        ["a", "b", "c", "free", "one", "two", "behind"].map(|name| music.join(name));
+    for file in [&a, &b, &c, &free, &loop_one, &loop_two, &behind] {
+        fs_err::write(file, "x").expect("written");
+    }
+
+    // `a` waits for `b`, which waits for `c`, which nothing moves; `free` takes a place left.
+    let held = stays([
+        along(&a, &b),
+        along(&b, &c),
+        along(&loop_one, &loop_two),
+        along(&loop_two, &loop_one),
+        along(&free, &music.join("new")),
+        along(&behind, &free),
+    ]);
+    let in_a_file = stays([along(&a, &c.join("a"))]);
+
+    assert_eq!(
+        held,
+        [
+            ("a".to_owned(), StayReason::Taken(b)),
+            ("b".to_owned(), StayReason::Taken(c.clone())),
+            ("one".to_owned(), StayReason::Taken(loop_two)),
+            ("two".to_owned(), StayReason::Taken(loop_one)),
+        ]
+    );
+    assert_eq!(
+        in_a_file,
+        [("a".to_owned(), StayReason::Taken(c.join("a")))]
+    );
+}
+
+#[tokio::test]
+async fn only_a_file_that_goes_along_is_said_to_stay() {
+    let world = World::new();
+    let music = world.music();
+    let [chosen, other, shut, link] =
+        ["chosen", "other", "shut", "link"].map(|name| music.join(name));
+    for file in [&chosen, &other, &shut] {
+        fs_err::write(file, "x").expect("written");
+    }
+    symlink(&other, &link).expect("linked");
+    set_mode(&shut, 0o444);
+    let one = music.join("new/one");
+
+    let held = stays([
+        FileChange::moved(chosen.clone(), stamp(&chosen), one.clone()).expect("another path"),
+        along(&other, &one),
+        along(&shut, &music.join("new/shut")),
+        FileChange::moved_along(link.clone(), stamp(&link), music.join("new/link"))
+            .expect("another path"),
+    ]);
+    let chosen_alone = stays([retitled(&world.put("no-tags.flac", "a.flac"))]);
+
+    assert_eq!(
+        held,
+        [
+            ("link".to_owned(), StayReason::Symlink),
+            ("other".to_owned(), StayReason::SharedDestination(one)),
+            ("shut".to_owned(), StayReason::ReadOnly),
+        ]
+    );
+    assert_eq!(chosen_alone, []);
 }
 
 /// Moves `from` to `to`, listing `folders` as left empty by it.

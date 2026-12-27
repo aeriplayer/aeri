@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use aeri_core::{Change, ChangeSet, FileChange, FileStamp, JobKind, Stopper, TagChange, caught};
+use aeri_core::{
+    Change, ChangeSet, FileChange, FileStamp, JobKind, StayReason, StayingFile, Stopper, TagChange,
+    caught,
+};
 use rustix::fs::{Access, access};
 use rustix::io::Errno;
 use tokio::sync::{mpsc, oneshot};
@@ -327,6 +330,51 @@ pub(crate) fn serve(
     for job in jobs {
         job.run(writer, notify);
     }
+}
+
+/// The files of `changes` that only go along with a move, such as covers, and cannot.
+///
+/// What is in the place of one does not move away, or another file has the same destination, or it
+/// is a link or read-only. Looks at the disk and changes nothing.
+#[must_use]
+pub fn staying(changes: &ChangeSet) -> Vec<StayingFile> {
+    let plan = Plan::of(changes);
+    // In the plan's order, so that a file waiting for one that stays is seen to stay too.
+    let mut held = HashSet::new();
+    let mut staying = Vec::new();
+    for &index in &plan.order {
+        let Some(file) = changes.files().get(index).filter(|file| file.is_along()) else {
+            continue;
+        };
+        let Change::Move { to } = file.change() else {
+            continue;
+        };
+        let freed = plan
+            .holder(index)
+            .is_some_and(|holder| !held.contains(&holder));
+        let refused = relocate::prepare(file.path(), file.stamp(), to, freed)
+            .err()
+            .or_else(|| plan.refusal(index));
+        let reason = match refused {
+            Some(
+                ApplyError::Exists { .. }
+                | ApplyError::NotAFolder { .. }
+                | ApplyError::Cycle { .. },
+            ) => StayReason::Taken(to.clone()),
+            Some(ApplyError::SameDestination { .. }) => StayReason::SharedDestination(to.clone()),
+            Some(ApplyError::Symlink { .. }) => StayReason::Symlink,
+            Some(ApplyError::ReadOnlyFile { .. }) => StayReason::ReadOnly,
+            // Anything else is the check's to say.
+            _ => continue,
+        };
+        held.insert(index);
+        staying.push(StayingFile {
+            path: file.path().to_owned(),
+            reason,
+        });
+    }
+    staying.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    staying
 }
 
 /// The job of doing `changes`, listed until the returned guard is dropped.
