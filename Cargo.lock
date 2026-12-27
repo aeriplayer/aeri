@@ -182,6 +182,7 @@ dependencies = [
  "aeri-core",
  "aeri-decode",
  "aeri-dsp",
+ "aeri-engine",
  "proptest",
  "thiserror 2.0.21",
  "tokio",
