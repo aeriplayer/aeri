@@ -90,6 +90,31 @@ fn find(playlists: &[Arc<Playlist>], id: PlaylistId) -> Option<&Arc<Playlist>> {
     playlists.iter().find(|playlist| playlist.id() == id)
 }
 
+/// That `list` has every one of `entries`, however many they are.
+fn require_all(list: &Playlist, entries: &[EntryId]) -> Result<(), SequenceError> {
+    let held: HashSet<EntryId> = list.entries().iter().map(|entry| entry.id).collect();
+    match entries.iter().find(|&entry| !held.contains(entry)) {
+        Some(&unknown) => Err(SequenceError::UnknownEntry(unknown)),
+        None => Ok(()),
+    }
+}
+
+/// Each of `gone` that is in `order`, with the last entry before it that stays.
+fn staying_before(
+    order: impl Iterator<Item = EntryId>,
+    gone: &HashSet<EntryId>,
+) -> impl Iterator<Item = (EntryId, Option<EntryId>)> {
+    let mut stays = None;
+    order.filter_map(move |entry| {
+        if gone.contains(&entry) {
+            Some((entry, stays))
+        } else {
+            stays = Some(entry);
+            None
+        }
+    })
+}
+
 /// One place in a refreshed autoplaylist: an entry that stays, or a track that needs one.
 enum Wanted {
     Kept(Entry),
@@ -150,20 +175,23 @@ impl Sequence {
                 .max(),
         );
         let playlists: Vec<Arc<Playlist>> = playlists.into_iter().map(Arc::new).collect();
-        let has = |item: &Item| {
-            item.entry().is_none_or(|position| {
-                find(&playlists, position.playlist)
-                    .is_some_and(|list| list.contains(position.entry))
+        // Made once: a stored queue may name every entry, and a playlist finds one by walking.
+        let held: HashSet<Position> = playlists
+            .iter()
+            .flat_map(|list| {
+                list.entries().iter().map(|entry| Position {
+                    playlist: list.id(),
+                    entry: entry.id,
+                })
             })
-        };
+            .collect();
+        let has = |item: &Item| item.entry().is_none_or(|position| held.contains(&position));
         let active = active
             .filter(|active| find(&playlists, *active).is_some())
             .or_else(|| playlists.first().map(|list| list.id()));
         let current = current.filter(has);
-        let cursor = cursor.filter(|cursor| {
-            active
-                .and_then(|active| find(&playlists, active))
-                .is_some_and(|list| list.contains(*cursor))
+        let cursor = cursor.filter(|&entry| {
+            active.is_some_and(|playlist| held.contains(&Position { playlist, entry }))
         });
         let mut sequence = Self {
             ids,
@@ -585,17 +613,17 @@ impl Sequence {
     ///
     /// [`SequenceError`] when the playlist or any entry does not exist; nothing is removed.
     pub fn remove(&mut self, from: PlaylistId, entries: &[EntryId]) -> Result<(), SequenceError> {
-        let list = self.require(from)?;
-        if let Some(&unknown) = entries.iter().find(|&&entry| !list.contains(entry)) {
-            return Err(SequenceError::UnknownEntry(unknown));
-        }
-        for &entry in entries {
-            self.remove_one(from, entry);
-        }
+        require_all(self.require(from)?, entries)?;
+        self.remove_together(from, &entries.iter().copied().collect());
         Ok(())
     }
 
-    fn remove_one(&mut self, from: PlaylistId, entry: EntryId) {
+    /// Takes all of `gone` out at once, in one pass over each thing that names them.
+    fn remove_together(&mut self, from: PlaylistId, gone: &HashSet<EntryId>) {
+        // A playlist with nothing to lose is not copied for those still reading it.
+        if gone.is_empty() {
+            return;
+        }
         let Some(list) = self
             .playlists
             .iter_mut()
@@ -603,33 +631,38 @@ impl Sequence {
         else {
             return;
         };
-        let before = list.position(entry).and_then(|at| at.checked_sub(1));
-        let predecessor = before.and_then(|at| list.entries().get(at)).map(|e| e.id);
-        if Arc::make_mut(list).remove(entry).is_none() {
-            return;
-        }
-        let gone = Item::Entry(Position {
-            playlist: from,
-            entry,
+        let mut removed: Vec<_> =
+            staying_before(list.entries().iter().map(|entry| entry.id), gone).collect();
+        Arc::make_mut(list).remove(gone);
+        self.queue.retain(|queued| {
+            queued
+                .entry()
+                .is_none_or(|at| at.playlist != from || !gone.contains(&at.entry))
         });
-        self.queue.retain(|queued| *queued != gone);
         if self.active != Some(from) {
             return;
         }
-        let before = self
-            .shuffle
-            .as_ref()
-            .map_or(predecessor, |shuffle| shuffle.taken_before(entry));
-        self.removed.push((entry, before));
+        // Under shuffle the order is the one the pass was taken in.
         if let Some(shuffle) = &mut self.shuffle {
-            shuffle.remove(entry);
+            let taken: HashMap<_, _> =
+                staying_before(shuffle.taken().iter().copied(), gone).collect();
+            for (entry, before) in &mut removed {
+                *before = taken.get(entry).copied().flatten();
+            }
+            shuffle.remove(gone);
         }
-        if self.cursor == Some(entry) {
-            self.cursor = self
-                .shuffle
-                .as_ref()
-                .map_or(predecessor, Shuffle::last_taken);
+        if let Some(cursor) = self.cursor.filter(|cursor| gone.contains(cursor)) {
+            self.cursor = self.shuffle.as_ref().map_or_else(
+                || {
+                    removed
+                        .iter()
+                        .find(|(entry, _)| *entry == cursor)
+                        .and_then(|&(_, before)| before)
+                },
+                Shuffle::last_taken,
+            );
         }
+        self.removed.append(&mut removed);
     }
 
     /// What has been removed from the order since this was last asked, so that a place kept
@@ -842,7 +875,8 @@ impl Sequence {
                     shuffle.take(kept, &mut self.rng);
                 }
             }
-            self.remove_one(playlist, entry);
+            // One at a time: the next one kept may be taken with this one already gone.
+            self.remove_together(playlist, &HashSet::from([entry]));
         }
         dropped
     }
@@ -985,11 +1019,7 @@ impl Sequence {
         playlist: PlaylistId,
         entries: &[EntryId],
     ) -> Result<(), SequenceError> {
-        let list = self.require(playlist)?;
-        let held: HashSet<EntryId> = list.entries().iter().map(|entry| entry.id).collect();
-        if let Some(&unknown) = entries.iter().find(|&entry| !held.contains(entry)) {
-            return Err(SequenceError::UnknownEntry(unknown));
-        }
+        require_all(self.require(playlist)?, entries)?;
         self.queue.extend(
             entries
                 .iter()

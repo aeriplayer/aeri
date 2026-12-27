@@ -1225,6 +1225,66 @@ fn list_edit() -> impl Strategy<Value = ListEdit> {
     ]
 }
 
+/// Where a place kept at `entry` ends up, following what was removed as the player does.
+fn moved_back(removed: &[(EntryId, Option<EntryId>)], entry: EntryId) -> Option<EntryId> {
+    removed.iter().try_fold(
+        entry,
+        |place, &(gone, before)| {
+            if place == gone { before } else { Some(place) }
+        },
+    )
+}
+
+proptest! {
+    #[test]
+    fn removing_entries_together_is_removing_each_in_turn(
+        seed in any::<u64>(),
+        order in 0_usize..4,
+        ops in prop::collection::vec(op(), 0..80),
+        list in any::<usize>(),
+        picks in prop::collection::vec(any::<usize>(), 0..12),
+    ) {
+        let played = || {
+            let mut sequence = Sequence::new(seed);
+            let list = sequence.create_playlist("p".to_owned());
+            sequence.append(list, tracks(&["t"; 6])).expect("exists");
+            apply(&mut sequence, &Op::SetOrder(order));
+            for op in &ops {
+                apply(&mut sequence, op);
+            }
+            sequence.take_removed();
+            sequence
+        };
+        let (mut together, mut in_turn) = (played(), played());
+        let Some(list) = pick_list(&together, list) else {
+            return Ok(());
+        };
+        let entries = ids_of(&together, list);
+        let gone: Vec<EntryId> = picks
+            .iter()
+            .filter_map(|&pick| pick_entry(&together, list, pick))
+            .collect();
+
+        together.remove(list, &gone).expect("they exist");
+        let mut seen = HashSet::new();
+        for &entry in gone.iter().filter(|&&entry| seen.insert(entry)) {
+            in_turn.remove(list, &[entry]).expect("it exists");
+        }
+
+        check(&together);
+        prop_assert_eq!(ids_of(&together, list), ids_of(&in_turn, list));
+        prop_assert_eq!(&together.queue, &in_turn.queue);
+        prop_assert_eq!(&together.current, &in_turn.current);
+        prop_assert_eq!(together.cursor, in_turn.cursor);
+        // Every pass, and how far into this one playback is.
+        prop_assert_eq!(format!("{:?}", together.shuffle), format!("{:?}", in_turn.shuffle));
+        let (together, in_turn) = (together.take_removed(), in_turn.take_removed());
+        for entry in entries {
+            prop_assert_eq!(moved_back(&together, entry), moved_back(&in_turn, entry));
+        }
+    }
+}
+
 proptest! {
     #[test]
     fn inserting_puts_entries_before_one_that_is_there_and_else_at_the_end(

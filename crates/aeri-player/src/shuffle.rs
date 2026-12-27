@@ -64,14 +64,9 @@ impl Shuffle {
             .copied()
     }
 
-    /// The entry taken before `entry` in this pass, if `entry` has been taken.
-    pub(crate) fn taken_before(&self, entry: EntryId) -> Option<EntryId> {
-        let at = self
-            .pass
-            .iter()
-            .take(self.taken)
-            .position(|&e| e == entry)?;
-        self.pass.get(at.checked_sub(1)?).copied()
+    /// The entries of this pass already played, in the order they were.
+    pub(crate) fn taken(&self) -> &[EntryId] {
+        &self.pass[..self.taken]
     }
 
     pub(crate) fn last_taken(&self) -> Option<EntryId> {
@@ -142,12 +137,16 @@ impl Shuffle {
             .insert(rng.usize(0..=self.following.len()), entry);
     }
 
-    pub(crate) fn remove(&mut self, entry: EntryId) {
-        if let Some(at) = self.pass.iter().position(|&other| other == entry) {
-            self.pull(at);
+    /// Takes `gone` out of every pass, keeping `taken` pointing at the same place.
+    pub(crate) fn remove(&mut self, gone: &HashSet<EntryId>) {
+        self.taken -= self
+            .taken()
+            .iter()
+            .filter(|entry| gone.contains(entry))
+            .count();
+        for pass in [&mut self.pass, &mut self.following, &mut self.previous] {
+            pass.retain(|entry| !gone.contains(entry));
         }
-        self.following.retain(|&other| other != entry);
-        self.previous.retain(|&other| other != entry);
     }
 
     #[cfg(test)]
