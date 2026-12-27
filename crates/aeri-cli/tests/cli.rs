@@ -137,6 +137,23 @@ mod tests {
     }
 
     #[test]
+    fn health_prints_what_is_wrong_on_disk_with_the_rest() {
+        let world = World::new();
+        world.put("no-tags.flac", "a.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let noise = world.music().join("noise.flac");
+        fs_err::write(&noise, b"not audio").expect("written");
+
+        let output = world.aeri(&["health"]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{stdout}");
+        let found = format!("\nnot a FLAC or MP3 file\n  \"{}\"\n", noise.display());
+        assert!(stdout.contains(&found), "{stdout}");
+        assert!(stdout.ends_with("\n6 findings\n"), "{stdout}");
+    }
+
+    #[test]
     fn health_of_a_library_with_nothing_wrong_exits_with_0() {
         let world = World::new();
 
