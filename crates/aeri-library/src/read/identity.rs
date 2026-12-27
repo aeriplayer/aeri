@@ -274,6 +274,21 @@ mod tests {
         assert_eq!(id(&[sound.as_slice(), &tag].concat()), id(&sound));
     }
 
+    #[test]
+    fn an_appended_id3v2_tag_takes_both_its_footer_and_the_header_it_leads_to() {
+        // Each has only one of the two, 40 bytes apart, which is what the size of 20 says.
+        for (header, footer) in [(b"ID3", b"xyz"), (b"xyz", b"3DI")] {
+            let mut sound = [3; 100];
+            sound[60..63].copy_from_slice(header);
+            sound[90..93].copy_from_slice(footer);
+            sound[96..].copy_from_slice(&[0, 0, 0, 20]);
+
+            let end = before_trailing_tags(&mut Cursor::new(&sound), 100).expect("a cursor");
+
+            assert_eq!(end, 100, "{header:?} before {footer:?}");
+        }
+    }
+
     proptest! {
         #[test]
         fn tags_and_padding_around_the_audio_do_not_change_its_identity(
