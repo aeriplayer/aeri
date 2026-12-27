@@ -508,7 +508,7 @@ pub(crate) enum Failed {
     /// The player refused it, or failed.
     #[error(transparent)]
     Player(#[from] PlayerError),
-    /// Dropped files that were not added, each with why. The others were.
+    /// What a drop of files left out or could not do, each with why. The rest was done.
     #[error("{}", .0.join("; "))]
     LeftOut(Vec<String>),
 }
