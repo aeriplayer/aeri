@@ -447,11 +447,9 @@ pub(crate) fn export(
         "{}",
         output::exported(exported.written, &file.display().to_string())
     )?;
-    for skipped in &exported.skipped {
-        writeln!(
-            io::stderr(),
-            "left out {skipped}: an M3U8 file cannot hold that name"
-        )?;
+    for source in &exported.skipped {
+        let why = format!("{source}: an M3U8 file cannot hold that name");
+        writeln!(io::stderr(), "{}", output::skipped(&why))?;
     }
     Ok(())
 }
