@@ -31,6 +31,9 @@ use crate::running::Running;
 use crate::scan;
 use crate::write::is_leftover;
 
+#[cfg(test)]
+mod tests;
+
 /// What a check of the library's files found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -289,7 +292,8 @@ fn reason(error: &io::Error) -> Box<str> {
 /// Reads one file as a scan would, and says what is wrong with it.
 fn look_at(path: &Path, interner: &mut Interner) -> Option<FileProblem> {
     // Opened here first: the reader's error for this carries the path in its words.
-    match rustix::fs::open(path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) {
+    // To read only is the flag of no bits.
+    match rustix::fs::open(path, OFlags::CLOEXEC, Mode::empty()) {
         Ok(opened) => drop(opened),
         // Moved or removed since it was listed: there is nothing left to say of it.
         Err(Errno::NOENT) => return None,
@@ -307,43 +311,10 @@ fn look_at(path: &Path, interner: &mut Interner) -> Option<FileProblem> {
             Some(FileProblem::Panicked { reason })
         }
         Ok(Ok(_)) => None,
-        // Removed since it was opened.
-        Ok(Err(ReadError::Io { source, .. })) if source.kind() == io::ErrorKind::NotFound => None,
         Ok(Err(ReadError::Io { source, .. })) => Some(FileProblem::CannotReadFile {
             reason: reason(&source),
         }),
         Ok(Err(ReadError::Unsupported { .. })) => Some(FileProblem::NotAudio),
         Ok(Err(ReadError::Corrupt { reason, .. })) => Some(FileProblem::Damaged { reason }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex, mpsc};
-
-    use crate::testing::World;
-
-    #[tokio::test]
-    async fn a_check_beside_a_busy_thread_pool_reports_no_folder_as_unreadable() {
-        let world = World::new();
-        world
-            .library
-            .scan(world.directory.path().join("music"))
-            .await
-            .expect("it scans");
-        // Every thread of the pool a scan reads on, held until the sender is dropped.
-        let (release, released) = mpsc::channel::<()>();
-        let released = Arc::new(Mutex::new(released));
-        for _ in 0..rayon::current_num_threads() {
-            let released = Arc::clone(&released);
-            rayon::spawn(move || {
-                released.lock().expect("not poisoned").recv().ok();
-            });
-        }
-
-        let report = world.library.check_files().await.expect("it checks");
-        drop(release);
-
-        assert_eq!(*report.findings, []);
     }
 }
