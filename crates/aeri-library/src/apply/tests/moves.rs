@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::iter;
 use std::os::unix::fs::symlink;
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use aeri_core::{FolderNote, Source, StayReason};
@@ -535,6 +537,79 @@ async fn a_folder_holding_audio_the_change_was_not_planned_with_keeps_its_name()
         "{error:?}"
     );
     assert!(a.is_file());
+}
+
+/// macOS refuses to change the case of a folder that may not be written; Linux asks only for
+/// write permission on the folder around it.
+#[tokio::test]
+async fn a_read_only_folder_takes_its_new_name_only_where_the_disk_allows_it() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "nails/a.flac");
+    let music = world.music();
+    let nails = music.join("nails");
+    let changes = Arc::new(
+        ChangeSet::new([renaming(&nails, &music.join("Nails"), &[&a])]).expect("one folder"),
+    );
+    fs_err::set_permissions(&nails, Permissions::from_mode(0o555)).expect("made read-only");
+
+    let checked = world
+        .library
+        .check(Arc::clone(&changes))
+        .await
+        .expect("it is checked");
+    let written = world.library.apply(changes).await.expect("it is applied");
+    let name = names(&music);
+    fs_err::set_permissions(music.join(&name[0]), Permissions::from_mode(0o755))
+        .expect("made writable");
+
+    let [file] = &*checked.files else {
+        panic!("{checked:?}");
+    };
+    if cfg!(target_os = "macos") {
+        let failed = written.failed.expect("refused");
+        for error in [file.result.as_ref().expect_err("refused"), &failed.error] {
+            assert!(
+                matches!(error, ApplyError::UnrenamableFolder { path } if *path == nails),
+                "{error:?}"
+            );
+        }
+        assert_eq!(name, ["nails"]);
+    } else {
+        assert!(file.result.is_ok(), "{checked:?}");
+        assert!(written.failed.is_none(), "{:?}", written.failed);
+        assert_eq!(name, ["Nails"]);
+    }
+}
+
+/// An access control list can forbid renaming a folder that may still be written.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_folder_its_access_list_keeps_from_being_renamed_is_refused() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "nails/a.flac");
+    let music = world.music();
+    let nails = music.join("nails");
+    let change = renaming(&nails, &music.join("Nails"), &[&a]);
+    let access_list = |arguments: &[&str]| {
+        let status = Command::new("chmod").args(arguments).arg(&nails).status();
+        assert!(status.expect("chmod runs").success());
+    };
+    access_list(&["+a", "everyone deny delete"]);
+
+    let checked = world
+        .library
+        .check(Arc::new(ChangeSet::new([change]).expect("one folder")))
+        .await
+        .expect("it is checked");
+    access_list(&["-N"]);
+
+    let [file] = &*checked.files else {
+        panic!("{checked:?}");
+    };
+    assert!(
+        matches!(file.result, Err(ApplyError::UnrenamableFolder { .. })),
+        "{checked:?}"
+    );
 }
 
 #[tokio::test]
