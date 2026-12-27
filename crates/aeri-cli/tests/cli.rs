@@ -299,6 +299,25 @@ mod tests {
     }
 
     #[test]
+    fn a_hostile_name_an_export_leaves_out_is_escaped_on_one_line() {
+        let world = World::new();
+        world.put("no-tags.flac", "a\n\x1b[31mred.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        world.stdout(&["autoplaylist", "all", "red"]);
+        let out = world.music().join("out.m3u8");
+
+        let output = world.aeri(&["export", "all", &out.display().to_string()]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let line = stderr.strip_suffix('\n').expect("a whole line");
+        assert!(!line.contains(char::is_control), "{stderr:?}");
+        assert!(line.contains("a\\n\\u{1b}[31mred.flac"), "{stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.trim_end_matches('\n').contains(char::is_control));
+    }
+
+    #[test]
     fn exporting_a_playlist_that_does_not_exist_names_the_ones_that_do() {
         let world = World::new();
         world.put("no-tags.flac", "a.flac");
