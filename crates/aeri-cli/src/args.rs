@@ -145,11 +145,13 @@ pub(crate) enum Command {
         skip_unwritable: bool,
     },
 
-    /// Report what is wrong in the tags of the library: missing fields, values aeri refuses to
+    /// Report what is wrong in the library. In the tags: missing fields, values aeri refuses to
     /// write, numbers above their totals, albums whose tracks disagree, and tracks held more than
-    /// once, judged by their tags. Nothing is changed.
+    /// once, judged by their tags. In the library's folders: files and folders that cannot be
+    /// read, files that are not FLAC or MP3 or are damaged, and copies a crashed write left.
+    /// Nothing is changed.
     ///
-    /// It reports the tags as the last scan read them.
+    /// It reports the tags as the last scan read them, and reads every file in the folders.
     ///
     /// Exits with 0 when there is nothing to report, 1 when there is, and 2 when it could not do
     /// its work.

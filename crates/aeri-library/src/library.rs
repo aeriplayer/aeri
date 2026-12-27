@@ -11,7 +11,10 @@
 //! waits on it, and dropping the last handle joins it before stopping
 //! the writer, so that the writer outlives it.
 //!
-//! A third, `aeri-library-backup`, makes the daily copy of the database through a read-only
+//! Checks of the files run on a thread of their own, `aeri-library-health`, which asks the writer
+//! for the folders and writes nothing. The writer never waits on it either.
+//!
+//! A fourth, `aeri-library-backup`, makes the daily copy of the database through a read-only
 //! connection of its own. The drop of the last handle waits for it, which lets a copy under way
 //! finish. The writer does too, but only on a database without a write-ahead log, where no commit
 //! can land until the copy has read it.
@@ -28,6 +31,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::apply::{self, ApplyReport, CheckReport};
 use crate::backup::{Daily, Schedule};
 use crate::error::LibraryError;
+use crate::file_check::{self, FileReport, Folders};
 use crate::reconnect;
 use crate::reconnect::doubtful::{self, DoubtfulMatch};
 use crate::scan::{self, Rewrite, ScanReport};
@@ -76,6 +80,8 @@ struct Inner {
     backup: Option<Daily>,
     /// Taken when the handle is dropped: the apply thread ends when its sender is gone.
     apply: Option<(std::sync::mpsc::Sender<apply::Job>, JoinHandle<()>)>,
+    /// As `apply`, for the health thread.
+    health: Option<(std::sync::mpsc::Sender<file_check::Job>, JoinHandle<()>)>,
 }
 
 #[derive(Debug)]
@@ -125,6 +131,10 @@ pub(crate) enum Job {
         done: oneshot::Sender<()>,
     },
     Session(std::sync::mpsc::Sender<Result<Session, LibraryError>>),
+    /// What a check of the files starts from.
+    Folders {
+        reply: std::sync::mpsc::Sender<Result<Folders, LibraryError>>,
+    },
 }
 
 impl Drop for Inner {
@@ -137,6 +147,14 @@ impl Drop for Inner {
             drop(jobs);
             if thread.join().is_err() {
                 tracing::error!("the library apply thread panicked");
+            }
+        }
+        // Also before: it may be waiting on the writer. It ends between two files, since nobody
+        // is left to await a report.
+        if let Some((jobs, thread)) = self.health.take() {
+            drop(jobs);
+            if thread.join().is_err() {
+                tracing::error!("the library health thread panicked");
             }
         }
         // Clones of the sender may outlive every handle, so the channel does not close by itself.
@@ -233,6 +251,15 @@ impl Library {
                 move || apply::serve(inbox, &writer, &notify)
             })
             .map_err(LibraryError::Spawn)?;
+        let (checks, inbox) = std::sync::mpsc::channel();
+        let checker = thread::Builder::new()
+            .name("aeri-library-health".into())
+            .spawn({
+                let writer = jobs.clone();
+                let notify = Arc::clone(&notify);
+                move || file_check::serve(inbox, &writer, &notify)
+            })
+            .map_err(LibraryError::Spawn)?;
         let thread = thread::Builder::new()
             .name("aeri-library-writer".into())
             .spawn(move || {
@@ -253,6 +280,7 @@ impl Library {
             thread: Some(thread),
             backup: None,
             apply: Some((change_sets, applier)),
+            health: Some((checks, checker)),
         };
         // Last, so that the load is not slowed by it, and `inner` ends the others if it fails.
         inner.backup = Some(Daily::start(path, daily).map_err(LibraryError::Spawn)?);
@@ -456,6 +484,31 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)
     }
 
+    /// Says what is wrong with the files in the library's folders: what cannot be opened or
+    /// read as FLAC or MP3, and the copies a crashed write left. Nothing is changed.
+    ///
+    /// It walks the folders by the rules of a [`scan`](Self::scan), so files that were never in
+    /// the library are looked at too, and hidden ones only for a write's leftovers.
+    ///
+    /// While it runs, the check is on the list of jobs with a [`Stopper`]. A check that is
+    /// stopped answers with what it found, [`FileReport::stopped`] set. Dropping the future ends
+    /// the check between two files, without a report.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first. What is wrong with a file is in the report, not an error.
+    pub async fn check_files(&self) -> Result<FileReport, LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        let (jobs, _) = self.inner.health.as_ref().ok_or(LibraryError::Stopped)?;
+        jobs.send(file_check::Job {
+            reply,
+            stopper: Stopper::default(),
+        })
+        .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
     fn hand_over(&self, job: apply::Job) -> Result<(), LibraryError> {
         let (jobs, _) = self.inner.apply.as_ref().ok_or(LibraryError::Stopped)?;
         jobs.send(job).map_err(|_| LibraryError::Stopped)
@@ -646,12 +699,8 @@ fn write(mut store: Store, mut writer: Writer) {
                     tracing::debug!("nobody was waiting for the written files");
                 }
             }
-            Job::Session(reply) => {
-                let result = session::load(&mut store).map_err(|source| store.error(source));
-                if reply.send(result).is_err() {
-                    tracing::debug!("nobody was waiting for the session");
-                }
-            }
+            Job::Folders { reply } => send_folders(&store, &reply),
+            Job::Session(reply) => send_session(&mut store, &reply),
         }
     }
     // The watcher may be waiting for an answer from a job still in the queue: dropping the queue
@@ -659,6 +708,22 @@ fn write(mut store: Store, mut writer: Writer) {
     let Writer { queue, watcher, .. } = writer;
     drop(queue);
     drop(watcher);
+}
+
+/// Loads what the player keeps across restarts, and sends it.
+fn send_session(store: &mut Store, reply: &std::sync::mpsc::Sender<Result<Session, LibraryError>>) {
+    let result = session::load(store).map_err(|source| store.error(source));
+    if reply.send(result).is_err() {
+        tracing::debug!("nobody was waiting for the session");
+    }
+}
+
+/// Answers a check of the files with what it starts from.
+fn send_folders(store: &Store, reply: &std::sync::mpsc::Sender<Result<Folders, LibraryError>>) {
+    let result = store.folders().map_err(|source| store.error(source));
+    if reply.send(result).is_err() {
+        tracing::debug!("nobody was waiting for the folders");
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use aeri_core::{FileStamp, Moves, Track};
 
 use crate::error::LibraryError;
+use crate::file_check::Folders;
 use crate::intern::Interner;
 use crate::plays;
 use crate::read::TrackRead;
@@ -69,6 +70,18 @@ impl Store {
             Ok(PathBuf::from(OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)))
         })?;
         rows.collect()
+    }
+
+    /// The roots and the paths of the rows, for a check of the files.
+    pub(crate) fn folders(&self) -> rusqlite::Result<Folders> {
+        let mut statement = self.connection.prepare("SELECT path FROM track")?;
+        let rows = statement.query_map([], |row| {
+            Ok(PathBuf::from(OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)))
+        })?;
+        Ok(Folders {
+            roots: self.roots()?,
+            known: rows.collect::<rusqlite::Result<_>>()?,
+        })
     }
 
     /// Records a track that a committed batch wrote or rewrote, and the stamp its file had when

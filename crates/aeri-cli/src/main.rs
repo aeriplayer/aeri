@@ -58,7 +58,9 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Command::Health => return commands::health(&open(cli.database, cli.config.clone())?),
+        Command::Health => {
+            return commands::health(&open(cli.database, cli.config.clone())?).await;
+        }
         Command::Play {
             paths,
             order,

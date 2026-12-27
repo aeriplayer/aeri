@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,12 @@ mod tests;
 
 /// Ends the name of the copy a write works on. A crash can leave one beside the file.
 const SUFFIX: &str = ".aeri-tmp";
+
+/// Whether `name` is that of the copy a write works on.
+pub(crate) fn is_leftover(name: &OsStr) -> bool {
+    let name = name.as_bytes();
+    name.starts_with(b".") && name.ends_with(SUFFIX.as_bytes())
+}
 
 /// What [`write()`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]

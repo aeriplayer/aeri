@@ -150,6 +150,8 @@ fn io_error(path: &Path, source: io::Error) -> ReadError {
 
 /// The first picture of the file marked as its front cover that makes a [`Cover`].
 fn embedded(path: &Path) -> Result<Option<Cover>, ReadError> {
+    #[cfg(any(test, feature = "test-util"))]
+    crate::hooks::before_read(path);
     #[cfg(test)]
     crate::testing::trip(path);
     let file = fs_err::File::open(path).map_err(|source| io_error(path, source))?;

@@ -454,6 +454,8 @@ pub(crate) fn finding(finding: &Finding) -> String {
             values(artists),
             values(albums)
         ),
+        // A reason can quote what a parser said of a file.
+        FindingKind::File(problem) => Printable(&problem.to_string()).to_string(),
     };
     text.push('\n');
     for path in &finding.paths {
