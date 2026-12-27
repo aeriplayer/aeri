@@ -79,7 +79,9 @@ mod tests {
         tokio::spawn(async move { player.scan(root).await })
     }
 
-    /// The list of jobs once `condition` holds of it.
+    /// The list of jobs once `condition` holds of it. A call that has answered may not have
+    /// reached the list yet, so an empty list does not say its job has been and gone: wait for
+    /// the job meant.
     async fn jobs_when(
         player: &Player,
         what: &str,
@@ -271,12 +273,14 @@ mod tests {
         let world = World::new();
         let player = world.open();
         player.scan(world.music()).await.expect("it scans");
-        jobs_when(&player, "that scan to leave", <[Job]>::is_empty).await;
 
         // Locked first, so that the rescan's write holds it in the list.
         let lock = world.lock();
         world.put("a.flac");
-        let jobs = jobs_when(&player, "a rescan", |jobs| !jobs.is_empty()).await;
+        let jobs = jobs_when(&player, "a rescan", |jobs| {
+            jobs.iter().any(|job| job.stopper.is_none())
+        })
+        .await;
         drop(lock);
 
         assert_eq!(
@@ -484,7 +488,8 @@ mod tests {
             async move { player.apply(changes).await }
         });
         let jobs = jobs_when(player, "the files to be written", |jobs| {
-            jobs.iter().any(|job| job.done == written)
+            jobs.iter()
+                .any(|job| is_write_of(job, changes) && job.done == written)
         })
         .await;
         drop(lock);
@@ -498,7 +503,6 @@ mod tests {
         let changes = set([world.put("a.flac"), world.put("b.flac")].map(retitled));
         let player = world.open();
         player.scan(world.music()).await.expect("it scans");
-        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
 
         let jobs = written_behind_a_lock(&world, &player, &changes, 2).await;
 
@@ -515,7 +519,6 @@ mod tests {
         let changes = set(files.clone().map(retitled));
         let player = world.open();
         player.scan(world.music()).await.expect("it scans");
-        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
         let mut permissions = fs_err::metadata(&files[1])
             .expect("it is there")
             .permissions();
@@ -570,7 +573,6 @@ mod tests {
         let untouched = fs_err::read(&paths[0]).expect("it reads");
         let player = world.open();
         player.scan(world.music()).await.expect("it scans");
-        jobs_when(&player, "the scan to leave", <[Job]>::is_empty).await;
         let changes = set(paths.iter().cloned().map(retitled));
 
         let running = tokio::spawn({
@@ -578,7 +580,8 @@ mod tests {
             async move { player.apply(changes).await }
         });
         let jobs = jobs_when(&player, "the first file", |jobs| {
-            jobs.iter().any(|job| job.done >= 1)
+            jobs.iter()
+                .any(|job| is_write_of(job, &changes) && job.done >= 1)
         })
         .await;
         ask_to_stop(&jobs[0]);
