@@ -130,23 +130,19 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// Whether the disk `folder` is on, or is to be on, finds an entry by its name in another case.
-/// Asked of an entry that is there: one in the nearest folder that is, or that folder or one
-/// above it, as far as the same disk goes.
+/// Asked of an entry that is there: one in the nearest folder that is, or in one above it, as
+/// far as the same disk goes.
 fn ignores_case(folder: &Path) -> bool {
     let Some(there) = folder.ancestors().find(|folder| folder.is_dir()) else {
         return false;
     };
-    let device = identity(there).map(|(device, _)| device);
-    let inside = fs_err::read_dir(there)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some(entry.ok()?.path()));
-    // A folder is looked up in the one above it, so the root of a disk says nothing of it.
-    let above = there
+    let device = |path: &Path| identity(path).map(|(device, _)| device);
+    let disk = device(there);
+    there
         .ancestors()
-        .filter(|folder| folder.parent().and_then(identity).map(|(device, _)| device) == device);
-    inside
-        .chain(above.map(Path::to_owned))
+        .take_while(|folder| device(folder) == disk)
+        .flat_map(|folder| fs_err::read_dir(folder).into_iter().flatten())
+        .filter_map(|entry| Some(entry.ok()?.path()))
         .find_map(|entry| finds_other_case(&entry))
         .unwrap_or(false)
 }
