@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::Edit;
-use crate::testing::{another_disk, next_change};
+use crate::testing::{another_disk, next_change, on_placed};
 
 /// A change set moving each of `pairs`.
 fn moving<const N: usize>(pairs: [(&Path, &Path); N]) -> Arc<ChangeSet> {
@@ -378,6 +378,43 @@ async fn a_file_that_has_gone_is_not_said_to_stay_for_its_read_only_folder() {
     set_mode(&shut, 0o755);
 
     assert_eq!(held, []);
+}
+
+#[test]
+fn only_a_move_onto_a_disk_without_attributes_has_a_companion_made() {
+    let world = World::new();
+    let from = world.put("no-tags.flac", "a.flac");
+    let away = other_disk(&world);
+    setxattr(&from, "user.aeri.test", b"kept", XattrFlags::empty()).expect("it is set");
+
+    assert!(makes_companion(&from, &away.join("Nails/a.flac")));
+    assert!(!makes_companion(&from, &world.music().join("Nails/a.flac")));
+}
+
+#[tokio::test]
+async fn a_companion_the_system_made_on_another_disk_is_not_replaced() {
+    let world = World::new();
+    let old = world.music().join("new");
+    fs_err::create_dir(&old).expect("made");
+    let from = world.put("no-tags.flac", "new/a.flac");
+    let stray = old.join("._a.flac");
+    fs_err::write(&stray, "stray").expect("written");
+    let away = other_disk(&world);
+    let made = away.join("._a.flac");
+    on_placed(&away, {
+        let made = made.clone();
+        move || fs_err::write(&made, "made").expect("written")
+    });
+
+    let report = world
+        .library
+        .apply(moving([(&from, &away.join("a.flac"))]))
+        .await
+        .expect("it is applied");
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(bytes(&made), b"made");
+    assert_eq!(bytes(&stray), b"stray");
 }
 
 /// Moves `from` to `to`, listing `folders` as left empty by it.
