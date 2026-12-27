@@ -1424,3 +1424,19 @@ fn stopping_after_a_broken_queued_file_was_passed_over_keeps_it_queued() {
 
     assert_eq!(queued(&harness), [Item::Track(loose)]);
 }
+
+#[test]
+fn switching_the_active_playlist_with_nothing_ahead_saves_no_place_from_the_old_one() {
+    let mut harness = harness(&["sine.flac"]);
+    harness.play();
+    let other = harness.actor.sequence.create_playlist("other".to_owned());
+
+    harness
+        .ask(|reply| Command::SetActive {
+            playlist: other,
+            reply,
+        })
+        .expect("exists");
+
+    assert_eq!(harness.actor.kept(None).cursor, None);
+}
