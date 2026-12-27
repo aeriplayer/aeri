@@ -7,10 +7,13 @@ all-features = true
 [advisories]
 version = 2
 yanked  = "deny"
-# The default since cargo-deny 0.22.0 is `workspace`, which misses indirect dependencies.
+# The default of both is `workspace`, which misses indirect dependencies (for `unmaintained`,
+# since cargo-deny 0.22.0).
 unmaintained = "all"
-# All on crates that only `gpui-kit` reaches, and each is deleted when a `gpui-kit` bump
-# drops its crate. All but the first are unmaintained notices, not vulnerabilities.
+unsound      = "all"
+# All on crates that only `gpui-kit` reaches, except `paste`, which `lofty` uses too. Each is
+# deleted once nothing brings in its crate. All but the first are unmaintained notices, not
+# vulnerabilities.
 ignore = [
     { id = "RUSTSEC-2026-0724", reason = "a real vulnerability, not an unmaintained notice: covers zbus 5 only (zbus 6 is fixed), and goes once gpui-kit no longer brings in zbus 5" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; reached through gpui-kit only" },
