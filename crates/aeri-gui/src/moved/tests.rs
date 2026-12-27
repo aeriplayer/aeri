@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::{Moved, Sources};
-use crate::testing::{Library, Rig, Rooted, block_on, redraw, rig, seed};
+use crate::testing::{FAILURE, Library, Rig, Rooted, block_on, redraw, rig, seed};
 use crate::widget::Widget as _;
 use crate::widgets::status::Status;
 
@@ -39,6 +39,11 @@ fn status<'a>(
         .commands
         .clone()
         .answering_moves(Rc::clone(player));
+    status_as_it_is(app, rig)
+}
+
+/// A `status` bar over the commands `rig` has now.
+fn status_as_it_is<'a>(app: &'a TestAppContext, rig: &mut Rig) -> &'a mut VisualTestContext {
     let sources = Sources {
         library: rig.models.library.clone(),
         session: rig.models.session.clone(),
@@ -92,6 +97,62 @@ fn press(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
 
 fn is_open(cx: &mut VisualTestContext) -> bool {
     cx.update(WindowExt::has_active_dialog)
+}
+
+fn shown_error(rig: &Rig, cx: &VisualTestContext) -> Option<String> {
+    cx.read_entity(&rig.models.error, |error, _| {
+        error.as_ref().map(ToString::to_string)
+    })
+}
+
+/// The dialog open over a `status` bar whose matches are found, but cannot be accepted or
+/// dismissed.
+fn unchangeable<'a>(
+    app: &'a TestAppContext,
+    rig: &mut Rig,
+    library: &Library,
+) -> &'a mut VisualTestContext {
+    rig.models.commands = rig
+        .models
+        .commands
+        .clone()
+        .answering_moves(shared(library))
+        .failing_to_change_moves();
+    let cx = status_as_it_is(app, rig);
+    press(cx, "review-moved");
+    cx
+}
+
+#[gpui_kit::test]
+fn a_search_for_moved_files_that_fails_says_why(app: &TestAppContext) {
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    rig.models.commands = rig.models.commands.clone().failing_to_find_moves();
+
+    let cx = status_as_it_is(app, &mut rig);
+
+    assert_eq!(shown_error(&rig, cx).as_deref(), Some(FAILURE));
+}
+
+#[gpui_kit::test]
+fn a_failure_to_accept_matches_says_why(app: &TestAppContext) {
+    let (library, _) = renamed();
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = unchangeable(app, &mut rig, &library);
+
+    press(cx, "accept-moved");
+
+    assert_eq!(shown_error(&rig, cx).as_deref(), Some(FAILURE));
+}
+
+#[gpui_kit::test]
+fn a_failure_to_dismiss_matches_says_why(app: &TestAppContext) {
+    let (library, _) = renamed();
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = unchangeable(app, &mut rig, &library);
+
+    press(cx, "dismiss-moved");
+
+    assert_eq!(shown_error(&rig, cx).as_deref(), Some(FAILURE));
 }
 
 /// The paths the playlist's entries have, in order.

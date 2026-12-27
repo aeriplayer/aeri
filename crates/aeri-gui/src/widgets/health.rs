@@ -24,6 +24,7 @@ use crate::commands::{Commands, LastError};
 use crate::models::Models;
 use crate::presentation::{files_checked, job_text};
 use crate::preview::with_tooltip;
+use crate::startup::chain;
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
 
@@ -128,7 +129,7 @@ impl Health {
                         this.list(cx);
                     }
                     Some(Err(error)) => this.error.update(cx, |last, cx| {
-                        *last = Some(error.to_string().into());
+                        *last = Some(chain(&error).into());
                         cx.notify();
                     }),
                     None => {}
