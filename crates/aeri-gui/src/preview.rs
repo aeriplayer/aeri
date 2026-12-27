@@ -582,7 +582,7 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
     let path = Row::File(one_line(&file.path().display().to_string()).into());
     let rows: Vec<Row> = match file.change() {
         Change::Tags(change) => field_rows(change).collect(),
-        Change::Move { to } | Change::FolderName { to, .. } => {
+        Change::Move { to } | Change::Copy { to } | Change::FolderName { to, .. } => {
             vec![Row::To(
                 format!("→ {}", one_line(&to.display().to_string())).into(),
             )]

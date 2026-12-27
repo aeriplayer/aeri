@@ -1,10 +1,14 @@
 use std::fs::Permissions;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::time::Duration;
 
 use proptest::prelude::*;
 use tempfile::TempDir;
 
 use super::*;
+use crate::testing::{another_disk, on_placed, on_read_under};
+
+const MOVE: Transfer = Transfer::Move { freed: false };
 
 fn directory() -> (TempDir, PathBuf) {
     let directory = tempfile::tempdir().expect("a directory");
@@ -96,7 +100,7 @@ fn a_move_needs_a_full_path_to_a_file() {
         &root.join(".."),
         &root.join("new/../b"),
     ] {
-        let result = prepare(&path, planned, to, false);
+        let result = prepare(&path, planned, to, MOVE);
 
         assert!(
             matches!(result, Err(ApplyError::NotAPlace { .. })),
@@ -112,7 +116,7 @@ fn a_link_is_not_moved_and_its_target_is_named() {
     file(&target);
     symlink(&target, &link).expect("linked");
 
-    let result = prepare(&link, stamp(&link), &root.join("b"), false);
+    let result = prepare(&link, stamp(&link), &root.join("b"), MOVE);
 
     assert!(
         matches!(&result, Err(ApplyError::Symlink { target: named, .. }) if *named == target),
@@ -127,7 +131,7 @@ fn a_file_changed_since_it_was_planned_is_refused() {
     let planned = file(&path);
     fs_err::write(&path, "another program wrote this").expect("written");
 
-    let result = prepare(&path, planned, &root.join("b"), false);
+    let result = prepare(&path, planned, &root.join("b"), MOVE);
 
     assert!(
         matches!(result, Err(ApplyError::Write(WriteError::Changed { .. }))),
@@ -142,7 +146,7 @@ fn a_destination_below_a_file_is_refused_naming_the_file() {
     let planned = file(&path);
     file(&other);
 
-    let result = prepare(&path, planned, &other.join("folder/a"), false);
+    let result = prepare(&path, planned, &other.join("folder/a"), MOVE);
 
     assert!(
         matches!(&result, Err(ApplyError::NotAFolder { path }) if *path == other),
@@ -158,7 +162,7 @@ fn the_same_place_by_another_name_of_its_folder_is_refused() {
     let path = root.join("folder/a");
     let planned = file(&path);
 
-    let result = prepare(&path, planned, &root.join("link/a"), false);
+    let result = prepare(&path, planned, &root.join("link/a"), MOVE);
 
     assert!(
         matches!(result, Err(ApplyError::SamePlace { .. })),
@@ -173,7 +177,7 @@ fn another_hard_link_to_the_file_is_in_the_way() {
     let planned = file(&path);
     fs_err::hard_link(&path, &link).expect("linked");
 
-    let prepared = prepare(&path, planned, &link, false);
+    let prepared = prepare(&path, planned, &link, MOVE);
     let performed = perform(&path, &link);
     let looked = look_then_rename(&path, &link);
 
@@ -204,7 +208,7 @@ fn a_change_of_case_alone_works_for_a_file_linked_from_another_folder() {
     let upper = root.join("music/A");
     // A disk that tells the two names apart has nothing at the destination.
 
-    let prepared = prepare(&path, planned, &upper, false);
+    let prepared = prepare(&path, planned, &upper, MOVE);
     let performed = perform(&path, &upper);
 
     assert!(prepared.is_ok(), "{prepared:?}");
@@ -244,7 +248,7 @@ fn a_move_lands_at_the_path_of_the_folder_a_link_leads_to() {
 
     let now = perform(&path, &root.join("link/deeper/b"));
 
-    assert_eq!(now.expect("moved"), root.join("folder/deeper/b"));
+    assert_eq!(now.expect("moved").path, root.join("folder/deeper/b"));
 }
 
 #[test]
@@ -333,8 +337,8 @@ fn a_destination_that_cannot_be_looked_at_is_an_error_and_not_free() {
     // Longer than any file system takes.
     let long = root.join("x".repeat(300));
 
-    let below = prepare(&path, planned, &locked.join("folder/a"), false);
-    let at = prepare(&path, planned, &long, false);
+    let below = prepare(&path, planned, &locked.join("folder/a"), MOVE);
+    let at = prepare(&path, planned, &long, MOVE);
     fs_err::set_permissions(&locked, Permissions::from_mode(0o755)).expect("set");
 
     for result in [below, at] {
@@ -354,8 +358,8 @@ fn a_read_only_folder_is_neither_moved_from_nor_into() {
     let (planned_inside, planned_outside) = (file(&inside), file(&outside));
     fs_err::set_permissions(&locked, Permissions::from_mode(0o555)).expect("set");
 
-    let from = prepare(&inside, planned_inside, &root.join("b"), false);
-    let into = prepare(&outside, planned_outside, &locked.join("new/b"), false);
+    let from = prepare(&inside, planned_inside, &root.join("b"), MOVE);
+    let into = prepare(&outside, planned_outside, &locked.join("new/b"), MOVE);
     fs_err::set_permissions(&locked, Permissions::from_mode(0o755)).expect("set");
 
     for result in [from, into] {
@@ -364,4 +368,188 @@ fn a_read_only_folder_is_neither_moved_from_nor_into() {
             "{result:?}"
         );
     }
+}
+
+/// A folder of `root` that is another disk, and a file beside it.
+fn across(root: &Path) -> (PathBuf, PathBuf) {
+    let away = root.join("away");
+    fs_err::create_dir(&away).expect("made");
+    another_disk(&away, Duration::ZERO);
+    let path = root.join("a");
+    file(&path);
+    (path, away)
+}
+
+#[test]
+fn a_move_to_another_disk_never_replaces_a_file() {
+    let (_directory, root) = directory();
+    let (path, away) = across(&root);
+    let taken = away.join("a");
+    file(&taken);
+    let before = fs_err::read(&taken).expect("it reads");
+
+    let performed = perform(&path, &taken);
+
+    assert!(
+        matches!(performed, Err(ApplyError::Exists { .. })),
+        "{performed:?}"
+    );
+    assert_eq!(fs_err::read(&taken).expect("it reads"), before);
+    assert!(path.exists());
+    assert_eq!(names(&away), ["a"]);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_stays_and_leaves_nothing_at_its_destination() {
+    let (_directory, root) = directory();
+    let (path, away) = across(&root);
+    fs_err::set_permissions(&path, Permissions::from_mode(0o200)).expect("made unreadable");
+
+    let performed = perform(&path, &away.join("new/a"));
+
+    assert!(
+        matches!(performed, Err(ApplyError::Move { .. })),
+        "{performed:?}"
+    );
+    assert!(path.exists());
+    assert_eq!(names(&away), [] as [OsString; 0]);
+}
+
+#[test]
+fn a_file_that_cannot_be_removed_stays_and_its_copy_goes() {
+    let (_directory, root) = directory();
+    let away = root.join("away");
+    let kept = root.join("kept");
+    fs_err::create_dir(&away).expect("made");
+    fs_err::create_dir(&kept).expect("made");
+    another_disk(&away, Duration::ZERO);
+    let path = kept.join("a");
+    file(&path);
+    fs_err::set_permissions(&kept, Permissions::from_mode(0o500)).expect("made read-only");
+
+    let performed = perform(&path, &away.join("new/a"));
+
+    fs_err::set_permissions(&kept, Permissions::from_mode(0o700)).expect("made writable");
+    assert!(
+        matches!(performed, Err(ApplyError::Move { .. })),
+        "{performed:?}"
+    );
+    assert!(path.exists());
+    assert_eq!(names(&away), [] as [OsString; 0]);
+}
+
+/// What another program does while a file is moved: it writes to it.
+fn write_more(path: &Path) {
+    fs_err::write(path, "another program wrote this").expect("written");
+}
+
+#[test]
+fn a_file_written_while_it_is_copied_stays_and_has_no_copy() {
+    let (_directory, root) = directory();
+    let (path, away) = across(&root);
+    on_read_under(&path, {
+        let path = path.clone();
+        move || write_more(&path)
+    });
+
+    let performed = perform(&path, &away.join("a"));
+
+    assert!(
+        matches!(
+            performed,
+            Err(ApplyError::Write(WriteError::Changed { .. }))
+        ),
+        "{performed:?}"
+    );
+    assert!(path.exists());
+    assert_eq!(names(&away), [] as [OsString; 0]);
+}
+
+#[test]
+fn a_file_written_once_it_is_copied_stays_and_its_copy_goes() {
+    let (_directory, root) = directory();
+    let (path, away) = across(&root);
+    on_placed(&away, {
+        let path = path.clone();
+        move || write_more(&path)
+    });
+
+    let performed = perform(&path, &away.join("a"));
+
+    assert!(
+        matches!(
+            performed,
+            Err(ApplyError::Write(WriteError::Changed { .. }))
+        ),
+        "{performed:?}"
+    );
+    assert!(path.exists());
+    assert_eq!(names(&away), [] as [OsString; 0]);
+}
+
+#[test]
+fn a_file_removed_once_it_is_copied_has_moved() {
+    let (_directory, root) = directory();
+    let (path, away) = across(&root);
+    on_placed(&away, {
+        let path = path.clone();
+        move || fs_err::remove_file(&path).expect("removed")
+    });
+
+    let performed = perform(&path, &away.join("a"));
+
+    assert!(performed.is_ok(), "{performed:?}");
+    assert_eq!(names(&away), ["a"]);
+}
+
+#[test]
+fn a_move_that_fails_on_one_disk_is_not_tried_as_a_copy() {
+    let (_directory, root) = directory();
+    let kept = root.join("kept");
+    fs_err::create_dir(&kept).expect("made");
+    let path = kept.join("a");
+    file(&path);
+    fs_err::set_permissions(&kept, Permissions::from_mode(0o500)).expect("made read-only");
+    on_read_under(&kept, || panic!("a file that stays is not read"));
+
+    let performed = perform(&path, &root.join("b"));
+
+    fs_err::set_permissions(&kept, Permissions::from_mode(0o700)).expect("made writable");
+    assert!(
+        matches!(performed, Err(ApplyError::Move { .. })),
+        "{performed:?}"
+    );
+}
+
+#[test]
+fn a_copy_never_replaces_a_file_and_says_one_is_there() {
+    let (_directory, root) = directory();
+    let (path, taken) = (root.join("a"), root.join("b"));
+    file(&path);
+    file(&taken);
+
+    let copied = duplicate(&path, &taken);
+
+    assert!(
+        matches!(copied, Err(ApplyError::Exists { .. })),
+        "{copied:?}"
+    );
+    assert_eq!(names(&root), ["a", "b"]);
+}
+
+#[test]
+fn a_copy_whose_name_cannot_be_flushed_is_removed() {
+    let (_directory, root) = directory();
+    let path = root.join("a");
+    file(&path);
+    // A folder that can be written to but not opened, so that nothing can flush it.
+    let shut = root.join("shut");
+    fs_err::create_dir(&shut).expect("made");
+    fs_err::set_permissions(&shut, Permissions::from_mode(0o300)).expect("made unreadable");
+
+    let copied = duplicate(&path, &shut.join("a"));
+
+    fs_err::set_permissions(&shut, Permissions::from_mode(0o700)).expect("made readable");
+    assert!(matches!(copied, Err(ApplyError::Copy { .. })), "{copied:?}");
+    assert_eq!(names(&shut), [] as [OsString; 0]);
 }

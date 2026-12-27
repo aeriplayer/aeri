@@ -574,6 +574,37 @@ mod folders {
     }
 
     #[test]
+    fn a_copy_takes_only_the_chosen_tracks_and_leaves_the_folders_alone() {
+        let disk = Disk::with(&["keep", "old/a.flac", "old/b.flac", "old/cover.jpg"]);
+        let snapshot = disk.library(&[("old/a.flac", "A"), ("old/b.flac", "A")]);
+        let to = FileAction::Copy {
+            to: disk.path("keep-copies"),
+        };
+        let format = Format::parse("{artist}/{title}", &Fallbacks::default()).expect("a format");
+        let paths = vec![disk.path("old/a.flac"), disk.path("old/b.flac")];
+
+        let changes = plan(&snapshot, paths, &to, &format)
+            .expect("the folders resolve")
+            .expect("the tracks are there")
+            .changes;
+
+        assert_eq!(
+            disk.copies(&changes),
+            pairs([
+                ("old/a.flac", "keep-copies/A/a.flac"),
+                ("old/b.flac", "keep-copies/A/b.flac"),
+            ])
+        );
+        assert_eq!(changes.folders(), []);
+        assert_eq!(changes.staying(), []);
+        let rest = leave_out(&snapshot, &changes, vec![disk.path("old/a.flac")]);
+        assert_eq!(
+            disk.copies(&rest),
+            pairs([("old/b.flac", "keep-copies/A/b.flac")])
+        );
+    }
+
+    #[test]
     fn a_rename_takes_nothing_along() {
         let disk = Disk::with(&["old/a.flac", "old/cover.jpg"]);
         let snapshot = disk.library(&[("old/a.flac", "A")]);
@@ -625,7 +656,22 @@ mod folders {
                 .map(|file| match file.change() {
                     Change::Move { to } => (within(file.path()), within(to)),
                     Change::FolderName { to, .. } => (within(file.path()) + "/", within(to) + "/"),
-                    Change::Tags(_) => panic!("{file:?} is not a move"),
+                    Change::Tags(_) | Change::Copy { .. } => panic!("{file:?} is not a move"),
+                })
+                .collect()
+        }
+
+        /// Each copy of `plan` as paths within the folder.
+        fn copies(&self, plan: &ChangeSet) -> Vec<(String, String)> {
+            let within = |path: &Path| {
+                let path = path.strip_prefix(&self.root).unwrap_or(path);
+                path.to_str().expect("UTF-8").to_owned()
+            };
+            plan.files()
+                .iter()
+                .map(|file| match file.change() {
+                    Change::Copy { to } => (within(file.path()), within(to)),
+                    _ => panic!("{file:?} is not a copy"),
                 })
                 .collect()
         }

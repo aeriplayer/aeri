@@ -30,7 +30,7 @@ pub(crate) fn with_folders(
         .iter()
         .filter_map(|file| match file.change() {
             Change::Move { to } => Some((file.path().to_owned(), to.clone())),
-            Change::Tags(_) | Change::FolderName { .. } => None,
+            Change::Tags(_) | Change::Copy { .. } | Change::FolderName { .. } => None,
         })
         .collect();
     let candidates = candidates(snapshot.folders(), &moves);
@@ -91,7 +91,7 @@ pub(crate) fn with_folders(
             .iter()
             .filter_map(|file| match file.change() {
                 Change::Move { to } => Some((file.path().to_owned(), to.clone())),
-                Change::Tags(_) | Change::FolderName { .. } => None,
+                Change::Tags(_) | Change::Copy { .. } | Change::FolderName { .. } => None,
             }),
     );
 

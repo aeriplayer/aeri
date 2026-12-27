@@ -1,13 +1,17 @@
 //! Moves, checked and carried out by the library.
 
+use std::ffi::OsString;
 use std::iter;
 use std::os::unix::fs::symlink;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aeri_core::{FolderNote, Source, StayReason};
+use rustix::fs::{XattrFlags, getxattr, setxattr};
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::Edit;
+use crate::testing::{another_disk, next_change};
 
 /// A change set moving each of `pairs`.
 fn moving<const N: usize>(pairs: [(&Path, &Path); N]) -> Arc<ChangeSet> {
@@ -59,7 +63,8 @@ async fn told<const N: usize>(
     let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
     let library = Library::open_quiet(&database, Duration::from_secs(600), events).expect("opens");
     library.scan(music).await.expect("scans");
-    while inbox.try_recv().is_ok() {}
+    // The scan answers before its change is told, so wait for that rather than drain.
+    next_change(&mut inbox).await.expect("the scan is told");
 
     let report = library.apply(moving(pairs)).await.expect("it is applied");
 
@@ -418,7 +423,8 @@ async fn a_folders_tracks_are_told_of_in_one_move() {
     let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
     let library = Library::open_quiet(&database, Duration::from_secs(600), events).expect("opens");
     library.scan(music.clone()).await.expect("scans");
-    while inbox.try_recv().is_ok() {}
+    // The scan answers before its change is told, so wait for that rather than drain.
+    next_change(&mut inbox).await.expect("the scan is told");
     let change = renaming(&music.join("nails"), &music.join("Nails"), &[&a, &b]);
 
     library
@@ -553,4 +559,190 @@ async fn a_folder_does_not_take_the_name_of_another() {
         matches!(file.result, Err(ApplyError::Exists { .. })),
         "{checked:?}"
     );
+}
+
+/// A folder in the music folder of `world` that is another disk.
+fn other_disk(world: &World) -> PathBuf {
+    let away = world.music().join("away");
+    fs_err::create_dir(&away).expect("made");
+    another_disk(&away, Duration::ZERO);
+    away
+}
+
+fn names(folder: &Path) -> Vec<OsString> {
+    let mut names: Vec<OsString> = fs_err::read_dir(folder)
+        .expect("it lists")
+        .map(|entry| entry.expect("it lists").file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+fn modified(path: &Path) -> SystemTime {
+    fs_err::symlink_metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .expect("it has a time")
+}
+
+#[tokio::test]
+async fn a_move_to_another_disk_keeps_the_time_the_permissions_and_the_attributes() {
+    let world = World::new();
+    let from = world.put("no-tags.flac", "a.flac");
+    let away = other_disk(&world);
+    let to = away.join("Nails/a.flac");
+    let planned_time = SystemTime::UNIX_EPOCH + Duration::new(1_000_000_000, 123_456_789);
+    fs_err::File::options()
+        .write(true)
+        .open(&from)
+        .and_then(|file| file.file().set_modified(planned_time))
+        .expect("the time is set");
+    set_mode(&from, 0o640);
+    setxattr(&from, "user.aeri.test", b"kept", XattrFlags::empty()).expect("it is set");
+    let contents = bytes(&from);
+
+    let report = world
+        .library
+        .apply(moving([(&from, &to)]))
+        .await
+        .expect("it is applied");
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert!(!from.exists());
+    assert_eq!(bytes(&to), contents);
+    assert_eq!(modified(&to), planned_time);
+    let mode = fs_err::metadata(&to)
+        .expect("it is there")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o640);
+    let mut value = [0; 16];
+    let length = getxattr(&to, "user.aeri.test", &mut value[..]).expect("it is there");
+    assert_eq!(&value[..length], b"kept");
+    assert_eq!(names(to.parent().expect("a folder")), ["a.flac"]);
+}
+
+#[tokio::test]
+async fn a_move_to_another_disk_asked_to_stop_leaves_the_rest_where_it_was() {
+    let world = World::new();
+    let [a, b, c] = ["a.flac", "b.flac", "c.flac"].map(|name| world.put("no-tags.flac", name));
+    let away = other_disk(&world);
+    let to = ["a.flac", "b.flac", "c.flac"].map(|name| away.join(name));
+    let (library, events) = listening(&world);
+    let _stopper = stop_at(&b, events);
+
+    let report = library
+        .apply(moving([(&a, &to[0]), (&b, &to[1]), (&c, &to[2])]))
+        .await
+        .expect("it is applied");
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(*report.not_attempted, *std::slice::from_ref(&c));
+    assert!(c.exists());
+    assert_eq!(names(&away), ["a.flac", "b.flac"]);
+}
+
+#[tokio::test]
+async fn a_track_moved_to_a_disk_that_keeps_coarser_times_can_be_tagged_at_once() {
+    let world = World::new();
+    let from = world.put("no-tags.flac", "a.flac");
+    world.library.scan(world.music()).await.expect("scans");
+    let away = world.music().join("away");
+    fs_err::create_dir(&away).expect("made");
+    another_disk(&away, Duration::from_secs(2));
+    let to = away.join("a.flac");
+    let odd = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_001);
+    fs_err::File::options()
+        .write(true)
+        .open(&from)
+        .and_then(|file| file.file().set_modified(odd))
+        .expect("the time is set");
+
+    applied(
+        &world,
+        [FileChange::moved(from.clone(), stamp(&from), to.clone()).expect("another path")],
+    )
+    .await;
+
+    let snapshot = world.library.snapshot().borrow().clone();
+    assert_eq!(snapshot.stamp(&to), Some(stamp(&to)));
+    assert_eq!(modified(&to), odd - Duration::from_secs(1));
+}
+
+/// A change set copying each of `pairs`.
+fn copying<const N: usize>(pairs: [(&Path, &Path); N]) -> Arc<ChangeSet> {
+    set(pairs.map(|(from, to)| {
+        FileChange::copied(from.to_owned(), stamp(from), to.to_owned()).expect("another path")
+    }))
+}
+
+#[tokio::test]
+async fn a_copy_leaves_the_original_and_its_playlists_alone() {
+    let world = World::new();
+    let from = world.put("no-tags.flac", "a.flac");
+    let to = world.music().join("copies/a.flac");
+    let database = world.database();
+    let World { directory, library } = world;
+    drop(library);
+    let (events, mut inbox) = mpsc::unbounded_channel::<LibraryEvent>();
+    let library = Library::open_quiet(&database, Duration::from_secs(600), events).expect("opens");
+    library
+        .scan(directory.path().join("music"))
+        .await
+        .expect("scans");
+    let playlist = Edit::CreatePlaylist {
+        id: 1,
+        name: "kept".to_owned(),
+    };
+    library.edit(playlist).expect("sent");
+    let entry = Edit::Insert {
+        playlist: 1,
+        before: None,
+        entries: vec![(1, from.clone())],
+    };
+    library.edit(entry).expect("sent");
+    // The scan answers before its change is told, so wait for that rather than drain.
+    next_change(&mut inbox).await.expect("the scan is told");
+    let changes = copying([(&from, &to)]);
+
+    let checked = library.check(Arc::clone(&changes)).await.expect("checked");
+    let report = library.apply(changes).await.expect("it is applied");
+
+    assert!(checked.passed(), "{checked:?}");
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(bytes(&to), bytes(&from));
+    assert_eq!(modified(&to), modified(&from));
+    assert_eq!(stored(&library), std::slice::from_ref(&from));
+    let session = library.session().expect("loads");
+    let listed: Vec<&Path> = session.playlists[0]
+        .entries
+        .iter()
+        .map(|entry| entry.track.as_ref())
+        .filter_map(|track| match &track.source {
+            Source::File(path) => Some(path.as_path()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(listed, [from.as_path()]);
+    assert!(
+        !iter::from_fn(|| inbox.try_recv().ok())
+            .any(|event| matches!(event, LibraryEvent::Moved(_)))
+    );
+}
+
+#[tokio::test]
+async fn a_copy_never_replaces_a_file() {
+    let world = World::new();
+    let from = world.put("no-tags.flac", "a.flac");
+    let taken = world.put("no-tags.mp3", "b.flac");
+    let before = bytes(&taken);
+
+    let report = world
+        .library
+        .apply(copying([(&from, &taken)]))
+        .await
+        .expect("it is applied");
+
+    let error = report.failed.expect("refused").error;
+    assert!(matches!(error, ApplyError::Exists { .. }), "{error:?}");
+    assert_eq!(bytes(&taken), before);
 }

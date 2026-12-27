@@ -33,7 +33,7 @@ use rustix::fs::{Access, access};
 use rustix::io::Errno;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::apply::relocate::Plan;
+use crate::apply::relocate::{Performed, Plan, Transfer};
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::library::{self, Notify};
@@ -45,6 +45,7 @@ use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, st
 #[cfg(test)]
 mod tests;
 
+mod copy;
 mod relocate;
 
 /// What a check found: one result per file it looked at, in the change set's order.
@@ -224,7 +225,7 @@ pub enum ApplyError {
     },
 
     /// The destination is not a full path to a file.
-    #[error("{} cannot move to {}; give a full path that ends in a file name", .path.display(), .to.display())]
+    #[error("{} cannot go to {}; give a full path that ends in a file name", .path.display(), .to.display())]
     NotAPlace {
         /// The file.
         path: PathBuf,
@@ -239,8 +240,8 @@ pub enum ApplyError {
         path: PathBuf,
     },
 
-    /// A symlink is not moved.
-    #[error("{} is a link to {}; move that file instead", .path.display(), .target.display())]
+    /// A symlink is neither moved nor copied.
+    #[error("{} is a link to {}; choose that file instead", .path.display(), .target.display())]
     Symlink {
         /// The link.
         path: PathBuf,
@@ -248,21 +249,20 @@ pub enum ApplyError {
         target: PathBuf,
     },
 
-    /// The destination is on another disk.
-    #[error(
-        "{} is on another disk than {}; aeri cannot yet move files between disks",
-        .to.display(), .path.display()
-    )]
-    OtherDisk {
+    /// The system refused to move the file, which is where it was.
+    #[error("cannot move {} to {}", .path.display(), .to.display())]
+    Move {
         /// The file.
         path: PathBuf,
         /// The destination.
         to: PathBuf,
+        /// What the system reported.
+        source: io::Error,
     },
 
-    /// The system refused to move the file, which is where it was.
-    #[error("cannot move {} to {}", .path.display(), .to.display())]
-    Move {
+    /// The system refused to copy the file.
+    #[error("cannot copy {} to {}", .path.display(), .to.display())]
+    Copy {
         /// The file.
         path: PathBuf,
         /// The destination.
@@ -381,7 +381,7 @@ pub fn staying(changes: &ChangeSet) -> Vec<StayingFile> {
         let freed = plan
             .holder(index)
             .is_some_and(|holder| !held.contains(&holder));
-        let refused = relocate::prepare(file.path(), file.stamp(), to, freed)
+        let refused = relocate::prepare(file.path(), file.stamp(), to, Transfer::Move { freed })
             .err()
             .or_else(|| plan.refusal(index));
         let reason = match refused {
@@ -448,7 +448,12 @@ fn check_all(
                 // Nothing is renamed yet: the destination is looked at under the old names.
                 let to = plan.before_renames(to);
                 let way = (file.path(), to.as_path());
-                prepare_move(&plan, index, file, way, &mut seen)?;
+                prepare_transfer(&plan, index, file, way, &mut seen)?;
+                Ok(Box::default())
+            }
+            Change::Copy { to } => {
+                let way = (file.path(), to.as_path());
+                prepare_transfer(&plan, index, file, way, &mut seen)?;
                 Ok(Box::default())
             }
             Change::FolderName { to, tracks } => {
@@ -461,7 +466,7 @@ fn check_all(
             path: file.path().to_owned(),
             other_links: match file.change() {
                 Change::Tags(_) => other_links(file.path()),
-                Change::Move { .. } | Change::FolderName { .. } => 0,
+                Change::Move { .. } | Change::Copy { .. } | Change::FolderName { .. } => 0,
             },
             result,
         });
@@ -566,12 +571,20 @@ fn apply_all(
                     unpublished = false;
                 }
                 let from = plan.after_renames(&path);
-                prepare_move(&plan, index, file, (&from, to), &mut seen)
+                prepare_transfer(&plan, index, file, (&from, to), &mut seen)
                     .and_then(|()| relocate::perform(&from, to))
-                    .and_then(|now| {
-                        unpublished |= store_move(&from, now, writer)?;
+                    .and_then(|performed| {
+                        let planned = file.stamp();
+                        let read = (&mut interner, &mut rewrites);
+                        unpublished |= store_performed(&from, planned, performed, read, writer)?;
                         Ok(Box::default())
                     })
+            }
+            Change::Copy { to } => {
+                let way = (path.as_path(), to.as_path());
+                prepare_transfer(&plan, index, file, way, &mut seen)
+                    .and_then(|()| relocate::duplicate(&path, to))
+                    .map(|()| Box::default())
             }
             Change::FolderName { to, tracks } => {
                 let current = in_folder(&path, |parent| plan.after_renames(parent));
@@ -619,6 +632,27 @@ fn apply_all(
             "a write of a change set was abandoned"
         );
     }
+}
+
+/// [`store_move`], for the file `performed` says has moved from `from`, where its stamp was
+/// `planned`. A disk that keeps time less finely gives the file another one, so a track there is
+/// read again.
+fn store_performed(
+    from: &Path,
+    planned: FileStamp,
+    performed: Performed,
+    (interner, rewrites): (&mut Interner, &mut Vec<Rewrite>),
+    writer: &mpsc::UnboundedSender<library::Job>,
+) -> Result<bool, ApplyError> {
+    let now = performed.path;
+    let moved = store_move(from, now.clone(), writer)?;
+    if moved
+        && let Some(stamp) = performed.stamp
+        && stamp != planned
+    {
+        read_back(&now, stamp, interner, rewrites);
+    }
+    Ok(moved)
 }
 
 /// Sends the writer a job and waits for its answer; `None` when it has stopped.
@@ -771,8 +805,8 @@ fn prepare_folder(
     })
 }
 
-/// [`prepare`], for the move of the file at `index`, from where it is now to `to`.
-fn prepare_move<'a>(
+/// [`prepare`], for the move or copy of the file at `index`, from where it is now to `to`.
+fn prepare_transfer<'a>(
     plan: &Plan<'_>,
     index: usize,
     file: &'a FileChange,
@@ -790,7 +824,13 @@ fn prepare_move<'a>(
         first_time(resolved, file.path(), seen)?;
     }
     // A destination that a write has already freed reads as free; only a check finds it held.
-    relocate::prepare(path, file.stamp(), to, plan.holder(index).is_some())?;
+    let transfer = match file.change() {
+        Change::Copy { .. } => Transfer::Copy,
+        Change::Move { .. } | Change::Tags(_) | Change::FolderName { .. } => Transfer::Move {
+            freed: plan.holder(index).is_some(),
+        },
+    };
+    relocate::prepare(path, file.stamp(), to, transfer)?;
     if let Some(resolved) = resolved {
         seen.insert(resolved, file.path());
     }
