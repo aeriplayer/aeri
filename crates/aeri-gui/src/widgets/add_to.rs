@@ -1,5 +1,5 @@
-//! `Add to playlist`, which the menu of every list of tracks has, and sending what a node holds
-//! once it is found.
+//! Adding tracks from the lists that show them: `Add to playlist`, which each one's menu has,
+//! dragging its rows onto a tab, and sending what a node holds once it is found.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -7,8 +7,11 @@ use std::sync::Arc;
 use aeri_core::Track;
 use aeri_player::{PlayerState, PlaylistId};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{App, Context, Entity, SharedString, Task, Window};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, SharedString, StatefulInteractiveElement, Task, Window,
+};
 
+use super::DragPreview;
 use crate::commands::{Command, Commands};
 
 /// Where tracks can be added.
@@ -33,6 +36,28 @@ impl Destination {
             Self::Queue => Command::EnqueueTracks { tracks },
         }
     }
+}
+
+/// Adds the tracks a list's menu or drag holds to the destination given.
+pub(crate) type AddTracks = Rc<dyn Fn(Destination, &mut App)>;
+
+/// Rows of a list of tracks being dragged, and what adds their tracks to where they are dropped.
+pub(crate) struct DraggedTracks {
+    /// The playlist these are entries of, when dropping them among its rows moves them.
+    pub(crate) moves_in: Option<PlaylistId>,
+    pub(crate) add: AddTracks,
+}
+
+/// Lets `element` be dragged as `tracks`, with what `label` says following the pointer.
+pub(crate) fn draggable<E: StatefulInteractiveElement>(
+    element: E,
+    tracks: DraggedTracks,
+    label: impl Fn(&App) -> SharedString + 'static,
+) -> E {
+    element.on_drag(tracks, move |_, _, _, cx| {
+        let label = label(cx);
+        cx.new(|_| DragPreview(label))
+    })
 }
 
 /// Puts the `Add to playlist` submenu on `menu`: a new playlist, then each playlist that is not

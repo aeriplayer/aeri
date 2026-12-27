@@ -304,6 +304,18 @@ pub(crate) fn click(cx: &mut VisualTestContext, at: Point<Pixels>) {
     press(cx, at, Modifiers::none(), 1);
 }
 
+/// Presses at `from`, moves the pointer to `to` far enough to drag, and lets go there.
+pub(crate) fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    let started = gpui_kit::point(from.x, from.y + gpui_kit::px(6.0));
+    cx.simulate_mouse_move(started, MouseButton::Left, Modifiers::none());
+    redraw(cx);
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    redraw(cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    redraw(cx);
+}
+
 /// Drags `names` in from the file manager and lets go of them at `at`.
 pub(crate) fn drop_files(cx: &mut VisualTestContext, at: Point<Pixels>, names: &[&str]) {
     drop_files_at(cx, at, names.iter().map(PathBuf::from).collect());
