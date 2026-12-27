@@ -412,6 +412,15 @@ pub fn staying(changes: &ChangeSet) -> Vec<StayingFile> {
             Some(ApplyError::Symlink { .. }) => StayReason::Symlink,
             Some(ApplyError::ReadOnlyFile { .. }) => StayReason::ReadOnly,
             Some(ApplyError::ReadOnlyFolder { path }) => StayReason::ReadOnlyFolder(path),
+            // A folder it would go into may be one that cannot even be looked into.
+            Some(ApplyError::Write(WriteError::Io { path, source }))
+                if source.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                match shut_folder(&path) {
+                    Some(folder) => StayReason::ReadOnlyFolder(folder.to_owned()),
+                    None => continue,
+                }
+            }
             // Anything else is the check's to say.
             _ => continue,
         };
@@ -423,6 +432,15 @@ pub fn staying(changes: &ChangeSet) -> Vec<StayingFile> {
     }
     staying.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     staying
+}
+
+/// The folder whose permissions keep `path` from being looked at: the nearest one above it that
+/// can be, when nothing can be removed from it either.
+fn shut_folder(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .skip(1)
+        .find(|folder| fs_err::metadata(folder).is_ok())
+        .filter(|folder| !can_remove_from(folder))
 }
 
 /// The job of doing `changes`, listed until the returned guard is dropped.
