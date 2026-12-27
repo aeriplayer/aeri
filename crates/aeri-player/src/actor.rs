@@ -1348,11 +1348,8 @@ impl Actor {
         if let Err(error) = self.stop() {
             tracing::warn!(%error, "cannot stop after the output failed");
         }
-        // Passing over a file that would not open moved the order past the entry heard, which
-        // was its own choice: it goes back there. A queued entry never was the order's place.
-        if self.sequence.current().as_ref() != Some(&item)
-            && item.entry().map(|position| position.entry) == place
-        {
+        // Passing over a file that would not open moved the order past the track heard.
+        if self.sequence.current().as_ref() != Some(&item) {
             self.sequence.return_to(place, &[]);
         }
         if let Err(error) = self.sequence.resume(item.clone()) {

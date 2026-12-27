@@ -1216,5 +1216,27 @@ fn an_output_failure_after_a_broken_slot_puts_the_order_back_at_the_entry_heard(
 
     lost(&mut harness, track, Some(HALF));
 
+    assert_eq!(harness.actor.sequence.current(), Some(harness.at(0)));
+    assert_eq!(harness.actor.sequence.cursor(), Some(harness.ids[0]));
+}
+
+#[test]
+fn an_output_failure_in_a_queued_file_after_a_broken_slot_puts_the_order_back() {
+    let mut harness = harness(&["sine.flac", "missing.flac", "sine.flac"]);
+    harness.play();
+    let loose = vec![track("sine.flac", "loose")];
+    harness
+        .ask(|reply| Command::EnqueueTracks {
+            tracks: loose,
+            reply,
+        })
+        .expect("queued");
+    harness.ask(Command::Next).expect("skips to the queued one");
+    let slot = offered(&harness, 0);
+    harness.actor.on_event(EngineEvent::Failed(slot));
+    let track = heard(&harness);
+
+    lost(&mut harness, track, Some(HALF));
+
     assert_eq!(harness.actor.sequence.cursor(), Some(harness.ids[0]));
 }
