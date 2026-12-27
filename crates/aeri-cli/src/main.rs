@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
-use aeri_player::{FileAction, Player, PlayerConfig, PlaylistId, ReplayGainOptions};
+use aeri_player::{FileAction, Player, PlayerConfig, PlayerError, PlaylistId, ReplayGainOptions};
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
 use crossterm::event::KeyEvent;
@@ -346,11 +346,12 @@ async fn start(player: &Player, files: Vec<PathBuf>, flags: Flags) -> Result<()>
         player.set_replay_gain(gain.into()).await?;
     }
     if files.is_empty() {
-        player
-            .play()
-            .await
-            .context("nothing to play: give some files, or scan a directory first")?;
-        return Ok(());
+        return match player.play().await {
+            Err(error @ PlayerError::NothingToPlay) => {
+                Err(error).context("nothing to play: give some files, or scan a directory first")
+            }
+            result => Ok(result?),
+        };
     }
     let playlist = run_playlist(player).await?;
     let entries = player.append(playlist, files).await?;
@@ -412,12 +413,63 @@ mod tests {
     }
 
     fn fake_player() -> (Player, tempfile::TempDir) {
+        let (player, _observer, directory) = observed_player();
+        (player, directory)
+    }
+
+    fn observed_player() -> (Player, aeri_player::FakeSinkObserver, tempfile::TempDir) {
         let sink =
             aeri_player::FakeSink::new(std::num::NonZeroUsize::new(4_096).expect("non-zero"));
+        let observer = sink.observer();
         let directory = tempfile::tempdir().expect("a temporary directory");
         let player = Player::with_fake_sink(sink, 1, &directory.path().join("library.db"))
             .expect("the player opens");
-        (player, directory)
+        (player, observer, directory)
+    }
+
+    /// What `play` without paths or flags says when it cannot start.
+    async fn why_it_cannot_continue(player: &Player) -> String {
+        let flags = Flags {
+            order: None,
+            volume: None,
+            replaygain: None,
+        };
+        let error = start(player, Vec::new(), flags)
+            .await
+            .expect_err("it cannot start");
+        format!("{error:?}")
+    }
+
+    #[tokio::test]
+    async fn continuing_when_the_output_cannot_be_opened_names_the_output() {
+        let (player, observer, _directory) = observed_player();
+        let playlist = player
+            .create_playlist("songs".to_owned())
+            .await
+            .expect("runs");
+        player
+            .append_tracks(playlist, vec![track(PathBuf::from("sine.flac"))])
+            .await
+            .expect("exists");
+        player.set_active(playlist).await.expect("exists");
+        observer.refuse();
+
+        let said = why_it_cannot_continue(&player).await;
+
+        assert!(said.contains("cannot use the audio output"), "{said}");
+        assert!(!said.contains("nothing to play"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn continuing_with_nothing_to_play_says_what_to_do() {
+        let (player, _directory) = fake_player();
+
+        let said = why_it_cannot_continue(&player).await;
+
+        assert!(
+            said.starts_with("nothing to play: give some files, or scan a directory first"),
+            "{said}"
+        );
     }
 
     fn names_and_sizes(player: &Player) -> Vec<(String, usize)> {
