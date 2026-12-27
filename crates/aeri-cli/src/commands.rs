@@ -1,6 +1,7 @@
 //! The commands that read or change the library and play nothing: `scan`, `tag`, `replaygain`,
 //! `health`, `reconnect`, `import`, `export`, and reading the paths `play` is given.
 
+use std::collections::HashSet;
 use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -16,7 +17,7 @@ use tokio::sync::watch;
 
 use crate::args::Files;
 use crate::log;
-use crate::output;
+use crate::output::{self, Tally};
 use crate::script;
 
 /// Puts `copy` back in place of the database, or with none lists the copies.
@@ -300,7 +301,7 @@ async fn review(
 ) -> Result<()> {
     write!(io::stdout(), "{changes}")?;
     if changes.is_empty() {
-        writeln!(io::stdout(), "{}", output::would_change(0))?;
+        writeln!(io::stdout(), "{}", output::would_change(Tally::of([])))?;
         return Ok(());
     }
 
@@ -325,13 +326,21 @@ async fn review(
         writeln!(
             io::stdout(),
             "{}",
-            output::would_change(writable.files().len())
+            output::would_change(Tally::of(writable.files()))
         )?;
         return Ok(());
     }
 
-    let report = player.apply(Arc::new(writable)).await?;
-    let said = writeln!(io::stdout(), "{}", output::wrote(report.applied.len()));
+    let writable = Arc::new(writable);
+    let report = player.apply(Arc::clone(&writable)).await?;
+    let applied: HashSet<&Path> = report.applied.iter().map(|file| &*file.path).collect();
+    let tally = Tally::of(
+        writable
+            .files()
+            .iter()
+            .filter(|file| applied.contains(file.path())),
+    );
+    let said = writeln!(io::stdout(), "{}", output::wrote(tally));
     // A closed stdout must not hide where a write stopped.
     if let Some(failed) = report.failed {
         bail!(output::stopped(

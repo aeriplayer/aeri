@@ -1418,12 +1418,34 @@ mod tests {
         let shown = world.stdout(&["move", "", "--format", format, "--write"]);
 
         assert!(shown.contains("/IN\""), "{shown}");
-        assert!(shown.ends_with("wrote 2 files\n"), "{shown}");
+        assert!(
+            shown.ends_with("wrote 1 file and renamed 1 folder\n"),
+            "{shown}"
+        );
         let names: Vec<_> = fs_err::read_dir(world.music())
             .expect("it lists")
             .map(|entry| entry.expect("it lists").file_name())
             .collect();
         assert!(names.contains(&"IN".into()), "{names:?}");
+    }
+
+    /// The disk ignores case here: `IN` and `in` are one folder.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_renamed_folder_keeps_its_cover_without_saying_so_and_is_not_counted_as_a_file() {
+        let (world, _) = loose();
+        fs_err::write(world.music().join("in/cover.jpg"), "a cover").expect("written");
+        let format = "IN/{filename}";
+
+        let shown = world.stdout(&["move", "", "--format", format]);
+
+        assert!(!shown.contains("its other files stay"), "{shown}");
+        let dry = "1 folder would be renamed; nothing was written. Use --write to rename it\n";
+        assert!(shown.ends_with(dry), "{shown}");
+
+        let shown = world.stdout(&["move", "", "--format", format, "--write"]);
+
+        assert!(shown.ends_with("\nrenamed 1 folder\n"), "{shown}");
     }
 
     #[test]

@@ -240,7 +240,8 @@ pub enum FolderNote {
     /// The moves leave the folder empty, and it is removed. A `.DS_Store` counts as nothing.
     Emptied(PathBuf),
     /// The folder's other files, such as a cover, stay: not all its audio files move with their
-    /// subfolders kept.
+    /// subfolders kept. A folder that is renamed, or is in one that is, has no such note, since
+    /// those files go with the folder.
     OthersStay(PathBuf),
     /// The moves spell the folder another way, in case or Unicode form alone, but it keeps its
     /// name. Its files may still move within it.
