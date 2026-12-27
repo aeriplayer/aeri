@@ -33,19 +33,19 @@ fn secondary_is_cmd_on_macos_and_ctrl_elsewhere_in_every_stroke() {
 }
 
 #[test]
-fn every_binding_of_the_default_keys_is_spelled_right_and_there_is_one_of_each_action() {
+fn every_binding_of_the_default_keys_is_spelled_right_and_all_but_one_action_has_one() {
     let parsed = keymap(DEFAULT_KEYS);
 
     let app = TestAppContext::single();
     let made = app.update(|cx| bindings(&parsed, cx).map(|made| made.len()));
 
     assert_eq!(made, Ok(parsed.bindings.len()));
-    for id in actions::ids() {
-        assert!(
-            parsed.bindings.iter().any(|binding| binding.action == id),
-            "{id} has a key by default"
-        );
-    }
+    let unbound: Vec<_> = actions::ids()
+        .into_iter()
+        .filter(|id| !parsed.bindings.iter().any(|binding| binding.action == *id))
+        .collect();
+    // Moving files is chosen from the menu; a user can give it a key.
+    assert_eq!(unbound, ["move-or-rename"]);
 }
 
 #[test]

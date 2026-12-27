@@ -321,6 +321,30 @@ fn a_format_of_the_files_section_is_the_one_used() {
 }
 
 #[test]
+fn a_player_gives_the_files_format_as_the_settings_write_it() {
+    for (text, written) in [
+        ("[files]\nformat = 'x/{artist}'\n", "x/{artist}"),
+        ("", DEFAULT_FILES_FORMAT),
+    ] {
+        let directory = directory();
+        let settings = directory.path().join("config.toml");
+        fs_err::write(&settings, text).expect("the file is written");
+
+        let player = Player::open(PlayerConfig::new(
+            directory.path().join("library.db"),
+            settings,
+        ))
+        .expect("the player opens");
+
+        assert_eq!(player.files_format_text(), written);
+        assert_eq!(
+            Format::parse(&player.files_format_text(), &player.fallbacks()),
+            Ok(player.files_format())
+        );
+    }
+}
+
+#[test]
 fn a_files_section_that_is_not_one_names_its_line() {
     let directory = directory();
     let path = directory.path().join("config.toml");

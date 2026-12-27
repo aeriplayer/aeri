@@ -79,6 +79,10 @@ pub(crate) struct EditTags;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri)]
+pub(crate) struct MoveOrRename;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
 pub(crate) struct ScanReplayGain;
 
 /// How to make an action.
@@ -104,6 +108,7 @@ const ACTIONS: &[(&str, Make)] = &[
     ("extend-next", || Box::new(ExtendNext)),
     ("extend-previous", || Box::new(ExtendPrevious)),
     ("edit-tags", || Box::new(EditTags)),
+    ("move-or-rename", || Box::new(MoveOrRename)),
     ("scan-replaygain", || Box::new(ScanReplayGain)),
 ];
 
