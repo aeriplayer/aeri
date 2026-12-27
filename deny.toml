@@ -94,6 +94,7 @@ deny = [
     ] },
     { crate = "aeri-decode", wrappers = [
         "aeri-analysis",
+        "aeri-decode",
         "aeri-engine",
     ] },
     { crate = "aeri-dsp", wrappers = [

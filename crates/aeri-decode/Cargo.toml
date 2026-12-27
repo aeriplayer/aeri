@@ -22,6 +22,6 @@ symphonia.workspace = true
 thiserror.workspace = true
 tracing.workspace   = true
 
-[[test]]
-name              = "fake"
-required-features = ["test-util"]
+[dev-dependencies]
+# The crate itself: turns `test-util` on for its test targets, and for no normal build.
+aeri-decode = { workspace = true, features = ["test-util"] }
