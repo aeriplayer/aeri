@@ -26,13 +26,14 @@ use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks};
 use crate::actions::{
-    Activate, AddToQueue, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, ScanReplayGain,
-    SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
+    Activate, AddToQueue, EditTags, ExtendNext, ExtendPrevious, MoveOrRename, RemoveSelected,
+    ScanReplayGain, SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
 };
 use crate::browse::Browse;
 use crate::commands::{Command, Commands, LastError};
 use crate::file_drop::{self, Onto};
 use crate::models::{Models, Viewed, shown_playlist};
+use crate::relocate;
 use crate::replay_gain;
 use crate::tag_editor;
 use crate::tokens;
@@ -186,6 +187,8 @@ pub(crate) struct PlaylistView {
     library: Entity<Arc<Snapshot>>,
     error: Entity<LastError>,
     commands: Commands,
+    fallbacks: Fallbacks,
+    files_format: SharedString,
     /// Handed to the tag editor, whose preview shows its own.
     jobs: Entity<Arc<[Job]>>,
     /// Handed to the `ReplayGain` dialog.
@@ -248,6 +251,8 @@ impl Widget for PlaylistView {
             library: models.library.clone(),
             error: models.error.clone(),
             commands: models.commands.clone(),
+            fallbacks: models.fallbacks.clone(),
+            files_format: models.files_format.clone(),
             jobs: models.jobs.clone(),
             models: models.clone(),
             focus: cx.focus_handle(),
@@ -394,6 +399,21 @@ impl PlaylistView {
                 jobs: &self.jobs,
             };
             tag_editor::open(files, &host, window, cx);
+        }
+    }
+
+    fn move_or_rename(&mut self, _: &MoveOrRename, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let files = self.selected_files();
+        if !files.is_empty() {
+            let host = relocate::Host {
+                library: &self.library,
+                commands: &self.commands,
+                jobs: &self.jobs,
+                fallbacks: &self.fallbacks,
+                format: &self.files_format,
+            };
+            relocate::open(files, &host, window, cx);
         }
     }
 
@@ -815,6 +835,7 @@ impl PlaylistView {
             let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
             menu.menu("Add to queue", Box::new(AddToQueue))
                 .menu("Edit tags…", Box::new(EditTags))
+                .menu("Move or rename…", Box::new(MoveOrRename))
                 .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
         })
         .into_any_element()
@@ -920,6 +941,7 @@ impl Render for PlaylistView {
             .on_action(cx.listener(Self::extend_next))
             .on_action(cx.listener(Self::extend_previous))
             .on_action(cx.listener(Self::edit_tags))
+            .on_action(cx.listener(Self::move_or_rename))
             .on_action(cx.listener(Self::scan_replay_gain))
             .child(self.header(cx))
             .child(list);

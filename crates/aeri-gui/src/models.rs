@@ -8,7 +8,7 @@ use aeri_player::{Job, Player, PlayerState, PlaylistId, Snapshot};
 use aeri_script::Fallbacks;
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext as _, Entity};
+use gpui_kit::{App, AppContext as _, Entity, SharedString};
 use tokio::sync::watch;
 
 use crate::browse::Browse;
@@ -44,6 +44,8 @@ pub(crate) struct Models {
     pub(crate) commands: Commands,
     /// The player's fallback table, for parsing what the user types.
     pub(crate) fallbacks: Fallbacks,
+    /// The format that names moved files when the user writes no other.
+    pub(crate) files_format: SharedString,
     /// The error of the last command, until the next one succeeds.
     pub(crate) error: Entity<LastError>,
 }
@@ -105,6 +107,7 @@ impl Models {
         let playback = fed(player.playback(), cx);
         let fallbacks = player.fallbacks();
         let made = cx.new(|_| None);
+        let files_format = player.files_format_text().into();
         show_made(&made, &viewed, cx);
         let commands = Commands::to(player, error.clone(), made.clone());
         let sources = Sources {
@@ -121,6 +124,7 @@ impl Models {
             browse,
             requests: cx.new(|_| Requests::default()),
             fallbacks,
+            files_format,
             session,
             playback,
             jobs,

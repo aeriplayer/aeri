@@ -2,7 +2,8 @@
 //! user accepts or cancels. Nothing in the GUI writes to a file by another way. Files the check
 //! says cannot be written block it until the user leaves them out, which checks the rest again.
 //! While the change set is checked and written, the preview says how far along that is, and a write
-//! can be stopped.
+//! can be stopped. A file that a move's plan found no destination for is shown with why, and
+//! blocks it in the same way.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -10,7 +11,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aeri_core::{Change, ChangeSet, FileChange, FolderNote, StayingFile, TagChange, Tally};
-use aeri_player::{ApplyError, ApplyReport, CheckReport, Checked, Job, JobKind, PlayerError};
+use aeri_player::{
+    ApplyError, ApplyReport, CheckReport, Checked, FilePlan, Job, JobKind, PlayerError, Unplaced,
+};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
@@ -88,6 +91,20 @@ pub(crate) fn open(
     preview
 }
 
+/// Opens the preview of a move, as [`open`] does, with the files that have no destination.
+pub(crate) fn open_plan(
+    plan: FilePlan,
+    commands: &Commands,
+    jobs: &Entity<Arc<[Job]>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let preview = open(plan.changes, commands, jobs, window, cx);
+    preview.update(cx, |preview, cx| {
+        preview.without_destination(plan.unplaced, cx);
+    });
+}
+
 /// The write has changed at least one file, so what was planned from the files' tags is stale.
 pub(crate) struct Written;
 
@@ -112,18 +129,22 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
         Stage::Checking | Stage::Writing => (Tally::default(), Some(false)),
         Stage::Checked(report) => {
             let failed = report.files.iter().filter(|file| file.result.is_err());
-            let failed = state.changes.tally_of(failed.map(|file| &*file.path));
-            (failed, Some(report.passed()))
+            let mut failed = state.changes.tally_of(failed.map(|file| &*file.path));
+            failed.files += state.unplaced.len();
+            (failed, Some(report.passed() && state.unplaced.is_empty()))
         }
         Stage::Done(_) | Stage::Failed => (Tally::default(), None),
     };
+    // What would still be written with everything blocked left out.
+    let rest_is_empty = blocked.files - state.unplaced.len().min(blocked.files) == all.files
+        && blocked.folders == all.folders;
     let is_blocked = blocked != Tally::default();
     let leave_out = is_blocked.then(|| {
         let preview = preview.clone();
         Button::new("leave-out")
             .label(leave_out_label(blocked))
             // There would be nothing left to write.
-            .disabled(blocked == all)
+            .disabled(rest_is_empty)
             .on_click(move |_, window, cx| {
                 preview.update(cx, |preview, cx| preview.leave_out(window, cx));
             })
@@ -191,6 +212,8 @@ enum Stage {
 
 pub(crate) struct Preview {
     changes: Arc<ChangeSet>,
+    /// The files of a move that have no destination, until the user leaves them out.
+    unplaced: Box<[Unplaced]>,
     commands: Commands,
     jobs: Entity<Arc<[Job]>>,
     stage: Stage,
@@ -239,6 +262,7 @@ impl Preview {
         Self {
             rows: change_rows(&changes, &[]),
             changes,
+            unplaced: Box::default(),
             commands: commands.clone(),
             jobs,
             stage: Stage::Checking,
@@ -246,6 +270,13 @@ impl Preview {
             focus: cx.focus_handle(),
             check,
         }
+    }
+
+    /// Takes the files that have no destination, before the check answers.
+    fn without_destination(&mut self, unplaced: Box<[Unplaced]>, cx: &mut Context<Self>) {
+        self.rows = rows(&unplaced, &self.changes, &[]);
+        self.unplaced = unplaced;
+        cx.notify();
     }
 
     /// Asks for a check of `changes`, and takes its answer. Dropping the task ends the check.
@@ -272,6 +303,8 @@ impl Preview {
         });
         // The button that was pressed goes with the files.
         self.focus.focus(window, cx);
+        // They are in no change set, so there is nothing to take them out of.
+        self.unplaced = Box::default();
         if !moves {
             let rest = report.writable_part(&self.changes);
             self.recheck(rest, cx);
@@ -306,7 +339,7 @@ impl Preview {
     /// Shows `rest` in place of the change set, and checks it.
     fn recheck(&mut self, rest: ChangeSet, cx: &mut Context<Self>) {
         let rest = Arc::new(rest);
-        self.rows = change_rows(&rest, &[]);
+        self.rows = rows(&self.unplaced, &rest, &[]);
         let check = Self::check(&rest, &self.commands, cx);
         drop(std::mem::replace(&mut self.check, check));
         self.changes = rest;
@@ -337,7 +370,7 @@ impl Preview {
     fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {
         match answer.unwrap_or(Err(PlayerError::Stopped)) {
             Ok(report) => {
-                self.rows = change_rows(&self.changes, &report.files);
+                self.rows = rows(&self.unplaced, &self.changes, &report.files);
                 self.stage = Stage::Checked(report);
             }
             Err(error) => self.fail(&error),
@@ -354,6 +387,7 @@ impl Preview {
     /// Starts the write, if the check passed and no write has started.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.changes.is_empty()
+            || !self.unplaced.is_empty()
             || !matches!(&self.stage, Stage::Checked(report) if report.passed())
         {
             return;
@@ -542,6 +576,17 @@ fn text(id: &'static str, text: impl Into<SharedString>) -> Label {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
+}
+
+/// Why each of `unplaced` has no destination, then [`change_rows`].
+fn rows(unplaced: &[Unplaced], changes: &ChangeSet, checked: &[Checked]) -> Vec<Row> {
+    let unplaced = unplaced.iter().flat_map(|file| {
+        [
+            Row::File(one_line(&file.path.display().to_string()).into()),
+            Row::Note(Tone::Error, one_line(&file.reason.to_string()).into()),
+        ]
+    });
+    unplaced.chain(change_rows(changes, checked)).collect()
 }
 
 /// The rows of each file, with what `checked` says of it, one report to a file in order.

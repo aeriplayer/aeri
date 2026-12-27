@@ -115,3 +115,4 @@ context = "global"
 | `select-next`, `select-previous` | Move the selection down or up | `down`, `up`, playlist |
 | `extend-next`, `extend-previous` | Grow the selection down or up | `shift-down`, `shift-up`, playlist |
 | `edit-tags` | Open the tag editor on the selected tracks | `secondary-i`, playlist |
+| `move-or-rename` | Rename, move or copy the files of the selected tracks | none |

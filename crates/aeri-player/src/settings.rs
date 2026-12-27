@@ -26,6 +26,8 @@ pub(crate) struct Settings {
     pub(crate) fallbacks: Fallbacks,
     /// Where a renamed or moved file goes.
     pub(crate) files: Format,
+    /// [`files`](Self::files) as written, for a user to change.
+    pub(crate) files_text: String,
 }
 
 impl Settings {
@@ -33,7 +35,12 @@ impl Settings {
     pub(crate) fn with_fallbacks(fallbacks: Fallbacks) -> Self {
         let files = Format::parse(DEFAULT_FILES_FORMAT, &fallbacks)
             .expect("the default format parses with any fallbacks");
-        Self { fallbacks, files }
+        let files_text = DEFAULT_FILES_FORMAT.to_owned();
+        Self {
+            fallbacks,
+            files,
+            files_text,
+        }
     }
 }
 
@@ -145,7 +152,11 @@ fn parse(path: &Path, text: &str) -> Result<Settings, SettingsError> {
             format!("`format` is not a format: {error}"),
         )
     })?;
-    Ok(Settings { fallbacks, files })
+    Ok(Settings {
+        fallbacks,
+        files,
+        files_text: format.into_inner(),
+    })
 }
 
 /// The `[fallbacks]` section as a table.

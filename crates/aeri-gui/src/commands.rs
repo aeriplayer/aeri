@@ -14,10 +14,11 @@ use std::task::Poll;
 
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
-    ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, HealthReport, Imported,
-    PlaybackOrder, Player, PlayerError, PlaylistId, ReplayGainPlan, ReplayGainReport, Seek,
+    ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, FileAction, FilePlan,
+    HealthReport, Imported, PlaybackOrder, Player, PlayerError, PlaylistId, ReplayGainPlan,
+    ReplayGainReport, Seek, Snapshot,
 };
-use aeri_script::{Query, SortKey};
+use aeri_script::{Format, Query, SortKey};
 use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
 use tokio::sync::oneshot;
 
@@ -127,8 +128,18 @@ type Dismiss = Rc<dyn Fn(Vec<PathBuf>, &mut App) -> Task<Answer<()>>>;
 /// Tracks to move, each as the path it had and the one to give it.
 type Moves = Vec<(PathBuf, PathBuf)>;
 type Fetch = Rc<dyn Fn(Arc<Track>, &mut App) -> Task<Option<Cover>>>;
+type Plan = Rc<dyn Fn(PlanFiles, &mut App) -> Planned>;
+type Planned = Task<Answer<FilePlan>>;
 type Ask<R> = Rc<dyn Fn(Arc<ChangeSet>, &mut App) -> Task<Answer<R>>>;
 type LeaveOut = Rc<dyn Fn(Arc<ChangeSet>, Vec<PathBuf>, &mut App) -> Task<Answer<ChangeSet>>>;
+
+/// The arguments of [`Player::plan_files`].
+pub(crate) struct PlanFiles {
+    pub(crate) library: Arc<Snapshot>,
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) action: FileAction,
+    pub(crate) format: Format,
+}
 
 /// The player's answer about a change set, or `None` once the player is released.
 pub(crate) type Answer<R> = Option<Result<R, PlayerError>>;
@@ -154,6 +165,7 @@ pub(crate) struct Commands {
     check: Ask<CheckReport>,
     apply: Ask<ApplyReport>,
     leave_out: LeaveOut,
+    plan: Plan,
     find: Find,
     accept: Accept,
     dismiss: Dismiss,
@@ -260,6 +272,7 @@ impl Commands {
         let checking = Rc::clone(&lender);
         let applying = Rc::clone(&lender);
         let leaving_out = Rc::clone(&lender);
+        let planning = Rc::clone(&lender);
         let finding = Rc::clone(&lender);
         let accepting = Rc::clone(&lender);
         let dismissing = Rc::clone(&lender);
@@ -315,6 +328,7 @@ impl Commands {
                     Some(player.leave_out(changes, left_out).await)
                 })
             }),
+            plan: plans(planning),
             find: Rc::new(move |cx| {
                 finding.lend(
                     cx,
@@ -352,6 +366,7 @@ impl Commands {
             check: Rc::new(|_, _| Task::ready(None)),
             apply: Rc::new(|_, _| Task::ready(None)),
             leave_out: Rc::new(|_, _, _| Task::ready(None)),
+            plan: Rc::new(|_, _| Task::ready(None)),
             find: Rc::new(|_| Task::ready(None)),
             accept: Rc::new(|_, _| Task::ready(None)),
             dismiss: Rc::new(|_, _| Task::ready(None)),
@@ -397,6 +412,54 @@ impl Commands {
         self.leave_out = Rc::new(move |changes, left_out, _| {
             calls.borrow_mut().push(Review::LeaveOut(changes, left_out));
             Task::ready(Some(Ok(rest.clone())))
+        });
+        self
+    }
+
+    /// The same commands, whose plans of moved files, checks, writes and second plans `player`
+    /// makes before the call returns, for a test.
+    #[cfg(test)]
+    pub(crate) fn moving_files(mut self, player: &Player) -> Self {
+        use crate::testing::block_on;
+        let (planning, checking) = (player.clone(), player.clone());
+        let (applying, leaving_out) = (player.clone(), player.clone());
+        self.plan = Rc::new(move |asked, _| {
+            let PlanFiles {
+                library,
+                paths,
+                action,
+                format,
+            } = asked;
+            let planned = planning.plan_files(library, paths, action, format);
+            Task::ready(Some(block_on(planned)))
+        });
+        self.check =
+            Rc::new(move |changes, _| Task::ready(Some(block_on(checking.check(changes)))));
+        self.apply =
+            Rc::new(move |changes, _| Task::ready(Some(block_on(applying.apply(changes)))));
+        self.leave_out = Rc::new(move |changes, left_out, _| {
+            Task::ready(Some(block_on(leaving_out.leave_out(changes, left_out))))
+        });
+        self
+    }
+
+    /// The same commands, which answer the plans with what `answers` sends, one receiver to a
+    /// call in order, and record each format asked for in `asked`, for a test.
+    #[cfg(test)]
+    pub(crate) fn planning_when_told(
+        mut self,
+        answers: impl IntoIterator<Item = oneshot::Receiver<FilePlan>>,
+        asked: Rc<RefCell<Vec<Format>>>,
+    ) -> Self {
+        let answers = RefCell::new(
+            answers
+                .into_iter()
+                .collect::<std::collections::VecDeque<_>>(),
+        );
+        self.plan = Rc::new(move |plan, cx| {
+            asked.borrow_mut().push(plan.format);
+            let answer = answers.borrow_mut().pop_front().expect("an answer to give");
+            cx.spawn(async move |_| answer.await.ok().map(Ok))
         });
         self
     }
@@ -489,6 +552,12 @@ impl Commands {
         (self.leave_out)(changes, left_out, cx)
     }
 
+    /// Where the files go, as [`Player::plan_files`] has it. `None` after
+    /// [`release`](Self::release).
+    pub(crate) fn plan_files(&self, asked: PlanFiles, cx: &mut App) -> Planned {
+        (self.plan)(asked, cx)
+    }
+
     /// Measures `plan` as [`Player::measure_replay_gain`] does. `None` after
     /// [`release`](Self::release). Releasing the player ends the scan.
     pub(crate) fn measure(
@@ -554,6 +623,21 @@ impl Commands {
     pub(crate) fn release(&self) {
         self.lender.recall();
     }
+}
+
+/// [`Commands::plan_files`] on the player that `lender` lends.
+fn plans(lender: Rc<Lender>) -> Plan {
+    Rc::new(move |asked, cx| {
+        lender.lend(cx, |player| async move {
+            let PlanFiles {
+                library,
+                paths,
+                action,
+                format,
+            } = asked;
+            Some(player.plan_files(library, paths, action, format).await)
+        })
+    })
 }
 
 /// An answer that is an error with a cause, which [`FAILURE`](crate::testing::FAILURE) spells out.

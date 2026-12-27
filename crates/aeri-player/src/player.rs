@@ -255,6 +255,13 @@ impl Player {
         self.settings.files.clone()
     }
 
+    /// [`files_format`](Self::files_format) as the settings write it, for a frontend that lets
+    /// the user change it. Parsing it with [`fallbacks`](Self::fallbacks) gives the format.
+    #[must_use]
+    pub fn files_format_text(&self) -> String {
+        self.settings.files_text.clone()
+    }
+
     /// Latest-value subscription to everything but playback position. A new subscriber sees
     /// the current state at once.
     #[must_use]

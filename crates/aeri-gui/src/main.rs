@@ -13,6 +13,7 @@ mod moved;
 mod playlist_files;
 mod presentation;
 mod preview;
+mod relocate;
 mod replay_gain;
 mod shell;
 mod startup;

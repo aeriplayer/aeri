@@ -30,6 +30,9 @@ use gpui_kit::{
     Pixels, Point, TestAppContext, VisualTestContext, Window, WindowOptions, open_window,
 };
 
+/// The format a widget test's settings give moved files.
+pub(crate) const FILES_FORMAT: &str = "{album}/{title}";
+
 /// A player with one playlist of five tracks in two albums, and a state that has them.
 pub(crate) struct Seed {
     pub(crate) player: Player,
@@ -520,6 +523,7 @@ pub(crate) fn rig_with_library(
         jobs: jobs.clone(),
         viewed: viewed.clone(),
         fallbacks: Fallbacks::default(),
+        files_format: FILES_FORMAT.into(),
         moved,
         commands,
         error,
