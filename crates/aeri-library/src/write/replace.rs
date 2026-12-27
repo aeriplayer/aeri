@@ -18,6 +18,16 @@ mod tests;
 /// Ends the name of the copy a write works on. A crash can leave one beside the file.
 const SUFFIX: &str = ".aeri-tmp";
 
+/// Flushes a file or a folder to disk, so that a crash cannot lose it.
+#[cfg(not(all(test, target_os = "macos")))]
+const FLUSH: fn(&fs_err::File) -> io::Result<()> = fs_err::File::sync_all;
+
+/// This crate's tests on macOS ask only for `fsync`, which leaves the drive's cache alone:
+/// `sync_all` empties it too, which macOS does one at a time for the whole machine, so the tests
+/// that write hundreds of files take seconds. No test can see the difference.
+#[cfg(all(test, target_os = "macos"))]
+const FLUSH: fn(&fs_err::File) -> io::Result<()> = |file| Ok(rustix::fs::fsync(file)?);
+
 /// What [`write()`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -95,16 +105,16 @@ pub(crate) fn stage(
             })
         })
         .map_err(failed_at(folder))?;
-    let mut file = open(copy.path()).map_err(failed_at(path))?.into_file();
+    let mut file = open(copy.path()).map_err(failed_at(path))?;
     #[cfg(target_os = "linux")]
     attributes::copy(&attributed, &file).map_err(failed_at(path))?;
 
-    let normalizations = rewrite(&mut file, &before, tags)?;
+    let normalizations = rewrite(file.file_mut(), &before, tags)?;
     let written = fs_err::File::open(copy.path()).map_err(failed_at(path))?;
     let after = contents(written.into_file(), path)?;
     verify(&before, &after, tags, &normalizations)?;
 
-    file.sync_all().map_err(failed_at(path))?;
+    FLUSH(&file).map_err(failed_at(path))?;
     let stamp = file
         .metadata()
         .and_then(|metadata| FileStamp::of(&metadata))
@@ -132,7 +142,7 @@ impl Staged {
             .persist(&self.target)
             .map_err(|error| failed_at(path)(error.error))?;
         fs_err::File::open(&self.folder)
-            .and_then(|folder| folder.sync_all())
+            .and_then(|folder| FLUSH(&folder))
             .map_err(failed_at(&self.folder))?;
         Ok(Written {
             stamp: self.stamp,
