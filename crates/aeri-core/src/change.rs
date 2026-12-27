@@ -448,6 +448,42 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_goes_along_is_a_move_nobody_chose() {
+        let along = FileChange::moved_along("/m/c.jpg".into(), STAMP, "/n/c.jpg".into())
+            .expect("another path");
+        let chosen = FileChange::moved("/m/a".into(), STAMP, "/n/a".into()).expect("another path");
+
+        assert_eq!(
+            along.change(),
+            &Change::Move {
+                to: "/n/c.jpg".into()
+            }
+        );
+        assert!(along.is_along());
+        assert!(!chosen.is_along());
+        assert!(!retitle("a").is_along());
+    }
+
+    #[test]
+    fn what_happens_to_a_folder_is_kept_and_shown_after_the_files() {
+        let file = FileChange::moved("/m/a".into(), STAMP, "/n/a".into()).expect("another path");
+        let notes = [
+            FolderNote::Emptied("/m/x\n".into()),
+            FolderNote::OthersStay("/m".into()),
+        ];
+        let changes = ChangeSet::new([file])
+            .expect("one file")
+            .with_folders(notes.clone());
+
+        assert_eq!(changes.folders(), notes);
+        assert_eq!(changes.filtered(|_| false).folders(), notes);
+        assert_eq!(
+            changes.to_string(),
+            "\"/m/a\"\n  → \"/n/a\"\n\"/m/x\\n\"\n  removed, left empty\n\"/m\"\n  its other files stay\n"
+        );
+    }
+
+    #[test]
     fn a_duplicate_path_message_escapes_the_path() {
         let error =
             ChangeSet::new([retitle("a\x1b\n"), retitle("a\x1b\n")]).expect_err("one path twice");

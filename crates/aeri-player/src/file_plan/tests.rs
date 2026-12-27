@@ -1,5 +1,7 @@
 use std::ffi::OsString;
+use std::fs::Permissions;
 use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -558,6 +560,61 @@ mod folders {
             ])
         );
         assert_eq!(disk.folders(&plan), []);
+    }
+
+    #[test]
+    fn a_track_whose_name_says_no_audio_keeps_the_others() {
+        let disk = Disk::with(&["old/a.flac", "old/song", "old/cover.jpg"]);
+        let snapshot = disk.library(&[("old/a.flac", "A"), ("old/song", "A")]);
+        let format = Format::parse("{artist}/{title}", &Fallbacks::default()).expect("a format");
+
+        let plan = plan(
+            &snapshot,
+            vec![disk.path("old/a.flac")],
+            &IN_LIBRARY,
+            &format,
+        )
+        .expect("the folders resolve")
+        .expect("the track is there")
+        .changes;
+
+        assert_eq!(disk.moves(&plan), pairs([("old/a.flac", "A/a.flac")]));
+        assert_eq!(disk.folders(&plan), [stay("old")]);
+    }
+
+    #[test]
+    fn a_missing_track_in_a_missing_folder_holds_nothing_back() {
+        let disk = Disk::with(&["old/a.flac", "old/cover.jpg"]);
+        let snapshot = disk.library(&[("old/a.flac", "A"), ("old/gone/b.flac", "A")]);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        assert_eq!(
+            disk.moves(&plan),
+            pairs([
+                ("old/a.flac", "A/a.flac"),
+                ("old/cover.jpg", "A/cover.jpg"),
+                ("old/gone/b.flac", "A/b.flac"),
+            ])
+        );
+        assert_eq!(disk.folders(&plan), [emptied("old")]);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_keeps_the_others() {
+        let disk = Disk::with(&["old/a.flac", "old/cover.jpg", "old/shut/x"]);
+        let snapshot = disk.library(&[("old/a.flac", "A")]);
+        let shut = disk.path("old/shut");
+        let mode = |mode| {
+            fs_err::set_permissions(&shut, Permissions::from_mode(mode)).expect("the mode is set");
+        };
+        mode(0o000);
+
+        let plan = moved(&snapshot, "{artist}/{title}");
+
+        mode(0o700);
+        assert_eq!(disk.moves(&plan), pairs([("old/a.flac", "A/a.flac")]));
+        assert_eq!(disk.folders(&plan), [stay("old")]);
     }
 
     #[test]

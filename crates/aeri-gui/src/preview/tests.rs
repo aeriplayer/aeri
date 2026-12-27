@@ -1114,3 +1114,18 @@ fn leaving_a_file_out_of_a_move_plans_it_again(app: &TestAppContext) {
         ]
     );
 }
+
+#[gpui_kit::test]
+fn a_move_with_every_file_left_out_offers_no_write(app: &TestAppContext) {
+    let (both, _rest, report) = a_refused_move();
+    let calls = Calls::default();
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}"))
+        .reviewing([Ok(report)], None, Rc::clone(&calls))
+        .replanning(ChangeSet::default(), Rc::clone(&calls));
+    let cx = open_preview(app, both, &commands);
+
+    click_id(cx, "leave-out");
+
+    assert_eq!(button(cx, "accept-preview"), None);
+    assert_eq!(applies(&calls), 0);
+}

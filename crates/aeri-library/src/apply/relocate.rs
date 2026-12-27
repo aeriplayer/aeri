@@ -320,7 +320,8 @@ pub(super) fn remove_emptied(notes: &[FolderNote], moved: &[Applied]) {
         let FolderNote::Emptied(folder) = note else {
             continue;
         };
-        if !moved.iter().any(|file| file.path.starts_with(folder)) {
+        // One removed with the folder it was in is gone already.
+        if !folder.is_dir() || !moved.iter().any(|file| file.path.starts_with(folder)) {
             continue;
         }
         let removed = holds_nothing(folder).and_then(|empty| {
@@ -329,12 +330,8 @@ pub(super) fn remove_emptied(notes: &[FolderNote], moved: &[Applied]) {
             }
             Ok(())
         });
-        match removed {
-            // Removed with the folder it was in.
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                tracing::warn!(%error, "an emptied folder stays");
-            }
-            _ => {}
+        if let Err(error) = removed {
+            tracing::warn!(%error, "an emptied folder stays");
         }
     }
 }
@@ -367,14 +364,18 @@ fn remove_tree(folder: &Path) -> io::Result<()> {
         if entry.file_type()?.is_dir() {
             remove_tree(&entry.path())?;
         } else if is_finders(&entry.file_name()) {
-            // Its companion goes with the Finder's file on the disks that keep one.
-            match fs_err::remove_file(entry.path()) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
+            remove_if_there(&entry.path())?;
         }
     }
     fs_err::remove_dir(folder)
+}
+
+/// Removes a file that may have gone with the one it is the companion of.
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    if path.exists() {
+        fs_err::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn rename(from: &Path, to: &Path) -> io::Result<()> {

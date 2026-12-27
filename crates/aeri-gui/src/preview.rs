@@ -159,11 +159,12 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
                 }
             })
     };
-    let accept = ready.map(|ready| {
+    // Once every file has been left out there is nothing to write.
+    let accept = ready.filter(|_| files > 0).map(|ready| {
         let preview = preview.clone();
         Button::new("accept-preview")
             .label(write_label(files))
-            .disabled(!ready || files == 0)
+            .disabled(!ready)
             .on_click(move |_, window, cx| {
                 preview.update(cx, |preview, cx| preview.accept(window, cx));
             })
