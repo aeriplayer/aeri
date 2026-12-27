@@ -492,7 +492,9 @@ fn keeps_attributes(path: &Path) -> bool {
         // A disk that cannot be asked is taken to be an ordinary one.
         rustix::fs::statfs(path).map_or(true, |disk| {
             let name = disk.f_fstypename.map(i8::cast_unsigned);
-            name.starts_with(b"apfs\0") || name.starts_with(b"hfs\0")
+            [c"apfs", c"hfs"]
+                .iter()
+                .any(|kind| name.starts_with(kind.to_bytes_with_nul()))
         })
     }
     #[cfg(not(target_os = "macos"))]
