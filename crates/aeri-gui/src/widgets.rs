@@ -1,5 +1,11 @@
 //! Every widget compiled into aeri, by id.
 
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{
+    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+};
+
+use crate::tokens;
 use crate::widget::{SettingsError, WidgetEntry};
 
 mod add_to;
@@ -14,6 +20,25 @@ pub(crate) mod tabs;
 pub(crate) mod text;
 pub(crate) mod transport;
 mod volume;
+
+/// What follows the pointer while something in a widget is dragged.
+struct DragPreview(SharedString);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px(tokens::SPACE_2)
+            .h(tokens::ROW_HEIGHT)
+            .flex()
+            .items_center()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .child(self.0.clone())
+    }
+}
 
 /// A settings table that has the right shape but says something that cannot be used.
 fn invalid(message: String) -> SettingsError {

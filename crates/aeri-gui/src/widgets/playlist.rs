@@ -1,9 +1,11 @@
 //! `playlist`: the playlist on screen, as rows of columns under group headers. Files dropped
-//! on an ordinary playlist are added where they land.
+//! on an ordinary playlist are added where they land. Rows can be dragged onto a playlist's tab,
+//! and an ordinary playlist's also among themselves, which moves them.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,14 +17,14 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
-    Pixels, Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use serde::Deserialize;
 
-use super::add_to::{self, Destination};
+use super::add_to::{self, AddTracks, Destination, DraggedTracks};
 use crate::actions::{
     Activate, AddToQueue, EditTags, ExtendNext, ExtendPrevious, RemoveSelected, ScanReplayGain,
     SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
@@ -91,31 +93,6 @@ pub(crate) struct Settings {
 
 fn script(key: &'static str) -> impl Fn(aeri_script::ParseError) -> SettingsError {
     move |source| SettingsError::Script { key, source }
-}
-
-/// The playlist on screen when its entries are dragged: which playlist, and nothing else, since
-/// what moves is the selection when it drops.
-#[derive(Clone)]
-struct Drag {
-    playlist: PlaylistId,
-}
-
-struct DragPreview(SharedString);
-
-impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .px(tokens::SPACE_2)
-            .h(tokens::ROW_HEIGHT)
-            .flex()
-            .items_center()
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
-            .child(self.0.clone())
-    }
 }
 
 /// One entry's row: where it is in the list, which entry it shows, and whether it is playing.
@@ -620,12 +597,12 @@ impl PlaylistView {
     }
 
     /// The selection dropped just before the entry at `at`, which is the length for the end.
-    fn dropped(&mut self, drag: &Drag, at: usize, cx: &mut Context<Self>) {
+    fn dropped(&mut self, drag: &DraggedTracks, at: usize, cx: &mut Context<Self>) {
         self.sync(cx);
         let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist) else {
             return;
         };
-        if playlist.id() != drag.playlist {
+        if !drag.moves_within(playlist.id()) {
             return;
         }
         let before = match self.selection.drop_before(at, playlist.len()) {
@@ -643,8 +620,8 @@ impl PlaylistView {
         self.commands.send(command, cx);
     }
 
-    /// `row` as a place the dragged selection, or files where they can be added, can be dropped
-    /// before the entry at `at`.
+    /// `row` as a place where the dragged selection of an ordinary playlist, or files, can be
+    /// dropped before the entry at `at`. A row that takes neither shows nothing.
     fn drop_zone(
         &self,
         row: Stateful<Div>,
@@ -652,14 +629,21 @@ impl PlaylistView {
         at: usize,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let row = row
-            .drag_over::<Drag>(|style, _, _, cx| {
-                style.border_t_2().border_color(cx.theme().primary)
-            })
-            .on_drop(cx.listener(move |this, drag: &Drag, _, cx| this.dropped(drag, at, cx)));
         let Some(onto) = source.files_onto(at) else {
             return row;
         };
+        let Onto::Playlist { playlist, .. } = onto else {
+            return row;
+        };
+        let row = row
+            .drag_over::<DraggedTracks>(move |style, drag, _, cx| {
+                if drag.moves_within(playlist) {
+                    style.border_t_2().border_color(cx.theme().primary)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, drag, _, cx| this.dropped(drag, at, cx)));
         let row = row.drag_over::<ExternalPaths>(|style, _, _, cx| {
             style.border_t_2().border_color(cx.theme().primary)
         });
@@ -810,26 +794,30 @@ impl PlaylistView {
         if marked {
             row = row.font_weight(FontWeight::SEMIBOLD);
         }
-        if let Some(playlist) = source.playlist().filter(|_| source.is_editable()) {
-            let playlist = playlist.id();
-            let view = cx.entity();
-            row = row.on_drag(Drag { playlist }, move |_, _, _, cx| {
-                let label = drag_label(view.read(cx).selection.len());
-                cx.new(|_| DragPreview(label))
-            });
-        }
-        let (view, session) = (cx.entity().downgrade(), self.session.clone());
-        self.drop_zone(row, source, at, cx)
-            .context_menu(move |menu, window, cx| {
-                let view = view.clone();
-                let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| {
-                    view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
-                });
-                menu.menu("Add to queue", Box::new(AddToQueue))
-                    .menu("Edit tags…", Box::new(EditTags))
-                    .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
-            })
-            .into_any_element()
+        let view = cx.entity().downgrade();
+        let add: AddTracks = Rc::new(move |to, cx| {
+            view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
+        });
+        let tracks = DraggedTracks {
+            moves_in: source
+                .playlist()
+                .filter(|_| source.is_editable())
+                .map(|playlist| playlist.id()),
+            add: Rc::clone(&add),
+        };
+        let (view, session) = (cx.entity(), self.session.clone());
+        let row = self.drop_zone(row, source, at, cx);
+        add_to::draggable(row, tracks, move |cx| {
+            drag_label(view.read(cx).selection.len())
+        })
+        .context_menu(move |menu, window, cx| {
+            let add = Rc::clone(&add);
+            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
+            menu.menu("Add to queue", Box::new(AddToQueue))
+                .menu("Edit tags…", Box::new(EditTags))
+                .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
+        })
+        .into_any_element()
     }
 }
 

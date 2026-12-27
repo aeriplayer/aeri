@@ -2,8 +2,8 @@
 //!
 //! Clicking a tab chooses which playlist the playlist view shows and leaves the active one, the
 //! one whose order plays next, alone. `+` opens a menu of the playlists that can be made or
-//! imported, and a tab's menu can export its playlist. Files dropped on a tab are added to its
-//! playlist; on `+` or the empty part of the strip they make new ones.
+//! imported, and a tab's menu can export its playlist. Files and dragged tracks dropped on a tab
+//! are added to its playlist; files on `+` or the empty part of the strip make new ones.
 
 use aeri_layout::{Drop, Selection};
 use aeri_player::{PlayerState, PlaylistId};
@@ -19,6 +19,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 
+use super::DragPreview;
+use super::add_to::{Destination, DraggedTracks};
 use crate::commands::{Command, Commands, LastError, NEW_AUTOPLAYLIST, NEW_PLAYLIST};
 use crate::file_drop::{self, Onto};
 use crate::models::{Models, Request, Viewed, shown_playlist};
@@ -58,24 +60,6 @@ impl Target {
 #[derive(Clone)]
 struct DragTab {
     playlist: PlaylistId,
-}
-
-struct DragPreview(SharedString);
-
-impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .px(tokens::SPACE_2)
-            .h(tokens::ROW_HEIGHT)
-            .flex()
-            .items_center()
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
-            .child(self.0.clone())
-    }
 }
 
 pub(crate) struct PlaylistTabs {
@@ -338,7 +322,7 @@ impl PlaylistTabs {
                 playlist: id,
                 before: None,
             };
-            self.files_target(base, end)
+            tracks_target(self.files_target(base, end), id)
         };
         if let Some(editing) = self
             .editing
@@ -443,6 +427,15 @@ impl PlaylistTabs {
         .context_menu(move |menu, _, _| tab_menu(menu, &view, id, auto))
         .into_any_element()
     }
+}
+
+/// `element` as a place to drop tracks dragged from a list, which are added to `playlist`.
+fn tracks_target<E: InteractiveElement>(element: E, playlist: PlaylistId) -> E {
+    element
+        .drag_over::<DraggedTracks>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+        .on_drop(move |dragged: &DraggedTracks, _, cx| {
+            (dragged.add)(Destination::Playlist(playlist), cx);
+        })
 }
 
 /// Where a tab is, and how it stands.
@@ -587,5 +580,7 @@ impl Render for PlaylistTabs {
     }
 }
 
+#[cfg(test)]
+mod drag_tests;
 #[cfg(test)]
 mod tests;
