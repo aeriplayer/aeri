@@ -841,12 +841,15 @@ mod tests {
         assert_eq!(resume.item, rig.at(0));
         rig.player.play().await.expect("the fixture plays");
         rig.current_is(0).await;
+        // The queued entry that was never heard plays from the queue, then the order goes on.
         rig.observer.allow(600);
         rig.current_is(1).await;
-        rig.observer.allow(FRAMES);
+        rig.observer.allow(2 * FRAMES);
         rig.current_is(2).await;
         rig.observer.release();
         rig.stopped().await;
+        // `a`, `b` from the queue, `b` from the order, `c`; one frame twice at most.
+        assert!((4 * FRAMES..=4 * FRAMES + 1).contains(&frames(&rig.observer)));
     }
 
     #[tokio::test]

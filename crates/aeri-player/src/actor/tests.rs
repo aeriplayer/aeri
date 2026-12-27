@@ -1045,3 +1045,198 @@ fn next_in_shuffle_plays_the_first_of_the_pass_taken_during_a_queued_file() {
         assert_eq!(playing(&harness), taken, "{seed_entries} entries");
     }
 }
+
+// ---- going back to what is heard ----
+
+fn stop(harness: &mut Harness) {
+    harness.ask(Command::Stop).expect("stops");
+}
+
+fn queued(harness: &Harness) -> Vec<Item> {
+    harness.actor.sequence.queue().collect()
+}
+
+#[test]
+fn stopping_after_a_take_leaves_the_track_taken_still_to_come() {
+    for order in [PlaybackOrder::Default, PlaybackOrder::Shuffle] {
+        let mut harness = harness(&["sine.flac"; 6]);
+        harness.actor.sequence.set_order(order);
+        harness.play();
+        let taken = harness.actor.in_slot.clone();
+        take_slot(&mut harness);
+
+        stop(&mut harness);
+
+        assert_eq!(harness.actor.sequence.peek_skip_next(), taken, "{order:?}");
+    }
+}
+
+#[test]
+fn starting_another_track_leaves_the_track_taken_still_to_come() {
+    let mut harness = harness(&["sine.flac"; 6]);
+    harness.actor.sequence.set_order(PlaybackOrder::Shuffle);
+    harness.play();
+    let taken = harness.actor.in_slot.clone();
+    take_slot(&mut harness);
+    let heard = playing(&harness);
+    let other = (0..6)
+        .map(|index| harness.at(index))
+        .find(|item| Some(item) != taken.as_ref() && Some(item) != heard.as_ref())
+        .expect("six entries");
+
+    harness.actor.begin(other, true).expect("plays");
+
+    assert_eq!(harness.actor.sequence.peek_skip_next(), taken);
+}
+
+#[test]
+fn stopping_or_starting_another_track_keeps_a_queued_entry_that_was_taken() {
+    for stopped in [true, false] {
+        let mut harness = harness(&["sine.flac"; 4]);
+        harness.play();
+        enqueue(&mut harness, 3);
+        harness.actor.offers.pop_front();
+        take_slot(&mut harness);
+
+        if stopped {
+            stop(&mut harness);
+        } else {
+            harness.actor.begin(harness.at(2), true).expect("plays");
+        }
+
+        assert_eq!(queued(&harness), [harness.at(3)], "stopped: {stopped}");
+    }
+}
+
+#[test]
+fn stopping_after_a_take_from_a_newly_active_playlist_starts_that_one_from_the_top() {
+    let mut harness = harness(&["sine.flac"; 2]);
+    harness.play();
+    let other = harness.actor.sequence.create_playlist("other".to_owned());
+    let ids = harness
+        .actor
+        .sequence
+        .append(
+            other,
+            vec![track("sine.flac", "x"), track("sine.flac", "y")],
+        )
+        .expect("exists");
+    harness
+        .ask(|reply| Command::SetActive {
+            playlist: other,
+            reply,
+        })
+        .expect("exists");
+    let slot = Arc::clone(&harness.actor.offers.back().expect("offered").track);
+    harness.actor.on_event(EngineEvent::TookNext(slot));
+
+    stop(&mut harness);
+
+    let first = Item::Entry(Position {
+        playlist: other,
+        entry: ids[0],
+    });
+    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(first));
+}
+
+/// `a` heard from the order, the third entry queued and playing, `b` taken after it.
+fn taken_ahead_of_a_queued_entry() -> Harness {
+    let mut harness = harness(&["sine.flac"; 4]);
+    harness.play();
+    enqueue(&mut harness, 2);
+    harness.ask(Command::Next).expect("skips to the queued one");
+    take_slot(&mut harness);
+    harness
+}
+
+#[test]
+fn an_output_failure_in_a_queued_entry_leaves_the_order_where_the_queue_interrupted_it() {
+    let mut harness = taken_ahead_of_a_queued_entry();
+    let track = heard(&harness);
+
+    lost(&mut harness, track, Some(HALF));
+
+    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+    harness.play();
+    assert_eq!(playing(&harness), Some(harness.at(2)));
+    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+}
+
+#[test]
+fn resuming_a_queued_entry_from_another_playlist_leaves_the_active_one() {
+    let mut harness = harness(&["sine.flac"; 3]);
+    harness.play();
+    let other = harness.actor.sequence.create_playlist("other".to_owned());
+    let ids = harness
+        .actor
+        .sequence
+        .append(other, vec![track("sine.flac", "x")])
+        .expect("exists");
+    harness
+        .ask(|reply| Command::Enqueue {
+            playlist: other,
+            entries: ids,
+            reply,
+        })
+        .expect("exists");
+    harness.ask(Command::Next).expect("skips to the queued one");
+    let track = heard(&harness);
+
+    lost(&mut harness, track, Some(HALF));
+    harness.play();
+
+    assert_eq!(harness.actor.sequence.active(), Some(harness.list));
+    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+}
+
+#[test]
+fn an_output_failure_keeps_a_queued_entry_that_was_taken() {
+    let mut harness = harness(&["sine.flac"; 4]);
+    harness.play();
+    enqueue(&mut harness, 3);
+    harness.actor.offers.pop_front();
+    take_slot(&mut harness);
+    let track = heard(&harness);
+
+    lost(&mut harness, track, Some(HALF));
+
+    assert_eq!(queued(&harness), [harness.at(3)]);
+    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(3)));
+    assert_eq!(harness.actor.stored_queue, [harness.at(3)]);
+}
+
+/// Passing over the file that would not open moved the order past the track heard.
+#[test]
+fn an_output_failure_after_a_broken_slot_puts_the_order_back_at_the_entry_heard() {
+    let mut harness = harness(&["sine.flac", "missing.flac", "sine.flac"]);
+    harness.play();
+    let slot = offered(&harness, 0);
+    harness.actor.on_event(EngineEvent::Failed(slot));
+    let track = heard(&harness);
+
+    lost(&mut harness, track, Some(HALF));
+
+    assert_eq!(harness.actor.sequence.current(), Some(harness.at(0)));
+    assert_eq!(harness.actor.sequence.cursor(), Some(harness.ids[0]));
+}
+
+#[test]
+fn an_output_failure_in_a_queued_file_after_a_broken_slot_puts_the_order_back() {
+    let mut harness = harness(&["sine.flac", "missing.flac", "sine.flac"]);
+    harness.play();
+    let loose = vec![track("sine.flac", "loose")];
+    harness
+        .ask(|reply| Command::EnqueueTracks {
+            tracks: loose,
+            reply,
+        })
+        .expect("queued");
+    harness.ask(Command::Next).expect("skips to the queued one");
+    let slot = offered(&harness, 0);
+    harness.actor.on_event(EngineEvent::Failed(slot));
+    let track = heard(&harness);
+
+    lost(&mut harness, track, Some(HALF));
+
+    assert_eq!(harness.actor.sequence.cursor(), Some(harness.ids[0]));
+}

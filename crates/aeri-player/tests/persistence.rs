@@ -192,6 +192,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_queued_entry_resumed_after_a_restart_leaves_the_order_and_the_active_playlist() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session.player.play().await.expect("plays");
+        session
+            .player
+            .enqueue(lists[1], vec![entries[3]])
+            .await
+            .expect("exists");
+        session.player.next().await.expect("plays the queued one");
+        drop(session);
+
+        let reopened = open(&database(&directory));
+        reopened.player.play().await.expect("resumes");
+        assert_eq!(state(&reopened.player).active, Some(lists[0]));
+        reopened.player.next().await.expect("follows the order");
+
+        let second = Item::Entry(Position {
+            playlist: lists[0],
+            entry: entries[1],
+        });
+        assert_eq!(state(&reopened.player).current, Some(second));
+    }
+
+    #[tokio::test]
     async fn playlists_entries_the_queue_the_order_the_volume_and_the_gain_survive_reopening() {
         let directory = tempfile::tempdir().expect("a directory");
         let (session, lists, entries) = furnished(&database(&directory)).await;
