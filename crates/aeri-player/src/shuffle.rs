@@ -14,7 +14,7 @@ use crate::ids::EntryId;
 ///
 /// The pass played before is kept, so that one entered by an entry nobody heard can be left
 /// again. It is empty until a pass has ended.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Shuffle {
     pass: Vec<EntryId>,
     taken: usize,

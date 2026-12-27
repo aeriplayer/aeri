@@ -33,7 +33,7 @@ mod tests;
 ///
 /// The `peek_*` queries do not change anything and answer the same until an edit or a
 /// [`take`](Self::take). The actor above calls them and decides nothing itself.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Sequence {
     ids: Ids,
     playlists: Vec<Arc<Playlist>>,
@@ -394,8 +394,17 @@ impl Sequence {
             }
         } else {
             self.cursor = None;
-            self.rebuild_shuffle();
         }
+    }
+
+    /// Makes `heard` the current item again, and puts `unheard`, the queued items taken after
+    /// it and still there, first taken first, back at the front of the queue.
+    /// [`return_to`](Self::return_to) does the same for the order, and comes first.
+    pub(crate) fn requeue(&mut self, heard: Item, unheard: impl DoubleEndedIterator<Item = Item>) {
+        for item in unheard.rev() {
+            self.queue.push_front(item);
+        }
+        self.current = Some(heard);
     }
 
     fn enter(&mut self, position: Position) {

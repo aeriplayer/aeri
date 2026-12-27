@@ -751,7 +751,8 @@ impl Player {
         self.request(Command::Stop).await
     }
 
-    /// Skips to the next entry, the queue first. Does nothing when there is none.
+    /// Skips to the next entry after the one heard, the queue first, even when the engine
+    /// has already taken it. Does nothing when there is none.
     ///
     /// # Errors
     ///
@@ -760,7 +761,7 @@ impl Player {
         self.request(Command::Next).await
     }
 
-    /// Goes to the entry before the current one, never restarting it. Does nothing when
+    /// Goes to the entry before the one heard, never restarting it. Does nothing when
     /// there is none.
     ///
     /// # Errors

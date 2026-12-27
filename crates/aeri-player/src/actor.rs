@@ -284,7 +284,7 @@ impl Actor {
 
     /// The queued items the engine has taken and not yet played, first to play first. An entry
     /// removed since is not one.
-    fn unheard(&self) -> impl Iterator<Item = Item> + '_ {
+    fn unheard(&self) -> impl DoubleEndedIterator<Item = Item> + '_ {
         self.taken
             .iter()
             .filter(|offer| offer.queued && self.track_at(&offer.item).is_some())
@@ -804,8 +804,41 @@ impl Actor {
         self.answer(reply, result.map(|_| ()).map_err(PlayerError::from));
     }
 
-    fn begin_or_nothing(&mut self, target: Option<Item>) -> Result<(), PlayerError> {
-        target.map_or(Ok(()), |item| self.begin(item, false))
+    /// The entries the engine has taken from the order and not yet played, first taken first.
+    fn taken_from_order(&self) -> Vec<Position> {
+        self.taken
+            .iter()
+            .filter(|offer| !offer.queued)
+            .filter_map(|offer| offer.item.entry())
+            .collect()
+    }
+
+    /// The sequence as it is for what is being heard: what the engine has only taken is still
+    /// to come. `None` when it has taken nothing.
+    fn sequence_as_heard(&self) -> Option<Sequence> {
+        let playing = self.playing.as_ref().filter(|_| !self.taken.is_empty())?;
+        let mut sequence = self.sequence.clone();
+        sequence.return_to(playing.place, &self.taken_from_order());
+        sequence.requeue(playing.item.clone(), self.unheard());
+        Some(sequence)
+    }
+
+    /// Starts what `pick` names, counting from what is being heard. Nothing changes when it
+    /// names nothing.
+    fn skip(&mut self, pick: fn(&Sequence) -> Option<Item>) -> Result<(), PlayerError> {
+        let as_heard = self.sequence_as_heard();
+        let Some(target) = pick(as_heard.as_ref().unwrap_or(&self.sequence)) else {
+            return Ok(());
+        };
+        let ahead = as_heard.map(|sequence| std::mem::replace(&mut self.sequence, sequence));
+        let result = self.begin(target, false);
+        // Still holding what it took, the engine plays on: nothing could be started.
+        if let Some(ahead) = ahead
+            && !self.taken.is_empty()
+        {
+            self.sequence = ahead;
+        }
+        result
     }
 
     fn handle_playlist(&mut self, command: PlaylistCommand) {
@@ -912,13 +945,11 @@ impl Actor {
             }
             Command::Settle(reply) => self.answer(reply, Ok(())),
             Command::Next(reply) => {
-                let target = self.sequence.peek_skip_next();
-                let result = self.begin_or_nothing(target);
+                let result = self.skip(Sequence::peek_skip_next);
                 self.answer(reply, result);
             }
             Command::Previous(reply) => {
-                let target = self.sequence.peek_previous();
-                let result = self.begin_or_nothing(target);
+                let result = self.skip(Sequence::peek_previous);
                 self.answer(reply, result);
             }
             Command::Seek { seek, reply } => {
@@ -1275,12 +1306,7 @@ impl Actor {
         };
         // Asked before stopping forgets what the engine had taken.
         let ran_ahead = !self.taken.is_empty();
-        let unheard: Vec<Position> = self
-            .taken
-            .iter()
-            .filter(|offer| !offer.queued)
-            .filter_map(|offer| offer.item.entry())
-            .collect();
+        let unheard = self.taken_from_order();
         if let Err(error) = self.stop() {
             tracing::warn!(%error, "cannot stop after the output failed");
         }

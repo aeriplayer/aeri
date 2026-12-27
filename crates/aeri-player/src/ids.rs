@@ -118,7 +118,7 @@ impl PartialEq for Item {
 impl Eq for Item {}
 
 /// The two counters. Starting at one keeps every id non-zero.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Ids {
     playlist: NonZeroU64,
     entry: NonZeroU64,
