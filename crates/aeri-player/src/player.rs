@@ -761,8 +761,8 @@ impl Player {
         self.request(Command::Next).await
     }
 
-    /// Goes to the entry before the one heard, never restarting it. Does nothing when
-    /// there is none.
+    /// Goes to the entry before the one heard, never restarting it, and further back past
+    /// files that cannot be opened. Does nothing when there is none.
     ///
     /// # Errors
     ///

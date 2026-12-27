@@ -135,9 +135,9 @@ fn a_player_is_active_when_something_plays_or_has_been_taken() {
         track: stranger(),
     };
 
-    harness.actor.taken.push_back(offer(harness.at(0)));
+    harness.actor.ahead.push_back(offer(harness.at(0)));
     assert!(harness.actor.is_active());
-    harness.actor.taken.clear();
+    harness.actor.ahead.clear();
     assert!(!harness.actor.is_active());
     harness.actor.playing = Some(offer(harness.at(0)));
     assert!(harness.actor.is_active());
@@ -214,11 +214,11 @@ fn taking_a_slot_moves_the_sequence_and_a_stranger_is_ignored() {
 
     harness.actor.on_event(EngineEvent::TookNext(stranger()));
     assert_eq!(harness.actor.offers.len(), 1);
-    assert!(harness.actor.taken.is_empty());
+    assert!(harness.actor.ahead.is_empty());
 
     harness.actor.on_event(EngineEvent::TookNext(slot));
     assert_eq!(harness.actor.sequence.current(), Some(harness.at(1)));
-    assert_eq!(harness.actor.taken.len(), 1);
+    assert_eq!(harness.actor.ahead.len(), 1);
     assert_eq!(harness.actor.in_slot, Some(harness.at(2)));
     assert_eq!(harness.actor.offers.len(), 1);
 }
@@ -246,7 +246,7 @@ fn hearing_a_taken_track_makes_it_the_current_one_and_clears_the_failure_count()
         harness.actor.playing.as_ref().map(|o| o.item.clone()),
         Some(harness.at(1))
     );
-    assert!(harness.actor.taken.is_empty());
+    assert!(harness.actor.ahead.is_empty());
 }
 
 #[test]
@@ -543,14 +543,14 @@ fn quitting_while_a_queued_file_is_only_decoded_keeps_it_queued() {
 }
 
 #[test]
-fn an_entry_passed_over_while_nothing_is_decoded_ahead_counts_in_the_saved_place() {
+fn an_entry_passed_over_does_not_count_in_the_saved_place() {
     let mut harness = harness(&["sine.flac", "missing.flac", "sine.flac"]);
     harness.play();
     let slot = offered(&harness, 0);
 
     harness.actor.on_event(EngineEvent::Failed(slot));
 
-    assert_eq!(harness.actor.kept(None).cursor, Some(harness.ids[1]));
+    assert_eq!(harness.actor.kept(None).cursor, Some(harness.ids[0]));
 }
 
 /// The entry of an autoplaylist being heard, dropped because an older one takes its file.
@@ -946,7 +946,7 @@ fn next_after_a_queued_entry_was_taken_plays_it() {
 #[test]
 fn previous_after_a_take_goes_to_the_track_before_the_one_heard() {
     let mut harness = ran_ahead(&["sine.flac"; 4]);
-    let slot = Arc::clone(&harness.actor.taken[0].track);
+    let slot = Arc::clone(&harness.actor.ahead[0].track);
     harness.actor.on_event(EngineEvent::NowPlaying(slot));
     take_slot(&mut harness);
 
@@ -966,7 +966,7 @@ fn previous_with_nothing_before_the_track_heard_changes_nothing() {
 
     assert_eq!(playing(&harness), Some(harness.at(0)));
     assert_eq!(harness.actor.sequence.current(), current);
-    assert_eq!(harness.actor.taken.len(), 1);
+    assert_eq!(harness.actor.ahead.len(), 1);
     assert_eq!(harness.calls(), calls);
 }
 
@@ -1239,4 +1239,204 @@ fn an_output_failure_in_a_queued_file_after_a_broken_slot_puts_the_order_back() 
     lost(&mut harness, track, Some(HALF));
 
     assert_eq!(harness.actor.sequence.cursor(), Some(harness.ids[0]));
+}
+
+// ---- passing over a file that cannot be opened ----
+
+fn fail_slot(harness: &mut Harness) {
+    let slot = Arc::clone(&harness.actor.offers.back().expect("offered").track);
+    harness.actor.on_event(EngineEvent::Failed(slot));
+}
+
+fn hear_next(harness: &mut Harness) {
+    take_slot(harness);
+    let taken = Arc::clone(&harness.actor.ahead.back().expect("taken").track);
+    harness.actor.on_event(EngineEvent::NowPlaying(taken));
+}
+
+/// The entries of `count` as shuffle plays them, which the names of the files do not change.
+fn shuffled(count: usize) -> Vec<usize> {
+    let mut harness = harness(&vec!["sine.flac"; count]);
+    harness.actor.sequence.set_order(PlaybackOrder::Shuffle);
+    harness.play();
+    let mut order = Vec::new();
+    for _ in 0..count {
+        let heard = playing(&harness).expect("plays");
+        order.extend((0..count).find(|&index| harness.at(index) == heard));
+        harness.ask(Command::Next).expect("skips");
+    }
+    order
+}
+
+/// Four entries playing in `order`, the one `broken` turns into being a file that cannot be
+/// opened. Also returns the entries in the order they play.
+fn with_broken(order: PlaybackOrder, broken: &[usize]) -> (Harness, Vec<usize>) {
+    let turns = if order == PlaybackOrder::Shuffle {
+        shuffled(4)
+    } else {
+        (0..4).collect()
+    };
+    let mut files = ["sine.flac"; 4];
+    for &turn in broken {
+        files[turns[turn]] = "missing.flac";
+    }
+    let mut harness = harness(&files);
+    harness.actor.sequence.set_order(order);
+    harness
+        .actor
+        .begin(harness.at(turns[0]), false)
+        .expect("plays");
+    (harness, turns)
+}
+
+#[test]
+fn previous_after_a_broken_slot_goes_to_the_track_before_the_one_heard() {
+    for order in [PlaybackOrder::Default, PlaybackOrder::Shuffle] {
+        let (mut harness, turns) = with_broken(order, &[2]);
+        hear_next(&mut harness);
+        fail_slot(&mut harness);
+
+        harness.ask(Command::Previous).expect("goes back");
+
+        assert_eq!(playing(&harness), Some(harness.at(turns[0])), "{order:?}");
+    }
+}
+
+#[test]
+fn previous_passes_over_a_broken_file_going_back() {
+    for order in [PlaybackOrder::Default, PlaybackOrder::Shuffle] {
+        let (mut harness, turns) = with_broken(order, &[1]);
+        fail_slot(&mut harness);
+        hear_next(&mut harness);
+        assert_eq!(playing(&harness), Some(harness.at(turns[2])), "{order:?}");
+
+        harness.ask(Command::Previous).expect("goes back");
+
+        assert_eq!(playing(&harness), Some(harness.at(turns[0])), "{order:?}");
+    }
+}
+
+#[test]
+fn previous_with_only_broken_files_before_the_track_heard_does_not_start_it_again() {
+    for order in [PlaybackOrder::Default, PlaybackOrder::Shuffle] {
+        let turns = if order == PlaybackOrder::Shuffle {
+            shuffled(4)
+        } else {
+            (0..4).collect()
+        };
+        let mut files = ["sine.flac"; 4];
+        files[turns[0]] = "missing.flac";
+        let mut harness = harness(&files);
+        harness.actor.sequence.set_order(order);
+        harness.play();
+        assert_eq!(playing(&harness), Some(harness.at(turns[1])), "{order:?}");
+        let (calls, current) = (harness.calls(), harness.actor.sequence.current());
+
+        harness
+            .ask(Command::Previous)
+            .expect_err("nothing before can be played");
+
+        assert_eq!(playing(&harness), Some(harness.at(turns[1])), "{order:?}");
+        assert_eq!(harness.actor.sequence.current(), current, "{order:?}");
+        assert!(
+            harness.observer.calls().len() == calls,
+            "{order:?}: {:?}",
+            harness.observer.calls()
+        );
+    }
+}
+
+#[test]
+fn an_output_failure_after_a_broken_first_file_leaves_the_pass_whole() {
+    let mut harness = harness(&["sine.flac"; 4]);
+    harness.actor.sequence.set_order(PlaybackOrder::Shuffle);
+    harness.play();
+    for _ in 0..3 {
+        harness.ask(Command::Next).expect("skips");
+    }
+    let last = playing(&harness).expect("plays");
+    fail_slot(&mut harness);
+    let broken = harness.actor.sequence.current().expect("passed over");
+    take_slot(&mut harness);
+    let track = heard(&harness);
+
+    lost(&mut harness, track, Some(HALF));
+
+    let mut pass = Vec::new();
+    for _ in 0..4 {
+        pass.push(harness.actor.sequence.advance().expect("shuffle goes on"));
+    }
+    for index in 0..4 {
+        assert!(
+            pass.contains(&harness.at(index)),
+            "{index} is left out of {pass:?}, after {last:?}"
+        );
+    }
+    assert_eq!(pass.first(), Some(&broken), "it was never heard");
+}
+
+#[test]
+fn skipping_after_a_broken_slot_under_repeat_still_comes_round_to_the_track_heard() {
+    let mut harness = harness(&["sine.flac", "missing.flac"]);
+    harness
+        .actor
+        .sequence
+        .set_order(PlaybackOrder::RepeatPlaylist);
+    harness.play();
+    fail_slot(&mut harness);
+
+    harness.ask(Command::Next).expect("skips");
+
+    assert_eq!(playing(&harness), Some(harness.at(0)));
+}
+
+#[test]
+fn previous_does_not_wrap_past_broken_files_round_to_the_track_heard() {
+    let mut harness = harness(&["missing.flac", "sine.flac", "missing.flac"]);
+    harness
+        .actor
+        .sequence
+        .set_order(PlaybackOrder::RepeatPlaylist);
+    harness.actor.begin(harness.at(1), true).expect("plays");
+    let calls = harness.calls();
+
+    harness
+        .ask(Command::Previous)
+        .expect_err("nothing before can be played");
+
+    assert_eq!(playing(&harness), Some(harness.at(1)));
+    assert_eq!(harness.actor.sequence.current(), Some(harness.at(1)));
+    assert_eq!(harness.calls(), calls);
+}
+
+#[test]
+fn stopping_after_a_broken_queued_file_was_passed_over_keeps_it_queued() {
+    let mut harness = harness(&["sine.flac"; 2]);
+    harness.play();
+    let loose = track("missing.flac", "loose");
+    let tracks = vec![Arc::clone(&loose)];
+    harness
+        .ask(|reply| Command::EnqueueTracks { tracks, reply })
+        .expect("queued");
+    fail_slot(&mut harness);
+
+    stop(&mut harness);
+
+    assert_eq!(queued(&harness), [Item::Track(loose)]);
+}
+
+#[test]
+fn switching_the_active_playlist_with_nothing_ahead_saves_no_place_from_the_old_one() {
+    let mut harness = harness(&["sine.flac"]);
+    harness.play();
+    let other = harness.actor.sequence.create_playlist("other".to_owned());
+
+    harness
+        .ask(|reply| Command::SetActive {
+            playlist: other,
+            reply,
+        })
+        .expect("exists");
+
+    assert_eq!(harness.actor.kept(None).cursor, None);
 }
