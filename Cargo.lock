@@ -157,6 +157,7 @@ name = "aeri-decode"
 version = "0.1.0"
 dependencies = [
  "aeri-core",
+ "aeri-decode",
  "fs-err",
  "symphonia",
  "thiserror 2.0.21",
