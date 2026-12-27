@@ -250,3 +250,55 @@ pub enum WriteError {
         what: Box<str>,
     },
 }
+
+/// Two errors are equal when they say the same of the same file. Of what the operating system
+/// reported, its kind and number count.
+impl PartialEq for WriteError {
+    fn eq(&self, other: &Self) -> bool {
+        // By the variant of `self`, without a catch-all, so that a new one is not left unequal to
+        // itself.
+        match self {
+            Self::Io { path, source } => matches!(
+                other,
+                Self::Io { path: of, source: by }
+                    if path == of
+                        && source.kind() == by.kind()
+                        && source.raw_os_error() == by.raw_os_error()
+            ),
+            Self::Changed { path } => matches!(other, Self::Changed { path: of } if path == of),
+            Self::Unsupported { path } => {
+                matches!(other, Self::Unsupported { path: of } if path == of)
+            }
+            Self::NotStrict { path, reason } => matches!(
+                other,
+                Self::NotStrict { path: of, reason: why } if path == of && reason == why
+            ),
+            Self::OneValueOnly { path, field, count } => matches!(
+                other,
+                Self::OneValueOnly { path: of, field: at, count: held }
+                    if path == of && field == at && count == held
+            ),
+            Self::Encode { path, reason } => matches!(
+                other,
+                Self::Encode { path: of, reason: why } if path == of && reason == why
+            ),
+            Self::ReadersDiffer { path, field } => matches!(
+                other,
+                Self::ReadersDiffer { path: of, field: at } if path == of && field == at
+            ),
+            Self::ReadBack { path, field } => matches!(
+                other,
+                Self::ReadBack { path: of, field: at } if path == of && field == at
+            ),
+            Self::WouldLose { path, what } => matches!(
+                other,
+                Self::WouldLose { path: of, what: lost } if path == of && what == lost
+            ),
+        }
+    }
+}
+
+impl Eq for WriteError {}
+
+#[cfg(test)]
+mod tests;

@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::testing::{fixture, on_read_under, panic_on_read};
-use crate::{FileFinding, FileProblem, FileReport, Library, LibraryEvent};
+use crate::{FileFinding, FileProblem, FileReport, Library, LibraryEvent, WriteError};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -123,6 +123,108 @@ async fn only_what_is_wrong_is_reported() {
         ]
     );
     assert!(!report.stopped);
+}
+
+#[tokio::test]
+async fn a_file_a_write_would_refuse_is_reported_with_why() {
+    let world = World::new();
+    let good = world.put("music/good.mp3");
+    fs_err::copy(fixture("no-tags.mp3"), &good).expect("the fixture is copied");
+    // A second tag behind the first: a write would leave it in the file.
+    let twice = world.put("music/twice.mp3");
+    let tag = b"ID3\x04\0\0\0\0\0\0";
+    let audio = fs_err::read(fixture("no-tags.mp3")).expect("it reads");
+    fs_err::write(&twice, [&tag[..], tag, &audio].concat()).expect("written");
+    world.scan("music").await;
+
+    let report = world.check().await;
+
+    let [finding] = &*report.findings else {
+        panic!("one finding: {:?}", report.findings);
+    };
+    assert_eq!(finding.path, twice);
+    assert!(
+        matches!(&finding.problem, FileProblem::Refused(error) if matches!(
+            &**error,
+            WriteError::NotStrict { reason, .. } if reason.contains("more than one ID3v2 tag")
+        )),
+        "{:?}",
+        finding.problem
+    );
+}
+
+#[tokio::test]
+async fn a_file_whose_tags_cannot_be_written_at_all_is_left_to_the_tags_finding() {
+    let world = World::new();
+    // Refused for its second tag, but for a date no file may be given first.
+    let path = world.put("music/dated.mp3");
+    let mut frame = b"TDRC\0\0\0\x05\0\0\x03soon".to_vec();
+    let mut tag = b"ID3\x04\0\0\0\0\0".to_vec();
+    tag.push(u8::try_from(frame.len()).expect("short"));
+    tag.append(&mut frame);
+    let audio = fs_err::read(fixture("no-tags.mp3")).expect("it reads");
+    fs_err::write(&path, [&tag[..], &tag, &audio].concat()).expect("written");
+    world.scan("music").await;
+
+    let report = world.check().await;
+
+    assert_eq!(*report.findings, []);
+}
+
+/// Runs `act` on the file at `name` once the check has read it, before a write of its tags is
+/// checked.
+async fn changed_between_the_read_and_the_check(act: fn(&Path)) -> (FileReport, PathBuf) {
+    let world = World::new();
+    let path = world.put("music/a.flac");
+    world.scan("music").await;
+    let target = path.clone();
+    let done = Mutex::new(false);
+    // Called again for each parse of the check, which is after the first.
+    on_read_under(&world.path("music"), move || {
+        if !std::mem::replace(&mut *done.lock().expect("not poisoned"), true) {
+            act(&target);
+        }
+    });
+    let report = world.check().await;
+    (report, path)
+}
+
+#[tokio::test]
+async fn a_file_removed_between_its_read_and_its_check_is_no_finding() {
+    let (report, _) = changed_between_the_read_and_the_check(|path| {
+        fs_err::remove_file(path).expect("removed");
+    })
+    .await;
+
+    assert_eq!(*report.findings, []);
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_opened_for_its_check_cannot_be_read() {
+    let (report, path) = changed_between_the_read_and_the_check(|path| set_mode(path, 0o000)).await;
+
+    assert_eq!(
+        *report.findings,
+        [finding(
+            FileProblem::CannotReadFile { reason: denied() },
+            path
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_panic_in_the_check_of_a_write_is_the_files_finding() {
+    let world = World::new();
+    let path = world.put("music/a.flac");
+    world.scan("music").await;
+    panic_on_read(&path, 1);
+
+    let report = world.check().await;
+
+    let panicked = FileProblem::Panicked {
+        reason: "the parser fault a test asked for".into(),
+    };
+    assert_eq!(*report.findings, [finding(panicked, path)]);
 }
 
 #[tokio::test]
