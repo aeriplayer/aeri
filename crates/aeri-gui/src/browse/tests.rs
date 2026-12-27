@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use aeri_core::{Source, Track};
@@ -186,18 +188,18 @@ fn a_scope_leaves_out_the_part_asked_about(app: &mut TestAppContext) {
     };
     let tracks = catalog();
 
-    let without_filter = scope(app, filter).expect("the tree is left");
+    let without_filter = scope(app, filter).query.expect("the tree is left");
     assert_eq!(
         tracks.iter().filter(|t| without_filter.matches(t)).count(),
         2
     );
-    let without_both = scope(app, Part::Search).expect("both are left");
+    let without_both = scope(app, Part::Search).query.expect("both are left");
     assert_eq!(tracks.iter().filter(|t| without_both.matches(t)).count(), 0);
     rig.browse.update(app, |browse, cx| {
         browse.set(Part::Tree, None, cx);
         browse.set(filter, None, cx);
     });
-    assert!(scope(app, Part::Search).is_none());
+    assert!(scope(app, Part::Search).query.is_none());
 }
 
 #[gpui_kit::test]
@@ -272,4 +274,31 @@ fn a_choice_is_shown_when_the_library_changes_while_it_is_being_found(app: &mut 
         app.read_entity(&rig.viewed, |viewed, _| *viewed),
         Viewed::Selection
     );
+}
+
+#[gpui_kit::test]
+fn chosen_files_are_the_selection_and_narrow_what_the_other_parts_choose(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let files: BTreeSet<PathBuf> = ["/m/Believe/2-Love.flac", "/m/Abandon/1-Love.flac"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+
+    rig.browse.update(app, |browse, cx| {
+        browse.choose_files(Part::Search, Some(Arc::new(files)), cx);
+    });
+    app.run_until_parked();
+    let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
+    assert_eq!(titles(&chosen.expect("chosen")), ["Love", "Love"]);
+    assert_eq!(
+        app.read_entity(&rig.viewed, |viewed, _| *viewed),
+        Viewed::Selection
+    );
+
+    rig.browse.update(app, |browse, cx| {
+        browse.set(Part::Tree, album("Believe"), cx);
+    });
+    app.run_until_parked();
+    let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
+    assert_eq!(titles(&chosen.expect("chosen")), ["Love"]);
 }

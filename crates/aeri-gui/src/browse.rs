@@ -1,6 +1,9 @@
-//! What the library tree, the filter panels and the search box choose together, and the tracks
-//! that are. It is held in memory and not stored.
+//! What the library tree, the filter panels, the search box and the health tab choose together,
+//! and the tracks that are. It is held in memory and not stored.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use aeri_core::Track;
@@ -29,19 +32,52 @@ pub(crate) fn saved_query(typed: &str, fallbacks: &Fallbacks) -> Result<Query, P
     }
 }
 
-/// Who chose a part: the tree, a filter panel (by its view) or the search box.
+/// Files that a part chooses by name.
+pub(crate) type Files = Arc<BTreeSet<PathBuf>>;
+
+/// What one part chooses.
+enum Choice {
+    Query(Query),
+    Files(Files),
+}
+
+/// What some of the parts choose together: the tracks in all of their `files` that match
+/// `query`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Scope {
+    pub(crate) query: Option<Query>,
+    files: Vec<Files>,
+}
+
+impl Scope {
+    /// The tracks of `all` that are among every chosen set of files.
+    pub(crate) fn of<'a>(&self, all: &'a [Arc<Track>]) -> Cow<'a, [Arc<Track>]> {
+        if self.files.is_empty() {
+            return Cow::Borrowed(all);
+        }
+        let chosen = |track: &&Arc<Track>| {
+            let path = track.source.file();
+            path.is_some_and(|path| self.files.iter().all(|files| files.contains(path)))
+        };
+        Cow::Owned(all.iter().filter(chosen).cloned().collect())
+    }
+}
+
+/// Who chose a part: the tree, a filter panel (by its view), the search box or a health tab (by
+/// its view).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
     Tree,
     Filter(EntityId),
     Search,
+    Health(EntityId),
 }
 
 pub(crate) struct Browse {
     library: Entity<Arc<Snapshot>>,
     viewed: Entity<Viewed>,
     order: Option<Query>,
-    parts: Vec<(Part, Query)>,
+    parts: Vec<(Part, Choice)>,
     chosen: Option<(u64, Arc<[Arc<Track>]>)>,
     /// How many times a part has chosen. `chosen` holds it too, so that the tracks of a new
     /// choice are told apart from the same choice found again in a changed library.
@@ -83,13 +119,28 @@ impl Browse {
     }
 
     /// What every part but `except` chooses together: the scope a filter panel counts in.
-    pub(crate) fn scope_without(&self, except: Part) -> Option<Query> {
-        combine(
+    pub(crate) fn scope_without(&self, except: Part) -> Scope {
+        self.scope(Some(except))
+    }
+
+    fn scope(&self, except: Option<Part>) -> Scope {
+        let others = || {
             self.parts
                 .iter()
-                .filter(|(part, _)| *part != except)
-                .map(|(_, query)| Some(query.clone())),
-        )
+                .filter(move |(part, _)| Some(*part) != except)
+        };
+        Scope {
+            query: combine(others().map(|(_, choice)| match choice {
+                Choice::Query(query) => Some(query.clone()),
+                Choice::Files(_) => None,
+            })),
+            files: others()
+                .filter_map(|(_, choice)| match choice {
+                    Choice::Query(_) => None,
+                    Choice::Files(files) => Some(Arc::clone(files)),
+                })
+                .collect(),
+        }
     }
 
     /// The tracks that would be chosen if `part` chose `query`, found on the background
@@ -100,33 +151,53 @@ impl Browse {
         query: Option<Query>,
         cx: &App,
     ) -> Option<Task<Arc<[Arc<Track>]>>> {
-        self.find(combine([self.scope_without(part), query]), cx)
+        let mut scope = self.scope_without(part);
+        scope.query = combine([scope.query, query]);
+        self.find(scope, cx)
     }
 
-    /// The tracks `query` matches, in the order they are chosen in.
-    fn find(&self, query: Option<Query>, cx: &App) -> Option<Task<Arc<[Arc<Track>]>>> {
-        let query = query?;
-        let query = match &self.order {
-            Some(order) => query.and(order.clone()),
-            None => query,
-        };
+    /// The tracks in `scope`, in the order they are chosen in.
+    fn find(&self, scope: Scope, cx: &App) -> Option<Task<Arc<[Arc<Track>]>>> {
+        if scope.query.is_none() && scope.files.is_empty() {
+            return None;
+        }
+        let query = combine([scope.query.clone(), self.order.clone()]);
         let library = Arc::clone(self.library.read(cx));
-        Some(cx.background_spawn(async move { search(&query, library.tracks()).into() }))
+        Some(cx.background_spawn(async move {
+            let tracks = scope.of(library.tracks());
+            match query {
+                Some(query) => search(&query, &tracks).into(),
+                None => tracks.into(),
+            }
+        }))
     }
 
     /// Makes `query` what `part` chooses, or nothing when it is `None`.
     pub(crate) fn set(&mut self, part: Part, query: Option<Query>, cx: &mut Context<Self>) {
+        self.replace(part, query.map(Choice::Query), cx);
+    }
+
+    /// Makes `files` what `part` chooses, or nothing when it is `None`.
+    pub(crate) fn choose_files(
+        &mut self,
+        part: Part,
+        files: Option<Files>,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace(part, files.map(Choice::Files), cx);
+    }
+
+    fn replace(&mut self, part: Part, choice: Option<Choice>, cx: &mut Context<Self>) {
         self.parts.retain(|(held, _)| *held != part);
-        if let Some(query) = query {
-            self.parts.push((part, query));
+        if let Some(choice) = choice {
+            self.parts.push((part, choice));
         }
         self.choices += 1;
         self.refresh(cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let query = combine(self.parts.iter().map(|(_, query)| Some(query.clone())));
-        let Some(found) = self.find(query, cx) else {
+        let Some(found) = self.find(self.scope(None), cx) else {
             self.running = None;
             self.chosen = None;
             self.viewed.update(cx, |viewed, _| {

@@ -14,8 +14,8 @@ use std::task::Poll;
 
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
-    ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, Imported, PlaybackOrder,
-    Player, PlayerError, PlaylistId, ReplayGainPlan, ReplayGainReport, Seek,
+    ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, HealthReport, Imported,
+    PlaybackOrder, Player, PlayerError, PlaylistId, ReplayGainPlan, ReplayGainReport, Seek,
 };
 use aeri_script::{Query, SortKey};
 use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
@@ -117,6 +117,7 @@ pub(crate) type LastError = Option<SharedString>;
 pub(crate) type Made = Option<PlaylistId>;
 
 type Measure = Rc<dyn Fn(ReplayGainPlan, &mut App) -> Task<Answer<ReplayGainReport>>>;
+type CheckFiles = Rc<dyn Fn(&mut App) -> Task<Answer<HealthReport>>>;
 type Sender = Rc<dyn Fn(Command, &mut App)>;
 type Find = Rc<dyn Fn(&mut App) -> Task<Answer<Vec<DoubtfulMatch>>>>;
 type Accept = Rc<dyn Fn(Moves, &mut App) -> Task<Answer<Moves>>>;
@@ -156,6 +157,7 @@ pub(crate) struct Commands {
     accept: Accept,
     dismiss: Dismiss,
     measure: Measure,
+    check_files: CheckFiles,
     lender: Rc<Lender>,
 }
 
@@ -261,6 +263,7 @@ impl Commands {
         let accepting = Rc::clone(&lender);
         let dismissing = Rc::clone(&lender);
         let measuring = Rc::clone(&lender);
+        let checking_files = Rc::clone(&lender);
         Self {
             send: Rc::new(move |command, cx| {
                 let (error, made) = (error.clone(), made.clone());
@@ -332,6 +335,9 @@ impl Commands {
                     Some(player.measure_replay_gain(plan).await)
                 })
             }),
+            check_files: Rc::new(move |cx| {
+                checking_files.lend(cx, |player| async move { Some(player.check_files().await) })
+            }),
             lender,
         }
     }
@@ -349,8 +355,16 @@ impl Commands {
             accept: Rc::new(|_, _| Task::ready(None)),
             dismiss: Rc::new(|_, _| Task::ready(None)),
             measure: Rc::new(|_, _| Task::ready(None)),
+            check_files: Rc::new(|_| Task::ready(None)),
             lender: Rc::default(),
         }
+    }
+
+    /// The same commands, whose check of the files never ends, for a test.
+    #[cfg(test)]
+    pub(crate) fn checking_forever(mut self) -> Self {
+        self.check_files = Rc::new(|cx| cx.spawn(async |_| std::future::pending().await));
+        self
     }
 
     /// The same commands, with `cover` as the cover of every track, for a test.
@@ -460,6 +474,12 @@ impl Commands {
         cx: &mut App,
     ) -> Task<Answer<ReplayGainReport>> {
         (self.measure)(plan, cx)
+    }
+
+    /// Checks the files of the library as [`Player::check_files`] does. `None` after
+    /// [`release`](Self::release). Dropping the task, or releasing the player, ends the check.
+    pub(crate) fn check_files(&self, cx: &mut App) -> Task<Answer<HealthReport>> {
+        (self.check_files)(cx)
     }
 
     /// Makes a playlist from `file` as [`Player::import_m3u`] does, on a background thread.

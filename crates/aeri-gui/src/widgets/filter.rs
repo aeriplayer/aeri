@@ -18,7 +18,7 @@ use gpui_kit::{
 use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks};
-use crate::browse::{Browse, Part};
+use crate::browse::{Browse, Part, Scope};
 use crate::commands::{Command, Commands};
 use crate::models::Models;
 use crate::tokens;
@@ -41,7 +41,7 @@ pub(crate) struct Filter {
     scroll: UniformListScrollHandle,
     values: Counts,
     /// What `values` was counted in, so that a change of the other parts is the only recount.
-    counted_in: Option<(Arc<Snapshot>, Option<Query>)>,
+    counted_in: Option<(Arc<Snapshot>, Scope)>,
     chosen: Option<Arc<str>>,
     counting: Option<Task<()>>,
 }
@@ -97,7 +97,9 @@ impl Filter {
         let key = self.key.clone();
         self.counting = Some(cx.spawn(async move |this, cx| {
             let counted = cx
-                .background_spawn(async move { counts(library.tracks(), scope.as_ref(), &key) })
+                .background_spawn(async move {
+                    counts(&scope.of(library.tracks()), scope.query.as_ref(), &key)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.values = counted;

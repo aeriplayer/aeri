@@ -1,6 +1,7 @@
 //! The text the status bar and the window title show.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aeri_core::{Job, JobKind, PlaybackState, Track, Transport};
 use aeri_player::{Album, AlbumBy, ReplayGainReport};
@@ -73,6 +74,24 @@ pub(crate) fn job_text(job: &Job) -> String {
     match job.total {
         Some(total) => format!("{what}: {} of {total}", job.done),
         None => what,
+    }
+}
+
+/// When the files were checked, and whether the check was stopped before it had looked at all
+/// of them.
+pub(crate) fn files_checked(ago: Duration, stopped: bool) -> String {
+    let minutes = usize::try_from(ago.as_secs() / 60).unwrap_or(usize::MAX);
+    let hours = minutes / 60;
+    let ago = match (hours / 24, hours, minutes) {
+        (0, 0, 0) => "just now".to_owned(),
+        (0, 0, minutes) => format!("{} ago", counted(minutes, "minute")),
+        (0, hours, _) => format!("{} ago", counted(hours, "hour")),
+        (days, ..) => format!("{} ago", counted(days, "day")),
+    };
+    if stopped {
+        format!("Check stopped before every file, {ago}")
+    } else {
+        format!("Files checked {ago}")
     }
 }
 
