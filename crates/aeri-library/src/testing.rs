@@ -51,6 +51,12 @@ pub(crate) fn crosses_disks(from: &Path, to: &Path) -> bool {
         .any(|(disk, _)| from.starts_with(disk) != to.starts_with(disk))
 }
 
+/// Whether a test says that `path` is on another disk, which planning takes to be one without
+/// attributes of its own.
+pub(crate) fn is_another_disk(path: &Path) -> bool {
+    disks().iter().any(|(disk, _)| path.starts_with(disk))
+}
+
 /// `time` as the disk `path` is on keeps it.
 pub(crate) fn kept_time(path: &Path, time: SystemTime) -> SystemTime {
     let step = disks()

@@ -378,6 +378,13 @@ pub fn can_remove_from(folder: &Path) -> bool {
     relocate::writable_folder(folder).is_ok()
 }
 
+/// Whether moving the file at `from` to `to` has the system itself make a `._` file beside `to`,
+/// to hold attributes the disk there cannot. Looks at the disk and changes nothing.
+#[must_use]
+pub fn makes_companion(from: &Path, to: &Path) -> bool {
+    relocate::makes_companion(from, to)
+}
+
 /// The files of `changes` that only go along with a move, such as covers, and cannot.
 ///
 /// What is in the place of one does not move away, or another file has the same destination, or it

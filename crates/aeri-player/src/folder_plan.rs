@@ -102,7 +102,7 @@ pub(crate) fn with_folders(
             }),
     );
 
-    let emptied = disk.emptied(snapshot.folders(), &moves);
+    let emptied = disk.emptied(snapshot.folders(), &moves, aeri_library::makes_companion);
     staying.extend(unreadable);
     // A folder that cannot be listed may hold audio, so nothing above it gives up its other
     // files: it is why, and is named.
@@ -283,7 +283,12 @@ impl Disk {
     }
 
     /// The folders `moves` leave empty, each after the one it is in.
-    fn emptied(&self, library: &[PathBuf], moves: &BTreeMap<PathBuf, PathBuf>) -> Vec<PathBuf> {
+    fn emptied(
+        &self,
+        library: &[PathBuf],
+        moves: &BTreeMap<PathBuf, PathBuf>,
+        makes_companion: impl Fn(&Path, &Path) -> bool,
+    ) -> Vec<PathBuf> {
         let mut kept: HashSet<&Path> = HashSet::new();
         let mut left: HashSet<&Path> = HashSet::new();
         for folder in self.unreadable.keys() {
@@ -311,10 +316,12 @@ impl Disk {
                 .unwrap_or_else(|| file.clone());
             if let Some(to) = moves.get(&file_or_owner) {
                 left.extend(self.above(file));
-                // It replaces nothing on the way, so it stays when another file's is there.
+                // It replaces nothing on the way, so it stays when another file's is there, or
+                // the system puts one there for the file that has just arrived.
                 if file_or_owner != *file
-                    && !moves.contains_key(to)
-                    && companion(to).is_some_and(|there| there.symlink_metadata().is_ok())
+                    && (!moves.contains_key(to)
+                        && companion(to).is_some_and(|there| there.symlink_metadata().is_ok())
+                        || makes_companion(&file_or_owner, to))
                 {
                     kept.extend(self.above(file));
                 }
@@ -356,4 +363,29 @@ fn companion(file: &Path) -> Option<PathBuf> {
 fn without_end<'a>(path: &'a Path, end: &Path) -> Option<&'a Path> {
     let start = path.ancestors().nth(end.components().count())?;
     (path.strip_prefix(start) == Ok(end)).then_some(start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_companion_the_system_takes_the_place_of_keeps_its_folder() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let root = directory.path();
+        let old = root.join("Old");
+        fs_err::create_dir(&old).expect("made");
+        let track = old.join("x.flac");
+        for file in [&track, &old.join("._x.flac")] {
+            fs_err::write(file, "x").expect("written");
+        }
+        let disk = Disk::read(&BTreeSet::from([old.clone()]));
+        let moves = BTreeMap::from([(track, root.join("Have/x.flac"))]);
+        let library = [root.to_owned()];
+
+        let emptied = |made: bool| disk.emptied(&library, &moves, |_, _| made);
+
+        assert_eq!(emptied(false), [old]);
+        assert_eq!(emptied(true), Vec::<PathBuf>::new());
+    }
 }

@@ -32,7 +32,8 @@ mod watch;
 mod write;
 
 pub use apply::{
-    Applied, ApplyError, ApplyReport, CheckReport, Checked, Failed, can_remove_from, staying,
+    Applied, ApplyError, ApplyReport, CheckReport, Checked, Failed, can_remove_from,
+    makes_companion, staying,
 };
 pub use backup::{BackupCopy, Contents, CopyReason, Restored, copies, restore};
 pub use cover::{Cover, CoverError, CoverFormat, MAX_COVER_BYTES, cover};

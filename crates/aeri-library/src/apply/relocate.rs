@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Component, Path, PathBuf};
 
 use aeri_core::{Change, ChangeSet, Codec, FileChange, FileStamp, FolderNote, name_key};
-use rustix::fs::{Access, CWD, RenameFlags, renameat_with};
+use rustix::fs::{Access, CWD, RenameFlags, listxattr_query, renameat_with};
 use rustix::io::Errno;
 
 use crate::apply::{Applied, ApplyError, copy, writable};
@@ -468,6 +468,40 @@ fn companion(path: &Path) -> Option<PathBuf> {
     let mut name = OsString::from("._");
     name.push(path.file_name()?);
     Some(path.with_file_name(name))
+}
+
+/// Whether the system makes a `._` file beside `to` as the file at `from` arrives there: it has
+/// attributes, and goes from a disk that keeps them to one that does not. From a disk that does
+/// not, its `._` file is where they are already, and moves with it.
+pub(super) fn makes_companion(from: &Path, to: &Path) -> bool {
+    let arrives_in = to.ancestors().skip(1).find(|folder| folder.exists());
+    arrives_in.is_some_and(|folder| !keeps_attributes(folder))
+        && keeps_attributes(from)
+        && listxattr_query(from).is_ok_and(|length| length > 0)
+}
+
+/// Whether the disk `path` is on keeps a file's attributes itself. macOS keeps them in `._` files
+/// on a disk that cannot; no other system makes such files.
+fn keeps_attributes(path: &Path) -> bool {
+    #[cfg(test)]
+    if crate::testing::is_another_disk(path) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // A disk that cannot be asked is taken to be an ordinary one.
+        rustix::fs::statfs(path).map_or(true, |disk| {
+            let name = disk.f_fstypename.map(i8::cast_unsigned);
+            [c"apfs", c"hfs"]
+                .iter()
+                .any(|kind| name.starts_with(kind.to_bytes_with_nul()))
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 /// Moves one file, as [`perform`] does.
