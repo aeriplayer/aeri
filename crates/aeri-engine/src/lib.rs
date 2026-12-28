@@ -35,6 +35,8 @@ pub use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
 #[cfg(feature = "test-util")]
 pub use aeri_decode::{FakeDecoder, fake_open, open as open_file};
 
+pub use aeri_audio::FadeLength;
+
 pub use crate::error::EngineError;
 pub use crate::event::EngineEvent;
 use crate::playback::{Command, Output, Playback};
@@ -97,10 +99,11 @@ impl Drop for Inner {
 
 impl Engine {
     /// Starts the playback thread, which takes ownership of `sink`. `fade` is how long `sink`
-    /// takes to fade out a pause or a flush, and how long the engine fades in after a seek and
-    /// on a start part-way. After a pause the thread works on for that long, so that the
-    /// published position is where the sound stopped, and before it closes the output it waits
-    /// up to a quarter of a second for it to fall silent. Zero cuts.
+    /// takes to fade out a pause or a flush, so give a device sink a clone of it, which
+    /// [`set_fade`](Self::set_fade) then changes for both. It is also how long the engine fades
+    /// in after a seek and on a start part-way. After a pause the thread works on for that long,
+    /// so that the published position is where the sound stopped, and before it closes the
+    /// output it waits up to a quarter of a second for it to fall silent. Zero cuts.
     ///
     /// Events go to `events`, converted with `E::from`, so an owner can pass the sender of
     /// its own inbox. The channel is unbounded, so the playback thread never waits on a
@@ -111,7 +114,7 @@ impl Engine {
     /// [`EngineError::Spawn`] if the operating system refuses a new thread.
     pub fn spawn<E>(
         sink: Box<dyn OutputSink>,
-        fade: Duration,
+        fade: FadeLength,
         events: mpsc::UnboundedSender<E>,
     ) -> Result<Self, EngineError>
     where
@@ -135,12 +138,12 @@ impl Engine {
     where
         E: From<EngineEvent> + Send + 'static,
     {
-        Self::start(sink, fade, events, open)
+        Self::start(sink, FadeLength::new(fade), events, open)
     }
 
     fn start<E>(
         sink: Box<dyn OutputSink>,
-        fade: Duration,
+        fade: FadeLength,
         events: mpsc::UnboundedSender<E>,
         open: Opener,
     ) -> Result<Self, EngineError>
@@ -186,11 +189,15 @@ impl Engine {
     {
         #[cfg(target_os = "macos")]
         {
-            Self::spawn(Box::new(aeri_audio::CoreAudioSink::new(fade)), fade, events)
+            let fade = FadeLength::new(fade);
+            let sink = aeri_audio::CoreAudioSink::new(fade.clone());
+            Self::spawn(Box::new(sink), fade, events)
         }
         #[cfg(target_os = "linux")]
         {
-            Self::spawn(Box::new(aeri_audio::PipeWireSink::new(fade)), fade, events)
+            let fade = FadeLength::new(fade);
+            let sink = aeri_audio::PipeWireSink::new(fade.clone());
+            Self::spawn(Box::new(sink), fade, events)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -308,6 +315,18 @@ impl Engine {
     /// [`EngineError::Stopped`] if the playback thread has exited.
     pub async fn set_crossfade(&self, length: Duration) -> Result<(), EngineError> {
         self.request(|reply| Command::SetCrossfade { length, reply })
+            .await
+    }
+
+    /// Sets how long pause, resume, stop, seek and skip take to fade, from the next fade on;
+    /// zero cuts. A fade under way keeps its length. The sink follows when it was given the
+    /// same [`FadeLength`].
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::Stopped`] if the playback thread has exited.
+    pub async fn set_fade(&self, length: Duration) -> Result<(), EngineError> {
+        self.request(|reply| Command::SetFade { length, reply })
             .await
     }
 

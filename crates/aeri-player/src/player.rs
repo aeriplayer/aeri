@@ -132,7 +132,7 @@ impl Player {
         let settings = settings::load(&settings);
         let lock = DatabaseLock::acquire(&database)?;
         let settings = settings?;
-        let fade = settings.parsed.fade();
+        let fade = settings.parsed.values.fade();
         Self::start(
             lock,
             settings,
@@ -161,7 +161,8 @@ impl Player {
 
     /// As [`with_fake_sink`](Self::with_fake_sink), but with the settings in the file at
     /// `settings`, which is created with the defaults when there is none. The fake sink does
-    /// not fade, so the engine waits for no fade whatever the file says.
+    /// not fade, so the engine starts with no fade whatever the file says, until a setting is
+    /// saved or reloaded.
     ///
     /// # Errors
     ///
@@ -237,7 +238,7 @@ impl Player {
         if replay_gain != ReplayGainMode::default() {
             block_on(engine.set_replay_gain(replay_gain))?;
         }
-        let crossfade = settings.parsed.crossfade();
+        let crossfade = settings.parsed.values.crossfade();
         if !crossfade.is_zero() {
             block_on(engine.set_crossfade(crossfade))?;
         }
@@ -259,6 +260,7 @@ impl Player {
             .name("aeri-player".into())
             .spawn(move || actor.run(receiver))
             .map_err(PlayerError::Spawn)?;
+        let to_player = inbox.clone();
         Ok(Self {
             inner: Arc::new(Inner {
                 inbox,
@@ -267,7 +269,7 @@ impl Player {
             state,
             playback,
             jobs,
-            settings: SettingsThread::spawn(settings).map_err(PlayerError::Spawn)?,
+            settings: SettingsThread::spawn(settings, to_player).map_err(PlayerError::Spawn)?,
             analyzer,
             library,
             lock: Arc::new(lock),
@@ -294,7 +296,7 @@ impl Player {
     /// The fallback table the settings define, for frontends to parse formats and queries with.
     #[must_use]
     pub fn fallbacks(&self) -> Fallbacks {
-        self.settings.running().fallbacks.clone()
+        self.settings.fallbacks()
     }
 
     /// The format that names files when the user gives none: `format` in the `[files]` section
@@ -311,19 +313,19 @@ impl Player {
         self.settings.files_format()
     }
 
-    /// How long a track that ends by itself overlaps the next: `crossfade_seconds` in the
+    /// How long a track that ends by itself overlaps the next now: `crossfade_seconds` in the
     /// `[playback]` section of `config.toml`. Zero is gapless, and so is the change to the next
     /// track of an album whatever this is.
     #[must_use]
     pub fn crossfade(&self) -> Duration {
-        self.settings.running().crossfade()
+        self.settings.crossfade()
     }
 
-    /// How long pause, resume, stop, seek and skip take to fade: `fade_ms` in the `[playback]`
-    /// section of the settings.
+    /// How long pause, resume, stop, seek and skip take to fade now: `fade_ms` in the
+    /// `[playback]` section of the settings.
     #[must_use]
     pub fn fade(&self) -> Duration {
-        self.settings.running().fade()
+        self.settings.fade()
     }
 
     /// The settings: those saved in `config.toml`, those the player goes by, and what is
@@ -334,8 +336,8 @@ impl Player {
     }
 
     /// Writes `change` to the settings file, keeping its comments, and then publishes it on
-    /// [`settings`](Self::settings). A new file name format is used from then on; every other
-    /// change takes effect when aeri is next started.
+    /// [`settings`](Self::settings). A new fade, crossfade or file name format is used from
+    /// then on; a change to the fallbacks takes effect when aeri is next started.
     ///
     /// The change is saved even when this future is dropped, once it has been polled.
     ///

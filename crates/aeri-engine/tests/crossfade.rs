@@ -780,6 +780,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_crossfade_turned_on_during_a_track_is_used_at_its_end() {
+        let mut rig = rig(&[plan(8_000), plan(6_000)], 0).await;
+        rig.start(BLOCK).await;
+
+        rig.engine
+            .set_crossfade(Duration::from_millis(2_000))
+            .await
+            .expect("set");
+
+        assert_close(
+            &rig.finish().await,
+            &crossfaded(&whole(0, 8_000), &whole(1, 6_000), 2_000),
+        );
+    }
+
+    #[tokio::test]
+    async fn a_crossfade_turned_off_before_it_starts_leaves_the_change_gapless() {
+        let mut rig = rig(&[plan(8_000), plan(6_000)], 2_000).await;
+        rig.start(3_000).await;
+
+        rig.engine.set_crossfade(Duration::ZERO).await.expect("set");
+
+        assert_close(
+            &rig.finish().await,
+            &[whole(0, 8_000), whole(1, 6_000)].concat(),
+        );
+    }
+
+    #[tokio::test]
+    async fn a_longer_crossfade_set_during_one_lets_it_finish_as_it_was() {
+        let mut rig = mid_crossfade().await;
+
+        rig.engine
+            .set_crossfade(Duration::from_millis(3_000))
+            .await
+            .expect("set");
+
+        assert_close(
+            &rig.finish().await,
+            &crossfaded(&whole(0, 8_000), &whole(1, 6_000), 2_000),
+        );
+    }
+
+    #[tokio::test]
     async fn turning_crossfade_off_during_one_lets_it_finish() {
         let mut rig = mid_crossfade().await;
 

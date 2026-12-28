@@ -6,14 +6,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use aeri_script::{Fallbacks, Format};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{Loaded, Parsed, SettingsChange, SettingsError, SettingsState, parse};
 use crate::config_file::ConfigFile;
 use crate::error::PlayerError;
-use crate::message::Reply;
+use crate::message::{Message, Reply};
 
 #[derive(Debug)]
 enum Request {
@@ -29,8 +30,8 @@ pub(crate) struct SettingsThread(Arc<Handle>);
 struct Handle {
     requests: Option<Sender<Request>>,
     thread: Option<JoinHandle<()>>,
-    /// What the player started with, which only a restart changes.
-    running: Parsed,
+    /// The table the player started with, which only a restart changes.
+    fallbacks: Fallbacks,
     state: watch::Receiver<SettingsState>,
     /// The format in use and its text, which change without a restart.
     files: watch::Receiver<(Format, String)>,
@@ -48,7 +49,12 @@ impl Drop for Handle {
 }
 
 impl SettingsThread {
-    pub(crate) fn spawn(loaded: Loaded) -> io::Result<Self> {
+    /// Starts the thread, which tells the player thread, through `player`, what it can take
+    /// up while aeri runs.
+    pub(crate) fn spawn(
+        loaded: Loaded,
+        player: mpsc::UnboundedSender<Message>,
+    ) -> io::Result<Self> {
         let Loaded { path, file, parsed } = loaded;
         let (state_sender, state) = watch::channel(SettingsState {
             saved: parsed.values.clone(),
@@ -63,6 +69,7 @@ impl SettingsThread {
             fallbacks: parsed.fallbacks.clone(),
             state: state_sender,
             files: files_sender,
+            player,
         };
         let (requests, receiver) = channel();
         let thread = thread::Builder::new()
@@ -71,14 +78,24 @@ impl SettingsThread {
         Ok(Self(Arc::new(Handle {
             requests: Some(requests),
             thread: Some(thread),
-            running: parsed,
+            fallbacks: parsed.fallbacks,
             state,
             files,
         })))
     }
 
-    pub(crate) fn running(&self) -> &Parsed {
-        &self.0.running
+    pub(crate) fn fallbacks(&self) -> Fallbacks {
+        self.0.fallbacks.clone()
+    }
+
+    /// How long pause, resume, stop, seek and skip take to fade now.
+    pub(crate) fn fade(&self) -> Duration {
+        self.0.state.borrow().running.fade()
+    }
+
+    /// How long a track that ends by itself overlaps the next now; zero is gapless.
+    pub(crate) fn crossfade(&self) -> Duration {
+        self.0.state.borrow().running.crossfade()
     }
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<SettingsState> {
@@ -119,6 +136,9 @@ struct Owner {
     fallbacks: Fallbacks,
     state: watch::Sender<SettingsState>,
     files: watch::Sender<(Format, String)>,
+    /// The player thread's inbox. It is unbounded, so that playback never waits for this
+    /// thread, nor this thread for it.
+    player: mpsc::UnboundedSender<Message>,
 }
 
 impl Owner {
@@ -178,7 +198,18 @@ impl Owner {
         let format = Format::parse(&text, &self.fallbacks)
             .expect("a table says what a name stands for, not whether a format parses");
         self.files.send_replace((format, text.clone()));
+        // Before the reply and the watch, so that what is asked of the player in answer to
+        // either comes after.
+        let fades = Message::Fades {
+            fade: saved.values.fade(),
+            crossfade: saved.values.crossfade(),
+        };
+        if self.player.send(fades).is_err() {
+            tracing::debug!("the player thread has exited");
+        }
         self.state.send_modify(|state| {
+            state.running.fade_ms = saved.values.fade_ms;
+            state.running.crossfade_seconds = saved.values.crossfade_seconds;
             state.saved = saved.values;
             state.running.files_format = text;
             state.problem = None;
