@@ -17,7 +17,7 @@ use gpui_kit::{
     Styled as _, Subscription, WeakEntity, Window, div,
 };
 
-use super::{Outcome, SettingsView};
+use super::{Cause, Outcome, SettingsView};
 
 /// A name and its chain, as `[fallbacks]` writes them.
 type Entry = (String, Vec<String>);
@@ -220,16 +220,6 @@ pub(super) struct Rows {
     saving: u32,
 }
 
-/// What asked for a save.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cause {
-    /// A box that is done with. When the save fails, the text stays, to be saved again.
-    Typed,
-    /// A button, which took rows away or put others in. When the save fails, the file's rows
-    /// come back, so that the page shows what the file holds.
-    Button,
-}
-
 /// A row as it is drawn.
 enum Drawn {
     Locked(Entry),
@@ -267,13 +257,13 @@ impl SettingsView {
         }
     }
 
-    /// Saves the table the rows ask for, if it is not what the file has.
+    /// Saves the table the rows ask for, if it is not what the file has. When that fails, what
+    /// was typed stays, to be saved again, but after a button the file's rows come back, so
+    /// that the page shows what the file holds.
     fn save_table(&mut self, cause: Cause, cx: &Context<Self>) {
         if self.receiver.borrow().problem.is_some() {
             return;
         }
-        // Rows that do not yet stand for the file, before the first frame or once it has been
-        // found changed, have nothing typed in them to save.
         if cause == Cause::Typed && self.table.seen.is_none() {
             return;
         }

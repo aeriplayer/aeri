@@ -228,6 +228,16 @@ enum Outcome {
     Failed,
 }
 
+/// What asked for a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// A box that is done with. One that does not yet stand for the file, before the first
+    /// frame or once the file has been found changed, has nothing typed in it to save.
+    Typed,
+    /// A button, which put something else in the box or took rows away.
+    Button,
+}
+
 /// The box of one setting.
 struct Field {
     input: Entity<InputState>,
@@ -308,7 +318,9 @@ impl SettingsView {
         });
         let events = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => this.typed(key, cx),
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.save(key, cx),
+            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                this.save(key, Cause::Typed, cx);
+            }
             InputEvent::Focus => {}
         });
         Field {
@@ -326,7 +338,7 @@ impl SettingsView {
 
     /// Saves what is typed and not yet saved.
     fn commit(&mut self, cx: &mut Context<Self>) {
-        self.save(Key::FilesFormat, cx);
+        self.save(Key::FilesFormat, Cause::Typed, cx);
         self.commit_table(cx);
     }
 
@@ -335,17 +347,20 @@ impl SettingsView {
         let text = self.fields[key as usize].input.read(cx).value();
         self.fields[key as usize].mistake = key.change(&text, &self.fallbacks).err();
         if key.longest().is_some() {
-            self.save(key, cx);
+            self.save(key, Cause::Typed, cx);
         }
         cx.notify();
     }
 
     /// Saves what the box of `key` holds, if it is valid and not what the file has.
-    fn save(&mut self, key: Key, cx: &Context<Self>) {
+    fn save(&mut self, key: Key, cause: Cause, cx: &Context<Self>) {
         if self.receiver.borrow().problem.is_some() {
             return;
         }
         let field = &mut self.fields[key as usize];
+        if cause == Cause::Typed && field.seen.is_none() {
+            return;
+        }
         let text = field.input.read(cx).value().to_string();
         if field.seen.as_ref() == Some(&text) {
             return;
@@ -421,7 +436,7 @@ impl SettingsView {
         field
             .input
             .update(cx, |input, cx| input.set_value(default, window, cx));
-        self.save(key, cx);
+        self.save(key, Cause::Button, cx);
         cx.notify();
     }
 
