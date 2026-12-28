@@ -13,7 +13,8 @@
 //! [`Player::measure_replay_gain`] answers it with.
 //!
 //! A [`Listener`] does for another `aeri` command, sent with [`send_command`], what a frontend
-//! would ask of the [`Player`].
+//! would ask of the [`Player`]. [`Player::play_paths`] opens the files a user names, and
+//! [`open_or_hand_over`] is how a second aeri gives them to the one already running.
 //!
 //! The player also owns the library and keeps its playlists, queue and state in it
 //!.
@@ -74,12 +75,16 @@ pub use health::{AlbumField, Finding, FindingKind, HealthReport, tag_findings};
 pub use ids::{EntryId, Item, PlaylistId, Position, QueueId, Queued, Upcoming};
 pub use locations::{LocationError, default_database, default_settings, prepare_database};
 pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};
-pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, is_playlist, read_paths};
+pub use paths::{
+    LeftOut, OpenPathsError, Opening, PathKind, PathRead, ReadPathsError, files_to_open,
+    is_playlist, read_paths,
+};
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
 pub use remote::{
-    BadRequest, Heard, ListenError, Listener, RemoteCommand, RemoteError, RemoteRequest,
-    RemoteStatus, VolumeChange, read_request, remote_status, send_command,
+    BadRequest, HandOverError, Heard, ListenError, Listener, Reached, RemoteCommand, RemoteError,
+    RemoteOpened, RemotePlay, RemoteRequest, RemoteStatus, VolumeChange, open_or_hand_over,
+    read_request, remote_play, remote_queue, remote_reach, remote_status, send_command,
 };
 pub use replay_gain::{
     Album, AlbumBy, ReplayGainOptions, ReplayGainPlan, ReplayGainReport, Unmeasured,

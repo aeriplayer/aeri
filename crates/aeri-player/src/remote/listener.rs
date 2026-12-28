@@ -17,17 +17,18 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use aeri_core::{PlaybackState, Printable, Transport};
+use aeri_core::{PlaybackState, Printable, Track, Transport};
 use aeri_script::Format;
 
 use super::{
-    Heard, RemoteCommand, RemoteRequest, RemoteStatus, Response, VolumeChange, line_of,
+    Heard, RemoteCommand, RemotePlay, RemoteRequest, RemoteStatus, Response, VolumeChange, line_of,
     read_request,
 };
 use crate::block_on::block_on;
 use crate::error::PlayerError;
 use crate::ids::Item;
 use crate::lock::beside;
+use crate::paths::{OpenPathsError, Opening, files_to_open};
 use crate::player::Player;
 use crate::state::place;
 use crate::volume::{VOLUME_STEP_DB, step_volume};
@@ -35,8 +36,9 @@ use crate::volume::{VOLUME_STEP_DB, step_volume};
 /// How long a sender has to say what it wants, and to take the answer.
 const SENDER_PATIENCE: Duration = Duration::from_secs(10);
 
-/// The most a request may be. What is longer is cut off and so is no request.
-const LONGEST_REQUEST: u64 = 1 << 20;
+/// The most a request may be. What is longer is cut off and so is no request. It holds every
+/// path a command line can, however each has to be written.
+const LONGEST_REQUEST: u64 = 16 << 20;
 
 /// Why a [`Listener`] could not be started. The player is as it was.
 #[derive(Debug, thiserror::Error)]
@@ -260,11 +262,113 @@ fn answer(asked: RemoteRequest, player: &Player) -> Response {
             escape_values,
         } => match Format::parse(&format, &player.fallbacks()) {
             Ok(format) => Response::Status(status(player, &format, escape_values).into()),
-            Err(error) => Response::BadFormat {
-                why: error.kind.to_string(),
-                span: error.span,
-            },
+            Err(error) => bad_format(error),
         },
+        RemoteRequest::Play(asked) => match Format::parse(&asked.format, &player.fallbacks()) {
+            Ok(format) => block_on(play(asked, player, &format)),
+            Err(error) => bad_format(error),
+        },
+        RemoteRequest::Queue(paths) => block_on(queue(paths, player)),
+    }
+}
+
+fn bad_format(error: aeri_script::ParseError) -> Response {
+    Response::BadFormat {
+        why: error.kind.to_string(),
+        span: error.span,
+    }
+}
+
+/// Opens or resumes as `aeri play` does, and names what started.
+async fn play(asked: RemotePlay, player: &Player, format: &Format) -> Response {
+    // With no paths there is nothing to read.
+    let Opening { left_out, outcome } = files_to_open(asked.paths.clone()).await;
+    // What is named is read first, so that a wrong path changes nothing.
+    let done = match outcome {
+        Ok(files) => start(&asked, files, player).await,
+        Err(error) => Err(error),
+    };
+    Response::Opened {
+        left_out: left_out
+            .iter()
+            .map(|left_out| with_causes(left_out))
+            .collect(),
+        outcome: match done {
+            Ok(()) => Ok(heard(player, format, asked.escape_values)),
+            Err(error) => Err(why_not("play", &error)),
+        },
+    }
+}
+
+async fn start(
+    asked: &RemotePlay,
+    files: Vec<PathBuf>,
+    player: &Player,
+) -> Result<(), OpenPathsError> {
+    if let Some(order) = asked.order {
+        player.set_order(order).await?;
+    }
+    if let Some(volume) = asked.volume {
+        player.set_volume(volume).await?;
+    }
+    if let Some(mode) = asked.replay_gain {
+        player.set_replay_gain(mode).await?;
+    }
+    if files.is_empty() {
+        player.play().await?;
+    } else {
+        player.play_files(files).await?;
+    }
+    Ok(())
+}
+
+async fn queue(paths: Vec<PathBuf>, player: &Player) -> Response {
+    let Opening { left_out, outcome } = files_to_open(paths).await;
+    let done = match outcome {
+        Ok(files) => player
+            .enqueue_files(files, None)
+            .await
+            .map_err(OpenPathsError::from),
+        Err(error) => Err(error),
+    };
+    Response::Opened {
+        left_out: left_out
+            .iter()
+            .map(|left_out| with_causes(left_out))
+            .collect(),
+        outcome: done
+            .map(|()| None)
+            .map_err(|error| why_not("queue", &error)),
+    }
+}
+
+/// Why nothing was done, as `aeri play` says it of its own player.
+fn why_not(verb: &str, error: &OpenPathsError) -> String {
+    let why = with_causes(error);
+    match error {
+        OpenPathsError::LeftOut(_) => format!("cannot {verb}: {why}"),
+        OpenPathsError::Player(PlayerError::NothingToPlay) => {
+            "nothing to play: give some files, or scan a directory first".to_owned()
+        }
+        OpenPathsError::Player(PlayerError::CannotPlay { .. } | PlayerError::Engine(_)) => {
+            format!("nothing could be played: {why}")
+        }
+        _ => why,
+    }
+}
+
+/// The track that is current, named by `format`.
+fn heard(player: &Player, format: &Format, escape_values: bool) -> Option<String> {
+    let state = player.subscribe().borrow().clone();
+    let track = state.track(state.current.as_ref()?)?;
+    Some(named(format, track, escape_values))
+}
+
+fn named(format: &Format, track: &Track, escape_values: bool) -> String {
+    if escape_values {
+        format.render_with(track, |value| Printable(value).to_string())
+    } else {
+        format.render(track)
     }
 }
 
@@ -279,11 +383,7 @@ fn status(player: &Player, format: &Format, escape_values: bool) -> RemoteStatus
             position,
             ..
         } => Some(Heard {
-            track: if escape_values {
-                format.render_with(&track, |value| Printable(value).to_string())
-            } else {
-                format.render(&track)
-            },
+            track: named(format, &track, escape_values),
             paused: transport == Transport::Paused,
             position,
         }),

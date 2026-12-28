@@ -520,7 +520,7 @@ fn reasons(error: &ApplyError) -> Vec<String> {
 }
 
 /// An error and its causes on one line.
-fn causes(error: &dyn Error) -> String {
+pub(crate) fn causes(error: &dyn Error) -> String {
     iter::successors(Some(error), |&error| error.source())
         .map(ToString::to_string)
         .collect::<Vec<_>>()

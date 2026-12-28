@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_player::{
-    ChangeSet, FileAction, Job, JobKind, PathKind, PlayerError, PlaylistId, ReplayGainOptions,
-    ReplayGainPlan, TagEdits, TagSelection, read_paths,
+    ChangeSet, FileAction, Job, JobKind, PlayerError, PlaylistId, ReplayGainOptions,
+    ReplayGainPlan, TagEdits, TagSelection,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::sync::watch;
@@ -374,31 +374,6 @@ pub(crate) async fn autoplaylist(
         .map_or(0, |list| list.len());
     writeln!(io::stdout(), "{}", output::autoplaylist(count, name))?;
     Ok(())
-}
-
-/// The files `aeri play` was given, in the order given.
-///
-/// What is inside a folder or a playlist may be left out, and is named on standard error. A named
-/// path that gives nothing is an error, so it is reported before any audio opens.
-pub(crate) async fn files_to_play(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for (input, read) in inputs.iter().zip(read_paths(inputs.to_vec()).await?) {
-        let read = read.context("cannot play")?;
-        for left_out in read.left_out {
-            let why = format!("{:#}", anyhow::Error::new(left_out));
-            writeln!(io::stderr(), "{}", output::skipped(&why))?;
-        }
-        if read.files.is_empty() {
-            match read.kind {
-                PathKind::Folder => bail!("no playable files in {}", input.display()),
-                PathKind::File | PathKind::Playlist => {
-                    bail!("{} lists nothing to play", input.display())
-                }
-            }
-        }
-        files.extend(read.files);
-    }
-    Ok(files)
 }
 
 pub(crate) async fn import(player: &aeri_player::Player, file: &Path) -> Result<()> {

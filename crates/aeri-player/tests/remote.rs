@@ -2,8 +2,12 @@
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
+    #[cfg(target_os = "linux")]
+    use std::ffi::OsStr;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::num::NonZeroUsize;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
@@ -11,12 +15,14 @@ mod tests {
     use std::time::Duration;
 
     use aeri_core::{
-        FieldName, PlaybackOrder, PlaybackState, Source, Tags, Track, Transport, Volume,
+        FieldName, PlaybackOrder, PlaybackState, ReplayGainMode, Source, Tags, Track, Transport,
+        Volume,
     };
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
-        Item, Listener, Player, RemoteCommand, RemoteError, RemoteStatus, Seek, VolumeChange,
-        read_request, remote_status, send_command,
+        Item, Listener, Player, PlayerError, Reached, RemoteCommand, RemoteError, RemotePlay,
+        RemoteStatus, Seek, VolumeChange, open_or_hand_over, read_request, remote_play,
+        remote_queue, remote_status, send_command,
     };
     use tokio::time::timeout;
 
@@ -500,5 +506,276 @@ mod tests {
         });
 
         assert!(!socket(&directory.path().join("library.db")).exists());
+    }
+
+    /// A listening player that reads real files, and a folder to put them in.
+    struct Opening {
+        directory: tempfile::TempDir,
+        player: Player,
+        _listener: Listener,
+    }
+
+    impl Opening {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().expect("the directory is created");
+            let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+            sink.observer().hold();
+            let player = Player::with_fake_sink_opening(
+                sink,
+                7,
+                &directory.path().join("library.db"),
+                aeri_engine::open_file,
+            )
+            .expect("the player opens");
+            let listener = Listener::start(player.clone()).expect("the player listens");
+            Self {
+                directory,
+                player,
+                _listener: listener,
+            }
+        }
+
+        fn database(&self) -> PathBuf {
+            self.directory.path().join("library.db")
+        }
+
+        /// Copies a fixture to `to`, and names it as the library does.
+        fn put(&self, to: impl AsRef<Path>) -> PathBuf {
+            let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aeri-library/tests/fixtures/no-tags.flac");
+            let path = self.directory.path().join(to);
+            fs_err::copy(from, &path).expect("the fixture is copied");
+            fs_err::canonicalize(path).expect("it is there")
+        }
+
+        fn heard(&self) -> Option<PathBuf> {
+            let state = self.player.subscribe().borrow().clone();
+            let track = state.track(state.current.as_ref()?)?;
+            track.source.file().map(Path::to_owned)
+        }
+
+        fn queued(&self) -> Vec<PathBuf> {
+            let state = self.player.subscribe().borrow().clone();
+            state
+                .queue
+                .iter()
+                .filter_map(|queued| state.track(&queued.item)?.source.file())
+                .map(Path::to_owned)
+                .collect()
+        }
+    }
+
+    fn to_play(paths: Vec<PathBuf>) -> RemotePlay {
+        RemotePlay {
+            paths,
+            order: None,
+            volume: None,
+            replay_gain: None,
+            format: "<{filename}>".to_owned(),
+            escape_values: false,
+        }
+    }
+
+    #[test]
+    fn what_is_sent_to_play_starts_with_what_was_asked_and_is_named() {
+        let rig = Opening::new();
+        let song = rig.put("song.flac");
+
+        let request = RemotePlay {
+            order: Some(PlaybackOrder::Shuffle),
+            volume: Some(Volume::from_db(-6.0)),
+            replay_gain: Some(ReplayGainMode::Track),
+            ..to_play(vec![song.clone()])
+        };
+        let opened = remote_play(&rig.database(), &request).expect("it is answered");
+
+        assert_eq!(opened.left_out, [] as [String; 0]);
+        assert_eq!(opened.outcome, Ok(Some("<song>".to_owned())));
+        assert_eq!(rig.heard(), Some(song));
+        let state = rig.player.subscribe().borrow().clone();
+        assert_eq!(state.order, PlaybackOrder::Shuffle);
+        assert_eq!(state.volume, Volume::from_db(-6.0));
+        assert_eq!(state.replay_gain, ReplayGainMode::Track);
+    }
+
+    // macOS refuses to make such a file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_that_is_not_utf8_opens_that_file() {
+        let rig = Opening::new();
+        let odd = rig.put(OsStr::from_bytes(b"odd\xff.flac"));
+
+        let opened = remote_play(&rig.database(), &to_play(vec![odd.clone()])).expect("answered");
+
+        opened.outcome.expect("it plays");
+        assert_eq!(rig.heard(), Some(odd));
+    }
+
+    #[test]
+    fn a_relative_path_is_the_senders() {
+        let rig = Opening::new();
+        let missing = Path::new("no-such-folder/song.flac");
+
+        let opened =
+            remote_play(&rig.database(), &to_play(vec![missing.to_owned()])).expect("answered");
+
+        let why = opened.outcome.expect_err("it is not there");
+        let whole = std::path::absolute(missing).expect("there is a current directory");
+        assert!(why.contains(&whole.display().to_string()), "{why}");
+        assert!(why.starts_with("cannot play: cannot read "), "{why}");
+    }
+
+    #[test]
+    fn a_wrong_format_is_told_before_anything_is_opened() {
+        let rig = Opening::new();
+        let request = RemotePlay {
+            format: "{shout(title)}".to_owned(),
+            ..to_play(vec![rig.put("song.flac")])
+        };
+
+        let refused = remote_play(&rig.database(), &request).expect_err("the format is wrong");
+
+        assert!(
+            matches!(refused, RemoteError::BadFormat { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(rig.heard(), None);
+    }
+
+    #[test]
+    fn with_no_paths_the_running_player_resumes_or_says_there_is_nothing() {
+        let rig = Opening::new();
+
+        let opened = remote_play(&rig.database(), &to_play(Vec::new())).expect("answered");
+
+        assert_eq!(
+            opened.outcome,
+            Err("nothing to play: give some files, or scan a directory first".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn what_is_queued_waits_and_starts_nothing() {
+        let rig = Opening::new();
+        let song = rig.put("song.flac");
+        let list = rig.directory.path().join("list.m3u8");
+        fs_err::write(&list, "http://example.com/stream\nsong.flac\n").expect("written");
+
+        let queued = remote_queue(&rig.database(), &[list]).expect("answered");
+
+        assert_eq!(queued.outcome, Ok(None));
+        assert_eq!(queued.left_out.len(), 1, "{:?}", queued.left_out);
+        assert_eq!(rig.queued(), [song]);
+        assert_eq!(rig.heard(), None);
+    }
+
+    fn hold_the_lock(database: &Path) -> fs_err::File {
+        let lock = fs_err::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(database.with_extension("db.lock"))
+            .expect("the lock file");
+        lock.try_lock().expect("nobody else holds it");
+        lock
+    }
+
+    fn open_plainly(database: &Path) -> Result<Player, PlayerError> {
+        let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+        Player::with_fake_sink(sink, 7, database)
+    }
+
+    #[test]
+    fn a_second_aeri_waits_out_one_that_is_quitting_and_opens_the_database_itself() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let mut held = Some(hold_the_lock(&database));
+        let mut asked = 0;
+
+        let reached = open_or_hand_over(
+            || open_plainly(&database),
+            || {
+                asked += 1;
+                if asked == 3 {
+                    drop(held.take());
+                }
+                send_command(&database, RemoteCommand::Stop)
+            },
+        )
+        .expect("it gets there");
+
+        assert!(matches!(reached, Reached::Here(_)), "{reached:?}");
+    }
+
+    #[test]
+    fn a_second_aeri_waits_for_one_that_is_still_opening() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let (first, _observer) = open(&database);
+        let mut listener = None;
+        let mut asked = 0;
+
+        let reached = open_or_hand_over(
+            || open_plainly(&database),
+            || {
+                asked += 1;
+                if asked == 3 {
+                    listener = Some(Listener::start(first.clone()).expect("it listens"));
+                }
+                send_command(&database, RemoteCommand::Stop)
+            },
+        )
+        .expect("it gets there");
+
+        assert!(matches!(reached, Reached::There(())), "{reached:?}");
+        assert!(listener.is_some(), "answered before anything listened");
+    }
+
+    #[test]
+    fn an_answer_that_never_comes_is_asked_for_again() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let _held = hold_the_lock(&database);
+        // As a listener that quits does: it takes the connection and closes it unanswered.
+        let quitting = UnixListener::bind(socket(&database)).expect("bound");
+        let server = std::thread::Builder::new()
+            .name("test-quitter".into())
+            .spawn(move || {
+                drop(quitting.accept().expect("the first try"));
+                let (mut second, _) = quitting.accept().expect("the second try");
+                let mut line = String::new();
+                BufReader::new(&second).read_line(&mut line).expect("asked");
+                second.write_all(b"\"done\"\n").expect("answered");
+            })
+            .expect("the thread starts");
+
+        let reached = open_or_hand_over(
+            || open_plainly(&database),
+            || send_command(&database, RemoteCommand::Stop),
+        )
+        .expect("it gets there");
+
+        assert!(matches!(reached, Reached::There(())), "{reached:?}");
+        server.join().expect("no panic");
+    }
+
+    #[test]
+    fn a_database_that_nobody_answers_for_is_said_to_be_busy() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let _held = hold_the_lock(&database);
+
+        let refused = open_or_hand_over(
+            || open_plainly(&database),
+            || send_command(&database, RemoteCommand::Stop),
+        )
+        .expect_err("nobody will");
+
+        assert!(
+            refused
+                .to_string()
+                .starts_with("aeri is busy with another command"),
+            "{refused}"
+        );
     }
 }

@@ -112,6 +112,11 @@ pub(crate) enum Command {
     /// s stops after the current track, or cancels that; q quits.
     ///
     /// `aeri pause`, `toggle`, `stop`, `next` and `previous` in another terminal control it.
+    ///
+    /// While `aeri-gui` or another `aeri play` runs on the same `--database`, the paths, the
+    /// order, the volume, `--replaygain` and `--format` go to it instead: it replaces what is in
+    /// its playlist `play` and plays that, and this command says what started and exits.
+    /// `--config` is refused then, because the running aeri has its settings already.
     Play {
         /// Files to play, directories to search for them, and `.m3u` or `.m3u8` playlists.
         #[arg(value_name = "PATH")]
@@ -132,6 +137,15 @@ pub(crate) enum Command {
         /// How each track is named when it starts, as a format such as `{artist} - {title}`.
         #[arg(long, value_name = "FORMAT")]
         format: Option<String>,
+    },
+
+    /// Add files to the end of the running aeri's queue. Nothing starts when it is stopped.
+    ///
+    /// The running aeri is `aeri-gui`, or `aeri play` on the same `--database`.
+    Queue {
+        /// Files, directories to search for them, and `.m3u` or `.m3u8` playlists.
+        #[arg(value_name = "PATH", required = true)]
+        paths: Vec<PathBuf>,
     },
 
     #[command(flatten)]

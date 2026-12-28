@@ -10,6 +10,7 @@ use std::thread;
 use aeri_core::{Codec, Source};
 use tokio::sync::oneshot;
 
+use crate::error::PlayerError;
 use crate::m3u::{M3u, SkippedLine, parse_m3u};
 
 const PLAYLISTS: &[&str] = &["m3u", "m3u8"];
@@ -73,6 +74,61 @@ pub enum ReadPathsError {
     /// The thread that reads ended without an answer.
     #[error("reading the files stopped unexpectedly")]
     Stopped,
+}
+
+/// What opening named paths came to. It is read as far as it went: what was left out is named
+/// even when the rest came to nothing.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Opening<T> {
+    /// What inside the folders and playlists named was left out.
+    pub left_out: Vec<LeftOut>,
+    /// What came of it.
+    pub outcome: Result<T, OpenPathsError>,
+}
+
+/// Why named paths could not be opened.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum OpenPathsError {
+    /// They could not be read.
+    #[error(transparent)]
+    Read(#[from] ReadPathsError),
+    /// A named path is itself left out.
+    #[error(transparent)]
+    LeftOut(#[from] LeftOut),
+    /// A named folder holds no audio file.
+    #[error("no playable files in {}", .0.display())]
+    NoneInFolder(PathBuf),
+    /// A named playlist gives no file.
+    #[error("{} lists nothing to play", .0.display())]
+    ListsNothing(PathBuf),
+    /// The player could not do it.
+    #[error(transparent)]
+    Player(#[from] PlayerError),
+}
+
+/// The files of `inputs`, to play or queue them all: each of `inputs` must give some.
+pub async fn files_to_open(inputs: Vec<PathBuf>) -> Opening<Vec<PathBuf>> {
+    let mut left_out = Vec::new();
+    let outcome = async {
+        let mut files = Vec::new();
+        let reads = read_paths(inputs.clone()).await?;
+        for (input, read) in inputs.into_iter().zip(reads) {
+            let read = read?;
+            left_out.extend(read.left_out);
+            if read.files.is_empty() {
+                return Err(match read.kind {
+                    PathKind::Folder => OpenPathsError::NoneInFolder(input),
+                    PathKind::File | PathKind::Playlist => OpenPathsError::ListsNothing(input),
+                });
+            }
+            files.extend(read.files);
+        }
+        Ok(files)
+    }
+    .await;
+    Opening { left_out, outcome }
 }
 
 /// Reads each of `inputs`, in the order given: one result for each, `Err` when the input itself

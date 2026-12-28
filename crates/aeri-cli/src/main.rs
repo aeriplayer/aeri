@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
 use aeri_player::{
-    FileAction, Listener, Player, PlayerConfig, PlayerError, PlaylistId, RemoteCommand,
-    RemoteError, ReplayGainOptions,
+    FileAction, HandOverError, Listener, OpenPathsError, Opening, Player, PlayerConfig,
+    PlayerError, Reached, RemoteCommand, RemoteError, RemoteOpened, RemotePlay, ReplayGainOptions,
 };
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
@@ -131,6 +131,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Scan { directory } => {
             commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
         }
+        Command::Queue { paths } => queue(cli.database, &paths),
         Command::Control(control) => remote(cli.database, control.into()),
         Command::Status { format } => status(cli.database, format.as_deref()),
         Command::Restore { copy } => commands::restore(&database_or_default(cli.database)?, copy),
@@ -162,13 +163,88 @@ async fn open_and_play(
     format: Option<String>,
 ) -> Result<()> {
     // Report a bad path before opening the library or the audio device.
-    let files = commands::files_to_play(paths).await?;
-    let player = open(database, config)?;
-    let format = script::format(
-        format.as_deref().unwrap_or(script::DEFAULT_FORMAT),
-        &player.fallbacks(),
-    )?;
-    play(&player, files, flags, &format).await
+    // With no paths there is nothing to read.
+    let Opening {
+        left_out, outcome, ..
+    } = aeri_player::files_to_open(paths.to_vec()).await;
+    let files = match outcome {
+        Ok(files) => files,
+        Err(error) => {
+            report_left_out(left_out.iter().map(|left_out| output::causes(left_out)))?;
+            return Err(match error {
+                error @ OpenPathsError::LeftOut(_) => {
+                    anyhow::Error::new(error).context("cannot play")
+                }
+                error => error.into(),
+            });
+        }
+    };
+
+    let format = format.as_deref().unwrap_or(script::DEFAULT_FORMAT);
+    let path = database_or_default(database.clone())?;
+    let settings = config_or_default(config.clone())?;
+    let settings = PlayerConfig::new(aeri_player::prepare_database(path.clone())?, settings);
+    let asked = RemotePlay {
+        paths: paths.to_vec(),
+        order: flags.order.map(Into::into),
+        volume: flags.volume.map(Volume::from_db),
+        replay_gain: flags.replaygain.map(Into::into),
+        format: format.to_owned(),
+        escape_values: io::stdout().is_terminal(),
+    };
+    let reached = aeri_player::open_or_hand_over(
+        || Player::open(settings.clone()),
+        || {
+            if config.is_some() {
+                aeri_player::remote_reach(&path)?;
+                return Err(RemoteError::Refused(
+                    "the running aeri has its settings already, so --config cannot be used; \
+                     leave it out"
+                        .to_owned(),
+                ));
+            }
+            aeri_player::remote_play(&path, &asked)
+        },
+    );
+    match reached {
+        Ok(Reached::Here(player)) => {
+            report_left_out(left_out.iter().map(|left_out| output::causes(left_out)))?;
+            let format = script::format(format, &player.fallbacks())?;
+            play(&player, files, flags, &format).await
+        }
+        Ok(Reached::There(opened)) => handed_over(opened),
+        Err(HandOverError::Open(error)) => Err(cannot_start(error, database.as_deref())),
+        Err(HandOverError::Remote(RemoteError::BadFormat { span, why })) => {
+            Err(script::rejected(format, span, &why).into())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Says on stderr what was left out of what was named.
+fn report_left_out(reasons: impl IntoIterator<Item = String>) -> io::Result<()> {
+    let mut stderr = io::stderr();
+    for why in reasons {
+        writeln!(stderr, "{}", output::skipped(&why))?;
+    }
+    Ok(())
+}
+
+/// Says what the running aeri made of the files it was sent.
+fn handed_over(opened: RemoteOpened) -> Result<()> {
+    report_left_out(opened.left_out)?;
+    if let Some(started) = opened.outcome.map_err(anyhow::Error::msg)? {
+        writeln!(io::stdout(), "{started}")?;
+    }
+    Ok(())
+}
+
+/// Adds the files of `paths` to the queue of the aeri running on the database at `database`.
+fn queue(database: Option<PathBuf>, paths: &[PathBuf]) -> Result<()> {
+    handed_over(aeri_player::remote_queue(
+        &database_or_default(database)?,
+        paths,
+    )?)
 }
 
 async fn reconnect(player: &Player, named: Option<args::Named>, write: bool) -> Result<()> {
@@ -192,26 +268,34 @@ async fn relocate(
 fn open(database: Option<PathBuf>, config: Option<PathBuf>) -> Result<Player> {
     let named = database.clone();
     let database = database_or_default(database)?;
-    let config = match config {
-        Some(path) => path,
-        None => aeri_player::default_settings()?,
-    };
+    let config = config_or_default(config)?;
     Player::open(PlayerConfig::new(
         aeri_player::prepare_database(database)?,
         config,
     ))
-    .map_err(|error| {
-        let hint = error.restore_may_help().then(|| {
-            format!(
-                "; `{}` lists the copies of the database that can be put back",
-                output::restore_command(named.as_deref())
-            )
-        });
-        anyhow::Error::new(error).context(format!(
-            "cannot start the player{}",
-            hint.unwrap_or_default()
-        ))
-    })
+    .map_err(|error| cannot_start(error, named.as_deref()))
+}
+
+/// Why no player started on the database named on the command line, if one was.
+fn cannot_start(error: PlayerError, named: Option<&Path>) -> anyhow::Error {
+    let hint = error.restore_may_help().then(|| {
+        format!(
+            "; `{}` lists the copies of the database that can be put back",
+            output::restore_command(named)
+        )
+    });
+    anyhow::Error::new(error).context(format!(
+        "cannot start the player{}",
+        hint.unwrap_or_default()
+    ))
+}
+
+/// The settings file named on the command line, or the one at its default place.
+fn config_or_default(config: Option<PathBuf>) -> Result<PathBuf> {
+    match config {
+        Some(path) => Ok(path),
+        None => Ok(aeri_player::default_settings()?),
+    }
 }
 
 /// Tells the aeri running on the database at `database` to do `command`.
@@ -299,9 +383,6 @@ fn newly_started<'a>(
     }
 }
 
-/// The playlist that `play` with paths makes, emptied each time so that runs do not pile up.
-const RUN_PLAYLIST: &str = "play";
-
 /// What `play` was asked to set before it starts.
 #[derive(Debug, Clone, Copy)]
 struct Flags {
@@ -318,8 +399,9 @@ async fn play(
 ) -> Result<()> {
     let mut playback = player.playback();
     let mut roster = player.subscribe();
-    start(player, files, flags).await?;
+    // Listening first, so that another aeri is answered while the files are opened.
     let _listener = listen(player);
+    start(player, files, flags).await?;
 
     // Keys only when a person is typing: with input piped in there is no keyboard to read.
     let (keys, mut pressed) = if io::stdin().is_terminal() {
@@ -425,34 +507,12 @@ async fn start(player: &Player, files: Vec<PathBuf>, flags: Flags) -> Result<()>
             result => Ok(result?),
         };
     }
-    let playlist = run_playlist(player).await?;
-    let entries = player.append(playlist, files).await?;
-    let first = entries.first().context("nothing could be played")?;
-    player.set_active(playlist).await?;
-    player
-        .play_entry(playlist, *first)
-        .await
-        .context("nothing could be played")?;
-    Ok(())
-}
-
-/// The playlist for this run: the one left by an earlier run, emptied, or a new one.
-async fn run_playlist(player: &Player) -> Result<PlaylistId> {
-    let earlier = player
-        .subscribe()
-        .borrow()
-        .playlists
-        .iter()
-        .find(|list| list.name() == RUN_PLAYLIST)
-        .cloned();
-    let Some(earlier) = earlier else {
-        return Ok(player.create_playlist(RUN_PLAYLIST.to_owned()).await?);
-    };
-    let entries: Vec<_> = earlier.entries().iter().map(|entry| entry.id).collect();
-    if !entries.is_empty() {
-        player.remove(earlier.id(), entries).await?;
+    match player.play_files(files).await {
+        Err(error @ (PlayerError::CannotPlay { .. } | PlayerError::Engine(_))) => {
+            Err(error).context("nothing could be played")
+        }
+        result => Ok(result?),
     }
-    Ok(earlier.id())
 }
 
 /// The next key from the keyboard, or never when there is none to read.
@@ -545,53 +605,6 @@ mod tests {
         );
     }
 
-    fn names_and_sizes(player: &Player) -> Vec<(String, usize)> {
-        player
-            .subscribe()
-            .borrow()
-            .playlists
-            .iter()
-            .map(|list| (list.name().to_owned(), list.len()))
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn the_playlist_for_a_run_is_made_once_and_emptied_each_time_after() {
-        let (player, _directory) = fake_player();
-        let other = player
-            .create_playlist("other".to_owned())
-            .await
-            .expect("runs");
-        player
-            .append_tracks(other, vec![track(PathBuf::from("x.flac"))])
-            .await
-            .expect("exists");
-
-        let first = run_playlist(&player).await.expect("made");
-        player
-            .append_tracks(
-                first,
-                vec![
-                    track(PathBuf::from("a.flac")),
-                    track(PathBuf::from("b.flac")),
-                ],
-            )
-            .await
-            .expect("exists");
-        assert_eq!(
-            names_and_sizes(&player),
-            [("other".to_owned(), 1), ("play".to_owned(), 2)]
-        );
-
-        let second = run_playlist(&player).await.expect("reused");
-
-        assert_eq!(second, first);
-        assert_eq!(
-            names_and_sizes(&player),
-            [("other".to_owned(), 1), ("play".to_owned(), 0)]
-        );
-    }
-
     #[test]
     fn playback_is_over_only_when_the_engine_is_stopped_and_the_player_has_nothing_current() {
         let song = track(PathBuf::from("a.flac"));
@@ -627,13 +640,15 @@ mod tests {
         let stopper = std::thread::Builder::new()
             .name("test-sender".into())
             .spawn(move || {
-                // Refused until `play` has started and listens.
+                // It listens before it plays, so a stop sent too soon would be played over.
                 let started = std::time::Instant::now();
-                while let Err(error) = send_command(&database, RemoteCommand::Stop) {
-                    assert!(matches!(error, RemoteError::NotRunning(_)), "{error}");
-                    assert!(started.elapsed() < Duration::from_secs(10), "{error}");
+                while !aeri_player::remote_status(&database, "", false)
+                    .is_ok_and(|status| status.heard.is_some())
+                {
+                    assert!(started.elapsed() < Duration::from_secs(10), "it plays");
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                send_command(&database, RemoteCommand::Stop).expect("it is stopped");
             })
             .expect("the thread starts");
         let flags = Flags {

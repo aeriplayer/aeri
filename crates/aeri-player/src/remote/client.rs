@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use super::{RemoteCommand, RemoteStatus, Request, Response, VERSION, line_of, wire};
+use super::{RemoteCommand, RemotePlay, RemoteStatus, Request, Response, VERSION, line_of, wire};
 use crate::lock::beside;
 
 /// Why a command did not reach the running aeri, or was refused by it.
@@ -21,6 +21,16 @@ pub enum RemoteError {
     Socket {
         /// `<database>.sock`.
         socket: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
+
+    /// A path to send is not one.
+    #[error("cannot tell where `{}` is", .path.display())]
+    Path {
+        /// The path, as it was given.
+        path: PathBuf,
         /// What the operating system said.
         #[source]
         source: io::Error,
@@ -84,12 +94,80 @@ pub fn remote_status(
     }
 }
 
+/// What a running aeri made of files it was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RemoteOpened {
+    /// What was left out of what was named, and why, a line each.
+    pub left_out: Vec<String>,
+    /// The track that started, rendered by the format asked for and `None` when none is named,
+    /// or why nothing was done.
+    pub outcome: Result<Option<String>, String>,
+}
+
+/// Asks the aeri that has `database` open to open and play what `play` names, or with no paths
+/// to resume, and waits until it has. A relative path is taken from the current directory.
+///
+/// # Errors
+///
+/// As [`remote_status`], and [`RemoteError::Path`] for a path that is empty or relative with no
+/// current directory.
+pub fn remote_play(database: &Path, play: &RemotePlay) -> Result<RemoteOpened, RemoteError> {
+    let play = RemotePlay {
+        paths: whole(&play.paths)?,
+        ..play.clone()
+    };
+    opened(database, wire::Command::play(&play))
+}
+
+/// Asks the aeri that has `database` open to add the files of `paths` to the end of its queue,
+/// and waits until it has. A relative path is taken from the current directory.
+///
+/// # Errors
+///
+/// As [`send_command`], and [`RemoteError::Path`] as [`remote_play`].
+pub fn remote_queue(database: &Path, paths: &[PathBuf]) -> Result<RemoteOpened, RemoteError> {
+    opened(database, wire::Command::queue(&whole(paths)?))
+}
+
+/// Whether an aeri is listening for `database`.
+///
+/// # Errors
+///
+/// [`RemoteError::NotRunning`] when none is, [`RemoteError::Socket`] when the socket cannot be
+/// used.
+pub fn remote_reach(database: &Path) -> Result<(), RemoteError> {
+    // Closed with nothing sent, which the listener passes over.
+    connect(&beside(database, ".sock")).map(drop)
+}
+
+/// `paths` as they are from any directory.
+fn whole(paths: &[PathBuf]) -> Result<Vec<PathBuf>, RemoteError> {
+    paths
+        .iter()
+        .map(|path| {
+            std::path::absolute(path).map_err(|source| RemoteError::Path {
+                path: path.clone(),
+                source,
+            })
+        })
+        .collect()
+}
+
+fn opened(database: &Path, command: wire::Command) -> Result<RemoteOpened, RemoteError> {
+    let (socket, response) = ask(database, command)?;
+    match response {
+        Response::Opened { left_out, outcome } => Ok(RemoteOpened { left_out, outcome }),
+        other => Err(not_the_answer(socket, other)),
+    }
+}
+
 /// Why `response` is not what was asked for.
 fn not_the_answer(socket: PathBuf, response: Response) -> RemoteError {
     match response {
         Response::Failed(why) => RemoteError::Refused(why),
         Response::BadFormat { span, why } => RemoteError::BadFormat { span, why },
-        Response::Done | Response::Status(_) => RemoteError::Socket {
+        Response::Done | Response::Status(_) | Response::Opened { .. } => RemoteError::Socket {
             socket,
             source: io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -102,19 +180,23 @@ fn not_the_answer(socket: PathBuf, response: Response) -> RemoteError {
 /// Sends `command` and reads the answer, with the socket it went through, to name in an error.
 fn ask(database: &Path, command: wire::Command) -> Result<(PathBuf, Response), RemoteError> {
     let socket = beside(database, ".sock");
-    let stream = UnixStream::connect(&socket).map_err(|source| match source.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-            RemoteError::NotRunning(source)
-        }
-        _ => RemoteError::Socket {
-            socket: socket.clone(),
-            source,
-        },
-    })?;
+    let stream = connect(&socket)?;
     match exchange(&stream, command) {
         Ok(response) => Ok((socket, response)),
         Err(source) => Err(RemoteError::Socket { socket, source }),
     }
+}
+
+fn connect(socket: &Path) -> Result<UnixStream, RemoteError> {
+    UnixStream::connect(socket).map_err(|source| match source.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+            RemoteError::NotRunning(source)
+        }
+        _ => RemoteError::Socket {
+            socket: socket.to_owned(),
+            source,
+        },
+    })
 }
 
 fn exchange(mut stream: &UnixStream, command: wire::Command) -> io::Result<Response> {
@@ -124,6 +206,11 @@ fn exchange(mut stream: &UnixStream, command: wire::Command) -> io::Result<Respo
     };
     stream.write_all(&line_of(&request)?)?;
     let mut answer = Vec::new();
-    BufReader::new(stream).read_until(b'\n', &mut answer)?;
+    if BufReader::new(stream).read_until(b'\n', &mut answer)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the running aeri closed the connection without answering",
+        ));
+    }
     Ok(serde_json::from_slice(&answer)?)
 }

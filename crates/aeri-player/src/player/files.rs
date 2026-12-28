@@ -9,7 +9,8 @@ use super::Player;
 use crate::error::{PlayerError, SequenceError};
 use crate::ids::{EntryId, PlaylistId};
 use crate::m3u::{SkippedLine, write_m3u};
-use crate::paths::{is_playlist, on_reader_thread, read_playlist};
+use crate::message::Command;
+use crate::paths::{Opening, files_to_open, is_playlist, on_reader_thread, read_playlist};
 
 /// A playlist made from a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,32 @@ pub struct Exported {
 }
 
 impl Player {
+    /// Opens what `paths` name, as [`read_paths`](crate::read_paths) reads them: replaces what is
+    /// in the playlist called `play` with their files, making it when there is none, and plays
+    /// it from the start. Every one of `paths` must give a file, or nothing is changed.
+    pub async fn play_paths(&self, paths: Vec<PathBuf>) -> Opening<()> {
+        let Opening { left_out, outcome } = files_to_open(paths).await;
+        let outcome = match outcome {
+            Ok(files) => self.play_files(files).await.map_err(Into::into),
+            Err(error) => Err(error),
+        };
+        Opening { left_out, outcome }
+    }
+
+    /// As [`play_paths`](Self::play_paths), for files already read, as
+    /// [`files_to_open`](crate::files_to_open) gives them.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::NothingToPlay`] when `files` is empty, [`PlayerError::Library`] if the
+    /// library fails, [`PlayerError::ReadOnly`] when `play` is an autoplaylist, and as
+    /// [`play_entry`](Self::play_entry) when the first file cannot be started.
+    pub async fn play_files(&self, files: Vec<PathBuf>) -> Result<(), PlayerError> {
+        let tracks = self.library.tracks(files).await?;
+        // One command, so that no other can come between emptying the playlist and starting it.
+        self.request(|reply| Command::Open { tracks, reply }).await
+    }
+
     /// Makes a playlist named after `file` (without its extension) from the paths it lists,
     /// read as [`read_paths`](crate::read_paths) reads them. A relative path is taken from the
     /// file's own directory; the library reads the tags.
