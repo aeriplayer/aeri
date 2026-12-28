@@ -7,8 +7,9 @@
 //! [`EngineEvent`]s on a channel the owner provides.
 //!
 //! A track that ends by itself runs into the next gaplessly, or overlaps it when a
-//! [crossfade](Engine::set_crossfade) is set. Each track has its own `ReplayGain` chain; the
-//! mix of the two, and everything after it, runs once.
+//! [crossfade](Engine::set_crossfade) is set and the next is not offered as
+//! [gapless](Transition::Gapless). Each track has its own `ReplayGain` chain; the mix of the
+//! two, and everything after it, runs once.
 //!
 //! The `test-util` feature re-exports the fake output sink, for tests of code that drives
 //! the real engine. It is for dev-dependencies only.

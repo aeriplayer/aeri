@@ -1271,8 +1271,8 @@ impl Actor {
         if !self.is_active() {
             return;
         }
-        let (wanted, offer) = match self.sequence.peek_next() {
-            None => (None, None),
+        let wanted = match self.sequence.peek_next() {
+            None => None,
             Some(next) => {
                 let Some(track) = self.track_at(&next.item) else {
                     return;
@@ -1280,6 +1280,21 @@ impl Actor {
                 let transition = self.decoding().map_or(Transition::Crossfade, |before| {
                     album::transition(&before, &track)
                 });
+                Some((next, transition, track))
+            }
+        };
+        // Compared before the track is copied for an offer, which most calls do not need.
+        let held = self.in_slot.as_ref();
+        if wanted
+            .as_ref()
+            .map(|(next, transition, _)| (next, *transition))
+            == held.map(|(next, transition)| (next, *transition))
+        {
+            return;
+        }
+        let (wanted, offer, handed) = match wanted {
+            None => (None, None, None),
+            Some((next, transition, track)) => {
                 let offer = Offer {
                     item: next.item.clone(),
                     place: None,
@@ -1287,19 +1302,13 @@ impl Actor {
                     track: fresh(&track),
                     unopened: false,
                 };
-                (Some((next, transition)), Some(offer))
+                let handed = Next {
+                    track: Arc::clone(&offer.track),
+                    transition,
+                };
+                (Some((next, transition)), Some(offer), Some(handed))
             }
         };
-        if wanted == self.in_slot {
-            return;
-        }
-        let handed = offer
-            .as_ref()
-            .zip(wanted.as_ref())
-            .map(|(offer, &(_, transition))| Next {
-                track: Arc::clone(&offer.track),
-                transition,
-            });
         match block_on(self.engine.set_next(handed)) {
             Ok(()) => {
                 self.in_slot = wanted;
