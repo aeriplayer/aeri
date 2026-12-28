@@ -1,8 +1,8 @@
-//! One benchmark per built-in node and one for the default chain, over a 1024-frame stereo block.
+//! One benchmark per built-in node and one for the default chains, over a 1024-frame stereo block.
 
 use aeri_core::{Channels, ReplayGain, SampleRate, StreamSpec, Volume};
 use aeri_dsp::{
-    BLOCK_FRAMES, Chain, Control, DEFAULT_CHAIN, REPLAYGAIN, Registry, TrackStart, VOLUME,
+    BLOCK_FRAMES, Chain, Control, MIX_CHAIN, REPLAYGAIN, Registry, TRACK_CHAIN, TrackStart, VOLUME,
 };
 use divan::{Bencher, black_box};
 
@@ -55,7 +55,14 @@ fn volume(bencher: Bencher<'_, '_>) {
     bench_chain(bencher, &[VOLUME]);
 }
 
+/// What the engine runs over each block of a track that plays alone.
 #[divan::bench]
 fn default_chain(bencher: Bencher<'_, '_>) {
-    bench_chain(bencher, DEFAULT_CHAIN);
+    let mut track = settled_chain(TRACK_CHAIN);
+    let mut mix = settled_chain(MIX_CHAIN);
+    let mut samples = block();
+    bencher.bench_local(|| {
+        track.process(black_box(&mut samples), channels());
+        mix.process(black_box(&mut samples), channels());
+    });
 }

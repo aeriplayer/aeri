@@ -1294,6 +1294,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_chosen_mode_applies_to_a_track_taken_gaplessly() {
+        let tagged = aeri_engine::fake_open(&track("sine-rg.flac", "").source)
+            .expect("fixtures decode")
+            .replay_gain()
+            .factor(ReplayGainMode::Track);
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine(sink);
+        engine
+            .set_replay_gain(ReplayGainMode::Track)
+            .await
+            .expect("the mode is answered");
+        engine
+            .play(track("sine.flac", "untagged"))
+            .await
+            .expect("the fixture plays");
+        engine
+            .set_next(Some(track("sine-rg.flac", "tagged")))
+            .await
+            .expect("set_next is answered");
+
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_eq!(
+            bits(&observer.played()[2 * FRAMES..]),
+            bits(&scaled(&decoded("sine-rg.flac"), tagged))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mode_change_during_playback_reaches_the_track_playing() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine(sink);
+        engine
+            .set_replay_gain(ReplayGainMode::Off)
+            .await
+            .expect("the mode is answered");
+        engine
+            .play(track("sine-rg.flac", "tagged"))
+            .await
+            .expect("the fixture plays");
+        observer.allow(1_000);
+        until(&mut state, "playing", |s| {
+            transport(s) == Some(Transport::Playing)
+        })
+        .await;
+
+        engine
+            .set_replay_gain(ReplayGainMode::Track)
+            .await
+            .expect("the mode is answered");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        let expected = decoded("sine-rg.flac");
+        let tagged = aeri_engine::fake_open(&track("sine-rg.flac", "").source)
+            .expect("fixtures decode")
+            .replay_gain()
+            .factor(ReplayGainMode::Track);
+        let from = expected.len() - 2 * 20_000;
+        assert_eq!(
+            bits(&observer.played()[from..]),
+            bits(&scaled(&expected[from..], tagged))
+        );
+    }
+
+    #[tokio::test]
     async fn a_seek_resets_the_chain_so_a_pending_volume_change_does_not_ramp() {
         let (sink, observer) = held_sink();
         let (engine, mut state, _events) = engine(sink);

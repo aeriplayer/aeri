@@ -9,10 +9,13 @@ use crate::node::{Control, DspNode, TrackStart};
 pub const REPLAYGAIN: &str = "replaygain";
 /// The registry id of the volume node.
 pub const VOLUME: &str = "volume";
-/// The built-in nodes in the order a player runs them.
+/// The built-in nodes a player runs over each track on its own, before anything else.
 ///
-/// `ReplayGain` comes first, so its peak limit is reached before volume, which only lowers.
-pub const DEFAULT_CHAIN: &[&str] = &[REPLAYGAIN, VOLUME];
+/// `ReplayGain` is each track's, and reaches its peak limit before volume, which only lowers.
+pub const TRACK_CHAIN: &[&str] = &[REPLAYGAIN];
+/// The built-in nodes a player then runs once over what is heard, however many tracks are in
+/// it. Volume is last.
+pub const MIX_CHAIN: &[&str] = &[VOLUME];
 
 #[derive(Debug)]
 pub(crate) struct ReplayGainNode {
