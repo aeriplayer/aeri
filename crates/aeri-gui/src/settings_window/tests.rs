@@ -19,6 +19,8 @@ use crate::models::Models;
 use crate::testing::{Rooted, bind_default_keys, click_id, opened, redraw};
 use crate::{menu, tokens};
 
+mod fallbacks;
+
 /// aeri's main window stood in for by an empty one, over a real player, with what the settings
 /// window needs installed as aeri installs it.
 struct Aeri<'a> {
