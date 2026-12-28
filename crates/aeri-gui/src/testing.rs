@@ -401,17 +401,22 @@ pub(crate) fn pick_from_menu(cx: &mut VisualTestContext, at: Point<Pixels>, down
 /// the id of `other`.
 pub(crate) fn playlists() -> (PlayerState, PlaylistId) {
     let seed = seed();
+    let other = add_playlists(&seed);
+    let state = seed.player.subscribe().borrow().clone();
+    (state, other)
+}
+
+/// Makes the playlists of [`playlists`] after the seed's own, and gives the id of `other`.
+pub(crate) fn add_playlists(seed: &Seed) -> PlaylistId {
     let query =
         aeri_player::Query::parse("title:a", &seed.player.fallbacks()).expect("the query parses");
-    let other = block_on(async {
+    block_on(async {
         seed.player
             .create_autoplaylist("auto".to_owned(), query)
             .await?;
         seed.player.create_playlist("other".to_owned()).await
     })
-    .expect("made");
-    let state = seed.player.subscribe().borrow().clone();
-    (state, other)
+    .expect("made")
 }
 
 /// Opens the context menu at `at` and picks from its `Add to playlist`, which is its first item:

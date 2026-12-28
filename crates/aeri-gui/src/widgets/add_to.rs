@@ -14,6 +14,9 @@ use gpui_kit::{
 use super::DragPreview;
 use crate::commands::{Command, Commands};
 
+/// What a new playlist of selected rows is called, where they have no name of their own.
+pub(crate) const SELECTION_NAME: &str = "Selection";
+
 /// Where tracks can be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Destination {

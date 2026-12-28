@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::PlaybackState;
-use aeri_player::{PlayerState, QueueId, Queued, Seek};
+use aeri_player::{PlayerState, PlaylistId, QueueId, Queued, Seek};
 use aeri_script::Fallbacks;
 use gpui_kit::{
     AppContext as _, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
@@ -15,8 +15,8 @@ use super::QueueView;
 
 use crate::commands::Command;
 use crate::testing::{
-    Library, Rig, Rooted, Seed, block_on, catalog, click, drag, labels, pick_from_menu, press,
-    redraw, rig, rig_with_library, seed, track,
+    Library, Rig, Rooted, Seed, add_playlists, add_to_playlist, block_on, catalog, click, drag,
+    labels, pick_from_menu, press, redraw, rig, rig_with_library, seed, track,
 };
 use crate::widget::Widget as _;
 
@@ -53,6 +53,12 @@ fn state_of(seed: &Seed) -> PlayerState {
 /// own, `z`.
 fn queued() -> PlayerState {
     let seed = seed();
+    queue_on(&seed);
+    state_of(&seed)
+}
+
+/// Queues what [`queued`] does.
+fn queue_on(seed: &Seed) {
     block_on(async {
         let entries = vec![seed.entries[0], seed.entries[1]];
         seed.player.enqueue(seed.playlist, entries, None).await?;
@@ -61,7 +67,6 @@ fn queued() -> PlayerState {
             .await
     })
     .expect("queued");
-    state_of(&seed)
 }
 
 /// Takes the front of the queue away, as playing it does.
@@ -174,12 +179,55 @@ fn the_menu_of_a_row_queues_it(app: &mut TestAppContext) {
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     redraw(cx);
-    for key in ["down", "down", "enter"] {
+    for key in ["down", "down", "down", "enter"] {
         cx.simulate_keystrokes(key);
         redraw(cx);
     }
 
     assert_eq!(selected_by(&harness), ["z"]);
+}
+
+/// The queue of [`queued`], with its second row and third selected, and the playlists `list`,
+/// one filled by a query, and `other`, in that tab order; and the id of `other`.
+fn queued_beside_playlists(app: &mut TestAppContext) -> (Rig, &mut VisualTestContext, PlaylistId) {
+    let seed = seed();
+    queue_on(&seed);
+    let other = add_playlists(&seed);
+    let (harness, cx) = harness(app, state_of(&seed), "");
+    click(cx, row(1));
+    press(cx, row(2), Modifiers::shift(), 1);
+    (harness, cx, other)
+}
+
+#[gpui_kit::test]
+fn the_menu_adds_the_selected_rows_to_the_playlist_picked(app: &mut TestAppContext) {
+    let (harness, cx, other) = queued_beside_playlists(app);
+
+    add_to_playlist(cx, row(2), 2);
+
+    let sent = harness.sent();
+    let [Command::Append { playlist, tracks }] = sent.as_slice() else {
+        panic!("one append, got {sent:?}");
+    };
+    assert_eq!(*playlist, other, "the autoplaylist is not offered");
+    let titles: Vec<_> = tracks.iter().filter_map(|t| t.tags.title()).collect();
+    assert_eq!(titles, ["a", "z"]);
+}
+
+#[gpui_kit::test]
+fn the_menu_makes_a_new_playlist_of_the_selected_rows(app: &mut TestAppContext) {
+    let (harness, cx, _) = queued_beside_playlists(app);
+
+    add_to_playlist(cx, row(2), 0);
+
+    let sent = harness.sent();
+    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(name, "Selection");
+    let titles: Vec<_> = tracks.iter().filter_map(|t| t.tags.title()).collect();
+    assert_eq!(titles, ["a", "z"]);
+    assert_eq!(*play, None);
 }
 
 #[gpui_kit::test]
@@ -451,9 +499,9 @@ fn play_next_queues_a_row_once_more_ahead_of_the_queue_each_time(app: &mut TestA
     let fronts = [state.queue[0].id, again.queue[0].id];
     let (harness, cx) = harness(app, state, "");
 
-    pick_from_menu(cx, row(1), 1);
+    pick_from_menu(cx, row(1), 2);
     publish(&harness, cx, |state| *state = again);
-    pick_from_menu(cx, row(1), 1);
+    pick_from_menu(cx, row(1), 2);
 
     let sent = harness.sent();
     let places: Vec<_> = sent

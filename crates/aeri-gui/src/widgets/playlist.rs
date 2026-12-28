@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
-use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged};
+use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, cell, drag_label, script};
 use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::browse::Browse;
@@ -31,9 +31,6 @@ use crate::file_drop::{self, Onto};
 use crate::models::{Models, Viewed, shown_playlist};
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
-
-/// What a playlist made from the selected rows, or from the chosen tracks, is called.
-const SELECTION_NAME: &str = "Selection";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
-use super::add_to::{self, Destination, DraggedTracks, Rearranged};
+use super::add_to::{self, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows};
 use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::commands::Command;
@@ -138,7 +138,7 @@ impl QueueView {
         self.sync(cx);
         let tracks: Arc<[_]> = self.selected_tracks(cx).cloned().collect();
         if !tracks.is_empty() {
-            let command = to.take(String::new(), tracks);
+            let command = to.take(SELECTION_NAME.to_owned(), tracks);
             self.models.commands.send(command, cx);
         }
     }
@@ -221,11 +221,14 @@ impl QueueView {
             }),
         };
         let view = cx.entity();
+        let (add, session) = (Rc::clone(&tracks.add), self.models.session.clone());
         let row = Self::drop_zone(row, Some(queued.id), cx);
         add_to::draggable(row, tracks, move |cx| {
             track_rows::drag_label(view.read(cx).selection.len())
         })
-        .context_menu(|menu, _, _| {
+        .context_menu(move |menu, window, cx| {
+            let add = Rc::clone(&add);
+            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
             track_rows::menu_items(menu).menu("Remove from queue", Box::new(RemoveSelected))
         })
         .into_any_element()
