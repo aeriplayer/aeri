@@ -42,6 +42,17 @@ cp -R target/bundle/aeri.app /Applications/
 
 Finder then offers aeri under "Open with" for FLAC, MP3 and M3U files. It does not make itself the default for any of them.
 
+On Linux, the same task makes the menu entry, its icon and the program it starts:
+
+```sh
+cargo xtask bundle
+mkdir -p ~/.local
+cp -R target/bundle/bin target/bundle/share ~/.local/
+update-desktop-database ~/.local/share/applications
+```
+
+The application menu and "Open with" then offer aeri. The menu finds `aeri-gui` only if `~/.local/bin` is on your desktop session's `PATH`.
+
 ## Use
 
 ```sh

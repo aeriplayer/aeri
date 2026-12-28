@@ -39,6 +39,13 @@ fn player(directory: &tempfile::TempDir) -> Player {
 }
 
 #[gpui_kit::test]
+fn a_window_takes_the_app_id(cx: &TestAppContext) {
+    let options = cx.update(|cx| crate::window_options(size(px(640.0), px(240.0)), cx));
+
+    assert_eq!(options.app_id.as_deref(), Some(crate::APP_ID));
+}
+
+#[gpui_kit::test]
 fn the_default_layout_builds_and_draws_in_a_window(cx: &mut TestAppContext) {
     // The player's threads wake the models while the window opens.
     cx.executor().allow_parking();

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=aeri
+GenericName=Music Player
+Comment=Play your music
+Exec=aeri-gui %F
+Icon=io.github.aeriplayer.aeri
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/flac;audio/mpeg;audio/x-mpegurl;application/vnd.apple.mpegurl;

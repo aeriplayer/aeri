@@ -139,11 +139,16 @@ jobs:
       # The icon needs Xcode 26, which the runner has but does not select. Only `actool` gets it,
       # so the binary is built as the steps above build it.
       - name: Build and check the application bundle
-        if: matrix.target == 'aarch64-apple-darwin'
         run: |
-          xcode="$(printf '%s\n' /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          export AERI_ACTOOL_DEVELOPER_DIR="$xcode/Contents/Developer"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcode="$(printf '%s\n' /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+            export AERI_ACTOOL_DEVELOPER_DIR="$xcode/Contents/Developer"
+          fi
           prek run bundle --all-files --stage manual
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get install -y --no-install-recommends desktop-file-utils
+            desktop-file-validate target/bundle/share/applications/*.desktop
+          fi
 
   coverage:
     name: coverage

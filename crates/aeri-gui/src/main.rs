@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use aeri_player::{BringForward, Player, default_log};
 use clap::Parser;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Entity, WindowBounds, WindowOptions, application, init,
-    open_window, px, size,
+    App, AppContext as _, Bounds, Entity, Pixels, Size, WindowBounds, WindowOptions, application,
+    init, open_window, px, size,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -62,6 +62,11 @@ fn start_log() {
         let _ = writeln!(std::io::stderr(), "aeri keeps no log: {reason}");
     }
 }
+
+/// aeri's id on every system: every window's app id and X11 class, the bundle identifier, and the
+/// name of the desktop entry and of its icon. It must not change: macOS would ask for its
+/// permissions again, and pinned icons would break.
+const APP_ID: &str = "io.github.aeriplayer.aeri";
 
 const FAILURE_EXTENT: Extent = Extent {
     width: 640,
@@ -128,12 +133,15 @@ fn begin(asked: &Opened) -> Result<Option<(Locations, Player)>, Failure> {
 }
 
 fn options(extent: Extent, cx: &App) -> WindowOptions {
+    let (width, height) = (f32::from(extent.width), f32::from(extent.height));
+    window_options(size(px(width), px(height)), cx)
+}
+
+/// What every window of aeri opens with: `size` in the middle of the screen, and the app id.
+fn window_options(size: Size<Pixels>, cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(f32::from(extent.width)), px(f32::from(extent.height))),
-            cx,
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
+        app_id: Some(APP_ID.to_owned()),
         ..WindowOptions::default()
     }
 }

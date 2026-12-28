@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use aeri_core::Codec;
@@ -119,6 +120,55 @@ fn the_bundle_offers_aeri_for_every_codec_and_for_m3u_without_making_it_the_defa
         .matches("<key>LSHandlerRank</key>\n\t\t\t<string>Alternate</string>")
         .count();
     assert_eq!(entries, alternate);
+}
+
+/// The type a Linux desktop gives the files of `codec`.
+fn mime_type(codec: Codec) -> &'static str {
+    match codec {
+        Codec::Flac => "audio/flac",
+        Codec::Mp3 => "audio/mpeg",
+        _ => panic!("{codec:?} has no MIME type in the desktop entry"),
+    }
+}
+
+/// The desktop entry's value for `key`.
+fn entry_value<'a>(entry: &'a str, key: &str) -> Option<&'a str> {
+    entry
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+}
+
+#[test]
+fn the_desktop_entry_offers_aeri_for_every_codec_and_for_m3u_under_the_app_id() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("bundle/linux/{}.desktop", crate::APP_ID));
+    let entry = fs_err::read_to_string(path).expect("a desktop entry named after the app id");
+
+    let types: Vec<&str> = entry_value(&entry, "MimeType")
+        .expect("aeri declares MIME types")
+        .split_terminator(';')
+        .collect();
+    // A desktop knows an M3U playlist by either of the last two.
+    for mime_type in Codec::ALL
+        .map(mime_type)
+        .into_iter()
+        .chain(["audio/x-mpegurl", "application/vnd.apple.mpegurl"])
+    {
+        assert!(types.contains(&mime_type), "{mime_type}");
+    }
+    assert_eq!(entry_value(&entry, "Icon"), Some(crate::APP_ID));
+    // The chosen files, as paths, which is what `aeri-gui` takes.
+    assert_eq!(entry_value(&entry, "Exec"), Some("aeri-gui %F"));
+}
+
+#[test]
+fn the_bundle_identifier_is_the_app_id() {
+    let plist = include_str!("../../bundle/macos/Info.plist");
+    let identifier = format!(
+        "<key>CFBundleIdentifier</key>\n\t<string>{}</string>",
+        crate::APP_ID
+    );
+    assert!(plist.contains(&identifier));
 }
 
 #[test]
