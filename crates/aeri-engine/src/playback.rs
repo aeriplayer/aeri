@@ -136,8 +136,9 @@ struct Active {
     previous: VecDeque<Previous>,
     /// Tracks taken from the slot, with the sink frame they start at, whose `NowPlaying` is due.
     announce: VecDeque<(u64, Arc<Track>)>,
-    /// A track already announced by `TookNext` that a seek pulled back from a pending reopen.
-    deferred: Option<(Arc<Track>, Box<dyn Decoder>)>,
+    /// Tracks already said to be taken that a seek put back, in the order they come in. They
+    /// follow before the slot's track.
+    deferred: VecDeque<Slot>,
     /// The mixed block being written, and how much of it the sink has taken.
     block: Vec<f32>,
     offset: usize,
@@ -175,6 +176,9 @@ struct Previous {
     segment: Segment,
     /// The sink frame after its last, which is past the next track's first after a crossfade.
     end: u64,
+    /// Kept, with how the next track came in, for a seek made before that one is heard.
+    decoder: Box<dyn Decoder>,
+    next_transition: Transition,
 }
 
 impl Deck {
@@ -254,7 +258,7 @@ enum End {
     /// Wait for the sink to drain, then stop.
     Stop,
     /// Wait for the sink to drain, then reopen it for the next track's spec.
-    Reopen(Arc<Track>, Box<dyn Decoder>),
+    Reopen(Slot),
 }
 
 #[derive(Clone, Copy)]
@@ -325,7 +329,7 @@ impl Active {
             start: Segment::new(0, position, rate),
             previous: VecDeque::new(),
             announce,
-            deferred: None,
+            deferred: VecDeque::new(),
             block: Vec::new(),
             offset: 0,
             written: 0,
@@ -354,6 +358,7 @@ impl Active {
                 track,
                 segment,
                 end,
+                ..
             }) = self.previous.pop_front()
             {
                 let_go(events, track, segment, end);
@@ -367,6 +372,7 @@ impl Active {
             track,
             segment,
             end,
+            ..
         } in self.previous.drain(..)
         {
             let_go(events, track, segment, played.min(end));
@@ -382,7 +388,12 @@ impl Active {
     /// Makes `next` the track playing from the next frame written. The last `overlap` frames
     /// of the one before, all that is left of it, are mixed into its first; none is a gapless
     /// change.
-    fn follow(&mut self, next: Arc<Track>, decoder: Box<dyn Decoder>, chain: Chain) {
+    fn follow(&mut self, next: Slot, chain: Chain) {
+        let Slot {
+            track: next,
+            transition,
+            decoder,
+        } = next;
         let deck = Deck::new(decoder, chain);
         let overlap = self.deck.stored() as u64;
         let finished = mem::replace(&mut self.deck, deck);
@@ -402,7 +413,67 @@ impl Active {
             track: mem::replace(&mut self.track, next),
             segment: mem::replace(&mut self.start, start),
             end: self.written + overlap,
+            decoder: finished.decoder,
+            next_transition: transition,
         });
+    }
+
+    /// The index in `previous` of the track heard once the sink has played `played` frames;
+    /// `None` when it is `track`.
+    fn heard_previous(&self, played: u64) -> Option<usize> {
+        (0..self.previous.len()).find(|&index| played < self.end_of_previous(index))
+    }
+
+    /// Makes `previous[index]`, the track heard, the one decoded again. The tracks after it,
+    /// none of them heard yet, go back to follow it, opened afresh by `open` if they have been
+    /// read from. One that cannot be is dropped, and `events` told.
+    fn take_back(&mut self, index: usize, track_chain: Chain, open: &Opener, events: &mut Emit) {
+        let mut unheard = self.previous.split_off(index);
+        let Some(heard) = unheard.pop_front() else {
+            return;
+        };
+        let pending = match mem::replace(&mut self.end, End::NotYet) {
+            End::Reopen(slot) => Some(slot),
+            End::NotYet | End::Stop => None,
+        };
+        let mut transition = heard.next_transition;
+        let mut taken = Vec::new();
+        for previous in unheard {
+            taken.push((previous.track, transition));
+            transition = previous.next_transition;
+        }
+        taken.push((mem::replace(&mut self.track, heard.track), transition));
+        if let Some(slot) = pending {
+            self.deferred.push_front(slot);
+        }
+        for (track, transition) in taken.into_iter().rev() {
+            match open(&track.source) {
+                Ok(decoder) => self.deferred.push_front(Slot {
+                    track,
+                    transition,
+                    decoder,
+                }),
+                Err(error) => {
+                    tracing::warn!(
+                        file = %track.source,
+                        reason = %chain(&error),
+                        "the next track cannot be opened again"
+                    );
+                    events(EngineEvent::Failed(track));
+                }
+            }
+        }
+        self.deck = Deck::new(heard.decoder, track_chain);
+        self.start = heard.segment;
+        // The output plays on while the seek is made, and nothing past the end is this track's.
+        self.start.silent_from = Some(
+            self.start
+                .silent_from
+                .map_or(heard.end, |frame| frame.min(heard.end)),
+        );
+        // Only the tracks up to the one heard are still to be announced.
+        let heard_from = self.start.frame;
+        self.announce.retain(|(frame, _)| *frame <= heard_from);
     }
 }
 
@@ -658,9 +729,24 @@ impl Playback {
         }
     }
 
+    /// Seeks in the track heard, which after a change still on its way through the output is
+    /// not the one being decoded.
     fn seek(&mut self, to: Duration) -> Result<(), EngineError> {
         let active = self.active.as_mut().ok_or(EngineError::NotPlaying)?;
-        let landed = active.deck.decoder.seek(to)?;
+        let heard = active.heard_previous(self.sink.frames_played());
+        // Before anything changes, so that a seek that fails leaves all as it was.
+        let decoder = match heard.and_then(|index| active.previous.get_mut(index)) {
+            Some(previous) => &mut previous.decoder,
+            None => &mut active.deck.decoder,
+        };
+        let landed = decoder.seek(to)?;
+        let taken_back = heard.and_then(|index| {
+            let previous = active.previous.get(index)?;
+            let start = TrackStart::new(previous.decoder.spec(), previous.decoder.replay_gain());
+            let chain = track_chain(self.replay_gain_mode, &start);
+            active.take_back(index, chain, &self.open, &mut self.events);
+            Some(start)
+        });
         // What the flush discards is not heard, and the tracks before this one end with it.
         let played = self.sink.frames_played();
         active.let_previous_go(&mut self.events, played);
@@ -669,6 +755,9 @@ impl Playback {
         self.sink.flush();
         active.deck.rewound();
         self.mix.reset();
+        if let Some(start) = taken_back {
+            self.mix.start_track(&start);
+        }
         active.start.hear(played);
         active.start = Segment {
             heard: active.start.heard_by(played),
@@ -682,8 +771,8 @@ impl Playback {
         for (frame, _) in &mut active.announce {
             *frame = 0;
         }
-        if let End::Reopen(next, decoder) = mem::replace(&mut active.end, End::NotYet) {
-            active.deferred = Some((next, decoder));
+        if let End::Reopen(slot) = mem::replace(&mut active.end, End::NotYet) {
+            active.deferred.push_front(slot);
         }
         Ok(())
     }
@@ -739,16 +828,12 @@ impl Playback {
             let mut frames = active.deck.stored().min(CHUNK);
             if active.deck.done {
                 // What is left goes out alone, up to where the next track comes in.
-                // A deferred track is here for its other format, which never overlaps.
                 let next = active
                     .deferred
-                    .as_ref()
-                    .map(|(_, decoder)| decoder)
-                    .or_else(|| {
-                        let slot = self.next.as_ref()?;
-                        (slot.transition == Transition::Crossfade).then_some(&slot.decoder)
-                    });
-                let next = next.map(Box::as_ref);
+                    .front()
+                    .or(self.next.as_ref())
+                    .filter(|slot| slot.transition == Transition::Crossfade)
+                    .map(|slot| slot.decoder.as_ref());
                 let overlap = overlap(active.deck.decoder.as_ref(), next, hold);
                 let alone = active.deck.stored().saturating_sub(overlap);
                 if alone == 0 {
@@ -856,24 +941,22 @@ impl Playback {
         let Some(active) = &mut self.active else {
             return;
         };
-        let taken = match active.deferred.take() {
-            Some(taken) => Some(taken),
-            None => self.next.take().map(|Slot { track, decoder, .. }| {
-                (self.events)(EngineEvent::TookNext(Arc::clone(&track)));
-                (track, decoder)
-            }),
-        };
-        let Some((next, decoder)) = taken else {
+        let taken = active.deferred.pop_front().or_else(|| {
+            let slot = self.next.take()?;
+            (self.events)(EngineEvent::TookNext(Arc::clone(&slot.track)));
+            Some(slot)
+        });
+        let Some(slot) = taken else {
             active.end = End::Stop;
             return;
         };
-        if decoder.spec() == active.deck.decoder.spec() {
-            let next_start = TrackStart::new(decoder.spec(), decoder.replay_gain());
+        if slot.decoder.spec() == active.deck.decoder.spec() {
+            let next_start = TrackStart::new(slot.decoder.spec(), slot.decoder.replay_gain());
             let chain = track_chain(self.replay_gain_mode, &next_start);
             self.mix.start_track(&next_start);
-            active.follow(next, decoder, chain);
+            active.follow(slot, chain);
         } else {
-            active.end = End::Reopen(next, decoder);
+            active.end = End::Reopen(slot);
         }
     }
 
@@ -906,12 +989,19 @@ impl Playback {
         };
         let written = active.written;
         let end = mem::replace(&mut active.end, End::NotYet);
+        // A new track replaces all that is active, but what a seek put back stays.
+        let deferred = mem::take(&mut active.deferred);
         // Drained: everything written was heard.
         active.let_all_go(&mut self.events, written);
         match end {
-            End::Reopen(track, decoder) => {
-                if let Err(error) = self.start(Arc::clone(&track), decoder, true, Duration::ZERO) {
-                    self.output_failed(track, Some(Duration::ZERO), &error);
+            End::Reopen(Slot { track, decoder, .. }) => {
+                match self.start(Arc::clone(&track), decoder, true, Duration::ZERO) {
+                    Ok(()) => {
+                        if let Some(active) = &mut self.active {
+                            active.deferred = deferred;
+                        }
+                    }
+                    Err(error) => self.output_failed(track, Some(Duration::ZERO), &error),
                 }
             }
             End::Stop | End::NotYet => self.ended(),
@@ -926,8 +1016,8 @@ impl Playback {
         };
         let resume = if played < active.written {
             heard.map(|(track, at)| (track, Some(at)))
-        } else if let End::Reopen(next, _) = mem::replace(&mut active.end, End::NotYet) {
-            Some((next, Some(Duration::ZERO)))
+        } else if let End::Reopen(next) = mem::replace(&mut active.end, End::NotYet) {
+            Some((next.track, Some(Duration::ZERO)))
         } else {
             Some((Arc::clone(&active.track), None))
         };
@@ -987,11 +1077,9 @@ impl Playback {
             return PlaybackState::Stopped;
         };
         let (track, segment) = active
-            .previous
-            .iter()
-            .enumerate()
-            .find(|&(index, _)| played < active.end_of_previous(index))
-            .map_or((&active.track, active.start), |(_, previous)| {
+            .heard_previous(played)
+            .and_then(|index| active.previous.get(index))
+            .map_or((&active.track, active.start), |previous| {
                 (&previous.track, previous.segment)
             });
         let transport = if !matches!(active.pause, Pause::No) {
@@ -1151,6 +1239,8 @@ mod tests {
             track: Arc::clone(&first),
             segment: active.start,
             end: 44_100,
+            decoder: second_of_audio(),
+            next_transition: Transition::Crossfade,
         });
         active.start.frame = 44_100;
         playback.active = Some(active);

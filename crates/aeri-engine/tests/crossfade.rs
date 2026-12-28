@@ -40,6 +40,15 @@ mod tests {
         stated: bool,
         fails_after: Option<u64>,
         replay_gain_db: Option<f32>,
+        reopened: Reopened,
+    }
+
+    /// What opening the track a second time gives.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Reopened {
+        Same,
+        Fails,
+        AtRate(u32),
     }
 
     const fn plan(frames: u64) -> Plan {
@@ -49,6 +58,7 @@ mod tests {
             stated: true,
             fails_after: None,
             replay_gain_db: None,
+            reopened: Reopened::Same,
         }
     }
 
@@ -147,15 +157,24 @@ mod tests {
         let open = {
             let plans = plans.to_vec();
             let decoded = decoded.clone();
+            let opened: Vec<AtomicU64> = plans.iter().map(|_| AtomicU64::new(0)).collect();
             move |source: &Source| -> Result<Box<dyn Decoder>, DecodeError> {
                 let index: usize = source
                     .file()
                     .and_then(|path| path.to_str())
                     .and_then(|name| name.parse().ok())
                     .expect("a planned track");
+                let mut plan = plans[index];
+                if opened[index].fetch_add(1, Ordering::SeqCst) > 0 {
+                    match plan.reopened {
+                        Reopened::Same => {}
+                        Reopened::Fails => return Err(DecodeError::Corrupt("it is gone")),
+                        Reopened::AtRate(rate) => plan.rate = rate,
+                    }
+                }
                 Ok(Box::new(Ramp {
                     index,
-                    plan: plans[index],
+                    plan,
                     at: 0,
                     block: Vec::new(),
                     decoded: Arc::clone(&decoded[index]),
@@ -570,6 +589,176 @@ mod tests {
         );
         assert!(events.contains(&"heard 0 6500".to_owned()), "{events:?}");
         assert!(events.contains(&"heard 1 3500".to_owned()), "{events:?}");
+    }
+
+    /// Plays `frames` of track 0, by which track 1 has been taken and is not yet heard, seeks
+    /// to 1,000 and lets the device play to the end. What happened, and what was played since.
+    async fn seek_once_taken(
+        crossfade: u64,
+        transition: Transition,
+        frames: u64,
+    ) -> (Vec<String>, Vec<f32>) {
+        let mut rig = rig(&[plan(8_000), plan(6_000)], crossfade).await;
+        rig.start(BLOCK).await;
+        rig.engine
+            .set_next(Some(Next {
+                transition,
+                ..next(1)
+            }))
+            .await
+            .expect("the slot is set");
+        rig.hear(0, frames, frames).await;
+        let mut events = rig.events_until("took 1").await;
+
+        rig.engine
+            .seek(Duration::from_millis(1_000))
+            .await
+            .expect("it seeks");
+        assert_eq!(rig.now().map(|(title, ..)| title), Some("0".into()));
+        rig.observer.release();
+        events.extend(rig.events_until("ended").await);
+        (events, rig.observer.played_since_flush())
+    }
+
+    #[tokio::test]
+    async fn a_seek_before_a_gapless_change_moves_the_track_heard() {
+        let (events, played) = seek_once_taken(0, Transition::Crossfade, 7_950).await;
+
+        assert_close(
+            &played,
+            &[samples(0, 1_000..8_000), whole(1, 6_000)].concat(),
+        );
+        assert_eq!(
+            events,
+            ["took 1", "heard 0 14950", "now 1", "heard 1 6000", "ended"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_seek_before_a_crossfade_is_heard_moves_the_track_heard() {
+        let (events, played) = seek_once_taken(2_000, Transition::Crossfade, 5_980).await;
+
+        assert_close(
+            &played,
+            &crossfaded(&samples(0, 1_000..8_000), &whole(1, 6_000), 2_000),
+        );
+        assert_eq!(
+            events,
+            ["took 1", "now 1", "heard 0 12980", "heard 1 6000", "ended"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gapless_track_put_back_by_a_seek_still_does_not_crossfade() {
+        let (_, played) = seek_once_taken(2_000, Transition::Gapless, 7_950).await;
+
+        assert_close(
+            &played,
+            &[samples(0, 1_000..8_000), whole(1, 6_000)].concat(),
+        );
+    }
+
+    /// The output can hold more than one change.
+    #[tokio::test]
+    async fn a_seek_puts_back_every_track_taken_and_not_yet_heard() {
+        let other = Plan {
+            rate: 2_000,
+            ..plan(3_000)
+        };
+        for third in [plan(3_000), other] {
+            let mut rig = rig(&[plan(8_000), plan(20), third], 0).await;
+            rig.start(BLOCK).await;
+            rig.observer.allow(7_946);
+            let mut events = rig.events_until("took 1").await;
+            rig.engine
+                .set_next(Some(next(2)))
+                .await
+                .expect("the slot is set");
+            rig.observer.allow(20);
+            events.extend(rig.events_until("took 2").await);
+
+            rig.engine
+                .seek(Duration::from_millis(1_000))
+                .await
+                .expect("it seeks");
+            rig.observer.release();
+            events.extend(rig.events_until("ended").await);
+
+            assert_close(
+                &rig.observer.played_since_flush(),
+                // The other format reopens the output, which forgets the two before it.
+                &if third.rate == RATE {
+                    [samples(0, 1_000..8_000), whole(1, 20), whole(2, 3_000)].concat()
+                } else {
+                    whole(2, 3_000)
+                },
+            );
+            let count = |label: &str| events.iter().filter(|event| *event == label).count();
+            for once in ["took 1", "took 2", "now 1", "now 2", "heard 1 20"] {
+                assert_eq!(count(once), 1, "{once} in {events:?}");
+            }
+        }
+    }
+
+    /// The file of a track put back can have gone, or changed, since it was first opened.
+    #[tokio::test]
+    async fn a_track_put_back_is_played_as_it_opens_the_second_time() {
+        for reopened in [Reopened::Fails, Reopened::AtRate(2_000)] {
+            let second = Plan {
+                reopened,
+                ..plan(20)
+            };
+            let mut rig = rig(&[plan(8_000), second, plan(3_000)], 0).await;
+            rig.start(BLOCK).await;
+            rig.observer.allow(7_946);
+            let mut events = rig.events_until("took 1").await;
+            rig.engine
+                .set_next(Some(next(2)))
+                .await
+                .expect("the slot is set");
+            rig.observer.allow(20);
+            events.extend(rig.events_until("took 2").await);
+
+            rig.engine
+                .seek(Duration::from_millis(1_000))
+                .await
+                .expect("it seeks");
+            rig.observer.release();
+            events.extend(rig.events_until("ended").await);
+
+            let failed = events.iter().any(|event| event == "failed 1");
+            assert_eq!(failed, reopened == Reopened::Fails, "{events:?}");
+            // The third follows either way. A second in another format reopens the output for
+            // itself, and again for the third.
+            assert_close(
+                &rig.observer.played_since_flush(),
+                &if reopened == Reopened::Fails {
+                    [samples(0, 1_000..8_000), whole(2, 3_000)].concat()
+                } else {
+                    whole(2, 3_000)
+                },
+            );
+            assert!(events.contains(&"now 2".to_owned()), "{events:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_seek_from_the_first_audible_frame_of_a_gapless_change_moves_the_new_track() {
+        let mut rig = rig(&[plan(8_000), plan(6_000)], 0).await;
+        rig.start(BLOCK).await;
+        rig.hear(1, 1, 8_001).await;
+
+        rig.engine
+            .seek(Duration::from_millis(3_000))
+            .await
+            .expect("it seeks");
+        rig.observer.release();
+        rig.events_until("ended").await;
+
+        assert_close(
+            &rig.observer.played_since_flush(),
+            &samples(1, 3_000..6_000),
+        );
     }
 
     #[tokio::test]

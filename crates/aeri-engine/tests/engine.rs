@@ -1640,7 +1640,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_seek_ends_the_hearing_of_the_track_still_on_its_way_out() {
+    async fn a_seek_before_a_change_is_heard_goes_on_with_the_same_hearing() {
         let (engine, mut state, mut events, observer) = playing_one().await;
         engine
             .set_next(Some(next(track("sine.flac", "two"))))
@@ -1655,7 +1655,11 @@ mod tests {
             .await
             .expect("the fixture seeks");
 
-        assert_eq!(heard_part(&mut events).await, part("one", FRAMES - 100));
+        observer.release();
+
+        // What was heard before the seek and all of it again, said once.
+        assert_eq!(heard_part(&mut events).await, part("one", 2 * FRAMES - 100));
+        assert_eq!(heard_part(&mut events).await, part("two", FRAMES));
     }
 
     #[tokio::test]
