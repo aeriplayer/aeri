@@ -69,6 +69,17 @@
       groupName: 'compatible crates',
     },
     {
+      description: 'rusqlite waits for a rusqlite_migration that supports it; apart, it holds up no other crate',
+      matchManagers: [
+        'cargo',
+      ],
+      matchPackageNames: [
+        'rusqlite',
+        'rusqlite_migration',
+      ],
+      groupName: 'rusqlite',
+    },
+    {
       description: 'The toolchain and the declared rust-version move together',
       matchDepNames: [
         'rust',
