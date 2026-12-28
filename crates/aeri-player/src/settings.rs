@@ -1,6 +1,6 @@
 //! The settings file, `config.toml`: what the user can change about aeri without
 //! rebuilding it: the fallback table of the script language, the format that names files, and
-//! how playback fades.
+//! how playback fades and crossfades.
 //!
 //! The file is created with the defaults in full, and after that changed only as the user changes
 //! a setting in aeri (see [`ConfigFile`]). A section missing from it
@@ -27,6 +27,8 @@ const DEFAULT_FILES_FORMAT: &str = r"{albumartist}[ \[{country}\]]/[({date}) ]{a
 /// milliseconds.
 const DEFAULT_FADE_MS: u16 = 120;
 const LONGEST_FADE_MS: u16 = 150;
+/// The longest crossfade the file may ask for, in seconds. Left out, there is none.
+const LONGEST_CROSSFADE_SECONDS: u8 = 12;
 
 /// What the settings file says.
 #[derive(Debug, Clone)]
@@ -38,6 +40,8 @@ pub(crate) struct Settings {
     pub(crate) files_text: String,
     /// How long pause, resume, stop, seek and skip take to fade.
     pub(crate) fade: Duration,
+    /// How long a track that ends by itself overlaps the next; zero is gapless.
+    pub(crate) crossfade: Duration,
 }
 
 impl Settings {
@@ -51,6 +55,7 @@ impl Settings {
             files,
             files_text,
             fade: Duration::from_millis(DEFAULT_FADE_MS.into()),
+            crossfade: Duration::ZERO,
         }
     }
 }
@@ -120,6 +125,7 @@ struct File {
 struct Playback {
     /// Any integer, so that one out of range is refused with the range.
     fade_ms: Option<Spanned<i64>>,
+    crossfade_seconds: Option<Spanned<i64>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,23 +169,37 @@ fn parse(path: &Path, text: &str) -> Result<Settings, SettingsError> {
         Some(entries) => table(path, &entries)?,
         None => Fallbacks::defaults(),
     };
-    let fade = match &file.playback.fade_ms {
-        None => DEFAULT_FADE_MS,
-        Some(written) => u16::try_from(*written.get_ref())
-            .ok()
-            .filter(|millis| *millis <= LONGEST_FADE_MS)
-            .ok_or_else(|| {
-                let message = format!(
-                    "`fade_ms` is 0 to {LONGEST_FADE_MS}, not {}",
-                    written.get_ref()
-                );
-                invalid(Some(written.span()), message)
-            })?,
+    // A whole number from 0 to `longest`, or `None` when the key is left out.
+    let within = |key: &str, written: Option<&Spanned<i64>>, longest: u16| {
+        written
+            .map(|written| {
+                u16::try_from(*written.get_ref())
+                    .ok()
+                    .filter(|value| *value <= longest)
+                    .ok_or_else(|| {
+                        let message =
+                            format!("`{key}` is 0 to {longest}, not {}", written.get_ref());
+                        invalid(Some(written.span()), message)
+                    })
+            })
+            .transpose()
     };
-    let fade = Duration::from_millis(fade.into());
+    let Playback {
+        fade_ms,
+        crossfade_seconds,
+    } = &file.playback;
+    let fade_ms = within("fade_ms", fade_ms.as_ref(), LONGEST_FADE_MS)?;
+    let fade = Duration::from_millis(fade_ms.unwrap_or(DEFAULT_FADE_MS).into());
+    let crossfade_seconds = within(
+        "crossfade_seconds",
+        crossfade_seconds.as_ref(),
+        LONGEST_CROSSFADE_SECONDS.into(),
+    )?;
+    let crossfade = Duration::from_secs(crossfade_seconds.unwrap_or(0).into());
     let Some(Files { format }) = file.files else {
         return Ok(Settings {
             fade,
+            crossfade,
             ..Settings::with_fallbacks(fallbacks)
         });
     };
@@ -194,6 +214,7 @@ fn parse(path: &Path, text: &str) -> Result<Settings, SettingsError> {
         files,
         files_text: format.into_inner(),
         fade,
+        crossfade,
     })
 }
 
@@ -231,10 +252,12 @@ fn default_text() -> String {
     let _ = writeln!(text, "format = '{DEFAULT_FILES_FORMAT}'");
     text.push_str(
         "\n# How long, in milliseconds, pause, resume, stop, seek and skip take to fade: 0 to 150,\n\
-         # where 0 cuts. A key left out takes its default.\n\
+         # where 0 cuts. And how long, in seconds, a track that ends by itself overlaps the next:\n\
+         # 0 to 12, where 0 is gapless. A key left out takes its default.\n\
          [playback]\n",
     );
     let _ = writeln!(text, "fade_ms = {DEFAULT_FADE_MS}");
+    text.push_str("crossfade_seconds = 0\n");
     text
 }
 

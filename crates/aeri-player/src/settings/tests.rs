@@ -341,12 +341,42 @@ fn a_player_fades_for_as_long_as_the_playback_section_says() {
 }
 
 #[test]
+fn a_player_crossfades_for_as_long_as_the_playback_section_says_and_else_not_at_all() {
+    let defaults = default_text();
+    for (text, seconds) in [
+        ("", 0),
+        ("[playback]\nfade_ms = 120\n", 0),
+        ("[playback]\ncrossfade_seconds = 0\n", 0),
+        ("[playback]\ncrossfade_seconds = 12\n", 12),
+        (defaults.as_str(), 0),
+    ] {
+        let directory = directory();
+        let settings = directory.path().join("config.toml");
+        fs_err::write(&settings, text).expect("the file is written");
+
+        let player = Player::open(PlayerConfig::new(
+            directory.path().join("library.db"),
+            settings,
+        ))
+        .expect("the player opens");
+
+        assert_eq!(player.crossfade(), Duration::from_secs(seconds), "{text:?}");
+    }
+    assert!(default_text().contains("crossfade_seconds = 0\n"));
+}
+
+#[test]
 fn a_player_refuses_a_playback_section_it_cannot_follow() {
     for (text, line, why) in [
         (
             "[playback]\nfade_ms = 151\n",
             2,
             "`fade_ms` is 0 to 150, not 151",
+        ),
+        (
+            "[playback]\nfade_ms = 0\ncrossfade_seconds = 13\n",
+            3,
+            "`crossfade_seconds` is 0 to 12, not 13",
         ),
         (
             "[playback]\nfade_ms = 0\nfade = 1\n",

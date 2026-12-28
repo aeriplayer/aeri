@@ -8,11 +8,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use aeri_audio::OutputSink;
 use aeri_core::{PlaybackState, ReplayGainMode, SampleRate, StreamSpec, Track, Transport, Volume};
-use aeri_decode::Decoder;
+use aeri_decode::{DecodeError, Decoder};
 use aeri_dsp::{Chain, Control, MIX_CHAIN, Registry, TRACK_CHAIN, TrackStart};
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::crossfade::Crossfade;
 use crate::fade::FadeIn;
 use crate::{EngineError, EngineEvent, Opener};
 
@@ -25,6 +26,12 @@ const BACKOFF: Duration = Duration::from_millis(5);
 const AFTER_FADE: Duration = Duration::from_millis(100);
 /// The longest to wait for the output to fall silent before closing it, which cuts it off.
 const CLOSE_WITHIN: Duration = Duration::from_millis(250);
+/// The most frames mixed at once: what has been mixed is out of reach of a change of the
+/// slot, of volume or of `ReplayGain`.
+const CHUNK: usize = 1_024;
+/// The frames read for each chunk written while a store fills: more than a chunk, or it never
+/// would, and few, or commands would wait.
+const READ_PER_CHUNK: usize = 2 * CHUNK;
 
 /// An error and its causes, innermost last: what a log line should say, since the file name
 /// and the reason are in the sources, not in the top-level message.
@@ -74,6 +81,10 @@ pub(crate) enum Command {
         mode: ReplayGainMode,
         reply: Reply,
     },
+    SetCrossfade {
+        length: Duration,
+        reply: Reply,
+    },
 }
 
 /// The sink, and how long it goes on playing after a pause or a flush, fading out.
@@ -94,6 +105,8 @@ pub(crate) struct Playback {
     mix: Chain,
     /// Kept here because every new track's chain is told it.
     replay_gain_mode: ReplayGainMode,
+    /// How long a track that ends by itself overlaps the next; zero is gapless.
+    crossfade: Duration,
     /// The stream spec the sink is open for, and the spec it negotiated.
     opened: Option<(StreamSpec, StreamSpec)>,
     /// The track taken when the current one ends, already opened.
@@ -105,19 +118,20 @@ pub(crate) struct Playback {
 /// The track being decoded, and those before it while they are still audible.
 struct Active {
     track: Arc<Track>,
-    decoder: Box<dyn Decoder>,
-    /// What `decoder`'s audio runs through on its own, before the mix.
-    chain: Chain,
+    deck: Deck,
+    /// The track crossfading out of the mix, until its audio has all been written.
+    outgoing: Option<Outgoing>,
     /// Where `track` starts in the sink's frame count.
     start: Segment,
-    /// The tracks before `track`, oldest first, after gapless changes, each until the sink
-    /// reaches the one after it. More than one only when a track is shorter than the output holds.
-    previous: VecDeque<(Arc<Track>, Segment)>,
+    /// The tracks before `track`, oldest first, after changes without a flush, each until the
+    /// sink has played the last of it. More than one only when a track is shorter than the
+    /// output holds.
+    previous: VecDeque<Previous>,
     /// Tracks taken from the slot, with the sink frame they start at, whose `NowPlaying` is due.
     announce: VecDeque<(u64, Arc<Track>)>,
     /// A track already announced by `TookNext` that a seek pulled back from a pending reopen.
     deferred: Option<(Arc<Track>, Box<dyn Decoder>)>,
-    /// The decoded block being written, and how much of it the sink has taken.
+    /// The mixed block being written, and how much of it the sink has taken.
     block: Vec<f32>,
     offset: usize,
     /// Frames the sink has accepted since it was opened or flushed.
@@ -126,6 +140,93 @@ struct Active {
     end: End,
     /// Under way after a seek or a start part-way, on into the next track if it gets that far.
     fade_in: Option<FadeIn>,
+}
+
+/// A track's decoder, what it has decoded that has not been mixed yet, and the chain that
+/// audio runs through on the way there.
+struct Deck {
+    decoder: Box<dyn Decoder>,
+    chain: Chain,
+    /// As decoded, so that a change to the chain is heard no later for being held back.
+    store: VecDeque<f32>,
+    /// Whether the decoder has given its last block, having reached the end or failed.
+    done: bool,
+}
+
+/// The end of a track crossfading out: all of it that is left, and its chain.
+struct Outgoing {
+    chain: Chain,
+    store: VecDeque<f32>,
+    fade: Crossfade,
+}
+
+/// A track decoding has moved on from while the output has not played the last of it.
+struct Previous {
+    track: Arc<Track>,
+    segment: Segment,
+    /// The sink frame after its last, which is past the next track's first after a crossfade.
+    end: u64,
+}
+
+impl Deck {
+    fn new(decoder: Box<dyn Decoder>, chain: Chain) -> Self {
+        Self {
+            decoder,
+            chain,
+            store: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    fn channels(&self) -> usize {
+        usize::from(self.decoder.spec().channels.get())
+    }
+
+    /// The frames held.
+    fn stored(&self) -> usize {
+        self.store.len() / self.channels()
+    }
+
+    /// Decodes until `frames` are held or there is no more, reading `most` frames or a block
+    /// past that. Whether anything was read or found out. An error ends the track with what
+    /// was read, and is returned once.
+    fn fill(&mut self, frames: usize, most: usize) -> Result<bool, DecodeError> {
+        let frames = frames.min(self.stored().saturating_add(most));
+        let mut read = false;
+        while !self.done && self.stored() < frames {
+            match self.decoder.next_block() {
+                Ok(Some(block)) => self.store.extend(block),
+                Ok(None) => self.done = true,
+                Err(error) => {
+                    self.done = true;
+                    return Err(error);
+                }
+            }
+            read = true;
+        }
+        Ok(read)
+    }
+
+    /// Forgets what was held and decoded, after a seek.
+    fn rewound(&mut self) {
+        self.store.clear();
+        self.done = false;
+        self.chain.reset();
+    }
+}
+
+/// Moves up to `frames` frames of `channels` samples from the front of `store` into `block`,
+/// replacing what it held.
+fn take(store: &mut VecDeque<f32>, frames: usize, channels: usize, block: &mut Vec<f32>) {
+    let samples = frames.saturating_mul(channels).min(store.len());
+    block.clear();
+    block.extend(store.drain(..samples));
+}
+
+/// The frames that last `length` at `rate`.
+fn frames_in(length: Duration, rate: SampleRate) -> usize {
+    let frames = length.as_micros() * u128::from(rate.get()) / 1_000_000;
+    usize::try_from(frames).unwrap_or(usize::MAX)
 }
 
 /// Whether the track is held, and whether the output may still be fading out.
@@ -156,6 +257,9 @@ struct Segment {
     heard: Duration,
     /// When the track's first audio reached the output.
     began: Option<SystemTime>,
+    /// The sink frame from which the track is silent, when it ran out while the one before it
+    /// was still fading out.
+    silent_from: Option<u64>,
 }
 
 impl Segment {
@@ -166,11 +270,13 @@ impl Segment {
             rate,
             heard: Duration::ZERO,
             began: None,
+            silent_from: None,
         }
     }
 
     /// How much of the track had been heard once the output had played `played` frames.
     fn heard_by(&self, played: u64) -> Duration {
+        let played = self.silent_from.map_or(played, |end| played.min(end));
         self.heard + self.rate.duration_of(played.saturating_sub(self.frame))
     }
 
@@ -196,14 +302,8 @@ fn let_go(events: &mut Emit, track: Arc<Track>, mut segment: Segment, played: u6
 }
 
 impl Active {
-    fn new(
-        track: Arc<Track>,
-        decoder: Box<dyn Decoder>,
-        chain: Chain,
-        position: Duration,
-        announce: bool,
-    ) -> Self {
-        let rate = decoder.spec().sample_rate;
+    fn new(track: Arc<Track>, deck: Deck, position: Duration, announce: bool) -> Self {
+        let rate = deck.decoder.spec().sample_rate;
         let announce = if announce {
             VecDeque::from([(0, Arc::clone(&track))])
         } else {
@@ -211,8 +311,8 @@ impl Active {
         };
         Self {
             track,
-            decoder,
-            chain,
+            deck,
+            outgoing: None,
             start: Segment::new(0, position, rate),
             previous: VecDeque::new(),
             announce,
@@ -226,37 +326,73 @@ impl Active {
         }
     }
 
-    /// The frame at which the track after `previous[index]` starts.
+    /// The frame at which the track after `previous[index]` starts, from which that one is
+    /// the track playing.
     fn end_of_previous(&self, index: usize) -> u64 {
         self.previous
             .get(index + 1)
-            .map_or(self.start.frame, |(_, next)| next.frame)
+            .map_or(self.start.frame, |next| next.segment.frame)
     }
 
     /// Lets go of each previous track the output has played to its end.
     fn let_previous_go(&mut self, events: &mut Emit, played: u64) {
-        while !self.previous.is_empty() {
-            let end = self.end_of_previous(0);
-            if played < end {
-                return;
-            }
-            if let Some((track, segment)) = self.previous.pop_front() {
+        while self
+            .previous
+            .front()
+            .is_some_and(|previous| played >= previous.end)
+        {
+            if let Some(Previous {
+                track,
+                segment,
+                end,
+            }) = self.previous.pop_front()
+            {
                 let_go(events, track, segment, end);
             }
         }
     }
 
-    /// Lets go of every track that was being heard: nothing more of them will be.
-    fn let_all_go(mut self, events: &mut Emit, played: u64) {
-        self.let_previous_go(events, played);
-        while let Some((track, segment)) = self.previous.pop_front() {
-            let end = self
-                .previous
-                .front()
-                .map_or(self.start.frame, |(_, next)| next.frame);
+    /// Lets go of every previous track: nothing more of them will be heard.
+    fn drop_previous(&mut self, events: &mut Emit, played: u64) {
+        for Previous {
+            track,
+            segment,
+            end,
+        } in self.previous.drain(..)
+        {
             let_go(events, track, segment, played.min(end));
         }
+    }
+
+    /// Lets go of every track that was being heard: nothing more of them will be.
+    fn let_all_go(mut self, events: &mut Emit, played: u64) {
+        self.drop_previous(events, played);
         let_go(events, self.track, self.start, played);
+    }
+
+    /// Makes `next` the track playing from the next frame written. The last `overlap` frames
+    /// of the one before, all that is left of it, are mixed into its first; none is a gapless
+    /// change.
+    fn follow(&mut self, next: Arc<Track>, decoder: Box<dyn Decoder>, chain: Chain) {
+        let deck = Deck::new(decoder, chain);
+        let overlap = self.deck.stored() as u64;
+        let finished = mem::replace(&mut self.deck, deck);
+        self.outgoing = Crossfade::new(overlap).map(|fade| Outgoing {
+            chain: finished.chain,
+            store: finished.store,
+            fade,
+        });
+        let start = Segment::new(
+            self.written,
+            Duration::ZERO,
+            self.deck.decoder.spec().sample_rate,
+        );
+        self.announce.push_back((self.written, Arc::clone(&next)));
+        self.previous.push_back(Previous {
+            track: mem::replace(&mut self.track, next),
+            segment: mem::replace(&mut self.start, start),
+            end: self.written + overlap,
+        });
     }
 }
 
@@ -277,6 +413,7 @@ impl Playback {
             open,
             mix: built_in(MIX_CHAIN),
             replay_gain_mode: ReplayGainMode::default(),
+            crossfade: Duration::ZERO,
             opened: None,
             next: None,
             active: None,
@@ -392,8 +529,16 @@ impl Playback {
             Command::SetReplayGain { mode, reply } => {
                 self.replay_gain_mode = mode;
                 if let Some(active) = &mut self.active {
-                    active.chain.control(&Control::ReplayGain(mode));
+                    let control = Control::ReplayGain(mode);
+                    active.deck.chain.control(&control);
+                    if let Some(outgoing) = &mut active.outgoing {
+                        outgoing.chain.control(&control);
+                    }
                 }
+                (reply, Ok(()))
+            }
+            Command::SetCrossfade { length, reply } => {
+                self.crossfade = length;
                 (reply, Ok(()))
             }
         };
@@ -476,7 +621,7 @@ impl Playback {
         self.mix.start_track(&start);
         self.sink.set_paused(false);
         let chain = track_chain(self.replay_gain_mode, &start);
-        let mut active = Active::new(track, decoder, chain, from, announce);
+        let mut active = Active::new(track, Deck::new(decoder, chain), from, announce);
         if !from.is_zero() {
             active.fade_in = FadeIn::new(self.fade, spec.sample_rate);
         }
@@ -499,21 +644,21 @@ impl Playback {
 
     fn seek(&mut self, to: Duration) -> Result<(), EngineError> {
         let active = self.active.as_mut().ok_or(EngineError::NotPlaying)?;
-        let landed = active.decoder.seek(to)?;
+        let landed = active.deck.decoder.seek(to)?;
         // What the flush discards is not heard, and the tracks before this one end with it.
         let played = self.sink.frames_played();
         active.let_previous_go(&mut self.events, played);
-        while let Some((track, segment)) = active.previous.pop_front() {
-            let_go(&mut self.events, track, segment, played);
-        }
+        active.drop_previous(&mut self.events, played);
+        active.outgoing = None;
         self.sink.flush();
-        active.chain.reset();
+        active.deck.rewound();
         self.mix.reset();
         active.start.hear(played);
         active.start = Segment {
             heard: active.start.heard_by(played),
             frame: 0,
             position: landed,
+            silent_from: None,
             ..active.start
         };
         active.block.clear();
@@ -529,47 +674,136 @@ impl Playback {
         Ok(())
     }
 
-    /// Does one unit of playback work: decode a block, offer audio, or wait for a drain.
+    /// Does one unit of playback work: decode, mix a block, offer audio, or wait for a drain.
     fn step(&mut self) {
-        let Some(active) = &mut self.active else {
+        let Some(active) = &self.active else {
             return;
         };
         if !matches!(active.end, End::NotYet) {
             return self.drain();
         }
+        if active.offset >= active.block.len() && !self.produce() {
+            return;
+        }
+        self.write();
+    }
 
-        if active.offset >= active.block.len() {
-            match active.decoder.next_block() {
-                Ok(Some(block)) => {
-                    active.block.clear();
-                    active.block.extend_from_slice(block);
-                    active.offset = 0;
-                    let channels = active.decoder.spec().channels;
-                    active.chain.process(&mut active.block, channels);
-                    self.mix.process(&mut active.block, channels);
-                    if let Some(fade_in) = &mut active.fade_in {
-                        fade_in.apply(&mut active.block, usize::from(channels.get()));
-                    }
-                }
-                Ok(None) => return self.end_of_track(),
-                Err(error) => {
-                    tracing::error!(
-                        file = %active.track.source,
-                        reason = %chain(&error),
-                        "decoding failed; skipping the rest of the track"
-                    );
-                    (self.events)(EngineEvent::Failed(Arc::clone(&active.track)));
-                    return self.end_of_track();
-                }
-            }
+    /// Makes the next block to write. `false` when there is none yet: the step was spent
+    /// reading ahead, or on moving on from a track that has run out.
+    fn produce(&mut self) -> bool {
+        let crossfade = self.crossfade;
+        let Some(active) = &mut self.active else {
+            return false;
+        };
+        let spec = active.deck.decoder.spec();
+        let channels = active.deck.channels();
+        let hold = frames_in(crossfade, spec.sample_rate);
+        let target = read_ahead(hold);
+        if let Err(error) = active.deck.fill(target, READ_PER_CHUNK) {
+            tracing::error!(
+                file = %active.track.source,
+                reason = %chain(&error),
+                "decoding failed; skipping the rest of the track"
+            );
+            (self.events)(EngineEvent::Failed(Arc::clone(&active.track)));
         }
 
-        let channels = usize::from(active.decoder.spec().channels.get());
+        let mut block = mem::take(&mut active.block);
+        if let Some(outgoing) = &mut active.outgoing {
+            let frames = usize::try_from(outgoing.fade.left()).unwrap_or(usize::MAX);
+            let frames = frames.min(CHUNK);
+            // The track fading in has to keep up with the one fading out.
+            if active.deck.stored() < frames && !active.deck.done {
+                active.block = block;
+                active.offset = active.block.len();
+                return false;
+            }
+            take(&mut outgoing.store, frames, channels, &mut block);
+            outgoing.chain.process(&mut block, spec.channels);
+            let mut incoming = Vec::new();
+            take(&mut active.deck.store, frames, channels, &mut incoming);
+            active.deck.chain.process(&mut incoming, spec.channels);
+            if incoming.len() < block.len() && active.start.silent_from.is_none() {
+                active.start.silent_from =
+                    Some(active.written + (incoming.len() / channels) as u64);
+            }
+            outgoing.fade.mix(&mut block, &incoming, channels);
+            if outgoing.fade.left() == 0 {
+                active.outgoing = None;
+            }
+        } else {
+            let mut frames = active.deck.stored().min(CHUNK);
+            if active.deck.done {
+                // What is left goes out alone, up to where the next track comes in.
+                let overlap = self.overlap(hold);
+                let Some(active) = &mut self.active else {
+                    return false;
+                };
+                let alone = active.deck.stored().saturating_sub(overlap);
+                if alone == 0 {
+                    active.block = block;
+                    active.offset = active.block.len();
+                    self.end_of_track();
+                    return false;
+                }
+                frames = frames.min(alone);
+            }
+            let Some(active) = &mut self.active else {
+                return false;
+            };
+            take(&mut active.deck.store, frames, channels, &mut block);
+            active.deck.chain.process(&mut block, spec.channels);
+        }
+
+        let Some(active) = &mut self.active else {
+            return false;
+        };
+        self.mix.process(&mut block, spec.channels);
+        if let Some(fade_in) = &mut active.fade_in {
+            fade_in.apply(&mut block, channels);
+        }
+        active.block = block;
+        active.offset = 0;
+        !active.block.is_empty()
+    }
+
+    /// How many frames of the current track are to be heard with the next one, `hold` being
+    /// the longest crossfade: no more than half of the next when its length is known, and
+    /// none when there is no next or its format differs.
+    fn overlap(&self, hold: usize) -> usize {
+        let Some(active) = &self.active else {
+            return 0;
+        };
+        let next = active.deferred.as_ref().or(self.next.as_ref());
+        let spec = active.deck.decoder.spec();
+        next.filter(|(_, decoder)| decoder.spec() == spec)
+            .map_or(0, |(_, decoder)| {
+                decoder.duration().map_or(hold, |length| {
+                    hold.min(frames_in(length / 2, spec.sample_rate))
+                })
+            })
+    }
+
+    /// Offers the sink what is left of the block.
+    fn write(&mut self) {
+        let hold = self.active.as_ref().map_or(0, |active| {
+            frames_in(self.crossfade, active.deck.decoder.spec().sample_rate)
+        });
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let channels = active.deck.channels();
         let rest = active.block.get(active.offset..).unwrap_or_default();
         // Read first: a sink may discard its count along with its device.
         let played = self.sink.frames_played();
         match self.sink.write(rest) {
-            Ok(0) => thread::sleep(BACKOFF),
+            // A full output is time to read ahead in.
+            Ok(0) => {
+                let read = hold > 0 && self.read_ahead(hold);
+                if !read {
+                    thread::sleep(BACKOFF);
+                }
+            }
             Ok(frames) => {
                 active.offset += frames * channels;
                 active.written += frames as u64;
@@ -581,6 +815,25 @@ impl Playback {
                     }
                     self.output_failed(track, Some(at), &error);
                 }
+            }
+        }
+    }
+
+    /// Decodes one block towards what a crossfade of `hold` frames needs. Whether it did.
+    fn read_ahead(&mut self, hold: usize) -> bool {
+        let Some(active) = &mut self.active else {
+            return false;
+        };
+        match active.deck.fill(read_ahead(hold), CHUNK) {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::error!(
+                    file = %active.track.source,
+                    reason = %chain(&error),
+                    "decoding failed; skipping the rest of the track"
+                );
+                (self.events)(EngineEvent::Failed(Arc::clone(&active.track)));
+                true
             }
         }
     }
@@ -612,7 +865,7 @@ impl Playback {
         (self.events)(EngineEvent::OutputFailed { track, at });
     }
 
-    /// The current decoder is exhausted: take the next slot.
+    /// What is left of the current track is what overlaps the next: take the next slot.
     fn end_of_track(&mut self) {
         let Some(active) = &mut self.active else {
             return;
@@ -627,21 +880,11 @@ impl Playback {
             active.end = End::Stop;
             return;
         };
-        if decoder.spec() == active.decoder.spec() {
+        if decoder.spec() == active.deck.decoder.spec() {
             let next_start = TrackStart::new(decoder.spec(), decoder.replay_gain());
-            active.chain = track_chain(self.replay_gain_mode, &next_start);
+            let chain = track_chain(self.replay_gain_mode, &next_start);
             self.mix.start_track(&next_start);
-            let start = Segment::new(active.written, Duration::ZERO, decoder.spec().sample_rate);
-            active
-                .announce
-                .push_back((active.written, Arc::clone(&next)));
-            let finished = mem::replace(&mut active.track, next);
-            active
-                .previous
-                .push_back((finished, mem::replace(&mut active.start, start)));
-            active.decoder = decoder;
-            active.block.clear();
-            active.offset = 0;
+            active.follow(next, decoder, chain);
         } else {
             active.end = End::Reopen(next, decoder);
         }
@@ -733,8 +976,8 @@ impl Playback {
         let played = self.sink.frames_played();
         if let Some(active) = &mut self.active {
             active.let_previous_go(&mut self.events, played);
-            for (_, segment) in &mut active.previous {
-                segment.hear(played);
+            for previous in &mut active.previous {
+                previous.segment.hear(played);
             }
             active.start.hear(played);
         }
@@ -761,8 +1004,8 @@ impl Playback {
             .iter()
             .enumerate()
             .find(|&(index, _)| played < active.end_of_previous(index))
-            .map_or((&active.track, active.start), |(_, (track, segment))| {
-                (track, *segment)
+            .map_or((&active.track, active.start), |(_, previous)| {
+                (&previous.track, previous.segment)
             });
         let transport = if !matches!(active.pause, Pause::No) {
             Transport::Paused
@@ -780,6 +1023,16 @@ impl Playback {
                     .duration_of(played.saturating_sub(segment.frame)),
             output: self.opened.map(|(_, negotiated)| negotiated),
         }
+    }
+}
+
+/// The frames a track's store is filled to for a crossfade of `hold` frames: a chunk more, so
+/// that taking one leaves the whole overlap held.
+fn read_ahead(hold: usize) -> usize {
+    if hold == 0 {
+        1
+    } else {
+        hold.saturating_add(CHUNK)
     }
 }
 
@@ -891,14 +1144,15 @@ mod tests {
         let decoder = (playback.open)(&second.source).expect("the fixture opens");
         let mut active = Active::new(
             Arc::clone(&second),
-            decoder,
-            Chain::new(),
+            Deck::new(decoder, Chain::new()),
             Duration::ZERO,
             false,
         );
-        active
-            .previous
-            .push_back((Arc::clone(&first), active.start));
+        active.previous.push_back(Previous {
+            track: Arc::clone(&first),
+            segment: active.start,
+            end: 44_100,
+        });
         active.start.frame = 44_100;
         playback.active = Some(active);
         let heard = |played| {

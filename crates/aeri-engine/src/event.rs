@@ -1,8 +1,8 @@
 //! What the engine tells its owner, on an unbounded channel the owner provides, so the playback
 //! thread never waits for it.
 //!
-//! - `TookNext`: the slot was taken because the current decoder ran out, up to a ring's length
-//!   before the change is heard.
+//! - `TookNext`: the slot was taken because the current track ran out, or because its crossfade
+//!   into the next one started, up to a ring's length before the change is heard.
 //! - `NowPlaying`: a track reached through the slot is now the one heard.
 //! - `Failed`: a track could not be opened, or failed while decoding, and was skipped.
 //! - `Heard`: a track is no longer heard, with how much of it was. Its order against the other
@@ -22,11 +22,13 @@ use aeri_core::Track;
 pub enum EngineEvent {
     /// The engine took the next slot and is decoding this track. The slot is empty.
     ///
-    /// This fires when the current decoder is exhausted, up to a ring's length before the
-    /// change is heard, so the owner can refill the slot in time. A later `set_next` fills
+    /// This fires when the current track has been written out, or, with a crossfade, when the
+    /// part of it that overlaps the next starts to be; either is up to a ring's length before
+    /// the change is heard, so the owner can refill the slot in time. A later `set_next` fills
     /// the slot for the track after this one.
     TookNext(Arc<Track>),
-    /// A track reached by taking the slot is now the one being heard.
+    /// A track reached by taking the slot is now the one being heard: after a crossfade, from
+    /// its first audible frame, while the track before it is still fading out.
     ///
     /// `play` emits none: its reply says the track started.
     NowPlaying(Arc<Track>),
