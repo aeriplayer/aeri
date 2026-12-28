@@ -12,7 +12,7 @@ use crate::actions::{
 };
 use crate::commands::Command;
 use crate::models::{Models, Request, Requests};
-use crate::widgets::playlist::CONTEXT as PLAYLIST_CONTEXT;
+use crate::widgets::track_rows::CONTEXT as PLAYLIST_CONTEXT;
 use crate::widgets::transport::play_command;
 
 mod dialog;

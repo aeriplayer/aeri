@@ -11,9 +11,7 @@ use gpui_kit::{
     point, px,
 };
 
-use super::{
-    PlaylistView, Source, can_sort, drag_label, header_title, is_current, narrows_to_row, unchanged,
-};
+use super::{PlaylistView, Source, can_sort, drag_label, header_title, is_current, unchanged};
 use crate::commands::Command;
 use crate::file_drop::Onto;
 use crate::models::Viewed;
@@ -22,6 +20,7 @@ use crate::testing::{
     redraw, rig, seed,
 };
 use crate::widget::Widget as _;
+use crate::widgets::track_rows::narrows_to_row;
 
 const SETTINGS: &str = r#"
     group = "{album}"
@@ -1097,4 +1096,21 @@ fn files_cannot_be_dropped_on_the_tracks_of_the_library(app: &mut TestAppContext
     drop_files(cx, row(20), &["a.flac"]);
 
     assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
+fn an_arrow_scrolls_to_the_row_it_selects(app: &mut TestAppContext) {
+    let seed = seed();
+    let tracks = (0..200).map(|at| crate::testing::track(&format!("t{at:03}"), "A", "1"));
+    block_on(seed.player.append_tracks(seed.playlist, tracks.collect())).expect("added");
+    let state = seed.player.subscribe().borrow().clone();
+    let (harness, cx) = harness(app, state, SORTABLE);
+    click(cx, row(1));
+    cx.simulate_keystrokes("secondary-a down");
+    redraw(cx);
+
+    click(cx, row(1));
+
+    let top = harness.selected(cx);
+    assert!(top[0] > 100, "the top row is {top:?}");
 }
