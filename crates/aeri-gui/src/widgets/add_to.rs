@@ -41,17 +41,24 @@ impl Destination {
 /// Adds the tracks a list's menu or drag holds to the destination given.
 pub(crate) type AddTracks = Rc<dyn Fn(Destination, &mut App)>;
 
+/// A list whose rows can be rearranged by dragging them among themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rearranged {
+    Playlist(PlaylistId),
+    Queue,
+}
+
 /// Rows of a list of tracks being dragged, and what adds their tracks to where they are dropped.
 pub(crate) struct DraggedTracks {
-    /// The playlist these are entries of, when dropping them among its rows moves them.
-    pub(crate) moves_in: Option<PlaylistId>,
+    /// The list these are rows of, when dropping them among its rows moves them.
+    pub(crate) moves_in: Option<Rearranged>,
     pub(crate) add: AddTracks,
 }
 
 impl DraggedTracks {
-    /// Whether dropping these among the rows of `playlist` moves them.
-    pub(crate) fn moves_within(&self, playlist: PlaylistId) -> bool {
-        self.moves_in == Some(playlist)
+    /// Whether dropping these among the rows of `list` moves them.
+    pub(crate) fn moves_within(&self, list: Rearranged) -> bool {
+        self.moves_in == Some(list)
     }
 }
 

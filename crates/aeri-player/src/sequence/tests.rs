@@ -1318,6 +1318,88 @@ fn apply(sequence: &mut Sequence, op: &Op) {
     }
 }
 
+/// A move of some places of the queue, each named by a pick among those queued.
+#[derive(Debug, Clone)]
+struct QueueMove {
+    places: Vec<usize>,
+    before: Target,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    End,
+    Place(usize),
+    Gone,
+}
+
+fn queue_move() -> impl Strategy<Value = QueueMove> {
+    let before = prop_oneof![
+        1 => Just(Target::End),
+        4 => any::<usize>().prop_map(Target::Place),
+        1 => Just(Target::Gone),
+    ];
+    (prop::collection::vec(any::<usize>(), 0..4), before)
+        .prop_map(|(places, before)| QueueMove { places, before })
+}
+
+/// The moved places end up side by side, in the order they had, where `before` was: after
+/// everything that stays and was ahead of it.
+fn moved_in_model(
+    model: &[Queued],
+    moving: &HashSet<QueueId>,
+    before: Option<QueueId>,
+) -> Vec<Queued> {
+    let (block, mut staying): (Vec<Queued>, Vec<Queued>) = model
+        .iter()
+        .cloned()
+        .partition(|place| moving.contains(&place.id));
+    let at = before.map_or(staying.len(), |before| {
+        let Some(at) = model.iter().position(|place| place.id == before) else {
+            return 0;
+        };
+        model[..at]
+            .iter()
+            .filter(|place| !moving.contains(&place.id))
+            .count()
+    });
+    staying.splice(at..at, block);
+    staying
+}
+
+proptest! {
+    #[test]
+    fn moving_places_of_the_queue_matches_a_plain_list(
+        queued in prop::collection::vec(0_usize..2, 1..7),
+        moves in prop::collection::vec(queue_move(), 1..12),
+    ) {
+        let mut sequence = Sequence::new(1);
+        // Equal tracks, told apart only by their places.
+        let equal = tracks(&["a", "b"]);
+        sequence.enqueue_tracks(queued.iter().map(|&at| Arc::clone(&equal[at])).collect());
+        sequence.enqueue_tracks(vec![Arc::clone(&equal[0])]);
+        let gone = sequence.queue().last().expect("one was queued").id;
+        sequence.remove_queued(&HashSet::from([gone]));
+        let mut model: Vec<Queued> = sequence.queue().collect();
+
+        for QueueMove { places, before } in moves {
+            let pick = |at: usize| model[at % model.len()].id;
+            let moving: HashSet<QueueId> = places.into_iter().map(pick).collect();
+            let before = match before {
+                Target::End => None,
+                Target::Place(at) => Some(pick(at)),
+                Target::Gone => Some(gone),
+            };
+            let mut named = moving.clone();
+            named.insert(gone);
+
+            sequence.move_queued(&named, before);
+
+            model = moved_in_model(&model, &moving, before);
+            prop_assert_eq!(sequence.queue().collect::<Vec<_>>(), model.clone());
+        }
+    }
+}
+
 /// One edit of a playlist, as the model of a plain list sees it.
 #[derive(Debug, Clone)]
 enum ListEdit {

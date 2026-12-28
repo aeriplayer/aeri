@@ -48,6 +48,11 @@ pub(crate) enum Command {
     PlayQueued { place: QueueId },
     /// Take these places out of the queue.
     RemoveQueued { places: Vec<QueueId> },
+    /// Move these places of the queue to just before `before`, or to the end.
+    MoveQueued {
+        places: Vec<QueueId>,
+        before: Option<QueueId>,
+    },
     /// Add these entries to the back of the queue.
     Enqueue {
         playlist: PlaylistId,
@@ -715,6 +720,7 @@ pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made,
         Command::Remove { playlist, entries } => player.remove(playlist, entries).await,
         Command::PlayQueued { place } => player.play_queued(place).await,
         Command::RemoveQueued { places } => player.remove_queued(places).await,
+        Command::MoveQueued { places, before } => player.move_queued(places, before).await,
         Command::Enqueue { playlist, entries } => player.enqueue(playlist, entries).await,
         Command::EnqueueTracks { tracks } => player.enqueue_files(files(&tracks)).await,
         Command::MoveEntriesBefore {

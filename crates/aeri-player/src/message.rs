@@ -89,6 +89,11 @@ pub(crate) enum Command {
         places: Vec<QueueId>,
         reply: Reply<()>,
     },
+    MoveQueued {
+        places: Vec<QueueId>,
+        before: Option<QueueId>,
+        reply: Reply<()>,
+    },
     SetOrder {
         order: PlaybackOrder,
         reply: Reply<()>,

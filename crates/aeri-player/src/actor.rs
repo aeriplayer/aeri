@@ -825,6 +825,13 @@ impl Actor {
         self.answer(reply, Ok(()));
     }
 
+    fn move_queued(&mut self, places: Vec<QueueId>, before: Option<QueueId>, reply: Reply<()>) {
+        let places: HashSet<QueueId> = places.into_iter().collect();
+        self.sequence.move_queued(&places, before);
+        self.refill();
+        self.answer(reply, Ok(()));
+    }
+
     fn move_before(
         &mut self,
         playlist: PlaylistId,
@@ -985,6 +992,11 @@ impl Actor {
                 });
             }
             Command::RemoveQueued { places, reply } => self.remove_queued(places, reply),
+            Command::MoveQueued {
+                places,
+                before,
+                reply,
+            } => self.move_queued(places, before, reply),
             Command::SetOrder { order, reply } => self.edited(reply, |sequence| {
                 sequence.set_order(order);
                 Ok(())
