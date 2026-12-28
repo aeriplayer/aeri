@@ -203,22 +203,23 @@ mod tests {
 
     #[tokio::test]
     async fn repeat_track_plays_the_same_entry_again_and_again() {
-        let mut rig = rig(vec![good("a"), good("b")]).await;
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
         rig.player
             .set_order(PlaybackOrder::RepeatTrack)
             .await
             .expect("the player is running");
 
         rig.player.play().await.expect("the fixture plays");
-        rig.observer.allow(2 * FRAMES + 1_000);
-        until_playback(&mut rig.playback, "the third pass", |s| {
-            position(s) >= Some(Duration::ZERO) && matches!(s, PlaybackState::Active { .. })
+        let third_pass = 2 * FRAMES + 1_000;
+        rig.observer.allow(third_pass);
+        // Every pass looks the same in the playback state, so count what the output played.
+        until_playback(&mut rig.playback, "the third pass", |_| {
+            frames(&rig.observer) >= third_pass
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
 
         assert_eq!(rig.state.borrow().current, Some(rig.at(0)));
-        assert_eq!(frames(&rig.observer), 2 * FRAMES + 1_000);
+        assert_eq!(frames(&rig.observer), third_pass);
         rig.player.stop().await.expect("stop is answered");
     }
 
