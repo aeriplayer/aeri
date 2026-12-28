@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use super::add_to::{self, Destination, DraggedTracks, Rearranged};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows};
-use crate::actions::{Activate, AddToQueue, RemoveSelected};
+use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::commands::Command;
 use crate::models::Models;
 use crate::tokens;
@@ -124,7 +124,13 @@ impl QueueView {
     /// Queues the selected tracks once more, by file: the rows can come from several playlists
     /// or none.
     fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
-        self.add_selected(Destination::Queue, cx);
+        self.add_selected(Destination::Queue { before: None }, cx);
+    }
+
+    /// As [`add_to_queue`](Self::add_to_queue), at the front.
+    fn play_next(&mut self, _: &PlayNext, _: &mut Window, cx: &mut Context<Self>) {
+        let to = Destination::play_next(self.models.session.read(cx));
+        self.add_selected(to, cx);
     }
 
     /// Adds the selected tracks, on their own, to `to`.
@@ -137,10 +143,12 @@ impl QueueView {
         }
     }
 
-    /// The selection dropped just before the place `onto`, or at the end when it is `None`.
-    /// A place that has gone since its row was drawn means the front, as it does to the player.
+    /// What `drag` holds, dropped just before the place `onto`, or at the end when it is `None`:
+    /// rows of the queue move there, and tracks of another list are queued there. A place that
+    /// has gone since its row was drawn means the front, as it does to the player.
     fn dropped(&mut self, drag: &DraggedTracks, onto: Option<QueueId>, cx: &mut Context<Self>) {
         if !drag.moves_within(Rearranged::Queue) {
+            (drag.add)(Destination::Queue { before: onto }, cx);
             return;
         }
         self.sync(cx);
@@ -167,20 +175,16 @@ impl QueueView {
             .collect()
     }
 
-    /// `row` as a place where the dragged rows of the queue can be dropped, as
-    /// [`dropped`](Self::dropped) says.
+    /// `row` as a place where dragged tracks can be dropped, as [`dropped`](Self::dropped)
+    /// says.
     fn drop_zone(row: Stateful<Div>, onto: Option<QueueId>, cx: &Context<Self>) -> Stateful<Div> {
-        row.drag_over::<DraggedTracks>(|style, drag, _, cx| {
-            if drag.moves_within(Rearranged::Queue) {
-                style.border_t_2().border_color(cx.theme().primary)
-            } else {
-                style
-            }
+        row.drag_over::<DraggedTracks>(|style, _, _, cx| {
+            style.border_t_2().border_color(cx.theme().primary)
         })
         .on_drop(cx.listener(move |this, drag, _, cx| this.dropped(drag, onto, cx)))
     }
 
-    /// The rows in `range`. The one after the last is empty: a drop there moves to the end.
+    /// The rows in `range`. The one after the last is empty: a drop there goes to the end.
     fn rows_in(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
         self.sync(cx);
         range
@@ -293,9 +297,9 @@ impl Render for QueueView {
             .iter()
             .map(|column| track_rows::cell(column).child(column.title.clone()));
         let header = track_rows::header(titles, cx);
-        let body = if self.shown.is_empty() {
+        let rows = if self.shown.is_empty() {
             div()
-                .flex_1()
+                .size_full()
                 .p(tokens::SPACE_2)
                 .text_color(cx.theme().muted_foreground)
                 .child(Label::new(EMPTY))
@@ -307,9 +311,25 @@ impl Render for QueueView {
                 cx.processor(|this, range, _, cx| this.rows_in(range, cx)),
             )
             .track_scroll(&self.scroll)
-            .flex_1()
+            .size_full()
             .into_any_element()
         };
+        // Takes what is dropped on no row, to the end: all of an empty queue, and the space under
+        // the rows. It shows only while empty, as each row shows its own place.
+        let empty = self.shown.is_empty();
+        let body = div()
+            .id("queue-body")
+            .flex_1()
+            .min_h_0()
+            .drag_over::<DraggedTracks>(move |style, _, _, cx| {
+                if empty {
+                    style.bg(cx.theme().drop_target)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(|this, drag, _, cx| this.dropped(drag, None, cx)))
+            .child(rows);
         track_rows::keyed(div().id("queue"), &self.focus, cx)
             .size_full()
             .flex()
@@ -317,10 +337,13 @@ impl Render for QueueView {
             .on_action(cx.listener(Self::activate))
             .on_action(cx.listener(Self::remove_selected))
             .on_action(cx.listener(Self::add_to_queue))
+            .on_action(cx.listener(Self::play_next))
             .child(header)
             .child(body)
     }
 }
 
+#[cfg(test)]
+mod drop_tests;
 #[cfg(test)]
 mod tests;

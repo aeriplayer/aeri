@@ -12,10 +12,11 @@ use gpui_kit::{
 };
 
 use super::QueueView;
+
 use crate::commands::Command;
 use crate::testing::{
-    Library, Rig, Rooted, Seed, block_on, catalog, click, drag, labels, press, redraw, rig,
-    rig_with_library, seed, track,
+    Library, Rig, Rooted, Seed, block_on, catalog, click, drag, labels, pick_from_menu, press,
+    redraw, rig, rig_with_library, seed, track,
 };
 use crate::widget::Widget as _;
 
@@ -54,8 +55,10 @@ fn queued() -> PlayerState {
     let seed = seed();
     block_on(async {
         let entries = vec![seed.entries[0], seed.entries[1]];
-        seed.player.enqueue(seed.playlist, entries).await?;
-        seed.player.enqueue_tracks(vec![track("z", "Z", "1")]).await
+        seed.player.enqueue(seed.playlist, entries, None).await?;
+        seed.player
+            .enqueue_tracks(vec![track("z", "Z", "1")], None)
+            .await
     })
     .expect("queued");
     state_of(&seed)
@@ -80,7 +83,7 @@ fn row(index: u8) -> Point<Pixels> {
 
 /// The titles of the tracks a command queues.
 fn queued_titles(command: &Command) -> Vec<String> {
-    let Command::EnqueueTracks { tracks } = command else {
+    let Command::EnqueueTracks { tracks, .. } = command else {
         panic!("tracks are queued, got {command:?}");
     };
     tracks
@@ -123,7 +126,7 @@ fn the_selection_stays_on_its_places_when_the_front_one_plays(app: &mut TestAppC
     let (first, second) = (seed.entries[0], seed.entries[1]);
     block_on(
         seed.player
-            .enqueue(seed.playlist, vec![first, second, first]),
+            .enqueue(seed.playlist, vec![first, second, first], None),
     )
     .expect("queued");
     let (harness, cx) = harness(app, state_of(&seed), "");
@@ -171,7 +174,7 @@ fn the_menu_of_a_row_queues_it(app: &mut TestAppContext) {
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     redraw(cx);
-    for key in ["down", "enter"] {
+    for key in ["down", "down", "enter"] {
         cx.simulate_keystrokes(key);
         redraw(cx);
     }
@@ -338,7 +341,7 @@ fn a_double_click_plays_the_row(app: &mut TestAppContext) {
 #[gpui_kit::test]
 fn edit_tags_opens_the_editor_on_the_selected_tracks(app: &TestAppContext) {
     let seed = seed();
-    block_on(seed.player.enqueue_tracks(catalog())).expect("queued");
+    block_on(seed.player.enqueue_tracks(catalog(), None)).expect("queued");
     let rig = rig_with_library(app, state_of(&seed), PlaybackState::Stopped, catalog());
     crate::testing::bind_default_keys(app);
     let settings =
@@ -379,10 +382,10 @@ fn edited_tags_show_for_an_entry_and_for_a_track_on_its_own(app: &mut TestAppCon
     let playlist = Arc::clone(&library.player.subscribe().borrow().playlists[0]);
     block_on(async {
         let entries = vec![playlist.entries()[0].id];
-        library.player.enqueue(playlist.id(), entries).await?;
+        library.player.enqueue(playlist.id(), entries, None).await?;
         library
             .player
-            .enqueue_files(vec![library.path("two.flac")])
+            .enqueue_files(vec![library.path("two.flac")], None)
             .await
     })
     .expect("queued");
@@ -428,7 +431,7 @@ fn the_default_columns_are_title_and_artist() {
 fn an_arrow_scrolls_to_the_row_it_selects(app: &mut TestAppContext) {
     let seed = seed();
     let tracks = (0..200).map(|at| track(&format!("t{at:03}"), "A", "1"));
-    block_on(seed.player.enqueue_tracks(tracks.collect())).expect("queued");
+    block_on(seed.player.enqueue_tracks(tracks.collect(), None)).expect("queued");
     let (harness, cx) = harness(app, state_of(&seed), "");
     click(cx, row(0));
     cx.simulate_keystrokes("secondary-a down");
@@ -438,4 +441,27 @@ fn an_arrow_scrolls_to_the_row_it_selects(app: &mut TestAppContext) {
 
     let top = selected(&harness, cx);
     assert!(top[0].as_str() > "t100", "the top row is {top:?}");
+}
+
+#[gpui_kit::test]
+fn play_next_queues_a_row_once_more_ahead_of_the_queue_each_time(app: &mut TestAppContext) {
+    let state = queued();
+    let mut again = state.clone();
+    again.queue = state.queue.iter().rev().cloned().collect();
+    let fronts = [state.queue[0].id, again.queue[0].id];
+    let (harness, cx) = harness(app, state, "");
+
+    pick_from_menu(cx, row(1), 1);
+    publish(&harness, cx, |state| *state = again);
+    pick_from_menu(cx, row(1), 1);
+
+    let sent = harness.sent();
+    let places: Vec<_> = sent
+        .iter()
+        .map(|command| match command {
+            Command::EnqueueTracks { before, .. } => *before,
+            other => panic!("tracks are queued, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(places, fronts.map(Some));
 }

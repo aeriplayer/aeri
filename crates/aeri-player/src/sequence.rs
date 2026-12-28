@@ -1061,8 +1061,9 @@ impl Sequence {
         Ok(())
     }
 
-    /// Adds the entries to the back of the queue, in the order given. One may be queued more
-    /// than once.
+    /// Adds the entries to the queue, together and in the order given, just before `before`,
+    /// or at the end when it is `None`. When `before` has gone, they go to the front. One may be
+    /// queued more than once.
     ///
     /// # Errors
     ///
@@ -1071,24 +1072,33 @@ impl Sequence {
         &mut self,
         playlist: PlaylistId,
         entries: &[EntryId],
+        before: Option<QueueId>,
     ) -> Result<(), SequenceError> {
         require_all(self.require(playlist)?, entries)?;
-        for &entry in entries {
-            self.push_queued(Item::Entry(Position { playlist, entry }));
-        }
+        let items = entries
+            .iter()
+            .map(|&entry| Item::Entry(Position { playlist, entry }));
+        self.insert_queued(items, before);
         Ok(())
     }
 
-    /// Adds each track, on its own, to the back of the queue, in the order given.
-    pub fn enqueue_tracks(&mut self, tracks: Vec<Arc<Track>>) {
-        for track in tracks {
-            self.push_queued(Item::Track(track));
-        }
+    /// Adds each track, on its own, to the queue, where [`enqueue`](Self::enqueue) would put
+    /// it.
+    pub fn enqueue_tracks(&mut self, tracks: Vec<Arc<Track>>, before: Option<QueueId>) {
+        self.insert_queued(tracks.into_iter().map(Item::Track), before);
     }
 
-    fn push_queued(&mut self, item: Item) {
-        let id = self.ids.next_queued();
-        self.queue.push_back(Queued { id, item });
+    fn insert_queued(&mut self, items: impl Iterator<Item = Item>, before: Option<QueueId>) {
+        let at = before.map_or(self.queue.len(), |before| {
+            let found = self.queue.iter().position(|queued| queued.id == before);
+            found.unwrap_or(0)
+        });
+        let mut behind = self.queue.split_off(at);
+        self.queue.extend(items.map(|item| Queued {
+            id: self.ids.next_queued(),
+            item,
+        }));
+        self.queue.append(&mut behind);
     }
 
     /// Takes these places out of the queue. One that has gone is ignored, and the playlists and

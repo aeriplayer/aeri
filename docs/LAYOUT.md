@@ -64,6 +64,7 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 - **`columns`** is a list of tables, each with `title` and `format` and optionally `width` (pixels; without one the column shares what is left), `align` (`left`, `right` or `center`) and `sort`.
 - **A header click sorts the playlist itself** by the column, and a second click reverses it. `sort` names the key to sort by; without it the column's `format` is used when it is a key, such as `{title}`, and a column whose format is more than a key, such as `[{artist} — ]{title}`, does not sort. An autoplaylist, whose order is its query's, and the library selection do not sort.
 - **`group`** is a format; a header row stands before each run of tracks for which it renders the same text. Without it there are no headers.
+- **Queuing:** every row's menu, here and in the queue, the library tree and the filters, has `Add to queue` and `Play next`, which puts the tracks ahead of everything queued. Rows, tree nodes and filter values can also be dragged onto the queue, before the row they are dropped on, or to the end when dropped below the last or on an empty queue. Nothing is taken out of where they came from.
 - **Selection:** click, shift-click to extend, secondary-click (cmd on macOS, ctrl elsewhere) to add or take out. A double-click or Return plays the entry. Dragging the selection moves it as one edit; Delete removes it from the playlist. A right-click selects its row, unless the row is already selected, and its menu opens the tag editor on the selection. The library selection is read-only, and playing from it makes a new playlist of all of it.
 
 #### `health`
@@ -76,7 +77,7 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 
 - **What it lists** is what is still to come, the first to play first. A track leaves the list when the engine takes it, up to 0.2 s before it is heard. While nothing is queued, the list says so.
 - **`columns`** is as the [playlist](#playlist)'s, without `sort`, because the queue is an order of play. There is no `group`. Without `columns` there are two, Title and Artist.
-- **Selection** works as in the playlist view, and the selection stays on its tracks as the queue moves up. Its keys are those of the `playlist` context: the arrows select and seek, `edit-tags`, `move-or-rename` and `scan-replaygain` act on the selected files, and `add-to-queue` queues the selected tracks once more. dragging moves the selected rows to before the row they are dropped on, or to the end when dropped below the last, and dropped on a playlist's tab they are added at its end and stay queued. `remove-selected` takes the selected rows out of the queue, leaving the playlists as they are, and `activate` or a double-click plays a row now: those ahead of it stay queued, and playback then goes on from where the order was. A right-click opens a menu of these, apart from selecting, seeking and playing.
+- **Selection** works as in the playlist view, and the selection stays on its tracks as the queue moves up. Its keys are those of the `playlist` context: the arrows select and seek, `edit-tags`, `move-or-rename` and `scan-replaygain` act on the selected files, `add-to-queue` queues the selected tracks once more, and `play-next` does so at the front. Dragging moves the selected rows to before the row they are dropped on, or to the end when dropped below the last, and dropped on a playlist's tab they are added at its end and stay queued. `remove-selected` takes the selected rows out of the queue, leaving the playlists as they are, and `activate` or a double-click plays a row now: those ahead of it stay queued, and playback then goes on from where the order was. A right-click opens a menu of these, apart from selecting, seeking and playing.
 - **A `layout.toml` written before this widget existed** does not have it: see [adding a tab to an existing layout](#adding-a-tab-to-an-existing-layout).
 
 #### Adding a tab to an existing layout
@@ -124,6 +125,8 @@ context = "global"
 | `seek-forward`, `seek-back` | Seek 5 seconds | `right`, `left`, playlist |
 | `activate` | Play the focused entry | `enter`, playlist |
 | `remove-selected` | Take the selected entries out of the playlist | `delete`, `backspace`, playlist |
+| `add-to-queue` | Add the selected tracks to the end of the queue | `q`, playlist |
+| `play-next` | Add the selected tracks to the front of the queue | none |
 | `select-all` | Select every entry | `secondary-a`, playlist |
 | `select-next`, `select-previous` | Move the selection down or up | `down`, `up`, playlist |
 | `extend-next`, `extend-previous` | Grow the selection down or up | `shift-down`, `shift-up`, playlist |

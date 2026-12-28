@@ -14,7 +14,7 @@ use std::time::Duration;
 use aeri_core::{ChangeSet, FileStamp, PlaybackState, Source, Track};
 use aeri_player::{
     ApplyReport, CheckReport, EntryId, FakeSink, Job, Opened, Player, PlayerError, PlayerState,
-    PlaylistId, Seek, Snapshot, TagEdits, TagSelection,
+    PlaylistId, Queued, Seek, Snapshot, TagEdits, TagSelection,
 };
 use aeri_script::Fallbacks;
 
@@ -369,6 +369,32 @@ pub(crate) fn drop_files_at(cx: &mut VisualTestContext, at: Point<Pixels>, paths
     redraw(cx);
     cx.simulate_event(FileDropEvent::Submit { position: at });
     redraw(cx);
+}
+
+/// A queue of one track, and the same queue once a track has gone in before it.
+pub(crate) fn queue_and_one_put_ahead() -> [Arc<[Queued]>; 2] {
+    let seed = seed();
+    let queue = || Arc::clone(&seed.player.subscribe().borrow().queue);
+    block_on(seed.player.enqueue_tracks(vec![track("x", "X", "1")], None)).expect("queued");
+    let one = queue();
+    let front = Some(one[0].id);
+    block_on(
+        seed.player
+            .enqueue_tracks(vec![track("w", "W", "1")], front),
+    )
+    .expect("queued");
+    [one, queue()]
+}
+
+/// Opens the context menu at `at` and picks the item that `down` presses of the arrow reach.
+pub(crate) fn pick_from_menu(cx: &mut VisualTestContext, at: Point<Pixels>, down: usize) {
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in std::iter::repeat_n("down", down).chain(["enter"]) {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
 }
 
 /// A state with the playlists `list`, one filled by a query, and `other`, in that tab order, and

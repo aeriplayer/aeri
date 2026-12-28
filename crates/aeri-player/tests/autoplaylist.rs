@@ -402,7 +402,7 @@ mod tests {
         let entries = entry_ids(&world.state(), list);
         world
             .player
-            .enqueue(list, vec![entries[0]])
+            .enqueue(list, vec![entries[0]], None)
             .await
             .expect("queues");
         assert_eq!(world.state().queue.len(), 1);

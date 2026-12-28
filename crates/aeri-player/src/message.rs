@@ -75,10 +75,12 @@ pub(crate) enum Command {
     Enqueue {
         playlist: PlaylistId,
         entries: Vec<EntryId>,
+        before: Option<QueueId>,
         reply: Reply<()>,
     },
     EnqueueTracks {
         tracks: Vec<Arc<Track>>,
+        before: Option<QueueId>,
         reply: Reply<()>,
     },
     PlayQueued {

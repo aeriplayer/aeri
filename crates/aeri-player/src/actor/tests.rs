@@ -248,6 +248,7 @@ fn a_changed_answer_is_offered_and_clearing_it_empties_the_slot() {
         .ask(|reply| Command::Enqueue {
             playlist,
             entries: vec![entry],
+            before: None,
             reply,
         })
         .expect("exists");
@@ -272,7 +273,7 @@ fn unreported_offers_are_kept_up_to_a_limit_and_the_oldest_go_first() {
         harness
             .actor
             .sequence
-            .enqueue(list, &[entry])
+            .enqueue(list, &[entry], None)
             .expect("exists");
         harness.actor.refill();
         let front = harness.actor.sequence.peek_next().expect("queued");
@@ -464,7 +465,7 @@ fn an_output_failure_stops_even_with_a_next_track_and_a_queue() {
     harness
         .actor
         .sequence
-        .enqueue(harness.list, &[harness.ids[1]])
+        .enqueue(harness.list, &[harness.ids[1]], None)
         .expect("exists");
     let playing = Arc::clone(&harness.actor.playing.as_ref().expect("plays").track);
 
@@ -537,6 +538,7 @@ fn taken_ahead_of_a_queued_file() -> Harness {
     harness
         .ask(|reply| Command::EnqueueTracks {
             tracks: loose,
+            before: None,
             reply,
         })
         .expect("queued");
@@ -571,6 +573,7 @@ fn an_output_failure_during_a_queued_file_played_before_the_order_keeps_its_star
     harness
         .ask(|reply| Command::EnqueueTracks {
             tracks: loose,
+            before: None,
             reply,
         })
         .expect("queued");
@@ -606,6 +609,7 @@ fn removing_the_place_behind_a_queued_file_moves_it_back_one() {
     harness
         .ask(|reply| Command::EnqueueTracks {
             tracks: loose,
+            before: None,
             reply,
         })
         .expect("queued");
@@ -638,7 +642,11 @@ fn queued_file_taken() -> (Harness, Item) {
     let loose = track("sine.flac", "loose");
     let tracks = vec![Arc::clone(&loose)];
     harness
-        .ask(|reply| Command::EnqueueTracks { tracks, reply })
+        .ask(|reply| Command::EnqueueTracks {
+            tracks,
+            before: None,
+            reply,
+        })
         .expect("queued");
     let slot = Arc::clone(&harness.actor.offers.back().expect("offered").track);
     harness.actor.on_event(EngineEvent::TookNext(slot));
@@ -659,7 +667,11 @@ fn a_queued_file_taken_and_not_heard_goes_back_as_the_place_it_was() {
     harness.play();
     let tracks = vec![track("sine.flac", "loose")];
     harness
-        .ask(|reply| Command::EnqueueTracks { tracks, reply })
+        .ask(|reply| Command::EnqueueTracks {
+            tracks,
+            before: None,
+            reply,
+        })
         .expect("queued");
     let places: Vec<Queued> = harness.actor.sequence.queue().collect();
     let slot = Arc::clone(&harness.actor.offers.back().expect("offered").track);
@@ -754,7 +766,7 @@ fn a_queued_entry_taken_as_it_is_dropped_leaves_the_queue_and_plays_as_the_one_k
     harness
         .actor
         .sequence
-        .enqueue(list, &[entries[2].entry])
+        .enqueue(list, &[entries[2].entry], None)
         .expect("the entry exists");
     harness.actor.refill();
     let slot = Arc::clone(&harness.actor.offers.back().expect("offered").track);
@@ -799,7 +811,7 @@ fn next_after_an_interrupted_queued_entry_follows_the_order_from_before_it() {
     harness
         .actor
         .sequence
-        .enqueue(harness.list, &[harness.ids[2]])
+        .enqueue(harness.list, &[harness.ids[2]], None)
         .expect("exists");
     harness.play();
     let playing = heard(&harness);
@@ -880,7 +892,7 @@ fn a_jump_does_not_consume_the_queue_but_an_ordinary_start_does() {
     harness
         .actor
         .sequence
-        .enqueue(harness.list, &[harness.ids[0]])
+        .enqueue(harness.list, &[harness.ids[0]], None)
         .expect("exists");
 
     harness
@@ -1020,7 +1032,7 @@ fn a_search_over_the_library_from_before_a_move_leaves_the_entry_its_id_and_queu
     harness
         .actor
         .sequence
-        .enqueue(position.playlist, &[position.entry])
+        .enqueue(position.playlist, &[position.entry], None)
         .expect("the entry exists");
     let moved = vec![(id, Source::File("new.flac".into()))];
 
@@ -1099,7 +1111,7 @@ fn enqueue(harness: &mut Harness, index: usize) {
     harness
         .actor
         .sequence
-        .enqueue(list, &[entry])
+        .enqueue(list, &[entry], None)
         .expect("exists");
     harness.actor.refill();
 }
@@ -1228,7 +1240,7 @@ fn next_in_shuffle_plays_the_first_of_the_pass_taken_during_a_queued_file() {
         harness
             .actor
             .sequence
-            .enqueue_tracks(vec![track("sine.flac", "loose")]);
+            .enqueue_tracks(vec![track("sine.flac", "loose")], None);
         harness.play();
         let taken = in_slot(&harness);
         take_slot(&mut harness);
@@ -1373,6 +1385,7 @@ fn resuming_a_queued_entry_from_another_playlist_leaves_the_active_one() {
         .ask(|reply| Command::Enqueue {
             playlist: other,
             entries: ids,
+            before: None,
             reply,
         })
         .expect("exists");
@@ -1425,6 +1438,7 @@ fn an_output_failure_in_a_queued_file_after_a_broken_slot_puts_the_order_back() 
     harness
         .ask(|reply| Command::EnqueueTracks {
             tracks: loose,
+            before: None,
             reply,
         })
         .expect("queued");
@@ -1617,7 +1631,11 @@ fn stopping_after_a_broken_queued_file_was_passed_over_keeps_it_queued() {
     let loose = track("missing.flac", "loose");
     let tracks = vec![Arc::clone(&loose)];
     harness
-        .ask(|reply| Command::EnqueueTracks { tracks, reply })
+        .ask(|reply| Command::EnqueueTracks {
+            tracks,
+            before: None,
+            reply,
+        })
         .expect("queued");
     fail_slot(&mut harness);
 

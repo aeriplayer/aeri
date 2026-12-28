@@ -834,8 +834,9 @@ impl Player {
         self.request(|reply| Command::Seek { seek, reply }).await
     }
 
-    /// Adds entries to the back of the queue, in the order given. One may be queued more than
-    /// once.
+    /// Adds entries to the queue, together and in the order given, just before `before`, or at
+    /// the end when it is `None`. When `before` has gone, they go to the front. One may be
+    /// queued more than once.
     ///
     /// # Errors
     ///
@@ -844,25 +845,36 @@ impl Player {
         &self,
         playlist: PlaylistId,
         entries: Vec<EntryId>,
+        before: Option<QueueId>,
     ) -> Result<(), PlayerError> {
         self.request(|reply| Command::Enqueue {
             playlist,
             entries,
+            before,
             reply,
         })
         .await
     }
 
-    /// Adds each file to the back of the queue, in the order given, as a track on its own that
-    /// is in no playlist. Tags are read as [`append`](Self::append) reads them.
+    /// Adds each file to the queue, as a track on its own that is in no playlist, where
+    /// [`enqueue`](Self::enqueue) would put it. Tags are read as [`append`](Self::append)
+    /// reads them.
     ///
     /// # Errors
     ///
     /// [`PlayerError::Library`] if the library fails.
-    pub async fn enqueue_files(&self, paths: Vec<PathBuf>) -> Result<(), PlayerError> {
+    pub async fn enqueue_files(
+        &self,
+        paths: Vec<PathBuf>,
+        before: Option<QueueId>,
+    ) -> Result<(), PlayerError> {
         let tracks = self.library.tracks(paths).await?;
-        self.request(|reply| Command::EnqueueTracks { tracks, reply })
-            .await
+        self.request(|reply| Command::EnqueueTracks {
+            tracks,
+            before,
+            reply,
+        })
+        .await
     }
 
     /// As [`enqueue_files`](Self::enqueue_files), for tracks already built, as
@@ -872,9 +884,17 @@ impl Player {
     ///
     /// [`PlayerError::Stopped`] if the player thread has exited.
     #[cfg(feature = "test-util")]
-    pub async fn enqueue_tracks(&self, tracks: Vec<Arc<Track>>) -> Result<(), PlayerError> {
-        self.request(|reply| Command::EnqueueTracks { tracks, reply })
-            .await
+    pub async fn enqueue_tracks(
+        &self,
+        tracks: Vec<Arc<Track>>,
+        before: Option<QueueId>,
+    ) -> Result<(), PlayerError> {
+        self.request(|reply| Command::EnqueueTracks {
+            tracks,
+            before,
+            reply,
+        })
+        .await
     }
 
     /// Plays what is queued at `place` now. It leaves the queue, those ahead of it stay, and the

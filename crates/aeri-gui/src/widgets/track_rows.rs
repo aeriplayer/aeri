@@ -19,8 +19,8 @@ use gpui_kit::{
 use serde::Deserialize;
 
 use crate::actions::{
-    AddToQueue, EditTags, ExtendNext, ExtendPrevious, MoveOrRename, ScanReplayGain, SeekBack,
-    SeekForward, SelectAll, SelectNext, SelectPrevious,
+    AddToQueue, EditTags, ExtendNext, ExtendPrevious, MoveOrRename, PlayNext, ScanReplayGain,
+    SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
 };
 use crate::commands::Command;
 use crate::models::Models;
@@ -371,7 +371,8 @@ pub(crate) fn keyed<V: TrackRows, E: InteractiveElement>(
 
 /// The menu items of a row that every list of rows has, after whatever adds to a playlist.
 pub(crate) fn menu_items(menu: PopupMenu) -> PopupMenu {
-    menu.menu("Add to queue", Box::new(AddToQueue))
+    menu.menu("Play next", Box::new(PlayNext))
+        .menu("Add to queue", Box::new(AddToQueue))
         .menu("Edit tags…", Box::new(EditTags))
         .menu("Move or rename…", Box::new(MoveOrRename))
         .menu("Scan ReplayGain…", Box::new(ScanReplayGain))

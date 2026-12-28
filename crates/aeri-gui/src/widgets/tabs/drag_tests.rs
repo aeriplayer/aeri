@@ -229,7 +229,7 @@ fn an_autoplaylists_rows_dragged_among_themselves_move_nothing(app: &mut TestApp
 fn queue_two(cx: &mut VisualTestContext, rig: &Rig) {
     let seed = seed();
     let tracks = vec![track("y", "Y", "1"), track("z", "Z", "1")];
-    block_on(seed.player.enqueue_tracks(tracks)).expect("queued");
+    block_on(seed.player.enqueue_tracks(tracks, None)).expect("queued");
     let queue = Arc::clone(&seed.player.subscribe().borrow().queue);
     rig.session.update(cx, |session, cx| {
         session.queue = queue;

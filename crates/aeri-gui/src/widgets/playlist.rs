@@ -24,7 +24,7 @@ use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, cell, drag_label, script};
-use crate::actions::{Activate, AddToQueue, RemoveSelected};
+use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
 use crate::file_drop::{self, Onto};
@@ -385,6 +385,22 @@ impl PlaylistView {
         let Some(shown) = &self.shown else {
             return;
         };
+        // A playlist's own entries are queued as entries, so the order can go on from them.
+        if let Destination::Queue { before } = to
+            && let Some(playlist) = shown.playlist()
+        {
+            let playlist = playlist.id();
+            let entries = self.selected_entries();
+            if !entries.is_empty() {
+                let command = Command::Enqueue {
+                    playlist,
+                    entries,
+                    before,
+                };
+                self.commands.send(command, cx);
+            }
+            return;
+        }
         let tracks: Arc<[_]> = self
             .selection
             .positions()
@@ -422,17 +438,12 @@ impl PlaylistView {
     }
 
     fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
-        self.sync(cx);
-        let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist) else {
-            self.add_selected(Destination::Queue, cx);
-            return;
-        };
-        let playlist = playlist.id();
-        let entries = self.selected_entries();
-        if !entries.is_empty() {
-            self.commands
-                .send(Command::Enqueue { playlist, entries }, cx);
-        }
+        self.add_selected(Destination::Queue { before: None }, cx);
+    }
+
+    fn play_next(&mut self, _: &PlayNext, _: &mut Window, cx: &mut Context<Self>) {
+        let to = Destination::play_next(self.session.read(cx));
+        self.add_selected(to, cx);
     }
 
     fn sort_by(&mut self, column: usize, cx: &mut Context<Self>) {
@@ -710,6 +721,7 @@ impl Render for PlaylistView {
             .on_action(cx.listener(Self::activate))
             .on_action(cx.listener(Self::remove_selected))
             .on_action(cx.listener(Self::add_to_queue))
+            .on_action(cx.listener(Self::play_next))
             .child(self.header(cx))
             .child(list);
         if nowhere {
