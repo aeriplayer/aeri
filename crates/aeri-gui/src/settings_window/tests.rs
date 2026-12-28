@@ -13,10 +13,10 @@ use gpui_kit::{
     VisualTestContext, WindowOptions,
 };
 
-use super::{Key, Opened, SettingsView};
+use super::{Key, SettingsView, SettingsWindow};
 use crate::actions::{OpenSettings, Quit};
 use crate::models::Models;
-use crate::testing::{bind_default_keys, click_id, opened, redraw};
+use crate::testing::{Rooted, bind_default_keys, click_id, opened, redraw};
 use crate::{menu, tokens};
 
 /// aeri's main window stood in for by an empty one, over a real player, with what the settings
@@ -67,7 +67,11 @@ impl<'a> Aeri<'a> {
             models.commands.release_on_quit(cx);
             models
         });
-        let main = opened(app, WindowOptions::default(), |_, cx| cx.new(|_| Empty));
+        // With the context the keys of the window itself need, as aeri's main window has.
+        let main = opened(app, WindowOptions::default(), |window, cx| {
+            let view = cx.new(|_| Empty);
+            cx.new(|cx| Rooted::new(view.into(), window, cx))
+        });
         Self {
             app,
             models,
@@ -96,9 +100,9 @@ impl<'a> Aeri<'a> {
     }
 
     fn view(&self) -> Option<Entity<SettingsView>> {
-        self.app.update(|cx| match cx.try_global::<Opened>() {
-            Some(Opened::Yes(_, view)) => view.upgrade(),
-            _ => None,
+        self.app.update(|cx| match cx.try_global()? {
+            SettingsWindow::Open(_, view) => view.upgrade(),
+            SettingsWindow::Opening => None,
         })
     }
 
@@ -112,9 +116,9 @@ impl<'a> Aeri<'a> {
     /// The settings window, once it is open and drawn.
     fn settings_window(&self) -> &'a mut VisualTestContext {
         self.until("the settings open", || self.view().is_some());
-        let window = self.app.update(|cx| match cx.try_global::<Opened>() {
-            Some(Opened::Yes(window, _)) => *window,
-            _ => unreachable!("it has just been seen open"),
+        let window = self.app.update(|cx| match cx.global() {
+            SettingsWindow::Open(window, _) => *window,
+            SettingsWindow::Opening => unreachable!("it has just been seen open"),
         });
         let cx = VisualTestContext::from_window(window, self.app).into_mut();
         cx.update(|window, _| window.activate_window());
@@ -529,8 +533,9 @@ fn the_keys_reach_the_settings_from_the_main_window(app: &TestAppContext) {
     let aeri = Aeri::new(app);
     let mut main = VisualTestContext::from_window(aeri.main, app);
     main.update(|window, _| window.activate_window());
+    redraw(&mut main);
 
-    main.dispatch_action(OpenSettings);
+    main.simulate_keystrokes(&crate::keys::spelled("secondary-,"));
     aeri.settings_window();
     main.dispatch_action(Quit);
 

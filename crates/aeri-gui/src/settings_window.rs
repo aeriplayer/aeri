@@ -33,16 +33,13 @@ const NUMBER_WIDTH: Pixels = px(180.0);
 const HEIGHT: f32 = 440.0;
 
 /// The settings window, if there is one.
-#[derive(Default)]
-enum Opened {
-    #[default]
-    No,
+enum SettingsWindow {
     /// Asked for, and not there yet: asking again makes no second one.
     Opening,
-    Yes(AnyWindowHandle, WeakEntity<SettingsView>),
+    Open(AnyWindowHandle, WeakEntity<SettingsView>),
 }
 
-impl Global for Opened {}
+impl Global for SettingsWindow {}
 
 /// Makes [`OpenSettings`] open the window over `models`, and a quit save what is being typed in
 /// it. Call before the player is set to be released on quit, which this has to come before.
@@ -63,10 +60,10 @@ pub(crate) fn install(models: &Models, cx: &mut App) {
 /// Quits when the window `closed` leaves no window but the settings: they close with the main
 /// one, which closes as it did without them.
 pub(crate) fn window_closed(cx: &mut App, closed: WindowId) {
-    if let Some(Opened::Yes(window, _)) = cx.try_global::<Opened>()
+    if let Some(SettingsWindow::Open(window, _)) = cx.try_global()
         && window.window_id() == closed
     {
-        cx.set_global(Opened::No);
+        cx.remove_global::<SettingsWindow>();
     }
     let windows = cx.windows();
     if windows.iter().all(|window| is_open_in(*window, cx)) {
@@ -82,12 +79,12 @@ pub(crate) fn window_closed(cx: &mut App, closed: WindowId) {
 
 /// Whether `window` is the settings window.
 pub(crate) fn is_open_in(window: AnyWindowHandle, cx: &App) -> bool {
-    matches!(cx.try_global::<Opened>(), Some(Opened::Yes(held, _)) if *held == window)
+    matches!(cx.try_global(), Some(SettingsWindow::Open(held, _)) if *held == window)
 }
 
 /// Saves what is typed and not yet saved.
 fn commit(cx: &mut App) {
-    if let Some(Opened::Yes(_, view)) = cx.try_global::<Opened>()
+    if let Some(SettingsWindow::Open(_, view)) = cx.try_global()
         && let Some(view) = view.upgrade()
     {
         view.update(cx, |view, cx| view.save(Key::FilesFormat, cx));
@@ -96,22 +93,21 @@ fn commit(cx: &mut App) {
 
 /// Brings the settings window forward, opening it first when there is none.
 fn open(models: &Models, cx: &mut App) {
-    match cx.default_global::<Opened>() {
-        Opened::Opening => return,
-        &mut Opened::Yes(window, _) => {
-            if window
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-            {
-                return;
-            }
-        }
-        Opened::No => {}
+    let held = match cx.try_global() {
+        Some(SettingsWindow::Opening) => return,
+        Some(&SettingsWindow::Open(window, _)) => Some(window),
+        None => None,
+    };
+    if let Some(window) = held
+        && window
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return;
     }
     let Some(receiver) = models.commands.settings() else {
         return;
     };
-    cx.set_global(Opened::Opening);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -120,21 +116,23 @@ fn open(models: &Models, cx: &mut App) {
         ))),
         ..WindowOptions::default()
     };
+    cx.set_global(SettingsWindow::Opening);
     let models = models.clone();
     let opening = open_window(options, cx, move |window, cx| {
         tokens::follow_the_system(window).detach();
         window.set_window_title("aeri settings");
-        cx.new(|cx| SettingsView::new(&models, receiver, window, cx))
+        let view = cx.new(|cx| SettingsView::new(&models, receiver, window, cx));
+        cx.set_global(SettingsWindow::Open(
+            window.window_handle(),
+            view.downgrade(),
+        ));
+        view
     });
     cx.spawn(async move |cx| {
-        let opened = opening.await;
-        cx.update(|cx| match opened {
-            Ok((window, view)) => cx.set_global(Opened::Yes(window, view.downgrade())),
-            Err(error) => {
-                tracing::error!("the settings window cannot open: {error:#}");
-                cx.set_global(Opened::No);
-            }
-        });
+        if let Err(error) = opening.await {
+            tracing::error!("the settings window cannot open: {error:#}");
+            cx.update(App::remove_global::<SettingsWindow>);
+        }
     })
     .detach();
 }

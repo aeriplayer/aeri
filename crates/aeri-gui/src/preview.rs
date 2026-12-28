@@ -78,13 +78,13 @@ impl From<&FileAction> for Action {
 
 /// Every preview opened, to ask whether one is writing.
 #[derive(Default)]
-struct Opened(Vec<WeakEntity<Preview>>);
+struct Previews(Vec<WeakEntity<Preview>>);
 
-impl Global for Opened {}
+impl Global for Previews {}
 
 /// Whether a preview is writing to files, and so has a report to show.
 pub(crate) fn writing(cx: &App) -> bool {
-    cx.try_global::<Opened>().is_some_and(|opened| {
+    cx.try_global::<Previews>().is_some_and(|opened| {
         let mut previews = opened.0.iter().filter_map(WeakEntity::upgrade);
         previews.any(|preview| preview.read(cx).writing())
     })
@@ -100,7 +100,7 @@ pub(crate) fn open(
 ) -> Entity<Preview> {
     let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, jobs.clone(), cx));
     let shown = preview.clone();
-    let opened = cx.default_global::<Opened>();
+    let opened = cx.default_global::<Previews>();
     opened.0.retain(|preview| preview.upgrade().is_some());
     opened.0.push(preview.downgrade());
     // The window stays while a write runs, as the dialog does, or the report would be lost.
