@@ -1458,3 +1458,44 @@ fn switching_the_active_playlist_with_nothing_ahead_saves_no_place_from_the_old_
 
     assert_eq!(harness.actor.kept(None).cursor, None);
 }
+
+// ---- the end of a playlist whose last file cannot be opened ----
+
+/// Plays the first two of three entries, the third being a file that cannot be opened.
+fn before_a_broken_end() -> Harness {
+    let mut harness = harness(&["sine.flac", "sine.flac", "missing.flac"]);
+    harness.play();
+    hear_next(&mut harness);
+    harness
+}
+
+fn end(harness: &mut Harness) {
+    block_on(harness.actor.engine.stop()).expect("the engine stops");
+    harness.actor.on_event(EngineEvent::Ended);
+}
+
+#[test]
+fn previous_after_an_end_on_a_broken_file_goes_to_the_track_before_the_one_heard() {
+    let mut harness = before_a_broken_end();
+    fail_slot(&mut harness);
+    let calls = harness.calls();
+
+    end(&mut harness);
+
+    assert_eq!(playing(&harness), None);
+    assert_eq!(harness.calls(), calls + 1, "only the stop");
+    harness.ask(Command::Previous).expect("goes back");
+    assert_eq!(playing(&harness), Some(harness.at(0)));
+}
+
+#[test]
+fn previous_after_an_end_that_could_not_open_the_next_file_goes_before_the_one_heard() {
+    let mut harness = before_a_broken_end();
+
+    // The engine ended before it had said anything about the slot.
+    end(&mut harness);
+
+    assert_eq!(playing(&harness), None);
+    harness.ask(Command::Previous).expect("goes back");
+    assert_eq!(playing(&harness), Some(harness.at(0)));
+}
