@@ -971,6 +971,24 @@ fn previous_with_nothing_before_the_track_heard_changes_nothing() {
 }
 
 #[test]
+fn previous_under_repeat_leaves_the_only_entry_playing() {
+    let mut harness = harness(&["sine.flac"]);
+    harness
+        .actor
+        .sequence
+        .set_order(PlaybackOrder::RepeatPlaylist);
+    harness.play();
+    let calls = harness.calls();
+
+    harness
+        .ask(Command::Previous)
+        .expect("nothing to do is fine");
+
+    assert_eq!(playing(&harness), Some(harness.at(0)));
+    assert_eq!(harness.calls(), calls);
+}
+
+#[test]
 fn previous_after_a_queued_entry_was_taken_leaves_it_queued() {
     let mut harness = harness(&["sine.flac"; 4]);
     harness.play();
