@@ -702,66 +702,78 @@ mod tests {
 #[cfg(test)]
 #[cfg(loom)]
 mod loom_model {
-    use std::collections::VecDeque;
-
-    use loom::sync::{Arc as LoomArc, Mutex};
+    use loom::sync::Arc as LoomArc;
+    use loom::sync::atomic::{AtomicU32, AtomicUsize};
 
     use super::*;
 
-    /// Bounded FIFO with `rtrb`'s publication guarantees: the mutex releases on push and
-    /// acquires on pop.
+    /// `rtrb` 0.4.1 as `loom` sees it, ordering the two sides no more strongly: each stores only its
+    /// own index, with release after it is done with the samples, and loads the other's with acquire
+    /// before it touches them. The samples themselves are relaxed, so those indices are all that
+    /// publishes them.
     #[derive(Clone)]
-    struct ModelRing {
-        queue: LoomArc<Mutex<VecDeque<f32>>>,
-        capacity: usize,
+    struct ModelRing(LoomArc<ModelSlots>);
+
+    struct ModelSlots {
+        samples: Vec<AtomicU32>,
+        /// Samples ever popped. Written by the reader.
+        head: AtomicUsize,
+        /// Samples ever pushed. Written by the writer.
+        tail: AtomicUsize,
     }
 
     impl ModelRing {
         fn new(capacity: usize) -> Self {
-            Self {
-                queue: LoomArc::new(Mutex::new(VecDeque::new())),
-                capacity,
-            }
+            Self(LoomArc::new(ModelSlots {
+                samples: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
+                head: AtomicUsize::new(0),
+                tail: AtomicUsize::new(0),
+            }))
         }
 
-        fn queue(&self) -> loom::sync::MutexGuard<'_, VecDeque<f32>> {
-            self.queue
-                .lock()
-                .expect("model threads do not panic while holding the lock")
+        fn slot(&self, position: usize) -> &AtomicU32 {
+            &self.0.samples[position % self.0.samples.len()]
         }
     }
 
     impl RingWriter for ModelRing {
         fn free(&self) -> usize {
-            self.capacity - self.queue().len()
+            let tail = self.0.tail.load(Ordering::Relaxed);
+            self.0.samples.len() - (tail - self.0.head.load(Ordering::Acquire))
         }
 
         fn push(&mut self, samples: &[f32]) -> usize {
-            let mut queue = self.queue();
-            let count = samples.len().min(self.capacity - queue.len());
-            queue.extend(samples.iter().take(count));
+            let count = samples.len().min(self.free());
+            let tail = self.0.tail.load(Ordering::Relaxed);
+            for (position, sample) in (tail..).zip(&samples[..count]) {
+                self.slot(position)
+                    .store(sample.to_bits(), Ordering::Relaxed);
+            }
+            self.0.tail.store(tail + count, Ordering::Release);
             count
         }
     }
 
     impl RingReader for ModelRing {
         fn available(&self) -> usize {
-            self.queue().len()
+            let head = self.0.head.load(Ordering::Relaxed);
+            self.0.tail.load(Ordering::Acquire) - head
         }
 
         fn pop_into(&mut self, out: &mut [f32]) -> usize {
-            let mut queue = self.queue();
-            let count = out.len().min(queue.len());
-            for (slot, sample) in out.iter_mut().zip(queue.drain(..count)) {
-                *slot = sample;
+            let count = out.len().min(self.available());
+            let head = self.0.head.load(Ordering::Relaxed);
+            for (position, sample) in (head..).zip(&mut out[..count]) {
+                *sample = f32::from_bits(self.slot(position).load(Ordering::Relaxed));
             }
+            self.0.head.store(head + count, Ordering::Release);
             count
         }
 
         fn skip(&mut self, count: usize) -> usize {
-            let mut queue = self.queue();
-            let count = count.min(queue.len());
-            queue.drain(..count);
+            let count = count.min(self.available());
+            let head = self.0.head.load(Ordering::Relaxed);
+            self.0.head.store(head + count, Ordering::Release);
             count
         }
     }
@@ -831,8 +843,7 @@ mod loom_model {
             writer.write(&[1.0, 2.0]);
             writer.set_paused(true);
 
-            // Nothing is written between the two, as on a stop: a push would order them itself,
-            // which the model ring's lock does more strongly than `rtrb`.
+            // Nothing is written between the two, as on a stop.
             let producer = loom::thread::spawn(move || {
                 writer.flush();
                 writer.set_paused(false);
@@ -842,6 +853,27 @@ mod loom_model {
             played.extend(render(&mut renderer, 4));
 
             assert_eq!(played, []);
+        });
+    }
+
+    #[test]
+    fn audio_written_between_a_flush_and_a_resume_is_all_that_plays() {
+        loom::model(|| {
+            let ring = ModelRing::new(4);
+            let (mut writer, mut renderer) = bridge((ring.clone(), ring), 1, 0);
+            writer.write(&[1.0, 2.0]);
+            writer.set_paused(true);
+
+            let producer = loom::thread::spawn(move || {
+                writer.flush();
+                writer.write(&[10.0]);
+                writer.set_paused(false);
+            });
+            let mut played = render(&mut renderer, 4);
+            producer.join().expect("the producer does not panic");
+            played.extend(render(&mut renderer, 4));
+
+            assert_eq!(played, [10.0]);
         });
     }
 }
