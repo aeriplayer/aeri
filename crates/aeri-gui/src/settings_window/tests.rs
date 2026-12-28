@@ -10,7 +10,7 @@ use aeri_player::{FakeSink, Player, Settings, SettingsChange};
 use gpui_kit::component::GlobalState;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Empty, Entity, Focusable as _, OwnedMenuItem, TestAppContext,
-    VisualTestContext, WindowOptions,
+    VisualTestContext, WindowOptions, px, size,
 };
 
 use super::{Key, SettingsView, SettingsWindow};
@@ -550,5 +550,89 @@ fn the_keys_reach_the_settings_from_the_main_window(app: &TestAppContext) {
             .settings
             .read_with(app, |state, _| state.saved.fade_ms),
         120
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_opens_at_its_own_size(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+
+    let opened = cx.update(|window, _| window.bounds().size);
+
+    assert_eq!(opened, size(px(super::WIDTH), px(super::HEIGHT)));
+}
+
+#[gpui_kit::test]
+fn a_window_has_a_row_of_menus_only_where_the_system_draws_none(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+
+    let row = app.update(menu::row);
+
+    assert_eq!(row.is_some(), cfg!(not(target_os = "macos")));
+    drop(aeri);
+}
+
+#[gpui_kit::test]
+fn each_setting_is_found_by_its_title_and_by_what_is_said_of_it(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    let titles = ["Fade length", "Crossfade", "Format for file names"];
+
+    for (said, title) in [
+        ("milliseconds", "Fade length"),
+        ("gapless", "Crossfade"),
+        ("makes a folder", "Format for file names"),
+    ] {
+        click_label(cx, "Search...");
+        cx.simulate_keystrokes(&crate::keys::spelled("secondary-a"));
+        cx.simulate_input(said);
+        redraw(cx);
+
+        let shown = texts(cx);
+        let found: Vec<&str> = titles
+            .into_iter()
+            .filter(|title| shown.iter().any(|text| text == title))
+            .collect();
+        assert_eq!(found, [title], "searching for {said:?}");
+    }
+}
+
+/// Whether the button `id` can be clicked.
+fn enabled(cx: &mut VisualTestContext, id: &'static str) -> bool {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).disabled() != Some(true)
+    })
+}
+
+#[gpui_kit::test]
+fn a_setting_at_its_default_has_nothing_to_put_back(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+
+    assert!(!enabled(cx, "reset-fade"));
+    assert!(!enabled(cx, "reset-crossfade"));
+    show(cx, Key::FilesFormat);
+    assert!(!enabled(cx, "reset-format"));
+}
+
+#[gpui_kit::test]
+fn a_box_that_was_emptied_can_be_put_back(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    // An empty box is not saved, so the file still has the default.
+    aeri.type_into(cx, Key::Fade, "");
+    cx.simulate_keystrokes("backspace");
+    redraw(cx);
+    assert_eq!(aeri.text(Key::Fade), "");
+
+    assert!(enabled(cx, "reset-fade"));
+    click_id(cx, "reset-fade");
+
+    assert_eq!(
+        aeri.text(Key::Fade),
+        Settings::default().fade_ms.to_string()
     );
 }
