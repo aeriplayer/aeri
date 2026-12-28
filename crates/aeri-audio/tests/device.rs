@@ -33,7 +33,7 @@ mod tests {
             .flat_map(|sample| [sample, sample])
             .collect();
 
-        let mut sink = DeviceSink::new();
+        let mut sink = DeviceSink::new(Duration::ZERO);
         assert_eq!(sink.configure(spec).expect("default output opens"), spec);
 
         let mut rest = samples.as_slice();

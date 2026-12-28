@@ -30,7 +30,7 @@ pub use aeri_decode::{FakeDecoder, fake_open, open as open_file};
 
 pub use crate::error::EngineError;
 pub use crate::event::EngineEvent;
-use crate::playback::{Command, Playback};
+use crate::playback::{Command, Output, Playback};
 
 /// How a track is opened: [`aeri_decode::open`] in the engine you get from
 /// [`spawn`](Engine::spawn), anything else through `spawn_with`.
@@ -71,7 +71,9 @@ impl Drop for Inner {
 }
 
 impl Engine {
-    /// Starts the playback thread, which takes ownership of `sink`.
+    /// Starts the playback thread, which takes ownership of `sink`. `fade` is how long `sink`
+    /// takes to fade out a pause: the thread works on for that long, so that the published
+    /// position is where the sound stopped. Zero for a sink that does not fade.
     ///
     /// Events go to `events`, converted with `E::from`, so an owner can pass the sender of
     /// its own inbox. The channel is unbounded, so the playback thread never waits on a
@@ -82,12 +84,13 @@ impl Engine {
     /// [`EngineError::Spawn`] if the operating system refuses a new thread.
     pub fn spawn<E>(
         sink: Box<dyn OutputSink>,
+        fade: Duration,
         events: mpsc::UnboundedSender<E>,
     ) -> Result<Self, EngineError>
     where
         E: From<EngineEvent> + Send + 'static,
     {
-        Self::start(sink, events, Box::new(aeri_decode::open))
+        Self::start(sink, fade, events, Box::new(aeri_decode::open))
     }
 
     /// As [`spawn`](Self::spawn), opening tracks with `open`: for tests that need no audio files.
@@ -98,17 +101,19 @@ impl Engine {
     #[cfg(feature = "test-util")]
     pub fn spawn_with<E>(
         sink: Box<dyn OutputSink>,
+        fade: Duration,
         events: mpsc::UnboundedSender<E>,
         open: Opener,
     ) -> Result<Self, EngineError>
     where
         E: From<EngineEvent> + Send + 'static,
     {
-        Self::start(sink, events, open)
+        Self::start(sink, fade, events, open)
     }
 
     fn start<E>(
         sink: Box<dyn OutputSink>,
+        fade: Duration,
         events: mpsc::UnboundedSender<E>,
         open: Opener,
     ) -> Result<Self, EngineError>
@@ -125,7 +130,8 @@ impl Engine {
         let thread = thread::Builder::new()
             .name("aeri-playback".into())
             .spawn(move || {
-                Playback::new(sink, receiver, publisher, emit, guard::opener(open)).run();
+                let output = Output { sink, fade };
+                Playback::new(output, receiver, publisher, emit, guard::opener(open)).run();
             })
             .map_err(EngineError::Spawn)?;
         Ok(Self {
@@ -137,27 +143,31 @@ impl Engine {
         })
     }
 
-    /// Starts the playback thread on this platform's default output device.
+    /// Starts the playback thread on this platform's default output device, pausing and
+    /// resuming over `fade`.
     ///
     /// # Errors
     ///
     /// [`EngineError::Spawn`] as for [`spawn`](Self::spawn). On platforms without a device
     /// sink, [`EngineError::Output`].
-    pub fn with_default_output<E>(events: mpsc::UnboundedSender<E>) -> Result<Self, EngineError>
+    pub fn with_default_output<E>(
+        fade: Duration,
+        events: mpsc::UnboundedSender<E>,
+    ) -> Result<Self, EngineError>
     where
         E: From<EngineEvent> + Send + 'static,
     {
         #[cfg(target_os = "macos")]
         {
-            Self::spawn(Box::new(aeri_audio::CoreAudioSink::new()), events)
+            Self::spawn(Box::new(aeri_audio::CoreAudioSink::new(fade)), fade, events)
         }
         #[cfg(target_os = "linux")]
         {
-            Self::spawn(Box::new(aeri_audio::PipeWireSink::new()), events)
+            Self::spawn(Box::new(aeri_audio::PipeWireSink::new(fade)), fade, events)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            drop(events);
+            drop((fade, events));
             Err(EngineError::Output(aeri_audio::SinkError::NoDevice))
         }
     }

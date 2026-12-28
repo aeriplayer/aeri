@@ -49,10 +49,67 @@ mod tests {
 
     fn engine(sink: impl OutputSink + 'static) -> (Engine, watch::Receiver<PlaybackState>, Events) {
         let (events, received) = mpsc::unbounded_channel();
-        let engine = Engine::spawn_with(Box::new(sink), events, Box::new(aeri_engine::fake_open))
-            .expect("the playback thread starts");
+        let engine = Engine::spawn_with(
+            Box::new(sink),
+            Duration::ZERO,
+            events,
+            Box::new(aeri_engine::fake_open),
+        )
+        .expect("the playback thread starts");
         let state = engine.subscribe();
         (engine, state, received)
+    }
+
+    /// Like a device sink part-way through a fade: it takes a pause and plays on. The test's
+    /// allowances stand in for the audio the fade plays.
+    struct Trailing(FakeSink);
+
+    impl OutputSink for Trailing {
+        fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
+            self.0.configure(requested)
+        }
+
+        fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
+            self.0.write(interleaved)
+        }
+
+        fn set_paused(&mut self, paused: bool) {
+            if !paused {
+                self.0.set_paused(false);
+            }
+        }
+
+        fn flush(&mut self) {
+            self.0.flush();
+        }
+
+        fn frames_played(&self) -> u64 {
+            self.0.frames_played()
+        }
+
+        fn is_drained(&self) -> bool {
+            self.0.is_drained()
+        }
+    }
+
+    /// An engine whose sink plays on after a pause, told that fades last 150 ms.
+    fn fading_engine() -> (
+        Engine,
+        watch::Receiver<PlaybackState>,
+        Events,
+        FakeSinkObserver,
+    ) {
+        let (sink, observer) = held_sink();
+        let (events, received) = mpsc::unbounded_channel();
+        let engine = Engine::spawn_with(
+            Box::new(Trailing(sink)),
+            Duration::from_millis(150),
+            events,
+            Box::new(aeri_engine::fake_open),
+        )
+        .expect("the playback thread starts");
+        let state = engine.subscribe();
+        (engine, state, received, observer)
     }
 
     async fn until(
@@ -153,6 +210,81 @@ mod tests {
             played.iter().any(|sample| sample.abs() > 0.05),
             "played silence"
         );
+    }
+
+    #[tokio::test]
+    async fn a_pause_publishes_where_the_fade_left_off() {
+        let (engine, mut state, _events, observer) = fading_engine();
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        observer.allow(4_410);
+        until(&mut state, "0.1 s", |s| {
+            position(s) == Some(Duration::from_millis(100))
+        })
+        .await;
+
+        engine.pause().await.expect("pause is answered");
+        assert_eq!(transport(&state.borrow()), Some(Transport::Paused));
+        observer.allow(4_410);
+
+        let paused = until(&mut state, "the end of the fade", |s| {
+            position(s) == Some(Duration::from_millis(200))
+        })
+        .await;
+        assert_eq!(transport(&paused), Some(Transport::Paused));
+    }
+
+    #[tokio::test]
+    async fn once_the_fade_is_over_a_paused_engine_waits() {
+        let (engine, mut state, _events, observer) = fading_engine();
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        observer.allow(4_410);
+        until(&mut state, "0.1 s", |s| {
+            position(s) == Some(Duration::from_millis(100))
+        })
+        .await;
+        engine.pause().await.expect("pause is answered");
+
+        // Past the fade, and then long enough that a working engine would have seen more play.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        observer.allow(4_410);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(position(&state.borrow()), Some(Duration::from_millis(100)));
+    }
+
+    #[tokio::test]
+    async fn a_fade_that_plays_out_the_track_does_not_end_it_while_paused() {
+        let (engine, mut state, mut events, observer) = fading_engine();
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        // All but what fits in the output, so the engine is waiting for it to drain.
+        observer.allow(FRAMES as u64 - 100);
+        until(&mut state, "the end to be near", |s| {
+            position(s) >= Some(Duration::from_millis(990))
+        })
+        .await;
+
+        engine.pause().await.expect("pause is answered");
+        observer.allow(100);
+        until(&mut state, "the whole track", |s| {
+            position(s) == Some(Duration::from_secs(1))
+        })
+        .await;
+        // Proving that nothing happens needs a span of time in which it could have.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(transport(&state.borrow()), Some(Transport::Paused));
+
+        engine.resume().await.expect("resume is answered");
+        until(&mut state, "stopped", stopped).await;
+        assert_eq!(events_until_ended(&mut events).await, ["ended"]);
     }
 
     #[tokio::test]
@@ -1387,8 +1519,8 @@ mod tests {
         });
         let (sink, observer) = held_sink();
         let (events, mut received) = mpsc::unbounded_channel::<EngineEvent>();
-        let engine =
-            Engine::spawn_with(Box::new(sink), events, open).expect("the playback thread starts");
+        let engine = Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
+            .expect("the playback thread starts");
         engine.play(track("one", "one")).await.expect("it plays");
         engine
             .set_next(Some(track("two", "two")))
@@ -1547,7 +1679,7 @@ mod tests {
                 _ => aeri_engine::fake_open(source),
             }
         };
-        let engine = Engine::spawn_with(Box::new(sink), events, Box::new(open))
+        let engine = Engine::spawn_with(Box::new(sink), Duration::ZERO, events, Box::new(open))
             .expect("the playback thread starts");
         let state = engine.subscribe();
         (engine, state, received)
@@ -1684,7 +1816,8 @@ mod tests {
         // Held until the track is seen: played freely, it can end before the test looks.
         observer.hold();
         let (events, _received) = mpsc::unbounded_channel::<EngineEvent>();
-        let engine = Engine::spawn(Box::new(sink), events).expect("the playback thread starts");
+        let engine = Engine::spawn(Box::new(sink), Duration::ZERO, events)
+            .expect("the playback thread starts");
         let mut state = engine.subscribe();
         engine
             .play(real_fixture(file))

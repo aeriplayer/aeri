@@ -11,6 +11,7 @@
 //! so a full ring alone would look like back-pressure for ever.
 
 use std::fmt;
+use std::time::Duration;
 
 use aeri_core::StreamSpec;
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
@@ -29,16 +30,19 @@ use crate::{OutputSink, SinkError};
 /// [`configure`](OutputSink::configure) switches the device to the requested sample rate
 /// when it offers it; otherwise CoreAudio converts. It never takes the device
 /// exclusively, so other apps keep playing.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct CoreAudioSink {
     stream: Option<Stream>,
+    /// How long a pause takes to fade out, and a resume to fade in.
+    fade: Duration,
 }
 
 impl CoreAudioSink {
-    /// A sink with no output open; [`configure`](OutputSink::configure) opens it.
+    /// A sink with no output open; [`configure`](OutputSink::configure) opens it. Pausing
+    /// and resuming fade over `fade`; zero cuts.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(fade: Duration) -> Self {
+        Self { stream: None, fade }
     }
 
     fn stream(&mut self) -> Result<&mut Stream, SinkError> {
@@ -111,7 +115,7 @@ impl OutputSink for CoreAudioSink {
         )
         .map_err(refused)?;
 
-        let (writer, mut renderer) = device_bridge(requested);
+        let (writer, mut renderer) = device_bridge(requested, self.fade);
         unit.set_render_callback(move |args: Args<data::Interleaved<f32>>| {
             renderer.render(args.data.buffer);
             Ok(())
@@ -228,10 +232,11 @@ mod tests {
         Arc<AtomicBool>,
         Renderer<rtrb::Consumer<f32>>,
     ) {
-        let (writer, renderer) = device_bridge(StreamSpec {
+        let spec = StreamSpec {
             sample_rate: SampleRate::new(48_000).expect("non-zero"),
             channels: Channels::new(2).expect("non-zero"),
-        });
+        };
+        let (writer, renderer) = device_bridge(spec, Duration::ZERO);
         let alive = Arc::new(AtomicBool::new(true));
         let stream = Stream {
             writer,
@@ -241,6 +246,7 @@ mod tests {
         (
             CoreAudioSink {
                 stream: Some(stream),
+                fade: Duration::ZERO,
             },
             alive,
             renderer,

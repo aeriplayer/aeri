@@ -6,6 +6,7 @@ use aeri_core::{Codec, FieldName, Source, Track};
 use aeri_script::Format;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn directory() -> tempfile::TempDir {
     tempfile::tempdir().expect("a temporary directory")
@@ -164,6 +165,10 @@ fn a_file_that_is_not_settings_names_its_path_and_line() {
         ("[fallback]\nartist = [\"a\"]\n", 1),
         ("[fallbacks]\nartist = [\"a\"]\n\nunknown = 1\n", 4),
         ("not toml at all", 1),
+        ("[playback]\nfade_ms = 151\n", 2),
+        ("[playback]\n\nfade_ms = -1\n", 3),
+        ("[playback]\nfade_ms = \"short\"\n", 2),
+        ("[playback]\nfade_ms = 0\nfade = 1\n", 3),
     ];
 
     for (text, line) in cases {
@@ -305,6 +310,66 @@ fn the_default_format_gives_the_path_the_feature_shows() {
             Ok(PathBuf::from(
                 "Nails/(2024) Every Bridge Burning [FLAC]/01 Imposing Will.flac"
             ))
+        );
+    }
+}
+
+#[test]
+fn a_player_fades_for_as_long_as_the_playback_section_says() {
+    let defaults = default_text();
+    for (text, millis) in [
+        ("", 120),
+        ("[playback]\n", 120),
+        ("[playback]\nfade_ms = 0\n", 0),
+        ("[playback]\nfade_ms = 150\n", 150),
+        (defaults.as_str(), 120),
+    ] {
+        let directory = directory();
+        let settings = directory.path().join("config.toml");
+        fs_err::write(&settings, text).expect("the file is written");
+
+        let player = Player::open(PlayerConfig::new(
+            directory.path().join("library.db"),
+            settings,
+        ))
+        .expect("the player opens");
+
+        assert_eq!(player.fade(), Duration::from_millis(millis), "{text:?}");
+    }
+    assert!(default_text().contains("[playback]\n"));
+    assert!(default_text().contains("fade_ms = 120\n"));
+}
+
+#[test]
+fn a_player_refuses_a_playback_section_it_cannot_follow() {
+    for (text, line, why) in [
+        (
+            "[playback]\nfade_ms = 151\n",
+            2,
+            "`fade_ms` is 0 to 150, not 151",
+        ),
+        (
+            "[playback]\nfade_ms = 0\nfade = 1\n",
+            3,
+            "unknown field `fade`",
+        ),
+    ] {
+        let directory = directory();
+        let settings = directory.path().join("config.toml");
+        fs_err::write(&settings, text).expect("the file is written");
+
+        let Err(error) = Player::open(PlayerConfig::new(
+            directory.path().join("library.db"),
+            settings.clone(),
+        )) else {
+            panic!("{text:?} opened a player");
+        };
+
+        let shown = std::error::Error::source(&error)
+            .map_or_else(|| error.to_string(), ToString::to_string);
+        assert!(
+            shown.starts_with(&format!("{}:{line}: {why}", settings.display())),
+            "{shown}"
         );
     }
 }

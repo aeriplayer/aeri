@@ -3,6 +3,7 @@
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use aeri_core::{FieldName, PlaybackOrder, Source, Tags};
 use aeri_engine::{FakeSink, FakeSinkObserver};
@@ -56,8 +57,13 @@ fn harness(files: &[&str]) -> Harness {
     observer.hold();
     let (inbox, receiver) = mpsc::unbounded_channel();
     let inbox_for_search = inbox.clone();
-    let engine = Engine::spawn_with(Box::new(sink), inbox, Box::new(aeri_engine::fake_open))
-        .expect("the engine starts");
+    let engine = Engine::spawn_with(
+        Box::new(sink),
+        Duration::ZERO,
+        inbox,
+        Box::new(aeri_engine::fake_open),
+    )
+    .expect("the engine starts");
     let mut sequence = Sequence::new(1);
     let list = sequence.create_playlist("list".to_owned());
     let tracks = files

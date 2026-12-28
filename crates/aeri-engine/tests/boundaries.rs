@@ -77,7 +77,7 @@ mod tests {
                 .map(|plan| Box::new(plan.decoder()) as Box<dyn Decoder>)
                 .ok_or(DecodeError::Unsupported("not a planned track"))
         };
-        let engine = Engine::spawn_with(Box::new(sink), events, Box::new(open))
+        let engine = Engine::spawn_with(Box::new(sink), Duration::ZERO, events, Box::new(open))
             .expect("the playback thread starts");
         (engine, observer, received)
     }

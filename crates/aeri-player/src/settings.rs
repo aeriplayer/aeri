@@ -1,15 +1,18 @@
 //! The settings file, `config.toml`: what the user can change about aeri without
-//! rebuilding it: the fallback table of the script language, and the format that names files.
+//! rebuilding it: the fallback table of the script language, the format that names files, and
+//! how playback fades.
 //!
 //! The file is created with the defaults in full, and after that changed only as the user changes
 //! a setting in aeri (see [`ConfigFile`]). A section missing from it
 //! takes its defaults, so that a file written before a section existed still works; a section that
-//! is there is the whole truth, and an entry the user deletes from it stays deleted.
+//! is there is the whole truth, and an entry the user deletes from it stays deleted. `[playback]`
+//! differs: a key left out of it takes its default, because the section gains keys over time.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use aeri_script::{Fallbacks, Format};
 use serde::Deserialize;
@@ -20,6 +23,11 @@ use crate::config_file::{ConfigFile, ConfigFileError};
 /// Where a file goes when the user gives no format.
 const DEFAULT_FILES_FORMAT: &str = r"{albumartist}[ \[{country}\]]/[({date}) ]{album} \[{codec}\]/[{if(gt(totaldiscs, 1), discnumber)}.][{num(tracknumber, 2)} ]{title}";
 
+/// How long a pause and a resume fade when the file does not say, and the longest it may say,
+/// in milliseconds.
+const DEFAULT_FADE_MS: u16 = 120;
+const LONGEST_FADE_MS: u16 = 150;
+
 /// What the settings file says.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
@@ -28,6 +36,8 @@ pub(crate) struct Settings {
     pub(crate) files: Format,
     /// [`files`](Self::files) as written, for a user to change.
     pub(crate) files_text: String,
+    /// How long a pause takes to fade out, and a resume to fade in.
+    pub(crate) fade: Duration,
 }
 
 impl Settings {
@@ -40,6 +50,7 @@ impl Settings {
             fallbacks,
             files,
             files_text,
+            fade: Duration::from_millis(DEFAULT_FADE_MS.into()),
         }
     }
 }
@@ -100,6 +111,15 @@ struct File {
     /// `None` when the file has no such section, which is not the same as an empty one.
     fallbacks: Option<BTreeMap<String, Vec<String>>>,
     files: Option<Files>,
+    #[serde(default)]
+    playback: Playback,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Playback {
+    /// Any integer, so that one out of range is refused with the range.
+    fade_ms: Option<Spanned<i64>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,8 +163,25 @@ fn parse(path: &Path, text: &str) -> Result<Settings, SettingsError> {
         Some(entries) => table(path, &entries)?,
         None => Fallbacks::defaults(),
     };
+    let fade = match &file.playback.fade_ms {
+        None => DEFAULT_FADE_MS,
+        Some(written) => u16::try_from(*written.get_ref())
+            .ok()
+            .filter(|millis| *millis <= LONGEST_FADE_MS)
+            .ok_or_else(|| {
+                let message = format!(
+                    "`fade_ms` is 0 to {LONGEST_FADE_MS}, not {}",
+                    written.get_ref()
+                );
+                invalid(Some(written.span()), message)
+            })?,
+    };
+    let fade = Duration::from_millis(fade.into());
     let Some(Files { format }) = file.files else {
-        return Ok(Settings::with_fallbacks(fallbacks));
+        return Ok(Settings {
+            fade,
+            ..Settings::with_fallbacks(fallbacks)
+        });
     };
     let files = Format::parse(format.get_ref(), &fallbacks).map_err(|error| {
         invalid(
@@ -156,6 +193,7 @@ fn parse(path: &Path, text: &str) -> Result<Settings, SettingsError> {
         fallbacks,
         files,
         files_text: format.into_inner(),
+        fade,
     })
 }
 
@@ -191,6 +229,12 @@ fn default_text() -> String {
          [files]\n",
     );
     let _ = writeln!(text, "format = '{DEFAULT_FILES_FORMAT}'");
+    text.push_str(
+        "\n# How long, in milliseconds, a pause takes to fade out and a resume to fade in: 0 to\n\
+         # 150, where 0 cuts. A key left out takes its default.\n\
+         [playback]\n",
+    );
+    let _ = writeln!(text, "fade_ms = {DEFAULT_FADE_MS}");
     text
 }
 
