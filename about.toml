@@ -1,4 +1,4 @@
-# `cargo xtask notices` renders the graph of the shipped binary, `aeri-cli`, for the release targets.
+# `cargo xtask notices` renders the graph of the workspace, so of `aeri` and `aeri-gui`, for the release targets.
 accepted = [
     "0BSD",
     "Apache-2.0",
@@ -22,3 +22,5 @@ targets = [
 ]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+# Every crate of this repository sets `publish = false`: none is a third party.
+private = { ignore = true }

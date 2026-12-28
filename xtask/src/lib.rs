@@ -1,5 +1,6 @@
 //! Repository automation, run as `cargo xtask <task>`.
 
+mod bundle;
 mod checks;
 mod deps;
 mod notices;
@@ -17,6 +18,7 @@ tasks:
                  (all of them, or only the names given: `install-tools cargo-nextest`)
   check-deps     every external dependency turns default features off
   notices        write THIRD-PARTY-NOTICES.md with cargo-about (`--check`: fail when stale)
+  bundle         build target/bundle/aeri.app, on macOS (`--profile <name>`, default release)
   coverage       tests once, then the coverage floors (cargo llvm-cov)
   mutants        mutation-test the lines changed since $MUTANTS_BASE (default origin/main)
   miri           aeri-audio's tests under Miri (needs a nightly with miri)
@@ -43,6 +45,7 @@ pub fn main() -> Result<()> {
         Some("install-tools") => install_tools(&args.collect::<Vec<_>>()),
         Some("check-deps") => deps::check(),
         Some("notices") => notices::run_task(args.next().as_deref() == Some("--check")),
+        Some("bundle") => bundle::run_task(&args.collect::<Vec<_>>()),
         Some("coverage") => checks::coverage(),
         Some("mutants") => checks::mutants(),
         Some("miri") => checks::miri(),

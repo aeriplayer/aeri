@@ -219,6 +219,16 @@ repos:
         groups: [target]
         priority: targets
 
+      # macOS only. The task lints the property list and checks the signature itself.
+      - id: bundle
+        name: application bundle (cargo xtask bundle)
+        language: system
+        entry: cargo xtask bundle --profile dev
+        always_run: true
+        pass_filenames: false
+        stages: [manual]
+        priority: manual
+
       - id: coverage
         name: coverage (cargo llvm-cov)
         language: system
