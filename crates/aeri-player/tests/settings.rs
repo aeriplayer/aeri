@@ -234,8 +234,9 @@ mod tests {
             _directory,
         } = fixture(FILE);
 
-        {
-            let mut change = pin!(player.change_setting(SettingsChange::FadeMs(20)));
+        // Each save waits for the disk, so the last is far from written when the player goes.
+        for millis in 1..=50 {
+            let mut change = pin!(player.change_setting(SettingsChange::FadeMs(millis)));
             // Polled once, which asks; dropped without waiting for the answer.
             let _ = change
                 .as_mut()
@@ -243,7 +244,7 @@ mod tests {
         }
         drop(player);
 
-        assert_eq!(read(&path), FILE.replace("100", "20"));
+        assert_eq!(read(&path), FILE.replace("100", "50"));
     }
 
     #[tokio::test]

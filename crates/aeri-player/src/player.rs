@@ -34,7 +34,7 @@ use crate::state::{PlayerState, Seek};
 /// A cheap, cloneable handle to the player thread.
 ///
 /// When the last handle is dropped the thread stops playback and exits, and the drop waits for
-/// it. There is no shutdown method to forget.
+/// it, and for every setting change already asked for. There is no shutdown method to forget.
 #[derive(Debug, Clone)]
 pub struct Player {
     inner: Arc<Inner>,
