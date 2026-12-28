@@ -59,7 +59,7 @@ pub use aeri_library::{
     Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyReason,
     Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, FileProblem, LibraryError,
     Normalization, OtherTag, RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError,
-    WriteError, copies,
+    TrackId, WriteError, copies,
 };
 pub use aeri_script::{EmptyName, Fallbacks, Format, Query};
 pub use config_file::{ConfigEditError, ConfigFile, ConfigFileError};

@@ -121,6 +121,29 @@ async fn a_move_onto_a_place_just_left_is_told_after_that_is_shown() {
 }
 
 #[tokio::test]
+async fn a_moved_track_keeps_its_id_in_the_snapshot() {
+    let world = World::new();
+    let a = world.put("no-tags.flac", "a.flac");
+    let b = world.put("no-tags.mp3", "b.mp3");
+    let c = world.music().join("c.mp3");
+    world.library.scan(world.music()).await.expect("scans");
+    let before = world.library.snapshot().borrow().clone();
+
+    let report = world
+        .library
+        .apply(moving([(&a, &b), (&b, &c)]))
+        .await
+        .expect("it is applied");
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    let after = world.library.snapshot().borrow().clone();
+    assert!(before.id(&a).is_some() && before.id(&a) != before.id(&b));
+    assert_eq!(after.id(&b), before.id(&a));
+    assert_eq!(after.id(&c), before.id(&b));
+    assert_eq!(after.id(&a), None);
+}
+
+#[tokio::test]
 async fn a_move_waiting_for_one_that_cannot_be_made_is_refused_with_it() {
     let world = World::new();
     let a = world.put("no-tags.flac", "a.flac");

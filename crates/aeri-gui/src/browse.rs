@@ -73,12 +73,21 @@ pub(crate) enum Part {
     Health(EntityId),
 }
 
+/// The tracks chosen, and what they were chosen by and from.
+struct Chosen {
+    /// The count of choices when they were found.
+    choice: u64,
+    tracks: Arc<[Arc<Track>]>,
+    /// The library they were found in, which has their ids.
+    library: Arc<Snapshot>,
+}
+
 pub(crate) struct Browse {
     library: Entity<Arc<Snapshot>>,
     viewed: Entity<Viewed>,
     order: Option<Query>,
     parts: Vec<(Part, Choice)>,
-    chosen: Option<(u64, Arc<[Arc<Track>]>)>,
+    chosen: Option<Chosen>,
     /// How many times a part has chosen. `chosen` holds it too, so that the tracks of a new
     /// choice are told apart from the same choice found again in a changed library.
     choices: u64,
@@ -113,13 +122,18 @@ impl Browse {
 
     /// The tracks chosen, or `None` when nothing is.
     pub(crate) fn chosen(&self) -> Option<&Arc<[Arc<Track>]>> {
-        self.chosen.as_ref().map(|(_, tracks)| tracks)
+        self.chosen.as_ref().map(|chosen| &chosen.tracks)
+    }
+
+    /// The library the chosen tracks were found in, which has their ids.
+    pub(crate) fn chosen_in(&self) -> Option<&Arc<Snapshot>> {
+        self.chosen.as_ref().map(|chosen| &chosen.library)
     }
 
     /// Which choice the chosen tracks answer: it changes when a part chooses, and not when the
     /// library does.
     pub(crate) fn choice(&self) -> Option<u64> {
-        self.chosen.as_ref().map(|(choice, _)| *choice)
+        self.chosen.as_ref().map(|chosen| chosen.choice)
     }
 
     /// What every part but `except` chooses together: the scope a filter panel counts in.
@@ -218,6 +232,7 @@ impl Browse {
             cx.notify();
             return;
         }
+        let library = Arc::clone(self.library.read(cx));
         let found = self.find(scope, cx);
         let choice = self.choices;
         self.running = Some(cx.spawn(async move |this, cx| {
@@ -229,7 +244,11 @@ impl Browse {
                     this.viewed
                         .update(cx, |viewed, _| *viewed = Viewed::Selection);
                 }
-                this.chosen = Some((choice, found));
+                this.chosen = Some(Chosen {
+                    choice,
+                    tracks: found,
+                    library,
+                });
                 cx.notify();
             })
             .ok();

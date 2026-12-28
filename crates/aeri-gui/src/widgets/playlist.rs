@@ -2,7 +2,7 @@
 //! on an ordinary playlist are added where they land. Rows can be dragged onto a playlist's tab,
 //! and an ordinary playlist's also among themselves, which moves them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
-use aeri_player::{EntryId, Item, Job, PlayerState, PlaylistId, Position, Seek, Snapshot};
+use aeri_player::{EntryId, Item, Job, PlayerState, PlaylistId, Position, Seek, Snapshot, TrackId};
 use aeri_script::{Direction, Fallbacks, Format, Key, SortKey};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -198,6 +198,8 @@ pub(crate) struct PlaylistView {
     shown: Option<Shown>,
     /// The browser's choice the selection of the library's tracks was last shown for.
     choice: Option<u64>,
+    /// The library that the library's tracks shown were found in, which has their ids.
+    found_in: Option<Arc<Snapshot>>,
     selection: Selection,
     sorted: Option<(usize, Direction)>,
     scratch: String,
@@ -259,10 +261,46 @@ impl Widget for PlaylistView {
             scroll: UniformListScrollHandle::new(),
             shown: None,
             choice: None,
+            found_in: None,
             selection: Selection::default(),
             sorted: None,
             scratch: String::new(),
         }
+    }
+}
+
+/// Tracks of the library, and the library they were found in.
+type Found<'a> = (&'a [Arc<Track>], Option<&'a Snapshot>);
+
+/// Where the track at a position of `was` is in `now`. It is followed by its id, so that a moved
+/// file takes its row's selection with it. A track that another has taken in, as when a moved
+/// file is accepted, is found at its path, unless what has that path now was listed beside it.
+fn follow<'a>(was: Found<'a>, now: Found<'a>) -> impl Fn(usize) -> Option<usize> + 'a {
+    let id = |library: Option<&Snapshot>, track: &Track| library?.id(track.source.file()?);
+    let (was, was_in) = was;
+    let (now, now_in) = now;
+    let listed: HashSet<TrackId> = was.iter().filter_map(|track| id(was_in, track)).collect();
+    let ids: Vec<Option<TrackId>> = now.iter().map(|track| id(now_in, track)).collect();
+    let by_id: HashMap<TrackId, usize> = ids
+        .iter()
+        .enumerate()
+        .filter_map(|(at, id)| Some(((*id)?, at)))
+        .collect();
+    let by_path: HashMap<&aeri_core::Source, usize> = now
+        .iter()
+        .enumerate()
+        .map(|(at, track)| (&track.source, at))
+        .collect();
+    move |at| {
+        let track = was.get(at)?;
+        if let Some(&place) = id(was_in, track).and_then(|id| by_id.get(&id)) {
+            return Some(place);
+        }
+        let place = *by_path.get(&track.source)?;
+        let other = ids.get(place).copied().flatten();
+        other
+            .is_none_or(|other| !listed.contains(&other))
+            .then_some(place)
     }
 }
 
@@ -290,7 +328,7 @@ impl PlaylistView {
 
     /// Makes what is shown what there is to show, grouping it again only when it is not the same
     /// `Arc` as before, and keeping the selection on the entries it was on, or for the library's
-    /// tracks on the files it was on.
+    /// tracks on the tracks it was on, wherever their files have moved.
     fn sync(&mut self, cx: &App) {
         let now = self.source_to_show(cx);
         if unchanged(self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
@@ -298,6 +336,8 @@ impl PlaylistView {
         }
         let choice = self.browse.read(cx).choice();
         let same_choice = std::mem::replace(&mut self.choice, choice) == choice;
+        let found_in = self.browse.read(cx).chosen_in().cloned();
+        let was_found_in = std::mem::replace(&mut self.found_in, found_in);
         match (self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
             (Some(Source::Playlist(was)), Some(Source::Playlist(now))) if was.id() == now.id() => {
                 let places: HashMap<EntryId, usize> = now
@@ -312,13 +352,15 @@ impl PlaylistView {
                 });
             }
             (Some(Source::Selection(was)), Some(Source::Selection(now))) if same_choice => {
-                let places: HashMap<&aeri_core::Source, usize> = now
-                    .iter()
-                    .enumerate()
-                    .map(|(at, track)| (&track.source, at))
-                    .collect();
-                self.selection
-                    .remap(|at| places.get(&was.get(at)?.source).copied());
+                // Looking ids up sorts the library by path, which nothing selected is not worth.
+                let selected = self.selection.positions().next().is_some();
+                let ids = |library: &Option<Arc<Snapshot>>| library.clone().filter(|_| selected);
+                let was_found_in = ids(&was_found_in);
+                let found_in = ids(&self.found_in);
+                self.selection.remap(follow(
+                    (was, was_found_in.as_deref()),
+                    (now, found_in.as_deref()),
+                ));
             }
             _ => {
                 self.selection.clear();
