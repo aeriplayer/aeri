@@ -72,8 +72,7 @@ pub(crate) fn open(
                 let preview = shown.clone();
                 move |_, window, cx| {
                     preview.update(cx, |preview, cx| {
-                        let focused = window.focused(cx);
-                        if focused == preview.resting || preview.focus.is_focused(window) {
+                        if preview.focus.is_focused(window) {
                             preview.accept(window, cx);
                         }
                     });
@@ -85,9 +84,9 @@ pub(crate) fn open(
                 move |_, window, cx| dismiss(&preview, window, cx)
             })
     });
-    // Enter accepts from where the dialog opened, never from a button that does something else.
-    let resting = window.focused(cx);
-    preview.update(cx, |preview, _| preview.resting = resting);
+    // The dialog would focus its first button, and Enter would press that instead of accepting.
+    let focus = preview.read(cx).focus.clone();
+    focus.focus(window, cx);
     preview
 }
 
@@ -216,9 +215,8 @@ pub(crate) struct Preview {
     jobs: Entity<Arc<[Job]>>,
     stage: Stage,
     rows: Vec<Row>,
-    /// Where the dialog's focus was when it opened.
-    resting: Option<FocusHandle>,
-    /// Takes the focus when the button that had it goes, so the dialog's keys still work.
+    /// Has the focus while no button does: when the dialog opens, and when the button that had it
+    /// goes. Enter accepts only from here.
     focus: FocusHandle,
     /// Dropped with the dialog, which ends the check.
     check: Task<()>,
@@ -264,7 +262,6 @@ impl Preview {
             commands: commands.clone(),
             jobs,
             stage: Stage::Checking,
-            resting: None,
             focus: cx.focus_handle(),
             check,
         }

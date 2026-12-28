@@ -13,8 +13,7 @@ use gpui_kit::base::test_support::{self, TextSnapshot};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, ElementId, Modifiers, TestAppContext, VisualTestContext, WindowOptions,
-    open_window, px,
+    AppContext as _, ElementId, Modifiers, TestAppContext, VisualTestContext, WindowOptions, px,
 };
 
 use super::{Moved, Sources};
@@ -54,12 +53,9 @@ fn status_as_it_is<'a>(app: &'a TestAppContext, rig: &mut Rig) -> &'a mut Visual
     rig.models.moved = app.update(|cx| cx.new(|cx| Moved::new(sources, cx)));
     let models = rig.models.clone();
     let format = Format::parse("{codec}", &Fallbacks::default()).expect("a format");
-    let (window, _) = app.update(|cx| {
-        open_window(WindowOptions::default(), cx, |window, cx| {
-            let view = cx.new(|cx| Status::new(format, &models, window, cx));
-            cx.new(|cx| Rooted::new(view.into(), window, cx))
-        })
-        .expect("the window opens")
+    let window = crate::testing::opened(app, WindowOptions::default(), move |window, cx| {
+        let view = cx.new(|cx| Status::new(format, &models, window, cx));
+        cx.new(|cx| Rooted::new(view.into(), window, cx))
     });
     let cx = VisualTestContext::from_window(window, app).into_mut();
     redraw(cx);
@@ -524,6 +520,7 @@ fn resting_the_pointer_on_a_new_name_shows_both_paths_whole(app: &TestAppContext
     let mut rig = rig(app, seed().state, PlaybackState::Stopped);
     let cx = status(app, &mut rig, &shared(&library));
     press(cx, "review-moved");
+    crate::testing::settle(cx);
     let end = &alike[alike.len() - 20..];
     let whole = format!("{}\n→ {}", old.display(), new.display());
 
@@ -541,4 +538,20 @@ fn resting_the_pointer_on_a_new_name_shows_both_paths_whole(app: &TestAppContext
         let drawn = texts(cx);
         assert!(drawn.iter().any(|text| text.text() == whole), "{name:?}");
     }
+}
+
+#[gpui_kit::test]
+fn enter_as_the_dialog_opens_dismisses_and_moves_nothing(app: &TestAppContext) {
+    let (library, _, _) = retitled_file("(2024 Remaster)");
+    let before = held(&library.player);
+    let mut rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = status(app, &mut rig, &shared(&library));
+    press(cx, "review-moved");
+
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+
+    assert!(is_open(cx));
+    assert_eq!(held(&library.player), before);
+    assert!(has(cx, "review-moved"));
 }

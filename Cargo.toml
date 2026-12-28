@@ -58,6 +58,7 @@ fs-err = { version = "3.3.2", default-features = false }
 gpui-kit = { version = "=1.0.0", default-features = false, features = [
     "assets",
     "component",
+    "gpui-pre",
     "x11",
 ] }
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
