@@ -1,11 +1,13 @@
 //! The text the status bar and the window title show.
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::{Job, JobKind, PlaybackState, Track, Transport};
 use aeri_player::{Album, AlbumBy, ReplayGainReport};
 use aeri_script::Format;
+use gpui_kit::SharedString;
 
 use crate::preview::one_line;
 use crate::startup::chain;
@@ -61,19 +63,41 @@ pub(crate) fn error_title(error: &str) -> String {
     format!("aeri: {error}")
 }
 
-/// What a running job is doing, and how far along it is once it knows how far it has to go.
-pub(crate) fn job_text(job: &Job) -> String {
-    let what = match &job.kind {
-        JobKind::Scan { root } => format!("Scanning {}", root.display()),
-        JobKind::Check { .. } => "Checking tags".to_owned(),
-        JobKind::Write { .. } => "Writing tags".to_owned(),
-        JobKind::ReplayGain => "Measuring loudness".to_owned(),
-        JobKind::FileCheck => "Checking files".to_owned(),
-        _ => "Working".to_owned(),
+/// What a running job is doing, in the parts that read as one line side by side, so that a view
+/// short of room can shorten the folder and keep the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JobText {
+    pub(crate) what: SharedString,
+    /// The folder a scan reads.
+    pub(crate) folder: Option<SharedString>,
+    /// How far along the job is, once it knows how far it has to go.
+    pub(crate) count: Option<SharedString>,
+}
+
+impl fmt::Display for JobText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        [Some(&self.what), self.folder.as_ref(), self.count.as_ref()]
+            .into_iter()
+            .flatten()
+            .try_for_each(|part| f.write_str(part))
+    }
+}
+
+pub(crate) fn job_text(job: &Job) -> JobText {
+    let (what, folder) = match &job.kind {
+        JobKind::Scan { root } => ("Scanning ", Some(root.display().to_string().into())),
+        JobKind::Check { .. } => ("Checking tags", None),
+        JobKind::Write { .. } => ("Writing tags", None),
+        JobKind::ReplayGain => ("Measuring loudness", None),
+        JobKind::FileCheck => ("Checking files", None),
+        _ => ("Working", None),
     };
-    match job.total {
-        Some(total) => format!("{what}: {} of {total}", job.done),
-        None => what,
+    JobText {
+        what: what.into(),
+        folder,
+        count: job
+            .total
+            .map(|total| format!(": {} of {total}", job.done).into()),
     }
 }
 

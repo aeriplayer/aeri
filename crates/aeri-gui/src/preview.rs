@@ -362,7 +362,7 @@ impl Preview {
 
     /// How far the check or write now awaited has got.
     fn progress(&self, cx: &App) -> Option<SharedString> {
-        Some(job_text(self.job(cx)?).into())
+        Some(job_text(self.job(cx)?).to_string().into())
     }
 
     fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {
