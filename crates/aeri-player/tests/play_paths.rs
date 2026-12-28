@@ -5,8 +5,9 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
 
+    use aeri_core::{PlaybackOrder, ReplayGainMode, Volume};
     use aeri_engine::FakeSink;
-    use aeri_player::{OpenPathsError, Player, PlayerError};
+    use aeri_player::{Modes, OpenPathsError, Player, PlayerError};
 
     fn open(directory: &Path) -> Player {
         let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
@@ -189,6 +190,29 @@ mod tests {
             refused.to_string().starts_with("no playable files in "),
             "{refused}"
         );
+        assert_eq!(playlists(&player), []);
+    }
+
+    /// As `aeri play` with flags and no files.
+    #[tokio::test]
+    async fn modes_are_set_with_nothing_opened() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let player = open(directory.path());
+        let modes = Modes {
+            order: Some(PlaybackOrder::Shuffle),
+            volume: Some(Volume::from_db(-20.0)),
+            replay_gain: Some(ReplayGainMode::Album),
+        };
+
+        player.set_modes(modes).await.expect("they are set");
+
+        let state = player.subscribe().borrow().clone();
+        let set = Modes {
+            order: Some(state.order),
+            volume: Some(state.volume),
+            replay_gain: Some(state.replay_gain),
+        };
+        assert_eq!(set, modes);
         assert_eq!(playlists(&player), []);
     }
 }
