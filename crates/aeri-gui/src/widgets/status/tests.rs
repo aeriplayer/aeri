@@ -311,3 +311,20 @@ fn a_long_folder_path_leaves_what_the_engine_is_doing_whole(app: &mut TestAppCon
     let state = text_at(cx, "Stopped").expect("the state is drawn");
     assert_eq!(state.size.width, whole.size.width, "the state is cut");
 }
+
+#[gpui_kit::test]
+fn a_long_track_text_has_the_bar_to_itself_while_no_job_runs(app: &mut TestAppContext) {
+    let rig = rig(app, seed().state, playing(5, 125));
+    let format = Format::parse(&"{filename} ".repeat(5), &Fallbacks::default()).expect("a format");
+    let (view, cx) = app.add_window_view(|window, cx| Status::new(format, &rig.models, window, cx));
+    let drawn = drawn(cx, &view);
+    cx.simulate_resize(size(px(4000.0), px(24.0)));
+    redraw(cx);
+    let whole = text_at(cx, &drawn).expect("the track is drawn").size.width;
+
+    cx.simulate_resize(size(whole + px(40.0), px(24.0)));
+    redraw(cx);
+
+    let track = text_at(cx, &drawn).expect("the track is drawn");
+    assert_eq!(track.size.width, whole, "the track is cut");
+}

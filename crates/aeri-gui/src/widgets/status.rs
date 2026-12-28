@@ -178,7 +178,9 @@ impl Render for Status {
                 // Shrinking with a long path would cut even the one word it is while stopped.
                 div()
                     .flex_none()
-                    .max_w(relative(0.5))
+                    .when(!self.drawn_jobs.is_empty(), |line| {
+                        line.max_w(relative(0.5))
+                    })
                     .child(Label::new(self.drawn.clone()).truncate()),
             )
             .children(self.drawn_jobs.iter().flat_map(draw_job))
