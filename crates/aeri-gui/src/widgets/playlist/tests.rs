@@ -11,9 +11,7 @@ use gpui_kit::{
     point, px,
 };
 
-use super::{
-    PlaylistView, Source, can_sort, drag_label, header_title, is_current, narrows_to_row, unchanged,
-};
+use super::{PlaylistView, Source, can_sort, drag_label, header_title, is_current, unchanged};
 use crate::commands::Command;
 use crate::file_drop::Onto;
 use crate::models::Viewed;
@@ -22,6 +20,7 @@ use crate::testing::{
     redraw, rig, seed,
 };
 use crate::widget::Widget as _;
+use crate::widgets::track_rows::narrows_to_row;
 
 const SETTINGS: &str = r#"
     group = "{album}"

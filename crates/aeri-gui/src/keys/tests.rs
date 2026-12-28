@@ -8,9 +8,9 @@ use crate::commands::Command;
 use crate::models::Request;
 use crate::testing::{Rig, Rooted, bind_default_keys, browse_rig, redraw};
 use crate::widget::Widget as _;
-use crate::widgets::playlist::CONTEXT as PLAYLIST_CONTEXT;
 use crate::widgets::search::Search;
 use crate::widgets::tabs::PlaylistTabs;
+use crate::widgets::track_rows::CONTEXT as PLAYLIST_CONTEXT;
 
 fn keymap(source: &str) -> Keymap {
     Keymap::parse(source, &actions::ids(), &CONTEXTS).expect("the keymap parses")

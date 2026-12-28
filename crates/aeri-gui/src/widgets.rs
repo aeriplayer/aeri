@@ -19,6 +19,7 @@ mod seekbar;
 pub(crate) mod status;
 pub(crate) mod tabs;
 pub(crate) mod text;
+pub(crate) mod track_rows;
 pub(crate) mod transport;
 mod volume;
 
