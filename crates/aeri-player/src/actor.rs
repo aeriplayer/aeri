@@ -590,7 +590,11 @@ impl Actor {
                 entry: kept,
             });
             let resume = self.resume.as_mut().map(|resume| &mut resume.item);
-            let offered = self.playing.iter_mut().chain(&mut self.ahead);
+            let offered = self
+                .playing
+                .iter_mut()
+                .chain(&mut self.ahead)
+                .chain(&mut self.offers);
             for item in resume
                 .into_iter()
                 .chain(offered.map(|offer| &mut offer.item))

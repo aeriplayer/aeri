@@ -633,6 +633,57 @@ fn a_place_behind_a_dropped_entry_moves_to_the_one_kept() {
     assert_eq!(playing.place, Some(ids[0]));
 }
 
+/// An autoplaylist playing its first entry, with its last queued and then moved onto the file
+/// of the second, before the engine said that it had taken it.
+#[test]
+fn a_queued_entry_taken_as_it_is_dropped_leaves_the_queue_and_plays_as_the_one_kept() {
+    let mut harness = harness(&[]);
+    let list = harness.list;
+    let query = Query::parse("", &aeri_script::Fallbacks::default()).expect("parses");
+    harness.actor.fill(list, query);
+    harness.actor.searched(Found {
+        playlist: list,
+        version: 0,
+        tracks: vec![
+            track("sine.flac", "first"),
+            track("sine.mp3", "kept"),
+            track("sine-48k.flac", "dropped"),
+        ],
+    });
+    let entries: Vec<Position> = harness
+        .actor
+        .sequence
+        .playlist(list)
+        .expect("exists")
+        .entries()
+        .iter()
+        .map(|entry| Position {
+            playlist: list,
+            entry: entry.id,
+        })
+        .collect();
+    harness.play();
+    harness
+        .actor
+        .sequence
+        .enqueue(list, &[entries[2].entry])
+        .expect("the entry exists");
+    harness.actor.refill();
+    let slot = Arc::clone(&harness.actor.offers.back().expect("offered").track);
+
+    harness.actor.on_library(LibraryEvent::Moved(vec![(
+        "sine-48k.flac".into(),
+        "sine.mp3".into(),
+    )]));
+    harness.actor.on_event(EngineEvent::TookNext(slot));
+
+    assert_eq!(queued(&harness), []);
+    assert_eq!(
+        harness.actor.sequence.current(),
+        Some(Item::Entry(entries[1]))
+    );
+}
+
 #[test]
 fn an_output_failure_naming_a_taken_track_carries_on_with_it() {
     let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
