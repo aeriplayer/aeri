@@ -3,6 +3,8 @@
 //! GPUI's test scheduler cannot wait on the player, so the player only seeds a state, and what
 //! the view asks of it is recorded instead of carried out.
 
+use std::sync::Arc;
+
 use aeri_core::PlaybackState;
 use aeri_player::{PlayerState, Position};
 use aeri_script::{Direction, Fallbacks, Key, SortKey};
@@ -16,8 +18,8 @@ use crate::commands::Command;
 use crate::file_drop::Onto;
 use crate::models::Viewed;
 use crate::testing::{
-    Library, Rig, add_to_playlist, block_on, browse_rig, click, drop_files, playlists, press,
-    redraw, rig, seed,
+    Library, Rig, add_to_playlist, block_on, browse_rig, click, drop_files, pick_from_menu,
+    playlists, press, queue_and_one_put_ahead, redraw, rig, seed,
 };
 use crate::widget::Widget as _;
 use crate::widgets::track_rows::drag_label;
@@ -548,7 +550,7 @@ fn the_menu_and_the_key_queue_the_selected_entries(app: &mut TestAppContext) {
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     redraw(cx);
-    for key in ["down", "down", "enter"] {
+    for key in ["down", "down", "down", "enter"] {
         cx.simulate_keystrokes(key);
         redraw(cx);
     }
@@ -556,7 +558,9 @@ fn the_menu_and_the_key_queue_the_selected_entries(app: &mut TestAppContext) {
 
     let sent = harness.sent();
     let [
-        Command::Enqueue { playlist, entries },
+        Command::Enqueue {
+            playlist, entries, ..
+        },
         Command::Enqueue {
             entries: by_key, ..
         },
@@ -583,7 +587,7 @@ fn rows_of_the_library_are_queued_as_tracks(app: &mut TestAppContext) {
     cx.simulate_keystrokes("q");
 
     let sent = harness.sent();
-    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+    let [Command::EnqueueTracks { tracks, .. }] = sent.as_slice() else {
         panic!("one enqueue, got {sent:?}");
     };
     assert_eq!(tracks.len(), 1);
@@ -597,13 +601,13 @@ fn the_menu_queues_a_row_of_the_library(app: &mut TestAppContext) {
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     redraw(cx);
-    for key in ["down", "down", "enter"] {
+    for key in ["down", "down", "down", "enter"] {
         cx.simulate_keystrokes(key);
         redraw(cx);
     }
 
     let sent = harness.sent();
-    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+    let [Command::EnqueueTracks { tracks, .. }] = sent.as_slice() else {
         panic!("one enqueue, got {sent:?}");
     };
     assert_eq!(tracks.len(), 1);
@@ -691,8 +695,8 @@ fn the_arrows_seek_five_seconds_in_the_playlist_and_space_still_pauses(app: &mut
     );
 }
 
-fn the_playlist_of(state: &PlayerState, at: usize) -> std::sync::Arc<aeri_player::Playlist> {
-    std::sync::Arc::clone(&state.playlists[at])
+fn the_playlist_of(state: &PlayerState, at: usize) -> Arc<aeri_player::Playlist> {
+    Arc::clone(&state.playlists[at])
 }
 
 #[test]
@@ -702,8 +706,8 @@ fn a_source_is_the_same_only_as_itself() {
     let state = seed.player.subscribe().borrow().clone();
     let (first, second) = (the_playlist_of(&state, 0), the_playlist_of(&state, 1));
     assert_eq!(second.id(), other);
-    let tracks: std::sync::Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
-    let other_tracks: std::sync::Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
+    let tracks: Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
+    let other_tracks: Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
 
     let list = Source::Playlist(first);
     let selection = Source::Selection(tracks);
@@ -720,7 +724,7 @@ fn a_source_is_the_same_only_as_itself() {
 fn what_is_shown_is_unchanged_when_it_is_the_same_or_still_nothing() {
     let state = seed().state;
     let list = Source::Playlist(the_playlist_of(&state, 0));
-    let tracks: std::sync::Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
+    let tracks: Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
     let selection = Source::Selection(tracks);
 
     assert!(unchanged(None, None));
@@ -736,7 +740,7 @@ fn only_a_playlist_that_is_not_filled_by_a_query_is_editable() {
     let query = aeri_player::Query::parse("title:a", &seed.player.fallbacks()).expect("parses");
     block_on(seed.player.create_autoplaylist("auto".to_owned(), query)).expect("made");
     let state = seed.player.subscribe().borrow().clone();
-    let tracks: std::sync::Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
+    let tracks: Arc<[_]> = vec![crate::testing::track("a", "A", "1")].into();
 
     assert!(Source::Playlist(the_playlist_of(&state, 0)).is_editable());
     assert!(!Source::Playlist(the_playlist_of(&state, 1)).is_editable());
@@ -868,9 +872,9 @@ fn the_view_is_editable_only_while_it_shows_a_playlist_that_is_not_an_autoplayli
 }
 
 /// Publishes `tracks` as the library and lets the view catch up.
-fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<std::sync::Arc<aeri_core::Track>>) {
+fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<Arc<aeri_core::Track>>) {
     rig.library.update(cx, |library, cx| {
-        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(tracks));
+        *library = Arc::new(aeri_player::Snapshot::from_tracks(tracks));
         cx.notify();
     });
     redraw(cx);
@@ -880,28 +884,28 @@ fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<std::sync::Arc<aer
 fn publish_with_ids(
     cx: &mut VisualTestContext,
     harness: &Harness,
-    change: impl FnOnce(&mut Vec<(std::sync::Arc<aeri_core::Track>, i64)>),
+    change: impl FnOnce(&mut Vec<(Arc<aeri_core::Track>, i64)>),
 ) {
     let mut tracks: Vec<_> = crate::testing::catalog().into_iter().zip(1..).collect();
     change(&mut tracks);
     let (tracks, ids) = tracks.into_iter().unzip();
     harness.rig.library.update(cx, |library, cx| {
-        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(tracks).with_ids(ids));
+        *library = Arc::new(aeri_player::Snapshot::from_tracks(tracks).with_ids(ids));
         cx.notify();
     });
     redraw(cx);
 }
 
 /// Where the track with `id` is among `tracks`.
-fn at_id(tracks: &[(std::sync::Arc<aeri_core::Track>, i64)], id: i64) -> usize {
+fn at_id(tracks: &[(Arc<aeri_core::Track>, i64)], id: i64) -> usize {
     tracks
         .iter()
         .position(|&(_, held)| held == id)
         .expect("it is there")
 }
 
-fn move_to(track: &mut std::sync::Arc<aeri_core::Track>, path: &str) {
-    std::sync::Arc::make_mut(track).source = aeri_core::Source::File(path.into());
+fn move_to(track: &mut Arc<aeri_core::Track>, path: &str) {
+    Arc::make_mut(track).source = aeri_core::Source::File(path.into());
 }
 
 /// The ids of Cher's Believe and Love in [`publish_with_ids`].
@@ -938,8 +942,8 @@ fn a_selected_row_follows_its_track_when_two_files_swap_names(app: &mut TestAppC
         let (believe, love) = (at_id(tracks, BELIEVE), at_id(tracks, LOVE));
         let other = tracks[believe].0.source.clone();
         let mine = tracks[love].0.source.clone();
-        std::sync::Arc::make_mut(&mut tracks[love].0).source = other;
-        std::sync::Arc::make_mut(&mut tracks[believe].0).source = mine;
+        Arc::make_mut(&mut tracks[love].0).source = other;
+        Arc::make_mut(&mut tracks[believe].0).source = mine;
     });
 
     // Love is still the row with its title, whatever its path says.
@@ -971,7 +975,7 @@ fn another_listed_track_at_the_path_of_a_gone_one_is_not_selected(app: &mut Test
         let path = tracks[love].0.source.clone();
         tracks.remove(love);
         let believe = at_id(tracks, BELIEVE);
-        std::sync::Arc::make_mut(&mut tracks[believe].0).source = path;
+        Arc::make_mut(&mut tracks[believe].0).source = path;
     });
 
     assert_eq!(harness.selected(cx), Vec::<usize>::new());
@@ -1114,4 +1118,50 @@ fn an_arrow_scrolls_to_the_row_it_selects(app: &mut TestAppContext) {
 
     let top = harness.selected(cx);
     assert!(top[0] > 100, "the top row is {top:?}");
+}
+
+#[gpui_kit::test]
+fn play_next_puts_the_selected_entries_ahead_of_the_queue_each_time(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, seed().state, SETTINGS);
+    let [one, two] = queue_and_one_put_ahead();
+
+    for queue in [&one, &two] {
+        harness
+            .rig
+            .session
+            .update(cx, |session, _| session.queue = Arc::clone(queue));
+        redraw(cx);
+        pick_from_menu(cx, row(entry_row(0)), 2);
+    }
+
+    let sent = harness.sent();
+    let places: Vec<_> = sent
+        .iter()
+        .map(|command| match command {
+            Command::Enqueue {
+                entries, before, ..
+            } => (entries.len(), *before),
+            other => panic!("entries are queued, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(places, [(1, Some(one[0].id)), (1, Some(two[0].id))]);
+}
+
+#[gpui_kit::test]
+fn play_next_puts_rows_of_the_library_ahead_of_the_queue(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+    let [one, _] = queue_and_one_put_ahead();
+    harness
+        .rig
+        .session
+        .update(cx, |session, _| session.queue = Arc::clone(&one));
+    redraw(cx);
+
+    pick_from_menu(cx, row(4), 2);
+
+    let sent = harness.sent();
+    let [Command::EnqueueTracks { tracks, before }] = sent.as_slice() else {
+        panic!("one enqueue, got {sent:?}");
+    };
+    assert_eq!((tracks.len(), *before), (1, Some(one[0].id)));
 }

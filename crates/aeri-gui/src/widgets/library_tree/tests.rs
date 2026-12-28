@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use aeri_script::Fallbacks;
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
@@ -7,7 +9,9 @@ use gpui_kit::{
 use super::{LibraryTree, arrow};
 use crate::browse::Part;
 use crate::commands::Command;
-use crate::testing::{Rig, add_to_playlist, browse_rig, playlists, redraw};
+use crate::testing::{
+    Rig, add_to_playlist, browse_rig, pick_from_menu, playlists, queue_and_one_put_ahead, redraw,
+};
 use crate::tokens;
 use crate::widget::Widget as _;
 use crate::widgets::add_to::Destination;
@@ -39,7 +43,7 @@ fn shown(cx: &VisualTestContext, view: &Entity<LibraryTree>) -> Vec<(Vec<String>
     })
 }
 
-fn path(values: &[&str]) -> Vec<std::sync::Arc<str>> {
+fn path(values: &[&str]) -> Vec<Arc<str>> {
     values.iter().map(|value| (*value).into()).collect()
 }
 
@@ -137,7 +141,7 @@ fn a_changed_library_counts_what_was_open_again(app: &mut TestAppContext) {
     let mut fewer = crate::testing::catalog();
     fewer.truncate(2);
     rig.library.update(cx, |library, cx| {
-        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(fewer));
+        *library = Arc::new(aeri_player::Snapshot::from_tracks(fewer));
         cx.notify();
     });
     cx.run_until_parked();
@@ -285,9 +289,9 @@ fn a_node_holds_only_what_the_search_and_the_filters_leave_it(app: &mut TestAppC
 }
 
 /// Publishes `tracks` as the library, without letting anything be counted.
-fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<std::sync::Arc<aeri_core::Track>>) {
+fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<Arc<aeri_core::Track>>) {
     rig.library.update(cx, |library, cx| {
-        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(tracks));
+        *library = Arc::new(aeri_player::Snapshot::from_tracks(tracks));
         cx.notify();
     });
 }
@@ -366,14 +370,37 @@ fn the_menu_queues_a_nodes_tracks(app: &mut TestAppContext) {
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     redraw(cx);
-    for key in ["down", "down", "enter"] {
+    for key in ["down", "down", "down", "enter"] {
         cx.simulate_keystrokes(key);
         redraw(cx);
     }
 
     let sent = rig.sent();
-    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+    let [Command::EnqueueTracks { tracks, .. }] = sent.as_slice() else {
         panic!("one enqueue, got {sent:?}");
     };
     assert_eq!(tracks.len(), 1);
+}
+
+#[gpui_kit::test]
+fn play_next_puts_a_nodes_tracks_ahead_of_the_queue_each_time(app: &mut TestAppContext) {
+    let (rig, _view, cx) = harness(app);
+    let [one, two] = queue_and_one_put_ahead();
+
+    for queue in [&one, &two] {
+        rig.session
+            .update(cx, |session, _| session.queue = Arc::clone(queue));
+        redraw(cx);
+        pick_from_menu(cx, row(2), 2);
+    }
+
+    let sent = rig.sent();
+    let places: Vec<_> = sent
+        .iter()
+        .map(|command| match command {
+            Command::EnqueueTracks { tracks, before } => (tracks.len(), *before),
+            other => panic!("tracks are queued, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(places, [(1, Some(one[0].id)), (1, Some(two[0].id))]);
 }

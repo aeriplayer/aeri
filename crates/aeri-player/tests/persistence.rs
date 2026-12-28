@@ -201,7 +201,7 @@ mod tests {
         session.player.play().await.expect("plays");
         session
             .player
-            .enqueue(lists[1], vec![entries[3]])
+            .enqueue(lists[1], vec![entries[3]], None)
             .await
             .expect("exists");
         session.player.next().await.expect("plays the queued one");
@@ -225,15 +225,15 @@ mod tests {
         let (session, lists, entries) = furnished(&database(&directory)).await;
         let player = &session.player;
         player
-            .enqueue(lists[0], vec![entries[2]])
+            .enqueue(lists[0], vec![entries[2]], None)
             .await
             .expect("exists");
         player
-            .enqueue(lists[1], vec![entries[3]])
+            .enqueue(lists[1], vec![entries[3]], None)
             .await
             .expect("exists");
         player
-            .enqueue(lists[0], vec![entries[2]])
+            .enqueue(lists[0], vec![entries[2]], None)
             .await
             .expect("exists");
         player
@@ -282,7 +282,7 @@ mod tests {
         let (session, lists, entries) = furnished(&database(&directory)).await;
         session
             .player
-            .enqueue(lists[0], vec![entries[0], entries[1], entries[2]])
+            .enqueue(lists[0], vec![entries[0], entries[1], entries[2]], None)
             .await
             .expect("exists");
         let queued = state(&session.player).queue;
@@ -307,7 +307,7 @@ mod tests {
         let (session, lists, entries) = furnished(&database(&directory)).await;
         session
             .player
-            .enqueue(lists[0], vec![entries[1], entries[2]])
+            .enqueue(lists[0], vec![entries[1], entries[2]], None)
             .await
             .expect("exists");
         let front = state(&session.player).queue[0].id;
@@ -334,7 +334,7 @@ mod tests {
         session.player.play().await.expect("plays");
         session
             .player
-            .enqueue(lists[0], vec![entries[2]])
+            .enqueue(lists[0], vec![entries[2]], None)
             .await
             .expect("exists");
         let queued = state(&session.player).queue[0].id;
@@ -362,7 +362,7 @@ mod tests {
         let (session, lists, entries) = furnished(&database(&directory)).await;
         session
             .player
-            .enqueue(lists[0], vec![entries[1], entries[2]])
+            .enqueue(lists[0], vec![entries[1], entries[2]], None)
             .await
             .expect("exists");
         let back = state(&session.player).queue[1].id;
@@ -400,7 +400,7 @@ mod tests {
         let picked: Vec<EntryId> = picks.iter().map(|pick| entries[pick.index(3)]).collect();
         session
             .player
-            .enqueue(lists[0], picked)
+            .enqueue(lists[0], picked, None)
             .await
             .expect("they exist");
         let mut model: Vec<_> = state(&session.player).queue.to_vec();
@@ -470,7 +470,7 @@ mod tests {
             .await
             .expect("plays");
         player
-            .enqueue_tracks(vec![song("sine-rg.flac"), song("sine-48k.flac")])
+            .enqueue_tracks(vec![song("sine-rg.flac"), song("sine-48k.flac")], None)
             .await
             .expect("runs");
         player.next().await.expect("skips");
@@ -589,7 +589,7 @@ mod tests {
         let (session, lists, entries) = furnished(&database(&directory)).await;
         session
             .player
-            .enqueue(lists[0], vec![entries[1]])
+            .enqueue(lists[0], vec![entries[1]], None)
             .await
             .expect("exists");
         session
@@ -864,11 +864,11 @@ mod tests {
         let (session, lists, entries) = furnished(&database(&directory)).await;
         let player = &session.player;
         player
-            .enqueue(lists[0], vec![entries[1]])
+            .enqueue(lists[0], vec![entries[1]], None)
             .await
             .expect("exists");
         player
-            .enqueue(lists[1], vec![entries[3]])
+            .enqueue(lists[1], vec![entries[3]], None)
             .await
             .expect("exists");
 

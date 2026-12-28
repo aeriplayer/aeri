@@ -10,7 +10,10 @@ use gpui_kit::{
 use super::{Filter, is_chosen};
 use crate::browse::Part;
 use crate::commands::Command;
-use crate::testing::{Rig, add_to_playlist, browse_rig, playlists, press, redraw};
+use crate::testing::{
+    Rig, add_to_playlist, browse_rig, pick_from_menu, playlists, press, queue_and_one_put_ahead,
+    redraw,
+};
 use crate::tokens;
 use crate::widget::Widget as _;
 use crate::widgets::add_to::Destination;
@@ -60,7 +63,7 @@ fn pick_add_to_queue(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     redraw(cx);
-    for key in ["down", "down", "enter"] {
+    for key in ["down", "down", "down", "enter"] {
         cx.simulate_keystrokes(key);
         redraw(cx);
     }
@@ -240,7 +243,7 @@ fn the_menu_of_all_queues_the_library(app: &mut TestAppContext) {
     pick_add_to_queue(cx, all_row());
 
     let sent = rig.sent();
-    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+    let [Command::EnqueueTracks { tracks, .. }] = sent.as_slice() else {
         panic!("one enqueue, got {sent:?}");
     };
     assert_eq!(titles(tracks), IN_ORDER);
@@ -296,8 +299,31 @@ fn the_menu_queues_a_values_tracks(app: &mut TestAppContext) {
     pick_add_to_queue(cx, point(px(100.0), tokens::ROW_HEIGHT * 3.5));
 
     let sent = rig.sent();
-    let [Command::EnqueueTracks { tracks }] = sent.as_slice() else {
+    let [Command::EnqueueTracks { tracks, .. }] = sent.as_slice() else {
         panic!("one enqueue, got {sent:?}");
     };
     assert_eq!(tracks.len(), 2);
+}
+
+#[gpui_kit::test]
+fn play_next_puts_a_values_tracks_ahead_of_the_queue_each_time(app: &mut TestAppContext) {
+    let (rig, _view, cx) = harness(app);
+    let [one, two] = queue_and_one_put_ahead();
+
+    for queue in [&one, &two] {
+        rig.session
+            .update(cx, |session, _| session.queue = Arc::clone(queue));
+        redraw(cx);
+        pick_from_menu(cx, point(px(100.0), tokens::ROW_HEIGHT * 3.5), 2);
+    }
+
+    let sent = rig.sent();
+    let places: Vec<_> = sent
+        .iter()
+        .map(|command| match command {
+            Command::EnqueueTracks { tracks, before } => (tracks.len(), *before),
+            other => panic!("tracks are queued, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(places, [(2, Some(one[0].id)), (2, Some(two[0].id))]);
 }

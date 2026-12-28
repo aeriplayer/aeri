@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_core::Track;
-use aeri_player::{PlayerState, PlaylistId};
+use aeri_player::{PlayerState, PlaylistId, QueueId};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, SharedString, StatefulInteractiveElement, Task, Window,
@@ -20,10 +20,20 @@ pub(crate) enum Destination {
     /// A playlist made for them.
     New,
     Playlist(PlaylistId),
-    Queue,
+    /// The queue, just before the place given, or at its end.
+    Queue {
+        before: Option<QueueId>,
+    },
 }
 
 impl Destination {
+    /// The front of the queue, as `session` has it, which is where `Play next` puts tracks. Empty,
+    /// the queue has no front, and its end is the same place.
+    pub(crate) fn play_next(session: &PlayerState) -> Self {
+        let before = session.queue.first().map(|queued| queued.id);
+        Self::Queue { before }
+    }
+
     /// The command that adds `tracks` here; a new playlist is called `name`.
     pub(crate) fn take(self, name: String, tracks: Arc<[Arc<Track>]>) -> Command {
         match self {
@@ -33,7 +43,7 @@ impl Destination {
                 play: None,
             },
             Self::Playlist(playlist) => Command::Append { playlist, tracks },
-            Self::Queue => Command::EnqueueTracks { tracks },
+            Self::Queue { before } => Command::EnqueueTracks { tracks, before },
         }
     }
 }
@@ -108,8 +118,8 @@ pub(crate) fn submenu(
     })
 }
 
-/// Puts `Add to playlist` and then `Add to queue` on `menu`, for a list whose tracks are in no
-/// playlist.
+/// Puts `Add to playlist`, `Play next` and then `Add to queue` on `menu`, for a list whose
+/// tracks are in no playlist.
 pub(crate) fn items(
     menu: PopupMenu,
     session: &Entity<PlayerState>,
@@ -118,10 +128,18 @@ pub(crate) fn items(
     add: impl Fn(Destination, &mut App) + 'static,
 ) -> PopupMenu {
     let add = Rc::new(add);
-    let picked = Rc::clone(&add);
-    submenu(menu, session, window, cx, move |to, cx| picked(to, cx)).item(
-        PopupMenuItem::new("Add to queue").on_click(move |_, _, cx| add(Destination::Queue, cx)),
-    )
+    let (picked, next) = (Rc::clone(&add), Rc::clone(&add));
+    let session_then = session.clone();
+    submenu(menu, session, window, cx, move |to, cx| picked(to, cx))
+        .item(PopupMenuItem::new("Play next").on_click(move |_, _, cx| {
+            let to = Destination::play_next(session_then.read(cx));
+            next(to, cx);
+        }))
+        .item(
+            PopupMenuItem::new("Add to queue").on_click(move |_, _, cx| {
+                add(Destination::Queue { before: None }, cx);
+            }),
+        )
 }
 
 /// Sends what `command` makes of the tracks `found`, once they are.

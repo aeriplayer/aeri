@@ -982,12 +982,19 @@ impl Actor {
             Command::Enqueue {
                 playlist,
                 entries,
+                before,
                 reply,
-            } => self.edited(reply, |sequence| sequence.enqueue(playlist, &entries)),
-            Command::EnqueueTracks { tracks, reply } => {
+            } => self.edited(reply, |sequence| {
+                sequence.enqueue(playlist, &entries, before)
+            }),
+            Command::EnqueueTracks {
+                tracks,
+                before,
+                reply,
+            } => {
                 let tracks = self.current_versions(tracks);
                 self.edited(reply, |sequence| {
-                    sequence.enqueue_tracks(tracks);
+                    sequence.enqueue_tracks(tracks, before);
                     Ok(())
                 });
             }

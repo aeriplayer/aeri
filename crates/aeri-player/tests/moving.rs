@@ -204,7 +204,7 @@ mod tests {
         let in_auto = world.entries(auto)[0].0;
         world
             .player
-            .enqueue(list, vec![ids[1]])
+            .enqueue(list, vec![ids[1]], None)
             .await
             .expect("queued");
         world.player.play_entry(list, ids[0]).await.expect("plays");
@@ -918,7 +918,7 @@ mod tests {
             let (list, ids) = world.playlist("mine", &[&first, &second]).await;
             world
                 .player
-                .enqueue(list, vec![ids[1]])
+                .enqueue(list, vec![ids[1]], None)
                 .await
                 .expect("queued");
             world.player.play_entry(list, ids[0]).await.expect("plays");

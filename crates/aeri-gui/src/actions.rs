@@ -55,6 +55,10 @@ pub(crate) struct AddToQueue;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri)]
+pub(crate) struct PlayNext;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
 pub(crate) struct SelectAll;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
@@ -102,6 +106,7 @@ const ACTIONS: &[(&str, Make)] = &[
     ("activate", || Box::new(Activate)),
     ("remove-selected", || Box::new(RemoveSelected)),
     ("add-to-queue", || Box::new(AddToQueue)),
+    ("play-next", || Box::new(PlayNext)),
     ("select-all", || Box::new(SelectAll)),
     ("select-next", || Box::new(SelectNext)),
     ("select-previous", || Box::new(SelectPrevious)),

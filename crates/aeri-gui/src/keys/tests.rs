@@ -39,7 +39,7 @@ fn secondary_is_cmd_on_macos_and_ctrl_elsewhere_in_every_stroke() {
 }
 
 #[test]
-fn every_binding_of_the_default_keys_is_spelled_right_and_all_but_one_action_has_one() {
+fn every_binding_of_the_default_keys_is_spelled_right_and_all_but_two_actions_have_one() {
     let parsed = keymap(DEFAULT_KEYS);
 
     let app = TestAppContext::single();
@@ -50,8 +50,8 @@ fn every_binding_of_the_default_keys_is_spelled_right_and_all_but_one_action_has
         .into_iter()
         .filter(|id| !parsed.bindings.iter().any(|binding| binding.action == *id))
         .collect();
-    // Moving files is chosen from the menu; a user can give it a key.
-    assert_eq!(unbound, ["move-or-rename"]);
+    // Both are chosen from a menu; a user can give them keys.
+    assert_eq!(unbound, ["play-next", "move-or-rename"]);
 }
 
 #[test]

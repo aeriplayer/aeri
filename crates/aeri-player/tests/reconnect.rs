@@ -153,7 +153,7 @@ mod tests {
         let auto_ids: Vec<EntryId> = world.entries(auto).iter().map(|entry| entry.0).collect();
         world
             .player
-            .enqueue(list, vec![ids[1]])
+            .enqueue(list, vec![ids[1]], None)
             .await
             .expect("queued");
         world.player.play_entry(list, ids[0]).await.expect("plays");
@@ -204,7 +204,11 @@ mod tests {
         let world = World::new();
         let old = world.put("alpha/sine.flac");
         world.player.scan(world.music()).await.expect("scans");
-        world.player.enqueue_files(vec![old]).await.expect("queued");
+        world
+            .player
+            .enqueue_files(vec![old], None)
+            .await
+            .expect("queued");
         let (old, new) = world.mv("alpha/sine.flac", "beta/sine.flac");
 
         world
@@ -236,7 +240,7 @@ mod tests {
         world.player.play_entry(list, ids[0]).await.expect("plays");
         world
             .player
-            .enqueue_files(vec![queued.clone()])
+            .enqueue_files(vec![queued.clone()], None)
             .await
             .expect("queued");
 
@@ -271,7 +275,7 @@ mod tests {
         let (list, ids) = world.playlist("mine", &[&old]).await;
         world
             .player
-            .enqueue(list, vec![ids[0]])
+            .enqueue(list, vec![ids[0]], None)
             .await
             .expect("queued");
         // The library folder itself is renamed, so no scan can tell that it is not a disk
@@ -355,7 +359,7 @@ mod tests {
         let newer = world.entries(auto)[1].0;
         world
             .player
-            .enqueue(auto, vec![newer])
+            .enqueue(auto, vec![newer], None)
             .await
             .expect("queued");
         world.player.play_entry(auto, newer).await.expect("plays");
@@ -574,7 +578,7 @@ mod tests {
         let in_auto = world.entries(auto)[0].0;
         world
             .player
-            .enqueue(auto, vec![in_auto])
+            .enqueue(auto, vec![in_auto], None)
             .await
             .expect("queued");
         world.player.play_entry(list, ids[0]).await.expect("plays");
