@@ -19,6 +19,9 @@ use crate::{EngineError, EngineEvent, Opener};
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 /// How long to wait before offering audio again to a full or draining output.
 const BACKOFF: Duration = Duration::from_millis(5);
+/// How long after the end of a fade the output is still watched: it takes a callback to see the
+/// pause, and its count is that of whole buffers.
+const AFTER_FADE: Duration = Duration::from_millis(100);
 
 /// An error and its causes, innermost last: what a log line should say, since the file name
 /// and the reason are in the sources, not in the top-level message.
@@ -70,8 +73,16 @@ pub(crate) enum Command {
     },
 }
 
+/// The sink, and how long it goes on playing after a pause, fading out.
+pub(crate) struct Output {
+    pub(crate) sink: Box<dyn OutputSink>,
+    pub(crate) fade: Duration,
+}
+
 pub(crate) struct Playback {
     sink: Box<dyn OutputSink>,
+    /// As in [`Output`].
+    fade: Duration,
     commands: mpsc::Receiver<Command>,
     state: watch::Sender<PlaybackState>,
     events: Emit,
@@ -103,8 +114,17 @@ struct Active {
     offset: usize,
     /// Frames the sink has accepted since it was opened or flushed.
     written: u64,
-    paused: bool,
+    pause: Pause,
     end: End,
+}
+
+/// Whether the track is held, and whether the output may still be fading out.
+#[derive(Clone, Copy)]
+enum Pause {
+    No,
+    /// Paused, with audio still sounding until then.
+    Fading(Instant),
+    Silent,
 }
 
 /// What happens once the decoder is exhausted.
@@ -188,7 +208,7 @@ impl Active {
             block: Vec::new(),
             offset: 0,
             written: 0,
-            paused: false,
+            pause: Pause::No,
             end: End::NotYet,
         }
     }
@@ -229,7 +249,7 @@ impl Active {
 
 impl Playback {
     pub(crate) fn new(
-        sink: Box<dyn OutputSink>,
+        Output { sink, fade }: Output,
         commands: mpsc::Receiver<Command>,
         state: watch::Sender<PlaybackState>,
         events: Emit,
@@ -240,6 +260,7 @@ impl Playback {
             .expect("the default chain names only built-in nodes");
         Self {
             sink,
+            fade,
             commands,
             state,
             events,
@@ -255,7 +276,11 @@ impl Playback {
     /// Runs until every [`Engine`](crate::Engine) handle is gone.
     pub(crate) fn run(mut self) {
         loop {
-            let idle = self.active.as_ref().is_none_or(|active| active.paused);
+            self.settle();
+            let idle = self
+                .active
+                .as_ref()
+                .is_none_or(|active| matches!(active.pause, Pause::Silent));
             let command = if idle {
                 match self.commands.blocking_recv() {
                     Some(command) => Some(command),
@@ -278,6 +303,17 @@ impl Playback {
         self.stop_hearing();
         self.flush();
         self.refresh();
+    }
+
+    /// Once a pause's fade is over, publishes where it left off, after which the thread waits.
+    fn settle(&mut self) {
+        if let Some(active) = &mut self.active
+            && let Pause::Fading(until) = active.pause
+            && Instant::now() >= until
+        {
+            active.pause = Pause::Silent;
+            self.publish(true);
+        }
     }
 
     /// Drops what is playing, saying what of it was heard. Call it before anything discards
@@ -410,9 +446,13 @@ impl Playback {
 
     fn set_paused(&mut self, paused: bool) {
         if let Some(active) = &mut self.active
-            && active.paused != paused
+            && matches!(active.pause, Pause::No) == paused
         {
-            active.paused = paused;
+            active.pause = match (paused, self.fade.is_zero()) {
+                (false, _) => Pause::No,
+                (true, true) => Pause::Silent,
+                (true, false) => Pause::Fading(Instant::now() + watched_for(self.fade)),
+            };
             self.sink.set_paused(paused);
         }
     }
@@ -574,7 +614,12 @@ impl Playback {
         if let Err(error) = self.sink.write(&[]) {
             return self.lost_while_draining(played, &error);
         }
-        if !self.sink.is_drained() {
+        // While paused the track is held, even if the fade played the last of it.
+        let paused = self
+            .active
+            .as_ref()
+            .is_some_and(|active| !matches!(active.pause, Pause::No));
+        if paused || !self.sink.is_drained() {
             thread::sleep(BACKOFF);
             return;
         }
@@ -632,6 +677,12 @@ impl Playback {
     /// Publishes the state: at once if anything but the position changed, otherwise at
     /// most every [`PUBLISH_EVERY`].
     fn refresh(&mut self) {
+        let due = position_due(self.last_published.elapsed());
+        self.publish(due);
+    }
+
+    /// As [`refresh`](Self::refresh), publishing a position that has changed if it is `due`.
+    fn publish(&mut self, due: bool) {
         let played = self.sink.frames_played();
         if let Some(active) = &mut self.active {
             active.let_previous_go(&mut self.events, played);
@@ -642,7 +693,6 @@ impl Playback {
         }
         self.announce(Some(played));
         let snapshot = self.snapshot(played);
-        let due = position_due(self.last_published.elapsed());
         let published = self.state.send_if_modified(|current| {
             let publish = should_publish(current, &snapshot, due);
             if publish {
@@ -667,7 +717,7 @@ impl Playback {
             .map_or((&active.track, active.start), |(_, (track, segment))| {
                 (track, *segment)
             });
-        let transport = if active.paused {
+        let transport = if !matches!(active.pause, Pause::No) {
             Transport::Paused
         } else if played > segment.frame {
             Transport::Playing
@@ -684,6 +734,11 @@ impl Playback {
             output: self.opened.map(|(_, negotiated)| negotiated),
         }
     }
+}
+
+/// How long after a pause the output is still watched, its fade lasting `fade`.
+fn watched_for(fade: Duration) -> Duration {
+    fade + AFTER_FADE
 }
 
 /// Whether a position-only change may be published, `since_last` after the last publish.
@@ -760,7 +815,10 @@ mod tests {
         let open: Opener = Box::new(aeri_decode::fake_open);
         let (_commands, inbox) = mpsc::channel(1);
         let mut playback = Playback::new(
-            Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
+            Output {
+                sink: Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
+                fade: Duration::ZERO,
+            },
             inbox,
             watch::channel(PlaybackState::Stopped).0,
             Box::new(|_| {}),
@@ -791,6 +849,14 @@ mod tests {
             position: Duration::from_millis(millis),
             output: None,
         }
+    }
+
+    #[test]
+    fn a_pause_is_watched_until_its_fade_is_over_and_a_little_after() {
+        assert_eq!(
+            watched_for(Duration::from_millis(40)),
+            Duration::from_millis(140)
+        );
     }
 
     #[test]

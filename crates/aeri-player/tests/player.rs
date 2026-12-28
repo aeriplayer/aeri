@@ -636,6 +636,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_player_over_the_fake_sink_does_not_fade() {
+        let rig = rig(Vec::new()).await;
+
+        assert_eq!(rig.player.fade(), Duration::ZERO);
+    }
+
+    #[tokio::test]
     async fn starting_from_stopped_plays_the_queue_first_and_uses_it_up() {
         let mut rig = rig(vec![good("a"), good("b")]).await;
         rig.player

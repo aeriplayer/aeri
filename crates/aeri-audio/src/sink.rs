@@ -32,7 +32,8 @@ pub trait OutputSink: Send {
     /// [`configure`](Self::configure), [`SinkError::DeviceLost`] once the device is gone.
     fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError>;
 
-    /// Stops or resumes consumption without discarding buffered audio.
+    /// Stops or resumes consumption without discarding buffered audio. A sink may fade out
+    /// first, consuming while it does, and fade in on resuming.
     fn set_paused(&mut self, paused: bool);
 
     /// Discards everything buffered but not yet played (seek, stop, track skip).

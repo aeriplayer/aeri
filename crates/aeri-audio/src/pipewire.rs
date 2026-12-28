@@ -42,16 +42,19 @@ const FLAGS: StreamFlags = StreamFlags::AUTOCONNECT
 /// [`configure`](OutputSink::configure) asks the graph for the stream's sample rate; when
 /// the graph runs at another rate, PipeWire converts. It never takes the device
 /// exclusively, so other apps keep playing.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PipeWireSink {
     stream: Option<Stream>,
+    /// How long a pause takes to fade out, and a resume to fade in.
+    fade: Duration,
 }
 
 impl PipeWireSink {
-    /// A sink with no output open; [`configure`](OutputSink::configure) opens it.
+    /// A sink with no output open; [`configure`](OutputSink::configure) opens it. Pausing
+    /// and resuming fade over `fade`; zero cuts.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(fade: Duration) -> Self {
+        Self { stream: None, fade }
     }
 
     fn stream(&mut self) -> Result<&mut Stream, SinkError> {
@@ -122,7 +125,7 @@ impl OutputSink for PipeWireSink {
             source,
         };
         let format = format_pod(requested).map_err(refused)?;
-        let (writer, renderer) = device_bridge(requested);
+        let (writer, renderer) = device_bridge(requested, self.fade);
         let (events, events_rx) = mpsc::channel();
         let (stop, stop_rx) = pw::channel::channel();
         let thread = thread::Builder::new()
@@ -421,7 +424,7 @@ mod tests {
         mpsc::Sender<Event>,
         Renderer<rtrb::Consumer<f32>>,
     ) {
-        let (writer, renderer) = device_bridge(spec(2));
+        let (writer, renderer) = device_bridge(spec(2), Duration::ZERO);
         let (events, events_rx) = mpsc::channel();
         let (stop, _) = pw::channel::channel();
         let stream = Stream {
@@ -434,6 +437,7 @@ mod tests {
         (
             PipeWireSink {
                 stream: Some(stream),
+                fade: Duration::ZERO,
             },
             events,
             renderer,
@@ -449,7 +453,7 @@ mod tests {
 
     /// `frames` stereo frames of distinct samples, already in the ring.
     fn stereo_ring(frames: u16) -> Renderer<rtrb::Consumer<f32>> {
-        let (mut writer, renderer) = bridge(rtrb::RingBuffer::new(64), 2);
+        let (mut writer, renderer) = bridge(rtrb::RingBuffer::new(64), 2, 0);
         let samples: Vec<f32> = (1..=frames * 2).map(f32::from).collect();
         assert_eq!(writer.write(&samples), usize::from(frames));
         renderer
@@ -522,7 +526,7 @@ mod tests {
 
     #[test]
     fn an_unconfigured_sink_refuses_writes_and_has_nothing_to_play() {
-        let mut sink = PipeWireSink::new();
+        let mut sink = PipeWireSink::new(Duration::ZERO);
 
         assert!(matches!(
             sink.write(&[0.0; 2]),
@@ -584,7 +588,7 @@ mod tests {
 
     #[test]
     fn the_ring_holds_a_fifth_of_a_second() {
-        let (mut writer, _renderer) = device_bridge(spec(2));
+        let (mut writer, _renderer) = device_bridge(spec(2), Duration::ZERO);
 
         assert_eq!(writer.write(&vec![0.0; 2 * 10_000]), 9_600);
     }
@@ -660,7 +664,7 @@ mod tests {
             "the loop runs until it is stopped"
         );
 
-        let (writer, _renderer) = device_bridge(spec(2));
+        let (writer, _renderer) = device_bridge(spec(2), Duration::ZERO);
         let (_events, events_rx) = mpsc::channel();
         drop(Stream {
             writer,

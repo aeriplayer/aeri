@@ -5,6 +5,7 @@ use std::hash::BuildHasher as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use aeri_analysis::Analyzer;
 use aeri_core::{
@@ -67,6 +68,15 @@ pub struct PlayerConfig {
     pub settings: PathBuf,
 }
 
+/// The settings of a player for tests: the fake sink does not fade, so the engine waits for none.
+#[cfg(feature = "test-util")]
+fn without_fades() -> Settings {
+    Settings {
+        fade: Duration::ZERO,
+        ..Settings::with_fallbacks(Fallbacks::defaults())
+    }
+}
+
 impl PlayerConfig {
     /// A config for the database at `database` and the settings file at `settings`.
     #[must_use]
@@ -115,10 +125,11 @@ impl Player {
     pub fn open(config: PlayerConfig) -> Result<Self, PlayerError> {
         let PlayerConfig { database, settings } = config;
         let settings = settings::load(&settings)?;
+        let fade = settings.fade;
         Self::start(
             &database,
             settings,
-            Engine::with_default_output,
+            |events| Engine::with_default_output(fade, events),
             Analyzer::new(),
             RandomState::new().hash_one(()),
         )
@@ -139,8 +150,11 @@ impl Player {
     ) -> Result<Self, PlayerError> {
         Self::start(
             database,
-            Settings::with_fallbacks(Fallbacks::defaults()),
-            |events| Engine::spawn_with(Box::new(sink), events, Box::new(aeri_engine::fake_open)),
+            without_fades(),
+            |events| {
+                let open = Box::new(aeri_engine::fake_open);
+                Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
+            },
             Analyzer::with_opener(Arc::new(aeri_engine::fake_open)),
             seed,
         )
@@ -163,10 +177,10 @@ impl Player {
         let for_engine = Arc::clone(&open);
         Self::start(
             database,
-            Settings::with_fallbacks(Fallbacks::defaults()),
+            without_fades(),
             |events| {
                 let open = Box::new(move |source: &aeri_core::Source| for_engine(source));
-                Engine::spawn_with(Box::new(sink), events, open)
+                Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
             },
             Analyzer::with_opener(open),
             seed,
@@ -260,6 +274,13 @@ impl Player {
     #[must_use]
     pub fn files_format_text(&self) -> String {
         self.settings.files_text.clone()
+    }
+
+    /// How long a pause takes to fade out, and a resume to fade in: `fade_ms` in the
+    /// `[playback]` section of the settings.
+    #[must_use]
+    pub fn fade(&self) -> Duration {
+        self.settings.fade
     }
 
     /// Latest-value subscription to everything but playback position. A new subscriber sees
