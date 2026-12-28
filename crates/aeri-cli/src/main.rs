@@ -573,14 +573,18 @@ mod tests {
 
     #[tokio::test]
     async fn playing_can_be_stopped_from_outside() {
-        let (player, directory) = fake_player();
+        let (player, observer, directory) = observed_player();
+        // The track cannot end by itself, so only the command ends the playing.
+        observer.hold();
         let database = directory.path().join("library.db");
         let stopper = std::thread::Builder::new()
             .name("test-sender".into())
             .spawn(move || {
                 // Refused until `play` has started and listens.
+                let started = std::time::Instant::now();
                 while let Err(error) = send_command(&database, RemoteCommand::Stop) {
                     assert!(matches!(error, RemoteError::NotRunning(_)), "{error}");
+                    assert!(started.elapsed() < Duration::from_secs(10), "{error}");
                     std::thread::sleep(Duration::from_millis(5));
                 }
             })

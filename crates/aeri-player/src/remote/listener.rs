@@ -121,22 +121,25 @@ fn bind(socket: &Path) -> io::Result<UnixListener> {
             "something that is not a socket is there",
         ));
     }
-    let directory = socket
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
     // A socket listens from the moment it is bound, with whatever the umask leaves it: so it is
     // bound where no other account can reach, then moved into place, over one left by a crash.
     let private = tempfile::Builder::new()
         .prefix(".")
         .rand_bytes(5)
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(directory)?;
+        .tempdir_in(directory_of(socket))?;
     let bound = private.path().join("s");
     let listener = UnixListener::bind(&bound)?;
     fs_err::set_permissions(&bound, std::fs::Permissions::from_mode(0o600))?;
     fs_err::rename(&bound, socket)?;
     Ok(listener)
+}
+
+/// The directory `path` is in, which for a bare file name is the current one.
+fn directory_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 /// Serves each connection on a thread of its own until told to stop, then waits for them.
@@ -223,4 +226,18 @@ fn with_causes(error: &dyn std::error::Error) -> String {
         cause = next.source();
     }
     said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_named_without_a_directory_is_in_the_current_one() {
+        assert_eq!(directory_of(Path::new("library.db.sock")), Path::new("."));
+        assert_eq!(
+            directory_of(Path::new("/data/library.db.sock")),
+            Path::new("/data")
+        );
+    }
 }
