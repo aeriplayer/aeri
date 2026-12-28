@@ -566,6 +566,24 @@ fn quitting_while_a_queued_file_is_only_decoded_keeps_it_queued() {
 }
 
 #[test]
+fn a_queued_file_taken_and_not_heard_goes_back_as_the_place_it_was() {
+    let mut harness = harness(&["sine.flac", "sine.flac"]);
+    harness.play();
+    let tracks = vec![track("sine.flac", "loose")];
+    harness
+        .ask(|reply| Command::EnqueueTracks { tracks, reply })
+        .expect("queued");
+    let places: Vec<Queued> = harness.actor.sequence.queue().collect();
+    let slot = Arc::clone(&harness.actor.offers.back().expect("offered").track);
+    harness.actor.on_event(EngineEvent::TookNext(slot));
+    assert_eq!(harness.actor.sequence.queue().len(), 0);
+
+    stop(&mut harness);
+
+    assert_eq!(harness.actor.sequence.queue().collect::<Vec<_>>(), places);
+}
+
+#[test]
 fn an_entry_passed_over_does_not_count_in_the_saved_place() {
     let mut harness = harness(&["sine.flac", "missing.flac", "sine.flac"]);
     harness.play();

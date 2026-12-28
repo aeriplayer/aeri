@@ -1,4 +1,5 @@
-//! Ids that name playlists, entries and places in the queue, handed out by counters and never reused.
+//! Ids that name playlists, entries and places in the queue, handed out by counters and never
+//! reused.
 
 use std::fmt;
 use std::num::NonZeroU64;
