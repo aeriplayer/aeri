@@ -95,6 +95,7 @@ fn open_shell(ready: Ready, cx: &mut App) {
     let models = Models::new(player, cx);
     keys::handle(&models, cx);
     models.commands.release_on_quit(cx);
+    models.commands.listen();
     show_layout(loaded, &models, cx);
 }
 

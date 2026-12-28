@@ -23,6 +23,7 @@ serde.workspace       = true
 thiserror.workspace   = true
 tokio.workspace       = true
 toml.workspace        = true
+tracing.workspace     = true
 
 # Runs on the main thread, without the standard harness.
 [[test]]
