@@ -993,6 +993,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_seek_forward_just_before_a_change_stays_in_the_track_heard() {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        // Queued, so that the state shows when the engine takes it.
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[2]])
+            .await
+            .expect("it exists");
+        heard(&mut rig, FRAMES - 2_000).await;
+        until_state(&mut rig.state, "the next to be taken", |s| {
+            s.queue.is_empty()
+        })
+        .await;
+
+        rig.player
+            .seek(Seek::Forward(Duration::from_millis(20)))
+            .await
+            .expect("it seeks");
+
+        rig.current_is(0).await;
+        // `a` from where the seek landed, then the queued `c`, and the order from `a` on.
+        rig.observer.allow(2_000);
+        rig.current_is(2).await;
+        rig.observer.allow(FRAMES);
+        rig.current_is(1).await;
+        rig.observer.allow(FRAMES);
+        rig.current_is(2).await;
+        rig.observer.release();
+        rig.stopped().await;
+    }
+
+    #[tokio::test]
     async fn next_plays_the_queued_track_already_taken() {
         let mut rig = rig(vec![good("a"), good("b"), good("c"), good("d")]).await;
         rig.player.play().await.expect("the fixture plays");

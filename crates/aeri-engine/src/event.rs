@@ -25,7 +25,8 @@ pub enum EngineEvent {
     /// This fires when the current track has been written out, or, with a crossfade, when the
     /// part of it that overlaps the next starts to be; either is up to a ring's length before
     /// the change is heard, so the owner can refill the slot in time. A later `set_next` fills
-    /// the slot for the track after this one.
+    /// the slot for the track after this one. A seek made before the change is heard moves the
+    /// track before this one, which this one still follows, with no second event.
     TookNext(Arc<Track>),
     /// A track reached by taking the slot is now the one being heard: after a crossfade, from
     /// its first audible frame, while the track before it is still fading out.
