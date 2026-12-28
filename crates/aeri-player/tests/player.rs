@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::num::NonZeroUsize;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -14,8 +15,8 @@ mod tests {
     };
     use aeri_engine::{EngineError, FakeSink, FakeSinkObserver, SinkCall};
     use aeri_player::{
-        EntryId, Item, PlaybackOrder, Player, PlayerError, PlayerState, PlaylistId, Position, Seek,
-        Sequence,
+        EntryId, Item, PlaybackOrder, Player, PlayerError, PlayerState, PlaylistId, Position,
+        QueueId, Seek, Sequence,
     };
     use tokio::sync::watch;
     use tokio::time::timeout;
@@ -253,6 +254,7 @@ mod tests {
                 model
                     .advance()
                     .expect("shuffle never ends")
+                    .item
                     .entry()
                     .expect("an entry")
                     .entry
@@ -694,6 +696,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_entry_and_one_file_queued_twice_have_places_of_their_own_that_keep_their_ids() {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[2], rig.ids[2]])
+            .await
+            .expect("the entry exists");
+        let loose = good("loose");
+        rig.player
+            .enqueue_tracks(vec![Arc::clone(&loose), loose])
+            .await
+            .expect("the player is running");
+        let queued = Arc::clone(&rig.state.borrow().queue);
+        let ids: HashSet<QueueId> = queued.iter().map(|queued| queued.id).collect();
+        assert_eq!(ids.len(), 4, "{queued:?}");
+
+        rig.observer.allow(FRAMES + 500);
+        rig.current_is(2).await;
+
+        assert_eq!(rig.state.borrow().queue[..], queued[1..]);
+    }
+
+    #[tokio::test]
     async fn entries_queued_together_keep_their_order_and_one_that_is_gone_queues_none() {
         let rig = rig(vec![good("a"), good("b"), good("c")]).await;
 
@@ -714,7 +739,14 @@ mod tests {
             matches!(refused, Err(PlayerError::Sequence(_))),
             "{refused:?}"
         );
-        assert_eq!(rig.state.borrow().queue[..], [rig.at(2), rig.at(0)]);
+        let queued: Vec<Item> = rig
+            .state
+            .borrow()
+            .queue
+            .iter()
+            .map(|queued| queued.item.clone())
+            .collect();
+        assert_eq!(queued, [rig.at(2), rig.at(0)]);
     }
 
     // ---- 8: pause and seek ----
@@ -869,7 +901,9 @@ mod tests {
             .append(list, titles.map(good).to_vec())
             .expect("exists");
         model.set_order(PlaybackOrder::Shuffle);
-        let passes: Vec<Item> = std::iter::from_fn(|| model.advance()).take(8).collect();
+        let passes: Vec<Item> = std::iter::from_fn(|| model.advance().map(|next| next.item))
+            .take(8)
+            .collect();
 
         let mut rig = rig(titles.map(good).to_vec()).await;
         rig.player

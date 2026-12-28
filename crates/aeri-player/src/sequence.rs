@@ -5,7 +5,8 @@
 //! [`Sequence::peek_previous`]) are pure and idempotent, and its mutators are the only way that
 //! state changes: the player thread calls them and decides nothing itself.
 //!
-//! - Ids come from two counters and are never reused; a command naming a gone id is an error.
+//! - Ids come from counters and are never reused; a command naming a gone id is an error.
+//! - A queued item is taken by its place, not by what it is: the same item may be queued twice.
 //! - The cursor is the last entry taken from the order. Taking a queued item leaves it alone, so
 //!   the order resumes where it was. Removing the cursor's entry moves it back one place.
 //! - A natural advance and a skip differ: stop-after-current and repeat-track apply to the first.
@@ -22,7 +23,7 @@ use aeri_script::SortKey;
 use fastrand::Rng;
 
 use crate::error::SequenceError;
-use crate::ids::{EntryId, Ids, Item, PlaylistId, Position};
+use crate::ids::{EntryId, Ids, Item, PlaylistId, Position, Queued, Upcoming};
 use crate::playlist::{Entry, Fill, Playlist};
 use crate::shuffle::Shuffle;
 
@@ -43,7 +44,7 @@ pub struct Sequence {
     cursor: Option<EntryId>,
     /// The last item taken from anywhere.
     current: Option<Item>,
-    queue: VecDeque<Item>,
+    queue: VecDeque<Queued>,
     order: PlaybackOrder,
     stop_after_current: bool,
     /// Entries removed from the active playlist since [`take_removed`](Self::take_removed), each
@@ -167,7 +168,7 @@ impl Sequence {
             current,
             cursor,
         } = parts;
-        let ids = Ids::above(
+        let mut ids = Ids::above(
             playlists.iter().map(Playlist::id).max(),
             playlists
                 .iter()
@@ -193,14 +194,22 @@ impl Sequence {
         let cursor = cursor.filter(|&entry| {
             active.is_some_and(|playlist| held.contains(&Position { playlist, entry }))
         });
+        let queue = queue
+            .into_iter()
+            .filter(has)
+            .map(|item| Queued {
+                id: ids.next_queued(),
+                item,
+            })
+            .collect();
         let mut sequence = Self {
             ids,
+            playlists,
             active,
             cursor,
             current,
-            queue: queue.into_iter().filter(has).collect(),
+            queue,
             order,
-            playlists,
             ..Self::new(seed)
         };
         sequence.rebuild_shuffle();
@@ -250,7 +259,7 @@ impl Sequence {
     }
 
     /// The queued items, first to play first.
-    pub fn queue(&self) -> impl ExactSizeIterator<Item = Item> + '_ {
+    pub fn queue(&self) -> impl ExactSizeIterator<Item = Queued> + '_ {
         self.queue.iter().cloned()
     }
 
@@ -288,24 +297,24 @@ impl Sequence {
     /// What plays when the current item ends: nothing when stop-after-current is set, else
     /// the queue's front, else the order's choice.
     #[must_use]
-    pub fn peek_next(&self) -> Option<Item> {
+    pub fn peek_next(&self) -> Option<Upcoming> {
         if self.stop_after_current {
             return None;
         }
-        self.queue
-            .front()
-            .cloned()
-            .or_else(|| self.ordered_next(false).map(Item::Entry))
+        self.queued_next()
+            .or_else(|| self.ordered_next(false).map(Upcoming::from))
     }
 
     /// What plays when the user skips forward. Stop-after-current and repeat-track do not
     /// apply to a skip.
     #[must_use]
-    pub fn peek_skip_next(&self) -> Option<Item> {
-        self.queue
-            .front()
-            .cloned()
-            .or_else(|| self.ordered_next(true).map(Item::Entry))
+    pub fn peek_skip_next(&self) -> Option<Upcoming> {
+        self.queued_next()
+            .or_else(|| self.ordered_next(true).map(Upcoming::from))
+    }
+
+    fn queued_next(&self) -> Option<Upcoming> {
+        self.queue.front().cloned().map(Upcoming::from)
     }
 
     fn ordered_next(&self, skip: bool) -> Option<Position> {
@@ -330,7 +339,7 @@ impl Sequence {
     /// The entry before the cursor, never the cursor itself. When the current item came from
     /// the queue, that is the cursor's entry.
     #[must_use]
-    pub fn peek_previous(&self) -> Option<Item> {
+    pub fn peek_previous(&self) -> Option<Upcoming> {
         let list = find(&self.playlists, self.active?)?;
         let cursor = self.cursor?;
         let here = Position {
@@ -342,7 +351,7 @@ impl Sequence {
             .as_ref()
             .is_some_and(|current| *current != Item::Entry(here))
         {
-            return Some(Item::Entry(here));
+            return Some(Upcoming::from(here));
         }
         let entries = list.entries();
         let at = list.position(cursor)?;
@@ -359,7 +368,7 @@ impl Sequence {
                 entries.get(at.checked_sub(1)?)?.id
             }
         };
-        Some(Item::Entry(Position {
+        Some(Upcoming::from(Position {
             playlist: list.id(),
             entry,
         }))
@@ -367,19 +376,23 @@ impl Sequence {
 
     // ---- taking an item ----
 
-    /// The engine took `item` from the slot, or the user skipped to it: it is now the
-    /// current one. A queued item leaves the queue and the cursor where it was; an entry from
-    /// the order becomes the cursor. An entry that is no longer there is ignored.
-    pub fn take(&mut self, item: Item) {
+    /// The engine took `next` from the slot, or the user skipped to it: it is now the
+    /// current one. A queued item leaves its place, if that is still there, and the cursor
+    /// stays; an entry from the order becomes the cursor. An entry that is no longer there is
+    /// not made current.
+    pub fn take(&mut self, next: Upcoming) {
+        let Upcoming { item, queued } = next;
+        if let Some(id) = queued {
+            self.queue.retain(|place| place.id != id);
+        }
         let entry = item.entry();
         if entry.is_some_and(|position| self.require_entry(position).is_err()) {
             return;
         }
-        let queued = self.queue.front() == Some(&item);
         self.current = Some(item);
-        if queued {
-            self.queue.pop_front();
-        } else if let Some(position) = entry {
+        if queued.is_none()
+            && let Some(position) = entry
+        {
             self.enter(position);
         }
     }
@@ -441,11 +454,15 @@ impl Sequence {
     }
 
     /// Makes `heard` the current item again, and puts `unheard`, the queued items taken after
-    /// it and still there, first taken first, back at the front of the queue.
-    /// [`return_to`](Self::return_to) does the same for the order, and comes first.
-    pub(crate) fn requeue(&mut self, heard: Item, unheard: impl DoubleEndedIterator<Item = Item>) {
-        for item in unheard.rev() {
-            self.queue.push_front(item);
+    /// it and still there, first taken first, back at the front of the queue, in the places
+    /// they had. [`return_to`](Self::return_to) does the same for the order, and comes first.
+    pub(crate) fn requeue(
+        &mut self,
+        heard: Item,
+        unheard: impl DoubleEndedIterator<Item = Queued>,
+    ) {
+        for place in unheard.rev() {
+            self.queue.push_front(place);
         }
         self.current = Some(heard);
     }
@@ -464,10 +481,10 @@ impl Sequence {
 
     /// Takes whatever [`peek_next`](Self::peek_next) names. When nothing plays next, clears
     /// stop-after-current, which has now taken effect.
-    pub fn advance(&mut self) -> Option<Item> {
+    pub fn advance(&mut self) -> Option<Upcoming> {
         let next = self.peek_next();
         match next.clone() {
-            Some(item) => self.take(item),
+            Some(upcoming) => self.take(upcoming),
             None => self.stopped(),
         }
         next
@@ -524,7 +541,7 @@ impl Sequence {
         self.playlists
             .retain(|candidate| candidate.id() != playlist);
         self.queue
-            .retain(|queued| queued.entry().is_none_or(|at| at.playlist != playlist));
+            .retain(|place| place.item.entry().is_none_or(|at| at.playlist != playlist));
         if self.active == Some(playlist) {
             self.active = None;
             self.cursor = None;
@@ -649,8 +666,9 @@ impl Sequence {
         let mut removed: Vec<_> =
             staying_before(list.entries().iter().map(|entry| entry.id), gone).collect();
         Arc::make_mut(list).remove(gone);
-        self.queue.retain(|queued| {
-            queued
+        self.queue.retain(|place| {
+            place
+                .item
                 .entry()
                 .is_none_or(|at| at.playlist != from || !gone.contains(&at.entry))
         });
@@ -885,7 +903,8 @@ impl Sequence {
                 (at(drop.entry), at(drop.kept))
             })
             .collect();
-        for item in self.queue.iter_mut().chain(&mut self.current) {
+        let queued = self.queue.iter_mut().map(|place| &mut place.item);
+        for item in queued.chain(&mut self.current) {
             if let Some(&position) = item.entry().and_then(|gone| kept.get(&gone)) {
                 *item = Item::Entry(position);
             }
@@ -1051,24 +1070,30 @@ impl Sequence {
         entries: &[EntryId],
     ) -> Result<(), SequenceError> {
         require_all(self.require(playlist)?, entries)?;
-        self.queue.extend(
-            entries
-                .iter()
-                .map(|&entry| Item::Entry(Position { playlist, entry })),
-        );
+        for &entry in entries {
+            self.push_queued(Item::Entry(Position { playlist, entry }));
+        }
         Ok(())
     }
 
     /// Adds each track, on its own, to the back of the queue, in the order given.
     pub fn enqueue_tracks(&mut self, tracks: Vec<Arc<Track>>) {
-        self.queue.extend(tracks.into_iter().map(Item::Track));
+        for track in tracks {
+            self.push_queued(Item::Track(track));
+        }
+    }
+
+    fn push_queued(&mut self, item: Item) {
+        let id = self.ids.next_queued();
+        self.queue.push_back(Queued { id, item });
     }
 
     /// Gives each track queued or current on its own the one `newer` answers with for it. Says
     /// whether there was one.
     pub(crate) fn retrack(&mut self, newer: impl Fn(&Track) -> Option<Arc<Track>>) -> bool {
         let mut changed = false;
-        for item in self.queue.iter_mut().chain(&mut self.current) {
+        let queued = self.queue.iter_mut().map(|place| &mut place.item);
+        for item in queued.chain(&mut self.current) {
             changed |= item.retrack(&newer);
         }
         changed

@@ -1,4 +1,4 @@
-//! Ids that name playlists and entries, handed out by counters and never reused.
+//! Ids that name playlists, entries and places in the queue, handed out by counters and never reused.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -14,6 +14,11 @@ pub struct PlaylistId(NonZeroU64);
 /// Names one entry of a playlist, so the same track can appear twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryId(NonZeroU64);
+
+/// Names one place in the queue, so the same entry or track can be queued twice. It is not
+/// stored: the queue gets new ones when the player is restored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct QueueId(NonZeroU64);
 
 impl PlaylistId {
     /// The playlist a stored number names; zero names none.
@@ -41,6 +46,14 @@ impl EntryId {
     }
 }
 
+impl QueueId {
+    /// The id as a number, for display.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
 impl fmt::Display for PlaylistId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -48,6 +61,12 @@ impl fmt::Display for PlaylistId {
 }
 
 impl fmt::Display for EntryId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for QueueId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
@@ -117,11 +136,49 @@ impl PartialEq for Item {
 
 impl Eq for Item {}
 
-/// The two counters. Starting at one keeps every id non-zero.
+/// One place in the queue, and what is queued there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    /// The place.
+    pub id: QueueId,
+    /// What is queued in it.
+    pub item: Item,
+}
+
+/// What plays next, and the place in the queue it comes from, if any. An entry from no place
+/// is the order's own choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upcoming {
+    /// The entry or track.
+    pub item: Item,
+    /// Its place in the queue.
+    pub queued: Option<QueueId>,
+}
+
+impl From<Position> for Upcoming {
+    fn from(position: Position) -> Self {
+        Self {
+            item: Item::Entry(position),
+            queued: None,
+        }
+    }
+}
+
+impl From<Queued> for Upcoming {
+    fn from(queued: Queued) -> Self {
+        Self {
+            item: queued.item,
+            queued: Some(queued.id),
+        }
+    }
+}
+
+/// The counters. Starting at one keeps every id non-zero.
 #[derive(Debug, Clone)]
 pub(crate) struct Ids {
     playlist: NonZeroU64,
     entry: NonZeroU64,
+    queued: NonZeroU64,
 }
 
 impl Ids {
@@ -129,6 +186,7 @@ impl Ids {
         Self {
             playlist: NonZeroU64::MIN,
             entry: NonZeroU64::MIN,
+            queued: NonZeroU64::MIN,
         }
     }
 
@@ -142,6 +200,7 @@ impl Ids {
         Self {
             playlist: next(playlists.map(|id| id.0)),
             entry: next(entries.map(|id| id.0)),
+            queued: NonZeroU64::MIN,
         }
     }
 
@@ -151,6 +210,10 @@ impl Ids {
 
     pub(crate) fn next_entry(&mut self) -> EntryId {
         EntryId(bump(&mut self.entry))
+    }
+
+    pub(crate) fn next_queued(&mut self) -> QueueId {
+        QueueId(bump(&mut self.queued))
     }
 }
 

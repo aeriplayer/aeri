@@ -261,12 +261,20 @@ mod tests {
         assert_eq!(entry_ids(&after, 1), entry_ids(&before, 1));
         assert_eq!(entry_ids(&after, 0), [entries[2], entries[0], entries[1]]);
         assert_eq!(sources(&after, 0), sources(&before, 0));
-        assert_eq!(*after.queue, *before.queue);
+        assert_eq!(queued_items(&after), queued_items(&before));
         assert_eq!(after.queue.len(), 3);
+        assert_ne!(
+            after.queue[0].id, after.queue[2].id,
+            "one entry, two places"
+        );
         assert_eq!(after.active, Some(lists[1]));
         assert_eq!(after.order, PlaybackOrder::RepeatPlaylist);
         assert_eq!(after.volume, quiet);
         assert_eq!(after.replay_gain, ReplayGainMode::Track);
+    }
+
+    fn queued_items(state: &PlayerState) -> Vec<&Item> {
+        state.queue.iter().map(|place| &place.item).collect()
     }
 
     fn source(item: Option<&Item>) -> Option<&Source> {
@@ -302,7 +310,7 @@ mod tests {
         );
         assert_eq!(restored.queue.len(), 1);
         assert_eq!(
-            source(restored.queue.first()),
+            source(restored.queue.first().map(|place| &place.item)),
             Some(&Source::File("sine-48k.flac".into()))
         );
 
@@ -363,7 +371,7 @@ mod tests {
             restored
                 .queue
                 .iter()
-                .filter_map(|item| Some(item.entry()?.entry.get()))
+                .filter_map(|place| Some(place.item.entry()?.entry.get()))
                 .collect::<Vec<_>>(),
             [3, 1]
         );
@@ -695,7 +703,7 @@ mod tests {
         assert_eq!(
             now.queue
                 .iter()
-                .filter_map(|at| Some(at.entry()?.entry))
+                .filter_map(|at| Some(at.item.entry()?.entry))
                 .collect::<Vec<_>>(),
             [entries[3]]
         );

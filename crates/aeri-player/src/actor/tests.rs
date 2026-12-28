@@ -113,6 +113,25 @@ fn offered(harness: &Harness, index: usize) -> Arc<Track> {
     Arc::clone(&harness.actor.offers[index].track)
 }
 
+fn in_slot(harness: &Harness) -> Option<Item> {
+    harness.actor.in_slot.as_ref().map(|next| next.item.clone())
+}
+
+fn skip_next(harness: &Harness) -> Option<Item> {
+    let next = harness.actor.sequence.peek_skip_next();
+    next.map(|next| next.item)
+}
+
+/// `item` as a start from outside the queue.
+fn upcoming(item: Item) -> Upcoming {
+    Upcoming { item, queued: None }
+}
+
+fn stored_queue(harness: &Harness) -> Vec<Item> {
+    let places = harness.actor.stored_queue.iter();
+    places.map(|place| place.item.clone()).collect()
+}
+
 fn stranger() -> Arc<Track> {
     track("sine.flac", "stranger")
 }
@@ -127,7 +146,7 @@ fn a_stopped_player_is_not_active_and_does_not_fill_the_slot() {
     harness.actor.refill();
 
     assert!(harness.actor.offers.is_empty());
-    assert_eq!(harness.actor.in_slot, None);
+    assert_eq!(in_slot(&harness), None);
     assert_eq!(harness.calls(), 0);
 }
 
@@ -137,7 +156,7 @@ fn a_player_is_active_when_something_plays_or_has_been_taken() {
     let offer = |item| Offer {
         item,
         place: None,
-        queued: false,
+        queued: None,
         track: stranger(),
     };
 
@@ -155,7 +174,7 @@ fn starting_a_track_offers_the_next_one_and_refilling_again_offers_nothing_new()
 
     harness.play();
     assert_eq!(harness.actor.offers.len(), 1);
-    assert_eq!(harness.actor.in_slot, Some(harness.at(1)));
+    assert_eq!(in_slot(&harness), Some(harness.at(1)));
     harness.actor.refill();
 
     assert_eq!(harness.actor.offers.len(), 1);
@@ -174,13 +193,13 @@ fn a_changed_answer_is_offered_and_clearing_it_empties_the_slot() {
             reply,
         })
         .expect("exists");
-    assert_eq!(harness.actor.in_slot, Some(harness.at(2)));
+    assert_eq!(in_slot(&harness), Some(harness.at(2)));
     assert_eq!(harness.actor.offers.len(), 2);
 
     harness
         .ask(|reply| Command::SetStopAfterCurrent { stop: true, reply })
         .expect("answered");
-    assert_eq!(harness.actor.in_slot, None);
+    assert_eq!(in_slot(&harness), None);
     assert_eq!(harness.actor.offers.len(), 2);
 }
 
@@ -198,10 +217,8 @@ fn unreported_offers_are_kept_up_to_a_limit_and_the_oldest_go_first() {
             .enqueue(list, &[entry])
             .expect("exists");
         harness.actor.refill();
-        harness.actor.sequence.take(Item::Entry(Position {
-            playlist: list,
-            entry,
-        }));
+        let front = harness.actor.sequence.peek_next().expect("queued");
+        harness.actor.sequence.take(front);
         assert_eq!(
             harness.actor.offers.len(),
             (round + 2).min(UNREPORTED_OFFERS),
@@ -225,7 +242,7 @@ fn taking_a_slot_moves_the_sequence_and_a_stranger_is_ignored() {
     harness.actor.on_event(EngineEvent::TookNext(slot));
     assert_eq!(harness.actor.sequence.current(), Some(harness.at(1)));
     assert_eq!(harness.actor.ahead.len(), 1);
-    assert_eq!(harness.actor.in_slot, Some(harness.at(2)));
+    assert_eq!(in_slot(&harness), Some(harness.at(2)));
     assert_eq!(harness.actor.offers.len(), 1);
 }
 
@@ -265,7 +282,7 @@ fn a_slot_that_failed_to_open_is_passed_over_counted_and_replaced_by_the_next() 
 
     assert_eq!(harness.actor.failures, 1);
     assert_eq!(harness.actor.sequence.current(), Some(harness.at(1)));
-    assert_eq!(harness.actor.in_slot, Some(harness.at(2)));
+    assert_eq!(in_slot(&harness), Some(harness.at(2)));
     assert_eq!(harness.actor.offers.len(), 1);
 }
 
@@ -370,7 +387,7 @@ fn an_output_failure_stops_even_with_a_next_track_and_a_queue() {
 
     assert!(harness.actor.playing.is_none());
     assert!(harness.actor.offers.is_empty());
-    assert_eq!(harness.actor.in_slot, None);
+    assert_eq!(in_slot(&harness), None);
     assert_eq!(harness.actor.transport(), None);
 }
 
@@ -421,7 +438,7 @@ fn an_output_failure_after_a_take_leaves_the_order_at_the_entry_heard() {
         })
     );
     assert_eq!(harness.actor.sequence.current(), Some(item));
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+    assert_eq!(skip_next(&harness), Some(harness.at(1)));
 }
 
 /// Playing a queued file after the first entry, the order's next one taken and not yet heard.
@@ -449,7 +466,7 @@ fn an_output_failure_during_a_queued_file_keeps_the_entry_taken_after_it_next() 
 
     lost(&mut harness, playing, Some(HALF));
 
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+    assert_eq!(skip_next(&harness), Some(harness.at(1)));
 }
 
 #[test]
@@ -476,7 +493,7 @@ fn an_output_failure_during_a_queued_file_played_before_the_order_keeps_its_star
 
     lost(&mut harness, playing, Some(HALF));
 
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(0)));
+    assert_eq!(skip_next(&harness), Some(harness.at(0)));
 }
 
 #[test]
@@ -523,7 +540,7 @@ fn removing_the_place_behind_a_queued_file_moves_it_back_one() {
     assert_eq!(harness.actor.kept(None).cursor, Some(harness.ids[0]));
     let playing = heard(&harness);
     lost(&mut harness, playing, Some(HALF));
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(2)));
+    assert_eq!(skip_next(&harness), Some(harness.at(2)));
 }
 
 /// Playing the first entry, a queued file taken after it and not yet heard.
@@ -545,7 +562,7 @@ fn queued_file_taken() -> (Harness, Item) {
 fn quitting_while_a_queued_file_is_only_decoded_keeps_it_queued() {
     let (harness, queued) = queued_file_taken();
 
-    assert_eq!(harness.actor.stored_queue, [queued]);
+    assert_eq!(stored_queue(&harness), [queued]);
 }
 
 #[test]
@@ -632,7 +649,7 @@ fn next_after_an_interrupted_queued_entry_follows_the_order_from_before_it() {
 
     lost(&mut harness, playing, Some(HALF));
 
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(0)));
+    assert_eq!(skip_next(&harness), Some(harness.at(0)));
 }
 
 #[test]
@@ -709,9 +726,13 @@ fn a_jump_does_not_consume_the_queue_but_an_ordinary_start_does() {
         .enqueue(harness.list, &[harness.ids[0]])
         .expect("exists");
 
-    harness.actor.begin(harness.at(0), true).expect("plays");
+    harness
+        .actor
+        .begin(upcoming(harness.at(0)), true)
+        .expect("plays");
     assert_eq!(harness.actor.sequence.queue().len(), 1);
-    harness.actor.begin(harness.at(0), false).expect("plays");
+    let front = harness.actor.sequence.peek_skip_next().expect("queued");
+    harness.actor.begin(front, false).expect("plays");
     assert_eq!(harness.actor.sequence.queue().len(), 0);
 }
 
@@ -725,7 +746,7 @@ fn starting_a_track_that_is_gone_is_an_error() {
         .remove(harness.list, &[harness.ids[0]])
         .expect("exists");
 
-    let result = harness.actor.begin(gone, false);
+    let result = harness.actor.begin(upcoming(gone), false);
 
     assert!(
         matches!(result, Err(PlayerError::Sequence(_))),
@@ -772,7 +793,7 @@ fn once_as_many_slots_have_failed_as_the_playlist_has_entries_the_slot_is_left_e
     harness.actor.on_event(EngineEvent::Failed(slot));
 
     assert_eq!(harness.actor.failures, 2);
-    assert_eq!(harness.actor.in_slot, None);
+    assert_eq!(in_slot(&harness), None);
     assert!(harness.actor.offers.is_empty());
 }
 
@@ -865,10 +886,7 @@ fn a_search_over_the_library_from_before_a_move_leaves_the_entry_its_id_and_queu
     });
 
     assert_eq!(entries(&harness), moved);
-    assert_eq!(
-        harness.actor.sequence.queue().collect::<Vec<_>>(),
-        [Item::Entry(position)]
-    );
+    assert_eq!(queued(&harness), [Item::Entry(position)]);
 
     // The snapshot with the move is published, and the query is run over it.
     harness.actor.on_library(LibraryEvent::Changed);
@@ -879,10 +897,7 @@ fn a_search_over_the_library_from_before_a_move_leaves_the_entry_its_id_and_queu
     });
 
     assert_eq!(entries(&harness), moved);
-    assert_eq!(
-        harness.actor.sequence.queue().collect::<Vec<_>>(),
-        [Item::Entry(position)]
-    );
+    assert_eq!(queued(&harness), [Item::Entry(position)]);
     answer
         .try_recv()
         .expect("the query is answered")
@@ -1006,10 +1021,7 @@ fn previous_after_a_queued_entry_was_taken_leaves_it_queued() {
     harness.ask(Command::Previous).expect("goes back");
 
     assert_eq!(playing(&harness), Some(harness.at(0)));
-    assert_eq!(
-        harness.actor.sequence.queue().collect::<Vec<_>>(),
-        vec![harness.at(3)]
-    );
+    assert_eq!(queued(&harness), vec![harness.at(3)]);
 }
 
 #[test]
@@ -1021,7 +1033,7 @@ fn skipping_after_a_take_in_shuffle_moves_from_the_track_heard() {
         let first = playing(&harness);
         harness.ask(Command::Next).expect("skips");
         let second = playing(&harness);
-        let third = harness.actor.in_slot.clone();
+        let third = in_slot(&harness);
         take_slot(&mut harness);
 
         if !skipped {
@@ -1061,7 +1073,7 @@ fn next_in_shuffle_plays_the_first_of_the_pass_taken_during_a_queued_file() {
             .sequence
             .enqueue_tracks(vec![track("sine.flac", "loose")]);
         harness.play();
-        let taken = harness.actor.in_slot.clone();
+        let taken = in_slot(&harness);
         take_slot(&mut harness);
 
         harness.ask(Command::Next).expect("skips");
@@ -1077,7 +1089,8 @@ fn stop(harness: &mut Harness) {
 }
 
 fn queued(harness: &Harness) -> Vec<Item> {
-    harness.actor.sequence.queue().collect()
+    let places = harness.actor.sequence.queue();
+    places.map(|place| place.item).collect()
 }
 
 #[test]
@@ -1086,12 +1099,12 @@ fn stopping_after_a_take_leaves_the_track_taken_still_to_come() {
         let mut harness = harness(&["sine.flac"; 6]);
         harness.actor.sequence.set_order(order);
         harness.play();
-        let taken = harness.actor.in_slot.clone();
+        let taken = in_slot(&harness);
         take_slot(&mut harness);
 
         stop(&mut harness);
 
-        assert_eq!(harness.actor.sequence.peek_skip_next(), taken, "{order:?}");
+        assert_eq!(skip_next(&harness), taken, "{order:?}");
     }
 }
 
@@ -1100,7 +1113,7 @@ fn starting_another_track_leaves_the_track_taken_still_to_come() {
     let mut harness = harness(&["sine.flac"; 6]);
     harness.actor.sequence.set_order(PlaybackOrder::Shuffle);
     harness.play();
-    let taken = harness.actor.in_slot.clone();
+    let taken = in_slot(&harness);
     take_slot(&mut harness);
     let heard = playing(&harness);
     let other = (0..6)
@@ -1108,9 +1121,9 @@ fn starting_another_track_leaves_the_track_taken_still_to_come() {
         .find(|item| Some(item) != taken.as_ref() && Some(item) != heard.as_ref())
         .expect("six entries");
 
-    harness.actor.begin(other, true).expect("plays");
+    harness.actor.begin(upcoming(other), true).expect("plays");
 
-    assert_eq!(harness.actor.sequence.peek_skip_next(), taken);
+    assert_eq!(skip_next(&harness), taken);
 }
 
 #[test]
@@ -1125,7 +1138,10 @@ fn stopping_or_starting_another_track_keeps_a_queued_entry_that_was_taken() {
         if stopped {
             stop(&mut harness);
         } else {
-            harness.actor.begin(harness.at(2), true).expect("plays");
+            harness
+                .actor
+                .begin(upcoming(harness.at(2)), true)
+                .expect("plays");
         }
 
         assert_eq!(queued(&harness), [harness.at(3)], "stopped: {stopped}");
@@ -1160,7 +1176,7 @@ fn stopping_after_a_take_from_a_newly_active_playlist_starts_that_one_from_the_t
         playlist: other,
         entry: ids[0],
     });
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(first));
+    assert_eq!(skip_next(&harness), Some(first));
 }
 
 /// `a` heard from the order, the third entry queued and playing, `b` taken after it.
@@ -1180,10 +1196,10 @@ fn an_output_failure_in_a_queued_entry_leaves_the_order_where_the_queue_interrup
 
     lost(&mut harness, track, Some(HALF));
 
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+    assert_eq!(skip_next(&harness), Some(harness.at(1)));
     harness.play();
     assert_eq!(playing(&harness), Some(harness.at(2)));
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+    assert_eq!(skip_next(&harness), Some(harness.at(1)));
 }
 
 #[test]
@@ -1210,7 +1226,7 @@ fn resuming_a_queued_entry_from_another_playlist_leaves_the_active_one() {
     harness.play();
 
     assert_eq!(harness.actor.sequence.active(), Some(harness.list));
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(1)));
+    assert_eq!(skip_next(&harness), Some(harness.at(1)));
 }
 
 #[test]
@@ -1225,8 +1241,8 @@ fn an_output_failure_keeps_a_queued_entry_that_was_taken() {
     lost(&mut harness, track, Some(HALF));
 
     assert_eq!(queued(&harness), [harness.at(3)]);
-    assert_eq!(harness.actor.sequence.peek_skip_next(), Some(harness.at(3)));
-    assert_eq!(harness.actor.stored_queue, [harness.at(3)]);
+    assert_eq!(skip_next(&harness), Some(harness.at(3)));
+    assert_eq!(stored_queue(&harness), [harness.at(3)]);
 }
 
 /// Passing over the file that would not open moved the order past the track heard.
@@ -1308,7 +1324,7 @@ fn with_broken(order: PlaybackOrder, broken: &[usize]) -> (Harness, Vec<usize>) 
     harness.actor.sequence.set_order(order);
     harness
         .actor
-        .begin(harness.at(turns[0]), false)
+        .begin(upcoming(harness.at(turns[0])), false)
         .expect("plays");
     (harness, turns)
 }
@@ -1388,7 +1404,8 @@ fn an_output_failure_after_a_broken_first_file_leaves_the_pass_whole() {
 
     let mut pass = Vec::new();
     for _ in 0..4 {
-        pass.push(harness.actor.sequence.advance().expect("shuffle goes on"));
+        let next = harness.actor.sequence.advance().expect("shuffle goes on");
+        pass.push(next.item);
     }
     for index in 0..4 {
         assert!(
@@ -1421,7 +1438,10 @@ fn previous_does_not_wrap_past_broken_files_round_to_the_track_heard() {
         .actor
         .sequence
         .set_order(PlaybackOrder::RepeatPlaylist);
-    harness.actor.begin(harness.at(1), true).expect("plays");
+    harness
+        .actor
+        .begin(upcoming(harness.at(1)), true)
+        .expect("plays");
     let calls = harness.calls();
 
     harness

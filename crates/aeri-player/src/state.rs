@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use aeri_core::{PlaybackOrder, ReplayGainMode, Track, Volume};
 
-use crate::ids::{Item, PlaylistId};
+use crate::ids::{Item, PlaylistId, Queued};
 use crate::playlist::Playlist;
 
 /// Where to move the playing track to.
@@ -46,7 +46,7 @@ pub struct PlayerState {
     /// output failed during one or could not be opened for one.
     pub resume: Option<ResumePoint>,
     /// What is queued, the first to play first.
-    pub queue: Arc<[Item]>,
+    pub queue: Arc<[Queued]>,
     /// How the active playlist is played through.
     pub order: PlaybackOrder,
     /// Whether playback stops when the current entry ends.

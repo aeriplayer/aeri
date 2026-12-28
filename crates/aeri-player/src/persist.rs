@@ -9,7 +9,7 @@ use aeri_core::{PlaybackOrder, ReplayGainMode, Source, Track, Volume};
 use aeri_library::{Edit, Resume, Session, State, StoredItem};
 use aeri_script::{Fallbacks, Query};
 
-use crate::ids::{EntryId, Item, PlaylistId, Position};
+use crate::ids::{EntryId, Item, PlaylistId, Position, Queued};
 use crate::playlist::{Entry, Fill, Playlist};
 use crate::sequence::{Parts, Sequence};
 use crate::state::ResumePoint;
@@ -197,8 +197,13 @@ pub(crate) fn reorder(playlist: PlaylistId, order: &[EntryId]) -> Edit {
     }
 }
 
-pub(crate) fn queue(queue: &[Item]) -> Edit {
-    Edit::SetQueue(queue.iter().filter_map(stored).collect())
+pub(crate) fn queue(queue: &[Queued]) -> Edit {
+    Edit::SetQueue(
+        queue
+            .iter()
+            .filter_map(|place| stored(&place.item))
+            .collect(),
+    )
 }
 
 /// `item` as it is stored; a track that is not a file is not.

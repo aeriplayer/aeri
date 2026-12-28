@@ -49,11 +49,42 @@ fn title(sequence: &Sequence, item: Option<Item>) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn next(sequence: &Sequence) -> Option<Item> {
+    sequence.peek_next().map(|next| next.item)
+}
+
+fn skip_next(sequence: &Sequence) -> Option<Item> {
+    sequence.peek_skip_next().map(|next| next.item)
+}
+
+fn previous(sequence: &Sequence) -> Option<Item> {
+    sequence.peek_previous().map(|previous| previous.item)
+}
+
+fn advanced(sequence: &mut Sequence) -> Option<Item> {
+    sequence.advance().map(|next| next.item)
+}
+
+fn queued_items(sequence: &Sequence) -> Vec<Item> {
+    sequence.queue().map(|place| place.item).collect()
+}
+
+/// Takes `item` as the player does when it is offered: from the front of the queue when it is
+/// there, and else from the order.
+fn take(sequence: &mut Sequence, item: Item) {
+    let queued = sequence
+        .queue()
+        .next()
+        .filter(|front| front.item == item)
+        .map(|front| front.id);
+    sequence.take(Upcoming { item, queued });
+}
+
 /// What `advance` yields `count` times, as titles.
 fn play(sequence: &mut Sequence, count: usize) -> Vec<Option<String>> {
     (0..count)
         .map(|_| {
-            let next = sequence.advance();
+            let next = advanced(sequence);
             title(sequence, next)
         })
         .collect()
@@ -94,8 +125,8 @@ fn check(sequence: &Sequence) {
     };
     let active = sequence.active.and_then(|id| sequence.playlist(id));
     assert_eq!(sequence.active.is_some(), active.is_some());
-    for queued in &sequence.queue {
-        assert!(exists(queued), "a queued entry is gone");
+    for place in &sequence.queue {
+        assert!(exists(&place.item), "a queued entry is gone");
     }
     if let (Some(cursor), Some(active)) = (sequence.cursor, active) {
         assert!(
@@ -126,20 +157,16 @@ fn check(sequence: &Sequence) {
         (None, None) => {}
         _ => panic!("the shuffle state does not match the order"),
     }
-    for next in [
-        sequence.peek_next(),
-        sequence.peek_skip_next(),
-        sequence.peek_previous(),
-    ]
-    .into_iter()
-    .flatten()
+    for next in [next(sequence), skip_next(sequence), previous(sequence)]
+        .into_iter()
+        .flatten()
     {
         assert!(exists(&next), "a query names an entry that is gone");
     }
     if sequence.stop_after_current {
-        assert_eq!(sequence.peek_next(), None);
+        assert_eq!(next(sequence), None);
     } else if let Some(front) = sequence.queue.front() {
-        assert_eq!(sequence.peek_next().as_ref(), Some(front));
+        assert_eq!(next(sequence).as_ref(), Some(&front.item));
     }
 }
 
@@ -257,13 +284,13 @@ fn clear_empties_the_playlist_and_the_queue_of_its_entries() {
 
     assert!(sequence.playlist(list).expect("exists").is_empty());
     assert_eq!(sequence.queue().len(), 0);
-    assert_eq!(sequence.peek_next(), None);
+    assert_eq!(next(&sequence), None);
 }
 
 #[test]
 fn moving_an_entry_changes_what_follows_the_cursor() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
 
     sequence
         .move_before(list, ids[2], Some(ids[1]))
@@ -323,23 +350,23 @@ fn default_order_visits_each_entry_once_then_ends() {
 #[test]
 fn nothing_plays_with_no_playlist_or_an_empty_one() {
     let mut sequence = Sequence::new(1);
-    assert_eq!(sequence.advance(), None);
-    assert_eq!(sequence.peek_previous(), None);
+    assert_eq!(advanced(&mut sequence), None);
+    assert_eq!(previous(&sequence), None);
 
     sequence.create_playlist("empty".to_owned());
 
-    assert_eq!(sequence.advance(), None);
-    assert_eq!(sequence.peek_skip_next(), None);
+    assert_eq!(advanced(&mut sequence), None);
+    assert_eq!(skip_next(&sequence), None);
 }
 
 #[test]
 fn peeking_does_not_change_the_answer() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
 
-    assert_eq!(sequence.peek_next(), sequence.peek_next());
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
-    assert_eq!(sequence.peek_skip_next(), Some(at(list, ids[1])));
+    assert_eq!(next(&sequence), next(&sequence));
+    assert_eq!(next(&sequence), Some(at(list, ids[1])));
+    assert_eq!(skip_next(&sequence), Some(at(list, ids[1])));
     assert_eq!(sequence.current(), Some(at(list, ids[0])));
 }
 
@@ -350,18 +377,18 @@ fn repeat_track_plays_the_same_entry_until_the_user_skips() {
     let (mut sequence, list, ids) = with(PlaybackOrder::RepeatTrack, &["a", "b", "c"]);
 
     assert_eq!(play(&mut sequence, 3), some(&["a", "a", "a"]));
-    assert_eq!(sequence.peek_skip_next(), Some(at(list, ids[1])));
-    sequence.take(at(list, ids[1]));
+    assert_eq!(skip_next(&sequence), Some(at(list, ids[1])));
+    take(&mut sequence, at(list, ids[1]));
     assert_eq!(play(&mut sequence, 2), some(&["b", "b"]));
 }
 
 #[test]
 fn skipping_past_the_last_entry_under_repeat_track_finds_nothing() {
     let (mut sequence, list, ids) = with(PlaybackOrder::RepeatTrack, &["a", "b"]);
-    sequence.take(at(list, ids[1]));
+    take(&mut sequence, at(list, ids[1]));
 
-    assert_eq!(sequence.peek_skip_next(), None);
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
+    assert_eq!(skip_next(&sequence), None);
+    assert_eq!(next(&sequence), Some(at(list, ids[1])));
 }
 
 #[test]
@@ -372,8 +399,8 @@ fn repeat_playlist_wraps_forwards_and_never_ends() {
         play(&mut sequence, 7),
         some(&["a", "b", "c", "a", "b", "c", "a"])
     );
-    sequence.take(at(list, ids[2]));
-    assert_eq!(sequence.peek_skip_next(), Some(at(list, ids[0])));
+    take(&mut sequence, at(list, ids[2]));
+    assert_eq!(skip_next(&sequence), Some(at(list, ids[0])));
 }
 
 #[test]
@@ -388,7 +415,7 @@ fn repeat_playlist_with_one_entry_repeats_it() {
 #[test]
 fn a_queued_entry_plays_before_the_order_and_the_order_then_resumes() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c", "d"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
     sequence.enqueue(list, &[ids[3]]).expect("exists");
     sequence.enqueue(list, &[ids[2]]).expect("exists");
 
@@ -398,10 +425,37 @@ fn a_queued_entry_plays_before_the_order_and_the_order_then_resumes() {
 #[test]
 fn after_queued_tracks_repeat_track_repeats_the_entry_from_before_the_queue() {
     let (mut sequence, list, ids) = with(PlaybackOrder::RepeatTrack, &["a", "b", "c"]);
-    sequence.take(at(list, ids[1]));
+    take(&mut sequence, at(list, ids[1]));
     sequence.enqueue(list, &[ids[2]]).expect("exists");
 
     assert_eq!(play(&mut sequence, 3), some(&["c", "b", "b"]));
+}
+
+#[test]
+fn a_take_from_the_queue_removes_its_own_place_wherever_it_is() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
+    sequence
+        .enqueue(list, &[ids[2], ids[1], ids[2]])
+        .expect("exists");
+    let queued: Vec<Queued> = sequence.queue().collect();
+
+    sequence.take(Upcoming::from(queued[2].clone()));
+
+    assert_eq!(sequence.queue().collect::<Vec<_>>(), queued[..2]);
+    assert_eq!(sequence.cursor(), None);
+}
+
+#[test]
+fn a_take_of_a_place_that_has_gone_plays_it_and_leaves_the_order_where_it_was() {
+    let (mut sequence, _, _) = with(PlaybackOrder::Default, &["a", "b"]);
+    sequence.enqueue_tracks(tracks(&["loose"]));
+    let next = sequence.peek_next().expect("queued");
+    sequence.take(next.clone());
+
+    sequence.take(next.clone());
+
+    assert_eq!(sequence.current(), Some(next.item));
+    assert_eq!(sequence.cursor(), None);
 }
 
 #[test]
@@ -418,10 +472,10 @@ fn queuing_works_across_playlists_and_the_order_stays_in_the_active_one() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
     let other = sequence.create_playlist("other".to_owned());
     let foreign = sequence.append(other, tracks(&["x"])).expect("exists")[0];
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
     sequence.enqueue(other, &[foreign]).expect("exists");
 
-    assert_eq!(sequence.advance(), Some(at(other, foreign)));
+    assert_eq!(advanced(&mut sequence), Some(at(other, foreign)));
     assert_eq!(sequence.active(), Some(list));
     assert_eq!(play(&mut sequence, 1), some(&["b"]));
 }
@@ -434,7 +488,7 @@ fn removing_a_queued_entry_from_its_playlist_removes_it_from_the_queue() {
 
     sequence.remove(list, &[ids[1]]).expect("exists");
 
-    assert_eq!(sequence.queue().collect::<Vec<_>>(), [at(list, ids[2])]);
+    assert_eq!(queued_items(&sequence), [at(list, ids[2])]);
 }
 
 #[test]
@@ -452,13 +506,13 @@ fn queuing_an_unknown_entry_is_an_error() {
 #[test]
 fn taking_an_entry_that_is_gone_is_ignored() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
     sequence.remove(list, &[ids[1]]).expect("exists");
 
-    sequence.take(at(list, ids[1]));
+    take(&mut sequence, at(list, ids[1]));
 
     assert_eq!(sequence.current(), Some(at(list, ids[0])));
-    assert_eq!(sequence.peek_next(), None);
+    assert_eq!(next(&sequence), None);
 }
 
 // ---- stop after current ----
@@ -466,31 +520,31 @@ fn taking_an_entry_that_is_gone_is_ignored() {
 #[test]
 fn stop_after_current_ends_the_natural_advance_and_then_clears() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
     sequence.set_stop_after_current(true);
 
     assert!(sequence.stop_after_current());
-    assert_eq!(sequence.peek_next(), None);
-    assert_eq!(sequence.advance(), None);
+    assert_eq!(next(&sequence), None);
+    assert_eq!(advanced(&mut sequence), None);
     assert!(!sequence.stop_after_current());
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
+    assert_eq!(next(&sequence), Some(at(list, ids[1])));
 }
 
 #[test]
 fn stop_after_current_beats_the_queue_but_not_a_skip() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
     sequence.enqueue(list, &[ids[1]]).expect("exists");
     sequence.set_stop_after_current(true);
 
-    assert_eq!(sequence.peek_next(), None);
-    assert_eq!(sequence.peek_skip_next(), Some(at(list, ids[1])));
+    assert_eq!(next(&sequence), None);
+    assert_eq!(skip_next(&sequence), Some(at(list, ids[1])));
 }
 
 #[test]
 fn stopped_clears_the_flag_and_nothing_else() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
     sequence.set_stop_after_current(true);
 
     sequence.stopped();
@@ -504,56 +558,56 @@ fn stopped_clears_the_flag_and_nothing_else() {
 #[test]
 fn previous_goes_to_the_entry_before_and_never_restarts_the_current_one() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
-    sequence.take(at(list, ids[2]));
+    take(&mut sequence, at(list, ids[2]));
 
-    assert_eq!(sequence.peek_previous(), Some(at(list, ids[1])));
-    sequence.take(at(list, ids[1]));
-    assert_eq!(sequence.peek_previous(), Some(at(list, ids[0])));
-    sequence.take(at(list, ids[0]));
-    assert_eq!(sequence.peek_previous(), None);
+    assert_eq!(previous(&sequence), Some(at(list, ids[1])));
+    take(&mut sequence, at(list, ids[1]));
+    assert_eq!(previous(&sequence), Some(at(list, ids[0])));
+    take(&mut sequence, at(list, ids[0]));
+    assert_eq!(previous(&sequence), None);
 }
 
 #[test]
 fn previous_under_repeat_track_still_goes_back_a_track() {
     let (mut sequence, list, ids) = with(PlaybackOrder::RepeatTrack, &["a", "b"]);
-    sequence.take(at(list, ids[1]));
+    take(&mut sequence, at(list, ids[1]));
 
-    assert_eq!(sequence.peek_previous(), Some(at(list, ids[0])));
-    sequence.take(at(list, ids[0]));
-    assert_eq!(sequence.peek_previous(), None);
+    assert_eq!(previous(&sequence), Some(at(list, ids[0])));
+    take(&mut sequence, at(list, ids[0]));
+    assert_eq!(previous(&sequence), None);
 }
 
 #[test]
 fn previous_under_repeat_playlist_wraps_to_the_last_entry() {
     let (mut sequence, list, ids) = with(PlaybackOrder::RepeatPlaylist, &["a", "b", "c"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
 
-    assert_eq!(sequence.peek_previous(), Some(at(list, ids[2])));
+    assert_eq!(previous(&sequence), Some(at(list, ids[2])));
 }
 
 #[test]
 fn previous_under_repeat_playlist_with_one_entry_finds_nothing() {
     let (mut sequence, list, ids) = with(PlaybackOrder::RepeatPlaylist, &["a"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
 
-    assert_eq!(sequence.peek_previous(), None);
+    assert_eq!(previous(&sequence), None);
 }
 
 #[test]
 fn previous_from_a_queued_entry_goes_to_the_entry_it_interrupted() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
-    sequence.take(at(list, ids[1]));
+    take(&mut sequence, at(list, ids[1]));
     sequence.enqueue(list, &[ids[2]]).expect("exists");
-    sequence.advance();
+    advanced(&mut sequence);
 
-    assert_eq!(sequence.peek_previous(), Some(at(list, ids[1])));
+    assert_eq!(previous(&sequence), Some(at(list, ids[1])));
 }
 
 #[test]
 fn previous_with_nothing_taken_finds_nothing() {
     let (sequence, _, _) = with(PlaybackOrder::Default, &["a", "b"]);
 
-    assert_eq!(sequence.peek_previous(), None);
+    assert_eq!(previous(&sequence), None);
 }
 
 // ---- removal and the cursor ----
@@ -561,42 +615,42 @@ fn previous_with_nothing_taken_finds_nothing() {
 #[test]
 fn removing_the_entry_the_order_is_at_continues_with_its_successor() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c", "d"]);
-    sequence.take(at(list, ids[1]));
+    take(&mut sequence, at(list, ids[1]));
 
     sequence.remove(list, &[ids[1]]).expect("exists");
 
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[2])));
-    assert_eq!(sequence.peek_previous(), Some(at(list, ids[0])));
+    assert_eq!(next(&sequence), Some(at(list, ids[2])));
+    assert_eq!(previous(&sequence), Some(at(list, ids[0])));
 }
 
 #[test]
 fn removing_the_first_entry_while_it_is_the_cursor_continues_with_the_new_first() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
 
     sequence.remove(list, &[ids[0]]).expect("exists");
 
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
+    assert_eq!(next(&sequence), Some(at(list, ids[1])));
 }
 
 #[test]
 fn removing_both_the_cursor_and_the_one_before_it_still_continues_with_the_successor() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c", "d"]);
-    sequence.take(at(list, ids[2]));
+    take(&mut sequence, at(list, ids[2]));
 
     sequence.remove(list, &[ids[2], ids[1]]).expect("exist");
 
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[3])));
+    assert_eq!(next(&sequence), Some(at(list, ids[3])));
 }
 
 #[test]
 fn removing_other_entries_leaves_the_cursor_alone() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
-    sequence.take(at(list, ids[1]));
+    take(&mut sequence, at(list, ids[1]));
 
     sequence.remove(list, &[ids[0]]).expect("exists");
 
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[2])));
+    assert_eq!(next(&sequence), Some(at(list, ids[2])));
 }
 
 #[test]
@@ -604,11 +658,11 @@ fn removing_from_a_playlist_that_is_not_active_leaves_the_cursor_alone() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
     let other = sequence.create_playlist("other".to_owned());
     let foreign = sequence.append(other, tracks(&["x"])).expect("exists");
-    sequence.take(at(list, ids[0]));
+    take(&mut sequence, at(list, ids[0]));
 
     sequence.remove(other, &foreign).expect("exists");
 
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
+    assert_eq!(next(&sequence), Some(at(list, ids[1])));
 }
 
 // ---- active playlist and jumping ----
@@ -618,14 +672,14 @@ fn switching_the_active_playlist_starts_its_order_from_the_beginning() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
     let other = sequence.create_playlist("other".to_owned());
     let foreign = sequence.append(other, tracks(&["x", "y"])).expect("exists");
-    sequence.take(at(list, ids[1]));
+    take(&mut sequence, at(list, ids[1]));
 
     sequence.set_active(other).expect("exists");
 
     assert_eq!(sequence.active(), Some(other));
-    assert_eq!(sequence.peek_next(), Some(at(other, foreign[0])));
+    assert_eq!(next(&sequence), Some(at(other, foreign[0])));
     sequence.set_active(other).expect("exists again");
-    assert_eq!(sequence.peek_next(), Some(at(other, foreign[0])));
+    assert_eq!(next(&sequence), Some(at(other, foreign[0])));
 }
 
 #[test]
@@ -635,10 +689,10 @@ fn taking_an_entry_from_another_playlist_makes_that_playlist_active() {
     let foreign = sequence.append(other, tracks(&["x", "y"])).expect("exists");
     assert_eq!(sequence.active(), Some(list));
 
-    sequence.take(at(other, foreign[0]));
+    take(&mut sequence, at(other, foreign[0]));
 
     assert_eq!(sequence.active(), Some(other));
-    assert_eq!(sequence.peek_next(), Some(at(other, foreign[1])));
+    assert_eq!(next(&sequence), Some(at(other, foreign[1])));
 }
 
 #[test]
@@ -648,7 +702,7 @@ fn jumping_plays_that_entry_and_the_order_continues_after_it() {
     sequence.jump_to(at(list, ids[1])).expect("exists");
 
     assert_eq!(sequence.current(), Some(at(list, ids[1])));
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[2])));
+    assert_eq!(next(&sequence), Some(at(list, ids[2])));
 }
 
 #[test]
@@ -687,7 +741,7 @@ fn shuffled(seed: u64, count: usize) -> (Sequence, PlaylistId, Vec<EntryId>) {
 
 fn take_entries(sequence: &mut Sequence, count: usize) -> Vec<EntryId> {
     (0..count)
-        .map(|_| entry_of(&sequence.advance().expect("shuffle never ends")))
+        .map(|_| entry_of(&advanced(sequence).expect("shuffle never ends")))
         .collect()
 }
 
@@ -714,8 +768,8 @@ fn a_pass_given_back_plays_every_entry() {
         take_entries(&mut sequence, 4);
         let place = sequence.cursor();
         sequence.enqueue(list, &[ids[0]]).expect("exists");
-        sequence.advance();
-        let unheard = sequence.advance().and_then(|item| item.entry());
+        advanced(&mut sequence);
+        let unheard = advanced(&mut sequence).and_then(|item| item.entry());
         sequence.return_to(place, unheard.as_slice());
         sequence.jump_to(Item::Track(track("q"))).expect("plays");
 
@@ -737,7 +791,7 @@ fn given_back(
     let played = take_entries(&mut sequence, 5);
     let place = sequence.cursor();
     let unheard: Vec<Position> = (0..ahead)
-        .map(|_| sequence.advance().and_then(|item| item.entry()))
+        .map(|_| advanced(&mut sequence).and_then(|item| item.entry()))
         .map(|position| position.expect("shuffle never ends"))
         .collect();
     let next = unheard.iter().map(|position| position.entry).collect();
@@ -755,7 +809,7 @@ fn entries_given_back_are_next_again_in_the_order_they_were_taken() {
         sequence.jump_to(at(list, played[4])).expect("exists");
 
         assert_eq!(
-            sequence.peek_previous(),
+            previous(&sequence),
             Some(at(list, played[3])),
             "seed {seed}"
         );
@@ -830,7 +884,7 @@ fn a_shuffle_of_one_entry_repeats_it() {
 #[test]
 fn shuffling_counts_the_entry_playing_as_already_played() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c", "d", "e"]);
-    sequence.take(at(list, ids[2]));
+    take(&mut sequence, at(list, ids[2]));
 
     sequence.set_order(PlaybackOrder::Shuffle);
 
@@ -900,11 +954,11 @@ fn removing_the_next_unplayed_entry_under_shuffle_does_not_skip_the_one_after_it
             .as_ref()
             .map(Shuffle::parts)
             .expect("shuffle");
-        let (next, after) = (pass[taken], pass[taken + 1]);
+        let (gone, after) = (pass[taken], pass[taken + 1]);
 
-        sequence.remove(list, &[next]).expect("exists");
+        sequence.remove(list, &[gone]).expect("exists");
 
-        assert_eq!(sequence.peek_next(), Some(at(list, after)), "seed {seed}");
+        assert_eq!(next(&sequence), Some(at(list, after)), "seed {seed}");
     }
 }
 
@@ -924,11 +978,11 @@ fn previous_in_shuffle_goes_back_within_the_pass_and_stops_at_its_start() {
     let (mut sequence, list, _) = shuffled(9, 6);
     let played = take_entries(&mut sequence, 3);
 
-    assert_eq!(sequence.peek_previous(), Some(at(list, played[1])));
-    sequence.take(at(list, played[1]));
-    assert_eq!(sequence.peek_previous(), Some(at(list, played[0])));
-    sequence.take(at(list, played[0]));
-    assert_eq!(sequence.peek_previous(), None);
+    assert_eq!(previous(&sequence), Some(at(list, played[1])));
+    take(&mut sequence, at(list, played[1]));
+    assert_eq!(previous(&sequence), Some(at(list, played[0])));
+    take(&mut sequence, at(list, played[0]));
+    assert_eq!(previous(&sequence), None);
     check(&sequence);
 }
 
@@ -936,9 +990,9 @@ fn previous_in_shuffle_goes_back_within_the_pass_and_stops_at_its_start() {
 fn going_back_in_shuffle_and_then_forward_replays_the_pass_in_order() {
     let (mut sequence, list, _) = shuffled(11, 6);
     let played = take_entries(&mut sequence, 3);
-    sequence.take(at(list, played[1]));
+    take(&mut sequence, at(list, played[1]));
 
-    assert_eq!(sequence.peek_next(), Some(at(list, played[2])));
+    assert_eq!(next(&sequence), Some(at(list, played[2])));
 }
 
 #[test]
@@ -985,7 +1039,7 @@ fn leaving_shuffle_drops_its_state_and_the_default_order_resumes_from_the_cursor
     sequence.set_order(PlaybackOrder::Default);
 
     assert!(sequence.shuffle.is_none());
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[2])));
+    assert_eq!(next(&sequence), Some(at(list, ids[2])));
     check(&sequence);
 }
 
@@ -1013,7 +1067,7 @@ fn creating_the_first_playlist_under_shuffle_starts_an_empty_shuffle() {
     sequence.set_order(PlaybackOrder::Shuffle);
     let list = sequence.create_playlist("list".to_owned());
 
-    assert_eq!(sequence.peek_next(), None);
+    assert_eq!(next(&sequence), None);
     let ids = sequence.append(list, tracks(&["a", "b"])).expect("exists");
     assert_eq!(take_entries(&mut sequence, 2).len(), 2);
     assert_eq!(ids.len(), 2);
@@ -1024,11 +1078,11 @@ fn creating_the_first_playlist_under_shuffle_starts_an_empty_shuffle() {
 fn setting_the_same_order_again_changes_nothing() {
     let (mut sequence, _, _) = shuffled(3, 5);
     let before = take_entries(&mut sequence, 2);
-    let upcoming = sequence.peek_next();
+    let upcoming = next(&sequence);
 
     sequence.set_order(PlaybackOrder::Shuffle);
 
-    assert_eq!(sequence.peek_next(), upcoming);
+    assert_eq!(next(&sequence), upcoming);
     assert_eq!(before.len(), 2);
 }
 
@@ -1185,11 +1239,15 @@ fn apply(sequence: &mut Sequence, op: &Op) {
         ),
         Op::Stop(stop) => sequence.set_stop_after_current(*stop),
         Op::Advance => {
-            let front = sequence.queue().next();
+            let mut queued: Vec<Queued> = sequence.queue().collect();
+            let cursor = sequence.cursor();
             let stopping = sequence.stop_after_current();
             let taken = sequence.advance();
-            if !stopping && front.is_some() {
-                assert_eq!(taken, front, "a queued entry plays before any other");
+            if !stopping && !queued.is_empty() {
+                let front = Upcoming::from(queued.remove(0));
+                assert_eq!(taken, Some(front), "a queued entry plays before any other");
+                assert_eq!(sequence.queue().collect::<Vec<_>>(), queued);
+                assert_eq!(sequence.cursor(), cursor, "the order stays where it was");
             }
             if stopping {
                 assert_eq!(taken, None);
@@ -1353,12 +1411,12 @@ proptest! {
         let titles = vec!["t"; count];
         let (mut sequence, list, ids) = with(PlaybackOrder::Default, &titles);
 
-        let visited: Vec<_> = (0..count).map(|_| sequence.advance()).collect();
+        let visited: Vec<_> = (0..count).map(|_| advanced(&mut sequence)).collect();
 
         let expected: Vec<_> = ids.iter().map(|id| Some(at(list, *id))).collect();
         prop_assert_eq!(visited, expected);
-        prop_assert_eq!(sequence.advance(), None);
-        prop_assert_eq!(sequence.advance(), None);
+        prop_assert_eq!(advanced(&mut sequence), None);
+        prop_assert_eq!(advanced(&mut sequence), None);
     }
 
     #[test]
@@ -1367,7 +1425,7 @@ proptest! {
         let (mut sequence, _, ids) = with(PlaybackOrder::RepeatPlaylist, &titles);
 
         for step in 0..steps {
-            let next = sequence.advance();
+            let next = advanced(&mut sequence);
             prop_assert_eq!(next.as_ref().map(entry_of), Some(ids[step % count]));
         }
     }
@@ -1410,7 +1468,8 @@ proptest! {
             let next = entry_of(
                 &sequence
                     .advance()
-                    .expect("shuffle never ends on a non-empty playlist"),
+                    .expect("shuffle never ends on a non-empty playlist")
+                    .item,
             );
             prop_assert!(unplayed.remove(&next), "played an entry that was not due in this pass");
 
@@ -1468,8 +1527,8 @@ fn a_sequence_made_from_parts_carries_on_after_its_current_entry() {
     );
 
     assert_eq!(sequence.current(), Some(at(list_id, ids[1])));
-    assert_eq!(sequence.peek_next(), Some(at(list_id, ids[2])));
-    assert_eq!(sequence.peek_previous(), Some(at(list_id, ids[0])));
+    assert_eq!(next(&sequence), Some(at(list_id, ids[2])));
+    assert_eq!(previous(&sequence), Some(at(list_id, ids[0])));
     check(&sequence);
 }
 
@@ -1489,7 +1548,7 @@ fn a_current_entry_in_a_playlist_that_is_not_active_leaves_the_order_at_the_star
         },
     );
 
-    assert_eq!(title(&sequence, sequence.peek_next()).as_deref(), Some("a"));
+    assert_eq!(title(&sequence, next(&sequence)).as_deref(), Some("a"));
 }
 
 #[test]
@@ -1511,8 +1570,8 @@ fn what_does_not_hold_together_is_dropped_and_ids_continue_above_the_highest() {
 
     assert_eq!(sequence.active(), Some(list_id));
     assert_eq!(sequence.current(), None);
-    assert_eq!(sequence.queue().collect::<Vec<_>>(), [at(list_id, ids[1])]);
-    assert_eq!(sequence.peek_next(), Some(at(list_id, ids[1])));
+    assert_eq!(queued_items(&sequence), [at(list_id, ids[1])]);
+    assert_eq!(next(&sequence), Some(at(list_id, ids[1])));
     assert_eq!(sequence.create_playlist("new".to_owned()).get(), 8);
     let added = sequence.append(list_id, tracks(&["c"])).expect("exists");
     assert_eq!(added[0].get(), 42);
@@ -1535,7 +1594,7 @@ fn a_sequence_made_from_parts_in_shuffle_order_has_a_pass_that_counts_the_curren
         },
     );
 
-    let rest: Vec<_> = (0..2).filter_map(|_| sequence.advance()).collect();
+    let rest: Vec<_> = (0..2).filter_map(|_| advanced(&mut sequence)).collect();
     assert_eq!(rest.len(), 2);
     assert!(rest.iter().all(|item| entry_of(item) != ids[1]));
     check(&sequence);
@@ -1639,14 +1698,14 @@ fn a_refresh_of_a_playlist_that_does_not_exist_is_refused() {
 #[test]
 fn a_refresh_that_removes_the_entry_the_order_is_at_lets_it_carry_on_with_the_next() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
-    assert_eq!(sequence.advance(), Some(at(list, ids[0])));
-    assert_eq!(sequence.advance(), Some(at(list, ids[1])));
+    assert_eq!(advanced(&mut sequence), Some(at(list, ids[0])));
+    assert_eq!(advanced(&mut sequence), Some(at(list, ids[1])));
 
     sequence
         .refresh(list, tracks(&["a", "c"]))
         .expect("the playlist exists");
 
-    assert_eq!(sequence.advance(), Some(at(list, ids[2])));
+    assert_eq!(advanced(&mut sequence), Some(at(list, ids[2])));
 }
 
 proptest! {
@@ -1725,13 +1784,13 @@ fn deleting_the_active_playlist_clears_the_queue_of_its_entries_and_leaves_none_
             .remove(0);
         sequence.enqueue(list, &[ids[1]]).expect("it exists");
         sequence.enqueue(other, &[kept]).expect("it exists");
-        sequence.advance();
+        advanced(&mut sequence);
 
         sequence.delete_playlist(list).expect("it exists");
 
         assert_eq!(names(&sequence), ["other"], "{order:?}");
         assert_eq!(sequence.active(), None, "{order:?}");
-        assert_eq!(sequence.queue().collect::<Vec<_>>(), [at(other, kept)]);
+        assert_eq!(queued_items(&sequence), [at(other, kept)]);
         check(&sequence);
     }
 }
@@ -1740,24 +1799,24 @@ fn deleting_the_active_playlist_clears_the_queue_of_its_entries_and_leaves_none_
 fn deleting_another_playlist_leaves_the_active_one_and_its_place_in_it() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
     let other = sequence.create_playlist("other".to_owned());
-    sequence.advance();
+    advanced(&mut sequence);
 
     sequence.delete_playlist(other).expect("it exists");
 
     assert_eq!(sequence.active(), Some(list));
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
+    assert_eq!(next(&sequence), Some(at(list, ids[1])));
     check(&sequence);
 }
 
 #[test]
 fn the_current_entry_of_a_deleted_playlist_stays_current_and_nothing_follows_from_there() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b"]);
-    sequence.advance();
+    advanced(&mut sequence);
 
     sequence.delete_playlist(list).expect("it exists");
 
     assert_eq!(sequence.current(), Some(at(list, ids[0])));
-    assert_eq!(sequence.peek_next(), None);
+    assert_eq!(next(&sequence), None);
     check(&sequence);
 }
 
@@ -1893,14 +1952,14 @@ fn a_move_names_the_first_unknown_entry_given_before_an_unknown_target() {
 #[test]
 fn moving_entries_other_than_the_current_one_leaves_what_follows_it_alone() {
     let (mut sequence, list, ids) = five();
-    sequence.advance();
-    sequence.advance();
+    advanced(&mut sequence);
+    advanced(&mut sequence);
 
     sequence
         .move_entries_before(list, &[ids[3]], None)
         .expect("it exists");
 
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[2])));
+    assert_eq!(next(&sequence), Some(at(list, ids[2])));
     check(&sequence);
 }
 
@@ -2141,15 +2200,15 @@ proptest! {
                 sequence.enqueue(list, &[entry]).expect("exists");
             }
         }
-        sequence.advance();
+        advanced(&mut sequence);
         let shape = |sequence: &Sequence| {
             let ids: Vec<_> = sequence
                 .playlists()
                 .iter()
                 .map(|list| (list.id(), ids_of(sequence, list.id())))
                 .collect();
-            let queue: Vec<_> = sequence.queue().collect();
-            (ids, queue, sequence.active(), sequence.current(), sequence.peek_next())
+            let queue: Vec<_> = queued_items(sequence);
+            (ids, queue, sequence.active(), sequence.current(), next(sequence))
         };
         let titles = |sequence: &Sequence| -> Vec<Vec<String>> {
             sequence
@@ -2216,7 +2275,7 @@ fn the_order_carries_on_from_the_entry_that_stays_for_a_dropped_one() {
     let (sequence, list, ids) = moved_onto_a_duplicate(2);
 
     assert_eq!(sequence.current(), Some(at(list, ids[0])));
-    assert_eq!(sequence.peek_next(), Some(at(list, ids[1])));
+    assert_eq!(next(&sequence), Some(at(list, ids[1])));
 }
 
 #[test]
@@ -2224,7 +2283,7 @@ fn dropping_an_entry_the_order_is_not_at_leaves_it_where_it_was() {
     let (sequence, list, ids) = moved_onto_a_duplicate(1);
 
     assert_eq!(sequence.current(), Some(at(list, ids[1])));
-    assert_eq!(sequence.peek_next(), None);
+    assert_eq!(next(&sequence), None);
 }
 
 #[test]
@@ -2245,7 +2304,7 @@ fn a_drop_in_a_playlist_the_order_is_not_in_leaves_the_order_alone() {
     sequence.relocate(|held| (held.tags.title() == Some("old")).then(|| Arc::clone(&new)));
 
     assert_eq!(ids_of(&sequence, list), [ids[0]]);
-    assert_eq!(sequence.peek_next(), Some(at(other, added[1])));
+    assert_eq!(next(&sequence), Some(at(other, added[1])));
 }
 
 /// An autoplaylist of the files `new0…` and `old0…`, in the order `titles` names them.
@@ -2341,11 +2400,11 @@ proptest! {
         together.set_order(order);
         // Past the end of an order that ends, this takes nothing.
         for _ in 0..taken {
-            together.advance();
+            advanced(&mut together);
         }
         for _ in 0..back {
-            if let Some(previous) = together.peek_previous() {
-                together.take(previous);
+            if let Some(previous) = previous(&together) {
+                take(&mut together, previous);
             }
         }
         for n in queued {
@@ -2379,7 +2438,7 @@ proptest! {
         for list in [list, other] {
             prop_assert_eq!(ids_of(&together, list), ids_of(&singly, list));
         }
-        prop_assert_eq!(together.queue().collect::<Vec<_>>(), singly.queue().collect::<Vec<_>>());
+        prop_assert_eq!(queued_items(&together), queued_items(&singly));
         prop_assert_eq!(together.current(), singly.current());
         prop_assert_eq!(together.cursor(), singly.cursor());
         prop_assert_eq!(format!("{:?}", together.shuffle), format!("{:?}", singly.shuffle));
@@ -2419,8 +2478,8 @@ fn a_queued_file_read_again_unchanged_is_not_a_change() {
 #[test]
 fn a_removed_entry_of_a_shuffled_playlist_gives_the_one_taken_before_it() {
     let (mut sequence, list, _) = with(PlaybackOrder::Shuffle, &["a", "b", "c"]);
-    let first = entry_of(&sequence.advance().expect("an entry"));
-    let second = entry_of(&sequence.advance().expect("an entry"));
+    let first = entry_of(&advanced(&mut sequence).expect("an entry"));
+    let second = entry_of(&advanced(&mut sequence).expect("an entry"));
     sequence.take_removed();
 
     sequence.remove(list, &[second]).expect("removed");

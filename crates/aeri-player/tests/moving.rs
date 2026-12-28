@@ -216,7 +216,14 @@ mod tests {
         assert!(exists(&new) && !exists(&old));
         let moved = vec![(ids[0], new.clone()), (ids[1], new.clone())];
         assert_eq!(world.entries(list), moved);
-        assert_eq!(world.state().queue.first().and_then(entry_of), Some(ids[1]));
+        assert_eq!(
+            world
+                .state()
+                .queue
+                .first()
+                .and_then(|place| entry_of(&place.item)),
+            Some(ids[1])
+        );
         assert_eq!(
             world.state().current.as_ref().and_then(entry_of),
             Some(ids[0])
@@ -237,7 +244,14 @@ mod tests {
             .await;
         assert_eq!(world.entries(list), moved);
         assert_eq!(world.entries(auto), [(in_auto, new)]);
-        assert_eq!(world.state().queue.first().and_then(entry_of), Some(ids[1]));
+        assert_eq!(
+            world
+                .state()
+                .queue
+                .first()
+                .and_then(|place| entry_of(&place.item)),
+            Some(ids[1])
+        );
         assert_eq!(
             world
                 .state()
@@ -921,7 +935,14 @@ mod tests {
                 (ids[1], world.path("Nails/Old/sine.mp3")),
             ];
             assert_eq!(world.entries(list), moved);
-            assert_eq!(world.state().queue.first().and_then(entry_of), Some(ids[1]));
+            assert_eq!(
+                world
+                    .state()
+                    .queue
+                    .first()
+                    .and_then(|place| entry_of(&place.item)),
+                Some(ids[1])
+            );
             assert_eq!(
                 world.state().current.as_ref().and_then(entry_of),
                 Some(ids[0])
