@@ -52,6 +52,16 @@ impl Harness {
 }
 
 fn harness(files: &[&str]) -> Harness {
+    harness_of(
+        files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| track(file, &format!("t{index}")))
+            .collect(),
+    )
+}
+
+fn harness_of(tracks: Vec<Arc<Track>>) -> Harness {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
     let observer = sink.observer();
     observer.hold();
@@ -66,11 +76,6 @@ fn harness(files: &[&str]) -> Harness {
     .expect("the engine starts");
     let mut sequence = Sequence::new(1);
     let list = sequence.create_playlist("list".to_owned());
-    let tracks = files
-        .iter()
-        .enumerate()
-        .map(|(index, file)| track(file, &format!("t{index}")))
-        .collect();
     let ids = sequence.append(list, tracks).expect("exists");
     let (publisher, _) = watch::channel(Actor::snapshot(
         &sequence,
@@ -114,7 +119,11 @@ fn offered(harness: &Harness, index: usize) -> Arc<Track> {
 }
 
 fn in_slot(harness: &Harness) -> Option<Item> {
-    harness.actor.in_slot.as_ref().map(|next| next.item.clone())
+    harness
+        .actor
+        .in_slot
+        .as_ref()
+        .map(|(next, _)| next.item.clone())
 }
 
 fn skip_next(harness: &Harness) -> Option<Item> {
@@ -158,6 +167,7 @@ fn a_player_is_active_when_something_plays_or_has_been_taken() {
         place: None,
         queued: None,
         track: stranger(),
+        unopened: false,
     };
 
     harness.actor.ahead.push_back(offer(harness.at(0)));
@@ -284,6 +294,36 @@ fn a_slot_that_failed_to_open_is_passed_over_counted_and_replaced_by_the_next() 
     assert_eq!(harness.actor.sequence.current(), Some(harness.at(1)));
     assert_eq!(in_slot(&harness), Some(harness.at(2)));
     assert_eq!(harness.actor.offers.len(), 1);
+}
+
+/// The engine plays on with the first track, so the third is not the next one after it.
+#[test]
+fn a_track_after_one_that_failed_to_open_follows_the_one_still_playing() {
+    let numbered = |file: &str, number: &str| {
+        let tags = [("ALBUM", "Takk"), ("TRACKNUMBER", number)];
+        Arc::new(Track {
+            tags: tags
+                .into_iter()
+                .map(|(name, value)| (FieldName::from(name), Arc::<str>::from(value)))
+                .collect(),
+            ..Track::new(Source::File(file.into()))
+        })
+    };
+    let mut harness = harness_of(vec![
+        numbered("sine.flac", "1"),
+        numbered("missing.flac", "2"),
+        numbered("sine.flac", "3"),
+    ]);
+    harness.play();
+    let slot = offered(&harness, 0);
+
+    harness.actor.on_event(EngineEvent::Failed(slot));
+
+    let wanted = Upcoming::from(Position {
+        playlist: harness.list,
+        entry: harness.ids[2],
+    });
+    assert_eq!(harness.actor.in_slot, Some((wanted, Transition::Crossfade)));
 }
 
 #[test]

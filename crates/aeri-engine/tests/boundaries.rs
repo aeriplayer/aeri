@@ -13,7 +13,7 @@ mod tests {
     use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
     use aeri_core::{Channels, FieldName, ReplayGain, SampleRate, Source, StreamSpec, Tags, Track};
     use aeri_decode::{DecodeError, Decoder, FakeDecoder};
-    use aeri_engine::{Engine, EngineEvent};
+    use aeri_engine::{Engine, EngineEvent, Next, Transition};
     use proptest::prelude::*;
     use tokio::sync::mpsc;
     use tokio::time::timeout;
@@ -82,6 +82,13 @@ mod tests {
         (engine, observer, received)
     }
 
+    fn next(index: usize) -> Next {
+        Next {
+            track: track(index),
+            transition: Transition::Crossfade,
+        }
+    }
+
     fn track(index: usize) -> Arc<Track> {
         Arc::new(Track {
             tags: Tags::from_iter([(
@@ -119,7 +126,7 @@ mod tests {
         engine.play(track(0)).await.expect("the first track plays");
         if count > 1 {
             engine
-                .set_next(Some(track(1)))
+                .set_next(Some(next(1)))
                 .await
                 .expect("the slot is set");
         }
@@ -135,7 +142,7 @@ mod tests {
                     heard.took.push(taken);
                     if taken + 1 < count {
                         engine
-                            .set_next(Some(track(taken + 1)))
+                            .set_next(Some(next(taken + 1)))
                             .await
                             .expect("the slot is set");
                     }
@@ -184,7 +191,7 @@ mod tests {
         observer.hold();
         engine.play(track(0)).await.expect("the first track plays");
         engine
-            .set_next(Some(track(1)))
+            .set_next(Some(next(1)))
             .await
             .expect("the slot is set");
         observer.release();

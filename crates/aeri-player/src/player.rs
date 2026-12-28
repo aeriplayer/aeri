@@ -285,7 +285,8 @@ impl Player {
     }
 
     /// How long a track that ends by itself overlaps the next: `crossfade_seconds` in the
-    /// `[playback]` section of `config.toml`. Zero is gapless.
+    /// `[playback]` section of `config.toml`. Zero is gapless, and so is the change to the next
+    /// track of an album whatever this is.
     #[must_use]
     pub fn crossfade(&self) -> Duration {
         self.settings.crossfade
