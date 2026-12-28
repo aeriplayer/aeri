@@ -669,6 +669,23 @@ mod tests {
         assert_eq!(rig.heard(), None);
     }
 
+    #[test]
+    fn a_request_cut_short_by_quitting_is_left_unanswered_so_that_it_is_sent_again() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let listener = Listener::start(open(&database).0).expect("the player listens");
+        let mut cut = connect(&database);
+        cut.write_all(b"{\"version\":").expect("sent");
+        // Answered after the unfinished one is accepted, so dropping has its wait to end.
+        send_command(&database, RemoteCommand::Stop).expect("it answers");
+
+        drop(listener);
+
+        let mut answer = String::new();
+        cut.read_to_string(&mut answer).expect("closed");
+        assert_eq!(answer, "");
+    }
+
     fn hold_the_lock(database: &Path) -> fs_err::File {
         let lock = fs_err::OpenOptions::new()
             .create(true)

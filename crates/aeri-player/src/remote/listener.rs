@@ -240,7 +240,11 @@ fn serve(mut stream: &UnixStream, player: &Player) -> io::Result<()> {
     stream.set_write_timeout(Some(SENDER_PATIENCE))?;
     let mut request = Vec::new();
     BufReader::new(stream.take(LONGEST_REQUEST)).read_until(b'\n', &mut request)?;
-    if request.is_empty() {
+    // A line cut off, as by the drop of the listener, has not asked anything yet: left
+    // unanswered, the sender can ask again. So has a sender that sent nothing.
+    let cut_short = !request.ends_with(b"\n")
+        && u64::try_from(request.len()).is_ok_and(|length| length < LONGEST_REQUEST);
+    if cut_short {
         return Ok(());
     }
     let response = match read_request(&request) {
