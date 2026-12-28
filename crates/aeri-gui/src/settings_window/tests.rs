@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use aeri_player::{FakeSink, Player, Settings, SettingsChange};
+use aeri_player::{ConfigEditError, FakeSink, Player, PlayerError, Settings, SettingsChange};
 use gpui_kit::component::GlobalState;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Empty, Entity, Focusable as _, OwnedMenuItem, TestAppContext,
@@ -661,4 +661,79 @@ fn a_format_that_fails_to_save_stays_and_is_saved_when_asked_again(app: &TestApp
     cx.simulate_keystrokes("enter");
 
     aeri.until_file_has("format = \"{album}\"");
+}
+
+/// Changes are made in the order asked, so a save the window had sent before this one is in the
+/// file too once this is.
+fn after_every_save(aeri: &Aeri<'_>) {
+    aeri.app.update(|cx| {
+        let change = SettingsChange::FadeMs(90);
+        aeri.models.commands.change_setting(change, cx).detach();
+    });
+    aeri.until_file_has("fade_ms = 90");
+}
+
+/// A view that is in no window's tree, so that no frame is drawn and its boxes are filled only
+/// when a test does it.
+fn undrawn(aeri: &Aeri<'_>) -> (Entity<SettingsView>, VisualTestContext) {
+    let mut main = VisualTestContext::from_window(aeri.main, aeri.app);
+    let receiver = aeri.models.commands.settings().expect("a player");
+    let view = main
+        .update(|window, cx| cx.new(|cx| SettingsView::new(&aeri.models, receiver, window, cx)));
+    (view, main)
+}
+
+#[gpui_kit::test]
+fn quitting_before_the_first_frame_saves_no_format(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let before = aeri.file();
+    let (view, _main) = undrawn(&aeri);
+
+    app.update(|cx| view.update(cx, SettingsView::commit));
+
+    after_every_save(&aeri);
+    assert_eq!(aeri.file(), before.replace("fade_ms = 120", "fade_ms = 90"));
+}
+
+#[gpui_kit::test]
+fn a_commit_before_an_outside_edit_is_drawn_does_not_undo_it(app: &TestAppContext) {
+    let aeri = Aeri::over(app, Some("[files]\nformat = \"{album}\"\n"));
+    let (view, mut main) = undrawn(&aeri);
+    let receiver = aeri.models.commands.settings().expect("a player");
+    main.update(|window, cx| {
+        let saved = receiver.borrow().saved.clone();
+        view.update(cx, |view, cx| view.follow(&saved, window, cx));
+    });
+    fs_err::write(&aeri.settings, "[files]\nformat = \"{title}\"\n").expect("written");
+    app.update(|cx| aeri.models.commands.reload_settings(cx).detach());
+    aeri.until("the edit is read", || {
+        receiver.borrow().saved.files_format == "{title}"
+    });
+
+    // A save refused because of the edit, answered only now that the edit has been read.
+    app.update(|cx| {
+        view.update(cx, |view, cx| {
+            let changed = ConfigEditError::Changed {
+                path: aeri.settings.clone(),
+            };
+            view.report(Some(Err(PlayerError::SettingsNotSaved(changed))), cx);
+            view.commit(cx);
+        });
+    });
+
+    after_every_save(&aeri);
+    let file = aeri.file();
+    assert!(file.contains("format = \"{title}\""), "{file}");
+}
+
+#[gpui_kit::test]
+fn a_box_not_yet_filled_can_still_be_put_back(app: &TestAppContext) {
+    let aeri = Aeri::over(app, Some("[files]\nformat = \"{album}\"\n"));
+    let (view, mut main) = undrawn(&aeri);
+
+    main.update(|window, cx| {
+        view.update(cx, |view, cx| view.reset(Key::FilesFormat, window, cx));
+    });
+
+    aeri.until_file_has(&Settings::default().files_format);
 }
