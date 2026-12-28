@@ -174,6 +174,37 @@ fn a_failure_is_shown_in_a_window_titled_after_it(cx: &TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_files_aeri_was_started_with_are_played(cx: &TestAppContext) {
+    // The answer comes from the player's threads, which the test scheduler does not run.
+    cx.executor().allow_parking();
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().expect("a directory");
+    let player = player(&directory);
+    let state = player.subscribe();
+    let loaded = load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads");
+    let keymap = Keymap::parse("", &crate::actions::ids(), &crate::keys::CONTEXTS)
+        .expect("the keymap parses");
+    // The test player's decoder knows the file by its name.
+    let file = directory.path().join("sine.flac");
+    fs_err::write(&file, b"").expect("written");
+    let ready = Ready {
+        player,
+        loaded,
+        keymap,
+        keys_path: directory.path().join("keys.toml"),
+    };
+
+    cx.update(|cx| open_shell(ready, vec![file], cx));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while state.borrow().current.is_none() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "nothing started");
+        std::thread::yield_now();
+    }
+}
+
+#[gpui_kit::test]
 fn asked_to_come_forward_the_window_is_activated_and_says_what_it_is_told(cx: &TestAppContext) {
     let window = crate::testing::opened(cx, WindowOptions::default(), |_, cx| {
         cx.new(|_| gpui_kit::Empty)
