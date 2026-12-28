@@ -2,7 +2,8 @@
 
 use crate::tokens;
 use gpui_kit::{
-    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 /// Why aeri could not start: a headline, and what to do about it.
@@ -26,6 +27,9 @@ pub(crate) struct FailureView(pub(crate) Failure);
 impl Render for FailureView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            // What could not be opened may be a long list.
+            .id("failure")
+            .overflow_y_scroll()
             .size_full()
             .p(tokens::SPACE_4)
             .flex()

@@ -20,10 +20,10 @@ mod tests {
     };
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
-        HandOverError, Item, Listener, Player, PlayerConfig, PlayerError, Reached, RemoteCommand,
-        RemoteError, RemotePlay, RemoteStatus, Seek, VOLUME_STEP_DB, VolumeChange,
-        open_or_hand_over, read_request, remote_play, remote_queue, remote_reach, remote_status,
-        send_command,
+        BringForward, Front, HandOverError, Item, Listener, Player, PlayerConfig, PlayerError,
+        Reached, RemoteCommand, RemoteError, RemotePlay, RemoteStatus, Seek, VOLUME_STEP_DB,
+        VolumeChange, open_or_hand_over, read_request, remote_bring_forward, remote_play,
+        remote_queue, remote_reach, remote_status, send_command,
     };
     use tokio::time::timeout;
 
@@ -115,6 +115,55 @@ mod tests {
         rig.transport_is(Some(Transport::Paused)).await;
         rig.send(RemoteCommand::Toggle).expect("toggle is answered");
         rig.transport_is(Some(Transport::Playing)).await;
+    }
+
+    /// A listener for a frontend with a window, and what it is told to do with it.
+    fn windowed(
+        database: &Path,
+    ) -> (
+        Player,
+        Listener,
+        tokio::sync::mpsc::UnboundedReceiver<BringForward>,
+    ) {
+        let (player, _observer) = open(database);
+        let (window, asked) = tokio::sync::mpsc::unbounded_channel();
+        let listener =
+            Listener::start_with_window(player.clone(), window).expect("the player listens");
+        (player, listener, asked)
+    }
+
+    #[test]
+    fn a_listener_with_a_window_is_told_to_bring_it_forward_and_what_to_say() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let database = directory.path().join("library.db");
+        let (_player, _listener, mut asked) = windowed(&database);
+        let problems = vec!["cannot read /nowhere".to_owned()];
+
+        let front = remote_bring_forward(&database, &problems).expect("it is answered");
+
+        assert_eq!(front, Front::Brought);
+        assert_eq!(asked.try_recv(), Ok(BringForward { problems }));
+    }
+
+    #[tokio::test]
+    async fn a_listener_without_a_window_says_so() {
+        let rig = rig().await;
+
+        let front = remote_bring_forward(&rig.database(), &[]).expect("it is answered");
+
+        assert_eq!(front, Front::NoWindow);
+    }
+
+    #[test]
+    fn a_window_that_has_gone_is_no_window() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let database = directory.path().join("library.db");
+        let (_player, _listener, asked) = windowed(&database);
+        drop(asked);
+
+        let front = remote_bring_forward(&database, &[]).expect("it is answered");
+
+        assert_eq!(front, Front::NoWindow);
     }
 
     #[tokio::test]

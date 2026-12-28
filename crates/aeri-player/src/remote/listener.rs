@@ -20,9 +20,11 @@ use std::time::Duration;
 use aeri_core::{PlaybackState, Printable, Track, Transport};
 use aeri_script::Format;
 
+use tokio::sync::mpsc::UnboundedSender;
+
 use super::{
-    Heard, RemoteCommand, RemotePlay, RemoteRequest, RemoteStatus, Response, VolumeChange, line_of,
-    read_request,
+    BringForward, Heard, RemoteCommand, RemotePlay, RemoteRequest, RemoteStatus, Response,
+    VolumeChange, line_of, read_request,
 };
 use crate::block_on::block_on;
 use crate::error::PlayerError;
@@ -48,6 +50,9 @@ pub struct ListenError {
     #[source]
     source: io::Error,
 }
+
+/// Where the frontend's window is told what to do, if it has one.
+type Window = Option<UnboundedSender<BringForward>>;
 
 /// What the thread that holds the player is told.
 #[derive(Debug)]
@@ -82,6 +87,24 @@ impl Listener {
     /// [`ListenError`] when the socket cannot be made: its path is too long, something else is
     /// there, or the disk has no sockets.
     pub fn start(player: Player) -> Result<Self, ListenError> {
+        Self::listen(player, None)
+    }
+
+    /// As [`start`](Self::start), for a frontend with a window: what asks for it to come
+    /// forward is sent on `window`, and no thread waits for it to be taken. Once the receiver
+    /// is dropped there is no window.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start).
+    pub fn start_with_window(
+        player: Player,
+        window: UnboundedSender<BringForward>,
+    ) -> Result<Self, ListenError> {
+        Self::listen(player, Some(window))
+    }
+
+    fn listen(player: Player, window: Window) -> Result<Self, ListenError> {
         let socket = beside(player.database(), ".sock");
         let failed = |source| ListenError {
             socket: socket.clone(),
@@ -93,7 +116,7 @@ impl Listener {
         let for_server = player.clone();
         let server = thread::Builder::new()
             .name("aeri-server".into())
-            .spawn(move || serve_until_stopped(&inbox, &for_server))
+            .spawn(move || serve_until_stopped(&inbox, &for_server, &window))
             .map_err(failed)?;
         let connections = messages.clone();
         let acceptor = thread::Builder::new()
@@ -197,11 +220,11 @@ fn accept(listener: &UnixListener, connections: &mpsc::Sender<Message>) {
 }
 
 /// Serves each connection on a thread of its own until told to stop, then waits for them.
-fn serve_until_stopped(inbox: &mpsc::Receiver<Message>, player: &Player) {
+fn serve_until_stopped(inbox: &mpsc::Receiver<Message>, player: &Player, window: &Window) {
     let mut connections: Vec<(UnixStream, JoinHandle<()>)> = Vec::new();
     while let Ok(Message::Connection(stream)) = inbox.recv() {
         connections.retain(|(_, thread)| !thread.is_finished());
-        match connect(stream, player.clone()) {
+        match connect(stream, player.clone(), window.clone()) {
             Ok(connection) => connections.push(connection),
             Err(error) => tracing::warn!(%error, "cannot serve a connection"),
         }
@@ -218,12 +241,16 @@ fn serve_until_stopped(inbox: &mpsc::Receiver<Message>, player: &Player) {
 }
 
 /// Starts the thread that serves `stream`, keeping a handle on the stream to end its wait with.
-fn connect(stream: UnixStream, player: Player) -> io::Result<(UnixStream, JoinHandle<()>)> {
+fn connect(
+    stream: UnixStream,
+    player: Player,
+    window: Window,
+) -> io::Result<(UnixStream, JoinHandle<()>)> {
     let ours = stream.try_clone()?;
     let thread = thread::Builder::new()
         .name("aeri-connection".into())
         .spawn(move || {
-            if let Err(error) = serve(&stream, &player) {
+            if let Err(error) = serve(&stream, &player, &window) {
                 tracing::debug!(%error, "a sender was not answered");
             }
             // The other handle keeps the stream open, and the sender waits for its end.
@@ -235,7 +262,7 @@ fn connect(stream: UnixStream, player: Player) -> io::Result<(UnixStream, JoinHa
 }
 
 /// Reads one request, carries it out and answers.
-fn serve(mut stream: &UnixStream, player: &Player) -> io::Result<()> {
+fn serve(mut stream: &UnixStream, player: &Player, window: &Window) -> io::Result<()> {
     stream.set_read_timeout(Some(SENDER_PATIENCE))?;
     stream.set_write_timeout(Some(SENDER_PATIENCE))?;
     let mut request = Vec::new();
@@ -248,14 +275,14 @@ fn serve(mut stream: &UnixStream, player: &Player) -> io::Result<()> {
         return Ok(());
     }
     let response = match read_request(&request) {
-        Ok(asked) => answer(asked, player),
+        Ok(asked) => answer(asked, player, window),
         Err(refused) => Response::Failed(refused.to_string()),
     };
     stream.write_all(&line_of(&response)?)
 }
 
 /// Does what was asked and says how it went.
-fn answer(asked: RemoteRequest, player: &Player) -> Response {
+fn answer(asked: RemoteRequest, player: &Player, window: &Window) -> Response {
     match asked {
         RemoteRequest::Do(command) => match block_on(carry_out(command, player)) {
             Ok(()) => Response::Done,
@@ -273,6 +300,10 @@ fn answer(asked: RemoteRequest, player: &Player) -> Response {
             Err(error) => bad_format(error),
         },
         RemoteRequest::Queue(paths) => block_on(queue(paths, player)),
+        RemoteRequest::BringForward(asked) => match window {
+            Some(window) if window.send(asked).is_ok() => Response::Done,
+            _ => Response::NoWindow,
+        },
     }
 }
 

@@ -84,9 +84,10 @@ pub use paths::{
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
 pub use remote::{
-    BadRequest, HandOverError, Heard, ListenError, Listener, Reached, RemoteCommand, RemoteError,
-    RemoteOpened, RemotePlay, RemoteRequest, RemoteStatus, VolumeChange, open_or_hand_over,
-    read_request, remote_play, remote_queue, remote_reach, remote_status, send_command,
+    BadRequest, BringForward, Front, HandOverError, Heard, ListenError, Listener, Reached,
+    RemoteCommand, RemoteError, RemoteOpened, RemotePlay, RemoteRequest, RemoteStatus,
+    VolumeChange, open_or_hand_over, read_request, remote_bring_forward, remote_play, remote_queue,
+    remote_reach, remote_status, send_command,
 };
 pub use replay_gain::{
     Album, AlbumBy, ReplayGainOptions, ReplayGainPlan, ReplayGainReport, Unmeasured,

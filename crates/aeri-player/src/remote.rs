@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::state::Seek;
 
 pub use client::{
-    RemoteError, RemoteOpened, remote_play, remote_queue, remote_reach, remote_status, send_command,
+    Front, RemoteError, RemoteOpened, remote_bring_forward, remote_play, remote_queue,
+    remote_reach, remote_status, send_command,
 };
 pub use hand_over::{HandOverError, Reached, open_or_hand_over};
 pub use listener::{ListenError, Listener};
@@ -78,6 +79,15 @@ pub enum RemoteRequest {
     Play(RemotePlay),
     /// To add files to the end of the queue, as [`remote_queue`] asks.
     Queue(Vec<PathBuf>),
+    /// To bring its window forward, as [`remote_bring_forward`] asks.
+    BringForward(BringForward),
+}
+
+/// What the frontend of a [`Listener`] with a window is told: to bring it forward.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BringForward {
+    /// What the sender could not get opened, to say in the window, a line each.
+    pub problems: Vec<String>,
 }
 
 /// What `aeri play` asks of a running `aeri`.
@@ -176,6 +186,8 @@ enum Response {
         span: Range<usize>,
         why: String,
     },
+    /// There is no window to bring forward.
+    NoWindow,
 }
 
 /// Reads the request a [`Listener`] was sent. It is public for the fuzz target.

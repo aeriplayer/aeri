@@ -38,6 +38,7 @@ cargo install --locked --path crates/aeri-gui
 ```sh
 aeri scan ~/Music       # add a folder to the library
 aeri-gui                # open the window
+aeri-gui ~/Music/album  # open files, folders or M3U playlists, in the open window if there is one
 aeri play song.flac     # or play from the terminal
 ```
 

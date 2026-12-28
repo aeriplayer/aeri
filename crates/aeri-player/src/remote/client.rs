@@ -130,6 +130,30 @@ pub fn remote_queue(database: &Path, paths: &[PathBuf]) -> Result<RemoteOpened, 
     opened(database, wire::Command::queue(&whole(paths)?))
 }
 
+/// Whether the running aeri had a window to bring forward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Front {
+    /// It was told to bring its window forward.
+    Brought,
+    /// It has none, as `aeri play` in a terminal.
+    NoWindow,
+}
+
+/// Asks the aeri that has `database` open to bring its window forward and to say `problems` in
+/// it. With no window, nothing is done.
+///
+/// # Errors
+///
+/// As [`send_command`].
+pub fn remote_bring_forward(database: &Path, problems: &[String]) -> Result<Front, RemoteError> {
+    let (socket, response) = ask(database, wire::Command::Forward(problems.to_vec()))?;
+    match response {
+        Response::Done => Ok(Front::Brought),
+        Response::NoWindow => Ok(Front::NoWindow),
+        other => Err(not_the_answer(socket, other)),
+    }
+}
+
 /// Whether an aeri is listening for `database`.
 ///
 /// # Errors
@@ -167,13 +191,15 @@ fn not_the_answer(socket: PathBuf, response: Response) -> RemoteError {
     match response {
         Response::Failed(why) => RemoteError::Refused(why),
         Response::BadFormat { span, why } => RemoteError::BadFormat { span, why },
-        Response::Done | Response::Status(_) | Response::Opened { .. } => RemoteError::Socket {
-            socket,
-            source: io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the running aeri answered something else",
-            ),
-        },
+        Response::Done | Response::Status(_) | Response::Opened { .. } | Response::NoWindow => {
+            RemoteError::Socket {
+                socket,
+                source: io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the running aeri answered something else",
+                ),
+            }
+        }
     }
 }
 

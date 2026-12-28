@@ -17,6 +17,7 @@ aeri-core.workspace   = true
 aeri-layout.workspace = true
 aeri-player.workspace = true
 aeri-script.workspace = true
+clap.workspace        = true
 fs-err.workspace      = true
 gpui-kit.workspace    = true
 serde.workspace       = true
