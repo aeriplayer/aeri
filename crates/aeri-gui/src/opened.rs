@@ -58,11 +58,11 @@ pub(crate) fn receive(application: &Application) -> UnboundedReceiver<Vec<String
     urls
 }
 
-/// Opens what `urls` receives, what already waits there first, and then calls `opened`.
+/// Opens what `urls` receives, what already waits there first, and then calls `then`.
 pub(crate) fn follow(
     mut urls: UnboundedReceiver<Vec<String>>,
     commands: Commands,
-    opened: impl Fn(&mut App) + 'static,
+    then: impl Fn(&mut App) + 'static,
     cx: &App,
 ) {
     cx.spawn(async move |cx| {
@@ -71,7 +71,7 @@ pub(crate) fn follow(
             request.add_urls(asked);
             cx.update(|cx| {
                 commands.send(Command::Open(request), cx);
-                opened(cx);
+                then(cx);
             });
         }
     })
