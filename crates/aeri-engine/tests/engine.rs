@@ -1541,6 +1541,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_seek_does_not_move_when_the_track_began_to_be_heard() {
+        let (engine, mut state, mut events, observer) = playing_one().await;
+        observer.allow(10_000);
+        position_reaches(&mut state, lasting(10_000)).await;
+        let began_by = SystemTime::now();
+        // So that a time taken after the seek is a later one.
+        thread::sleep(Duration::from_millis(20));
+
+        engine
+            .seek(Duration::ZERO)
+            .await
+            .expect("the fixture seeks");
+        observer.release();
+
+        let (_, _, began) = next_heard(&mut events).await;
+        assert!(began <= began_by, "{began:?} is after {began_by:?}");
+    }
+
+    #[tokio::test]
     async fn a_seek_while_held_says_where_it_landed() {
         let (engine, mut state, _events, _observer) = playing_one().await;
 
