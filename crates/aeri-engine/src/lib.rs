@@ -6,9 +6,14 @@
 //! about playlists. What happens to the owner's tracks is reported as
 //! [`EngineEvent`]s on a channel the owner provides.
 //!
+//! A track that ends by itself runs into the next gaplessly, or overlaps it when a
+//! [crossfade](Engine::set_crossfade) is set. Each track has its own `ReplayGain` chain; the
+//! mix of the two, and everything after it, runs once.
+//!
 //! The `test-util` feature re-exports the fake output sink, for tests of code that drives
 //! the real engine. It is for dev-dependencies only.
 
+mod crossfade;
 mod error;
 mod event;
 mod fade;
@@ -197,7 +202,8 @@ impl Engine {
             .await
     }
 
-    /// Fills or clears the slot the engine takes when the current track ends.
+    /// Fills or clears the slot the engine takes when the current track ends, or when the
+    /// crossfade out of it starts.
     ///
     /// # Errors
     ///
@@ -263,6 +269,22 @@ impl Engine {
     /// [`EngineError::Stopped`] if the playback thread has exited.
     pub async fn set_replay_gain(&self, mode: ReplayGainMode) -> Result<(), EngineError> {
         self.request(|reply| Command::SetReplayGain { mode, reply })
+            .await
+    }
+
+    /// Sets how long a track that ends by itself overlaps the next one, from then on; zero,
+    /// the default, plays it gaplessly. While it is not zero the engine decodes that far ahead
+    /// and holds it, and takes the next slot only when the overlap starts.
+    ///
+    /// The overlap is the shortest of `length`, what is left of the current track, and half of
+    /// the next one when its length is known. Both tracks must have the same sample rate and
+    /// channel count. Skipping and seeking do not crossfade.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::Stopped`] if the playback thread has exited.
+    pub async fn set_crossfade(&self, length: Duration) -> Result<(), EngineError> {
+        self.request(|reply| Command::SetCrossfade { length, reply })
             .await
     }
 

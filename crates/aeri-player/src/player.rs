@@ -211,6 +211,9 @@ impl Player {
         if replay_gain != ReplayGainMode::default() {
             block_on(engine.set_replay_gain(replay_gain))?;
         }
+        if !settings.crossfade.is_zero() {
+            block_on(engine.set_crossfade(settings.crossfade))?;
+        }
         let (publisher, state) = watch::channel(Actor::snapshot(
             &restored.sequence,
             None,
@@ -279,6 +282,13 @@ impl Player {
     #[must_use]
     pub fn files_format_text(&self) -> String {
         self.settings.files_text.clone()
+    }
+
+    /// How long a track that ends by itself overlaps the next: `crossfade_seconds` in the
+    /// `[playback]` section of `config.toml`. Zero is gapless.
+    #[must_use]
+    pub fn crossfade(&self) -> Duration {
+        self.settings.crossfade
     }
 
     /// How long pause, resume, stop, seek and skip take to fade: `fade_ms` in the `[playback]`
@@ -906,3 +916,7 @@ impl Player {
             .await
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "test-util")]
+mod tests;
