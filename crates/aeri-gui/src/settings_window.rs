@@ -1,5 +1,5 @@
-//! The settings window: the fades, the crossfade and the file name format, each saved to
-//! `config.toml` as it is changed. There is at most one.
+//! The settings window: the fades, the crossfade, the file name format and the fallback table,
+//! each saved to `config.toml` as it is changed. There is at most one.
 
 use aeri_player::{
     ConfigEditError, PlayerError, Settings, SettingsChange, SettingsError, SettingsState,
@@ -26,6 +26,8 @@ use crate::commands::{Answer, Commands};
 use crate::models::Models;
 use crate::startup::chain;
 use crate::tokens;
+
+mod fallbacks;
 
 const WIDTH: f32 = 720.0;
 /// The width of a number's box with its button, and of what is said under them.
@@ -87,7 +89,7 @@ fn commit(cx: &mut App) {
     if let Some(SettingsWindow::Open(_, view)) = cx.try_global()
         && let Some(view) = view.upgrade()
     {
-        view.update(cx, |view, cx| view.save(Key::FilesFormat, cx));
+        view.update(cx, SettingsView::commit);
     }
 }
 
@@ -217,6 +219,15 @@ impl Key {
     }
 }
 
+/// What is left to do after a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Nothing: it was saved, or the file is being read again.
+    Taken,
+    /// It failed, and what was to be saved is for its box to decide on.
+    Failed,
+}
+
 /// The box of one setting.
 struct Field {
     input: Entity<InputState>,
@@ -238,6 +249,8 @@ pub(crate) struct SettingsView {
     fallbacks: Fallbacks,
     /// One per [`Key`], in the order of [`Key::ALL`].
     fields: [Field; 3],
+    /// The rows of the fallback table.
+    table: fallbacks::Rows,
     /// Why the last save failed, until one succeeds.
     notice: Option<SharedString>,
     focus: FocusHandle,
@@ -267,7 +280,7 @@ impl SettingsView {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(view) = view.upgrade() {
-                view.update(cx, |view, cx| view.save(Key::FilesFormat, cx));
+                view.update(cx, Self::commit);
             }
             true
         });
@@ -276,6 +289,7 @@ impl SettingsView {
             receiver,
             fallbacks: models.fallbacks.clone(),
             fields,
+            table: fallbacks::Rows::default(),
             notice: None,
             focus,
             _observed: observed,
@@ -308,6 +322,12 @@ impl SettingsView {
 
     fn reload(&self, cx: &App) {
         self.commands.reload_settings(cx).detach();
+    }
+
+    /// Saves what is typed and not yet saved.
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        self.save(Key::FilesFormat, cx);
+        self.commit_table(cx);
     }
 
     /// Shows what is wrong with the box of `key` as it is typed in, and saves a number.
@@ -346,8 +366,16 @@ impl SettingsView {
 
     fn saved(&mut self, key: Key, answer: Answer<()>, cx: &mut Context<Self>) {
         let file = key.text(&self.receiver.borrow().saved);
-        let field = &mut self.fields[key as usize];
-        field.saving -= 1;
+        self.fields[key as usize].saving -= 1;
+        if self.report(answer, cx) == Outcome::Failed {
+            // A number goes back to the file's; text stays, to be saved again.
+            self.fields[key as usize].seen = key.longest().is_none().then_some(file);
+        }
+        cx.notify();
+    }
+
+    /// Says how a save went. A file found changed is read again, and everything follows it.
+    fn report(&mut self, answer: Answer<()>, cx: &App) -> Outcome {
         match answer {
             Some(Ok(())) => self.notice = None,
             Some(Err(PlayerError::SettingsNotSaved(ConfigEditError::Changed { .. }))) => {
@@ -359,16 +387,16 @@ impl SettingsView {
                 for field in &mut self.fields {
                     field.seen = None;
                 }
+                self.table.seen = None;
                 self.reload(cx);
             }
             Some(Err(error)) => {
                 self.notice = Some(format!("Not saved: {}", chain(&error)).into());
-                // A number goes back to the file's; text stays, to be saved again.
-                field.seen = key.longest().is_none().then_some(file);
+                return Outcome::Failed;
             }
             None => {}
         }
-        cx.notify();
+        Outcome::Taken
     }
 
     /// Puts in each box what the file has, where that is new.
@@ -473,6 +501,7 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.receiver.borrow().clone();
         self.follow(&state.saved, window, cx);
+        self.follow_table(&state.saved.fallbacks, window, cx);
         let [fade, crossfade, format] = Key::ALL.map(|key| self.item(key, &state, cx));
         let pages = Pages::new("settings").sidebar_width(px(180.0)).pages([
             SettingPage::new("Playback")
@@ -481,6 +510,7 @@ impl Render for SettingsView {
             SettingPage::new("Files")
                 .resettable(false)
                 .group(SettingGroup::new().item(format)),
+            self.table_page(&state, cx),
         ]);
         let problem = state.problem.as_deref().map(Self::problem);
         let banner = |id: &'static str, text: SharedString, cx: &App| {
