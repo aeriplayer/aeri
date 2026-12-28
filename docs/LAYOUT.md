@@ -2,6 +2,8 @@
 
 The window is a tree of splits, tab stacks and widgets that `layout.toml` describes, and the keys are a table in `keys.toml`. Both sit in the directory of `config.toml` (`~/.config/aeri` on Linux and macOS unless `XDG_CONFIG_HOME` says otherwise). aeri writes each with its default the first time it starts, and after that only when you change something in aeri, changing only that and keeping your comments: edit them freely, and delete one to get the default back. Changes take effect at the next start.
 
+An application started from the Dock or Finder does not see variables set in a shell, so `aeri.app` may read other settings than `aeri-gui` started from a terminal does: `XDG_CONFIG_HOME` in your shell's profile does not reach it.
+
 A file that cannot be used opens a window that says which file, line and column and what to change. Nothing in either file is ignored: an unknown key, widget, action or context is an error, so a misspelling cannot silently do nothing.
 
 ## `layout.toml`

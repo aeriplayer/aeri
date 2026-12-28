@@ -1,12 +1,18 @@
 """Generates aeri's logo: a round maple tabletop with a blue resin river through it.
 
-Deterministic (seeded), so the output only changes when this script does.
-Usage: python3 -I docs/assets/logo_v1.py docs/assets/logo-v1.svg
+Writes the round logo, and the two layers of the macOS icon, in which the same wood and river
+fill the tile. Deterministic (seeded), so the output only changes when this script does.
+Usage: python3 -I docs/assets/logo_v1.py
 """
 
 import math
 import random
-import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ICON_LAYERS = ROOT / "crates/aeri-gui/bundle/macos/aeri.icon/Assets"
+# Icon Composer's canvas, in pixels.
+ICON_SIZE = 1024
 
 SIZE = 512
 CX = CY = SIZE / 2
@@ -129,21 +135,31 @@ def resin_streaks():
     return "\n    ".join(streaks)
 
 
-svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SIZE} {SIZE}" width="{SIZE}" height="{SIZE}" role="img" aria-labelledby="title">
-  <title id="title">aeri</title>
-  <defs>
-    <clipPath id="top"><circle cx="{CX}" cy="{CY}" r="{RADIUS}"/></clipPath>
-    <radialGradient id="maple" cx="42%" cy="38%" r="70%">
+MAPLE_GRADIENT = f"""<radialGradient id="maple" cx="42%" cy="38%" r="70%">
       <stop offset="0" stop-color="{MAPLE_LIGHT}"/>
       <stop offset="1" stop-color="{MAPLE}"/>
-    </radialGradient>
-    <linearGradient id="resin" gradientUnits="userSpaceOnUse" x1="150" y1="360" x2="362" y2="152">
+    </radialGradient>"""
+RESIN_GRADIENT = f"""<linearGradient id="resin" gradientUnits="userSpaceOnUse" x1="150" y1="360" x2="362" y2="152">
       <stop offset="0" stop-color="{RESIN_SHALLOW}"/>
       <stop offset="0.35" stop-color="{RESIN}"/>
       <stop offset="0.5" stop-color="{RESIN_DEEP}"/>
       <stop offset="0.65" stop-color="{RESIN}"/>
       <stop offset="1" stop-color="{RESIN_SHALLOW}"/>
-    </linearGradient>
+    </linearGradient>"""
+
+grain = grain_lines()
+wood = f"""<rect width="{SIZE}" height="{SIZE}" fill="url(#maple)"/>
+    {grain}"""
+water = f"""<path d="{river}" fill="url(#resin)"/>
+    {resin_streaks()}
+    <path d="{river}" fill="none" stroke="{RESIN_RIM}" stroke-width="3" stroke-opacity="0.55"/>"""
+
+logo = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SIZE} {SIZE}" width="{SIZE}" height="{SIZE}" role="img" aria-labelledby="title">
+  <title id="title">aeri</title>
+  <defs>
+    <clipPath id="top"><circle cx="{CX}" cy="{CY}" r="{RADIUS}"/></clipPath>
+    {MAPLE_GRADIENT}
+    {RESIN_GRADIENT}
     <radialGradient id="sheen" cx="35%" cy="30%" r="75%">
       <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
       <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
@@ -151,16 +167,31 @@ svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SIZE} {SIZE}" wi
   </defs>
   <circle cx="{CX}" cy="{CY}" r="{RADIUS + 10}" fill="{MAPLE_EDGE}"/>
   <g clip-path="url(#top)">
-    <rect width="{SIZE}" height="{SIZE}" fill="url(#maple)"/>
-    {grain_lines()}
-    <path d="{river}" fill="url(#resin)"/>
-    {resin_streaks()}
-    <path d="{river}" fill="none" stroke="{RESIN_RIM}" stroke-width="3" stroke-opacity="0.55"/>
+    {wood}
+    {water}
     <rect width="{SIZE}" height="{SIZE}" fill="url(#sheen)"/>
   </g>
   <circle cx="{CX}" cy="{CY}" r="{RADIUS}" fill="none" stroke="#FFFFFF" stroke-opacity="0.25" stroke-width="1.5"/>
 </svg>
 """
 
-with open(sys.argv[1], "w", encoding="utf-8") as out:
-    out.write(svg)
+
+def icon_layer(gradient, body):
+    """One layer of the macOS icon. The system cuts the tile and lights it, so neither is drawn."""
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SIZE} {SIZE}" width="{ICON_SIZE}" height="{ICON_SIZE}">
+  <defs>
+    {gradient}
+  </defs>
+  <g>
+    {body}
+  </g>
+</svg>
+"""
+
+
+for path, svg in (
+    (ROOT / "docs/assets/logo-v1.svg", logo),
+    (ICON_LAYERS / "wood.svg", icon_layer(MAPLE_GRADIENT, wood)),
+    (ICON_LAYERS / "river.svg", icon_layer(RESIN_GRADIENT, water)),
+):
+    path.write_text(svg, encoding="utf-8")

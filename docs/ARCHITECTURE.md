@@ -17,7 +17,7 @@ aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot
 aeri-player     the Player handle: playlists, queue, order, the settings file, tag edits, rename, move and copy plans, checks, and the socket other aeri commands use; owns engine and library
 aeri-gui        the aeri-gui binary: GPUI views drawn from the layout
 aeri-cli        the aeri binary
-xtask           repository checks that hooks and CI run
+xtask           repository checks that hooks and CI run, and the application bundle
 ```
 
 `deny.toml` holds the narrow edges: only `aeri-player` reaches the engine, the library and the analysis, only the engine reaches audio and DSP, only the engine and the analysis reach decoding, and only `aeri-gui` reaches `aeri-layout` and names GPUI. `aeri-core` depends on no other crate here. No public signature names a symphonia, rusqlite, or FFI type.

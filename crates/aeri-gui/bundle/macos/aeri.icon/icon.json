@@ -1,0 +1,34 @@
+{
+  "fill" : {
+    "solid" : "srgb:0.89020,0.72549,0.49804,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "river.svg",
+          "name" : "river"
+        },
+        {
+          "glass" : false,
+          "image-name" : "wood.svg",
+          "name" : "wood"
+        }
+      ],
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}
