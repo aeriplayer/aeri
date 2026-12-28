@@ -1881,7 +1881,7 @@ Used by:
 - [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite)
 - [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2)
 - [quote 1.0.47](https://github.com/dtolnay/quote)
-- [rusqlite_migration 2.7.0](https://github.com/cljoly/rusqlite_migration)
+- [rusqlite_migration 2.9.0](https://github.com/cljoly/rusqlite_migration)
 - [serde 1.0.230](https://github.com/serde-rs/serde)
 - [serde_core 1.0.230](https://github.com/serde-rs/serde)
 - [serde_derive 1.0.230](https://github.com/serde-rs/serde)
@@ -2158,8 +2158,8 @@ THE SOFTWARE.
 
 Used by:
 
-- [libsqlite3-sys 0.39.1](https://github.com/rusqlite/rusqlite)
-- [rusqlite 0.41.1](https://github.com/rusqlite/rusqlite)
+- [libsqlite3-sys 0.40.0](https://github.com/rusqlite/rusqlite)
+- [rusqlite 0.43.0](https://github.com/rusqlite/rusqlite)
 
 ```text
 Copyright (c) 2014 The rusqlite developers
