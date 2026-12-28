@@ -20,10 +20,10 @@ mod tests {
     };
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
-        BringForward, Front, Item, Listener, Player, PlayerError, Reached, RemoteCommand,
-        RemoteError, RemotePlay, RemoteStatus, Seek, VOLUME_STEP_DB, VolumeChange,
-        open_or_hand_over, read_request, remote_bring_forward, remote_play, remote_queue,
-        remote_reach, remote_status, send_command,
+        BringForward, Front, HandOverError, Item, Listener, Player, PlayerConfig, PlayerError,
+        Reached, RemoteCommand, RemoteError, RemotePlay, RemoteStatus, Seek, VOLUME_STEP_DB,
+        VolumeChange, open_or_hand_over, read_request, remote_bring_forward, remote_play,
+        remote_queue, remote_reach, remote_status, send_command,
     };
     use tokio::time::timeout;
 
@@ -820,6 +820,45 @@ mod tests {
 
         let why = opened.outcome.expect_err("there is no audio in it");
         assert!(why.starts_with("nothing could be played: "), "{why}");
+    }
+
+    /// A settings file beside `database` that aeri cannot use.
+    fn broken_settings(database: &Path) -> PlayerConfig {
+        let settings = database.with_file_name("config.toml");
+        fs_err::write(&settings, "nonsense = = 1\n").expect("written");
+        PlayerConfig::new(database, settings)
+    }
+
+    #[test]
+    fn a_second_aeri_with_broken_settings_hands_over_to_the_one_listening() {
+        let rig = Opening::new();
+        let config = broken_settings(&rig.database());
+
+        let reached = open_or_hand_over(
+            || Player::open(config.clone()),
+            || send_command(&rig.database(), RemoteCommand::Stop),
+        )
+        .expect("it gets there");
+
+        assert!(matches!(reached, Reached::There(())), "{reached:?}");
+    }
+
+    #[test]
+    fn a_second_aeri_with_broken_settings_reports_them_when_none_is_running() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let config = broken_settings(&database);
+
+        let refused = open_or_hand_over(
+            || Player::open(config.clone()),
+            || send_command(&database, RemoteCommand::Stop),
+        )
+        .expect_err("the settings cannot be used");
+
+        assert!(
+            matches!(refused, HandOverError::Open(PlayerError::Settings(_))),
+            "{refused:?}"
+        );
     }
 
     fn hold_the_lock(database: &Path) -> fs_err::File {

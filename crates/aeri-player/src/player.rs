@@ -124,10 +124,15 @@ impl Player {
     /// database open, [`PlayerError::Lock`] when the lock file cannot be used.
     pub fn open(config: PlayerConfig) -> Result<Self, PlayerError> {
         let PlayerConfig { database, settings } = config;
-        let settings = settings::load(&settings)?;
+        // Read now, so a missing file is created whatever the database does, but judged only
+        // once the lock is ours: while another aeri has the database its settings are the ones in
+        // use, and a second one must hear `InUse` to hand over, whatever the file says.
+        let settings = settings::load(&settings);
+        let lock = DatabaseLock::acquire(&database)?;
+        let settings = settings?;
         let fade = settings.fade;
         Self::start(
-            &database,
+            lock,
             settings,
             |events| Engine::with_default_output(fade, events),
             Analyzer::new(),
@@ -149,7 +154,7 @@ impl Player {
         database: &Path,
     ) -> Result<Self, PlayerError> {
         Self::start(
-            database,
+            DatabaseLock::acquire(database)?,
             without_fades(),
             |events| {
                 let open = Box::new(aeri_engine::fake_open);
@@ -176,7 +181,7 @@ impl Player {
         let open = Arc::new(open);
         let for_engine = Arc::clone(&open);
         Self::start(
-            database,
+            DatabaseLock::acquire(database)?,
             without_fades(),
             |events| {
                 let open = Box::new(move |source: &aeri_core::Source| for_engine(source));
@@ -188,15 +193,14 @@ impl Player {
     }
 
     fn start(
-        database: &Path,
+        lock: DatabaseLock,
         settings: Settings,
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
         analyzer: Analyzer,
         seed: u64,
     ) -> Result<Self, PlayerError> {
-        let lock = DatabaseLock::acquire(database)?;
         let (inbox, receiver) = mpsc::unbounded_channel();
-        let library = Library::open(database, inbox.clone())?;
+        let library = Library::open(lock.database(), inbox.clone())?;
         let restored = persist::restore(seed, library.session()?, &settings.fallbacks);
         let engine = make_engine(inbox.clone())?;
         let playback = engine.subscribe();
