@@ -6,7 +6,6 @@
 //! blocks it in the same way.
 
 use std::collections::BTreeSet;
-use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,10 +19,10 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ListSizingBehavior, ParentElement as _, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
-    px, uniform_list,
+    App, AppContext as _, Context, Div, Empty, Entity, EventEmitter, FocusHandle,
+    InteractiveElement as _, IntoElement, ListAlignment, ListSizingBehavior, ListState,
+    ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, list, prelude::FluentBuilder as _, px,
 };
 
 use crate::commands::{Answer, Commands};
@@ -33,11 +32,17 @@ use crate::tokens;
 
 const WIDTH: Pixels = px(760.0);
 const TOOLTIP_WIDTH: Pixels = px(480.0);
+/// Narrower than the dialog's rows. The list takes its height from rows measured with no width
+/// bounding them, so without this a note counts as one line and the rows below it are cut off.
+const NOTE_WIDTH: Pixels = px(680.0);
 const NAME_WIDTH: Pixels = px(160.0);
 /// Drawn for a field a file does not have.
 const NONE: &str = "none";
 /// How much of the window's height the list may take.
 const LIST_HEIGHT: f32 = 0.5;
+/// How far past what is in view the list measures. It is also all the list knows of its height on
+/// its first frame, so it must be more than the list can take.
+const OVERDRAW: Pixels = px(2000.0);
 
 /// Opens the preview of `changes`. Nothing is written until the user accepts.
 pub(crate) fn open(
@@ -216,6 +221,8 @@ pub(crate) struct Preview {
     jobs: Entity<Arc<[Job]>>,
     stage: Stage,
     rows: Vec<Row>,
+    /// Holds the height of each row, so it is told whenever `rows` changes.
+    list: ListState,
     /// Where the dialog's focus was when it opened.
     resting: Option<FocusHandle>,
     /// Takes the focus when the button that had it goes, so the dialog's keys still work.
@@ -224,7 +231,7 @@ pub(crate) struct Preview {
     check: Task<()>,
 }
 
-/// One line of the list, all of them equally high.
+/// One row of the list: a line, but for a note, which wraps.
 enum Row {
     File(SharedString),
     /// Where the file above moves to.
@@ -257,8 +264,10 @@ impl Preview {
     ) -> Self {
         cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
         let check = Self::check(&changes, commands, cx);
+        let rows = change_rows(&changes, &[]);
         Self {
-            rows: change_rows(&changes, &[]),
+            list: ListState::new(rows.len(), ListAlignment::Top, OVERDRAW),
+            rows,
             changes,
             unplaced: Box::default(),
             commands: commands.clone(),
@@ -272,7 +281,7 @@ impl Preview {
 
     /// Takes the files that have no destination, before the check answers.
     fn without_destination(&mut self, unplaced: Box<[Unplaced]>, cx: &mut Context<Self>) {
-        self.rows = rows(&unplaced, &self.changes, &[]);
+        self.show(rows(&unplaced, &self.changes, &[]));
         self.unplaced = unplaced;
         cx.notify();
     }
@@ -337,12 +346,18 @@ impl Preview {
     /// Shows `rest` in place of the change set, and checks it.
     fn recheck(&mut self, rest: ChangeSet, cx: &mut Context<Self>) {
         let rest = Arc::new(rest);
-        self.rows = rows(&self.unplaced, &rest, &[]);
+        self.show(rows(&self.unplaced, &rest, &[]));
         let check = Self::check(&rest, &self.commands, cx);
         drop(std::mem::replace(&mut self.check, check));
         self.changes = rest;
         self.stage = Stage::Checking;
         cx.notify();
+    }
+
+    /// Puts `rows` in the list, at its top.
+    fn show(&mut self, rows: Vec<Row>) {
+        self.list.reset(rows.len());
+        self.rows = rows;
     }
 
     fn writing(&self) -> bool {
@@ -368,7 +383,7 @@ impl Preview {
     fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {
         match answer.unwrap_or(Err(PlayerError::Stopped)) {
             Ok(report) => {
-                self.rows = rows(&self.unplaced, &self.changes, &report.files);
+                self.show(rows(&self.unplaced, &self.changes, &report.files));
                 self.stage = Stage::Checked(report);
             }
             Err(error) => self.fail(&error),
@@ -379,6 +394,7 @@ impl Preview {
     fn fail(&mut self, error: &PlayerError) {
         let error = Row::Note(Tone::Error, one_line(&chain(error)).into());
         self.rows.insert(0, error);
+        self.list.splice(0..0, 1);
         self.stage = Stage::Failed;
     }
 
@@ -410,7 +426,7 @@ impl Preview {
                 if !report.applied.is_empty() {
                     cx.emit(Written);
                 }
-                self.rows = report_rows(&self.changes, &report);
+                self.show(report_rows(&self.changes, &report));
                 self.stage = Stage::Done(report);
             }
             Err(error) => self.fail(&error),
@@ -428,9 +444,10 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
         .gap(tokens::SPACE_2);
     match row {
         Row::File(path) => line.child(text("path", path.clone()).text_ellipsis_start()),
-        // Cut at the start like a path, so that the file name stays.
-        Row::To(to) => with_tooltip(line, to.clone())
+        // Cut at the start like a path, so that the file name stays. The arrow is no part of it.
+        Row::To(to) => with_tooltip(line, format!("→ {to}").into())
             .pl(tokens::SPACE_2)
+            .child(div().flex_none().child(Label::new("→").text_color(muted)))
             .child(text("to", to.clone()).text_ellipsis_start()),
         Row::Field {
             name,
@@ -464,10 +481,13 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
                 Tone::Warning => cx.theme().warning,
                 Tone::Error => cx.theme().danger,
             };
-            // A path can be longer than the line, and what to do about it is at the end.
-            with_tooltip(line, note.clone())
-                .pl(tokens::SPACE_2)
-                .child(text("note", note.clone()).text_color(color))
+            // Wraps: a reason names paths, and what to do about them is at its end.
+            line.pl(tokens::SPACE_2).child(
+                div()
+                    .max_w(NOTE_WIDTH)
+                    .min_w_0()
+                    .child(Label::new(note.clone()).text_color(color)),
+            )
         }
     }
 }
@@ -484,18 +504,14 @@ pub(crate) fn with_tooltip(line: Stateful<Div>, whole: SharedString) -> Stateful
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = uniform_list(
-            "preview-rows",
-            self.rows.len(),
-            cx.processor(|preview, range: Range<usize>, _, cx| {
-                range
-                    .filter_map(|index| {
-                        let row = preview.rows.get(index)?;
-                        Some(row_view(index, row, cx))
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
+        let preview = cx.entity();
+        let list = list(self.list.clone(), move |index, _, cx| {
+            let row = preview.read(cx).rows.get(index);
+            row.map_or_else(
+                || Empty.into_any_element(),
+                |row| row_view(index, row, cx).into_any_element(),
+            )
+        })
         .with_sizing_behavior(ListSizingBehavior::Infer)
         .max_h(window.viewport_size().height * LIST_HEIGHT);
         div().track_focus(&self.focus).child(list)
@@ -655,9 +671,7 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
     let rows: Vec<Row> = match file.change() {
         Change::Tags(change) => field_rows(change).collect(),
         Change::Move { to } | Change::Copy { to } | Change::FolderName { to, .. } => {
-            vec![Row::To(
-                format!("→ {}", one_line(&to.display().to_string())).into(),
-            )]
+            vec![Row::To(one_line(&to.display().to_string()).into())]
         }
     };
     std::iter::once(path).chain(rows)
