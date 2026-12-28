@@ -48,7 +48,7 @@ impl Player {
     }
 
     /// As [`play_paths`](Self::play_paths), for files already read, as
-    /// [`files_to_open`](crate::files_to_open) gives them.
+    /// [`files_to_open`] gives them.
     ///
     /// # Errors
     ///
