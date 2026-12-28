@@ -36,7 +36,7 @@ fn crossfading(database: &Path) -> (Player, aeri_engine::FakeSinkObserver) {
         ..without_fades()
     };
     let player = Player::start(
-        database,
+        DatabaseLock::acquire(database).expect("nobody else has it"),
         settings,
         |events| {
             let open = |source: &Source| -> aeri_engine::Opened { Ok(Box::new(decoder(source))) };
