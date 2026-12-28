@@ -4,14 +4,18 @@
 mod tests {
     use std::process::{Command, Output};
 
-    fn aeri(args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_aeri"))
+    fn command(args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aeri"));
+        command
             .args(args)
             // CI sets these, and they append a stack trace a user would not see.
             .env_remove("RUST_BACKTRACE")
-            .env_remove("RUST_LIB_BACKTRACE")
-            .output()
-            .expect("the aeri binary starts")
+            .env_remove("RUST_LIB_BACKTRACE");
+        command
+    }
+
+    fn aeri(args: &[&str]) -> Output {
+        command(args).output().expect("the aeri binary starts")
     }
 
     #[test]
@@ -64,7 +68,7 @@ mod tests {
             path
         }
 
-        fn aeri(&self, args: &[&str]) -> Output {
+        fn command(&self, args: &[&str]) -> Command {
             let database = self.directory.path().join("library.db");
             let config = self.directory.path().join("config.toml");
             let mut line = vec![
@@ -74,7 +78,11 @@ mod tests {
                 config.to_str().expect("UTF-8"),
             ];
             line.extend(args);
-            aeri(&line)
+            command(&line)
+        }
+
+        fn aeri(&self, args: &[&str]) -> Output {
+            self.command(args).output().expect("the aeri binary starts")
         }
 
         fn stdout(&self, args: &[&str]) -> String {
@@ -815,6 +823,74 @@ mod tests {
         let world = furnished();
 
         assert_eq!(world.stdout(&["search", "path:a.flac"]), "a\n");
+    }
+
+    /// What `aeri` prints when its standard output is a terminal, whose line endings are `\r\n`.
+    fn on_a_terminal(world: &World, args: &[&str]) -> String {
+        use std::io::Read as _;
+
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+        let screen = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
+        grantpt(&screen).expect("granted");
+        unlockpt(&screen).expect("unlocked");
+        let name = ptsname(&screen, Vec::new()).expect("it has a name");
+        let name = name.to_str().expect("UTF-8");
+        let mut screen = fs_err::File::from_parts(screen.into(), name);
+        let (terminal, _) = fs_err::OpenOptions::new()
+            .write(true)
+            .open(name)
+            .expect("the terminal opens")
+            .into_parts();
+        // The command holds the terminal open, and the screen ends only once nothing does.
+        let mut child = world
+            .command(args)
+            .stdout(terminal)
+            .spawn()
+            .expect("the aeri binary starts");
+
+        let mut said = Vec::new();
+        // Linux reports the end of a pseudo-terminal as an error, after all it had to say.
+        let _ = screen.read_to_end(&mut said);
+        assert!(child.wait().expect("it ends").success(), "aeri {args:?}");
+        String::from_utf8(said).expect("UTF-8")
+    }
+
+    /// A library with one track that has a hostile name and no tags, and one with a hostile title.
+    fn hostile() -> World {
+        let world = World::new();
+        world.put("no-tags.flac", "a\n\t\x1b[31mred.flac");
+        world.put("no-tags.flac", "b.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        world.stdout(&[
+            "tag",
+            "filename:=b",
+            "--set",
+            "title=b\n\t\x1b[31mred",
+            "--write",
+        ]);
+        world
+    }
+
+    #[test]
+    fn search_in_a_terminal_escapes_a_hostile_name_and_tag_but_not_the_format() {
+        let world = hostile();
+
+        let found = on_a_terminal(&world, &["search", "", "--format", "{title}\t{codec}"]);
+
+        assert_eq!(
+            found,
+            "a\\n\\t\\u{1b}[31mred\tFLAC\r\nb\\n\\t\\u{1b}[31mred\tFLAC\r\n"
+        );
+    }
+
+    #[test]
+    fn search_into_a_pipe_prints_a_hostile_name_and_tag_as_they_are() {
+        let world = hostile();
+
+        let found = world.stdout(&["search", "", "--format", "{title}\t{codec}"]);
+
+        assert_eq!(found, "a\n\t\x1b[31mred\tFLAC\nb\n\t\x1b[31mred\tFLAC\n");
     }
 
     #[test]

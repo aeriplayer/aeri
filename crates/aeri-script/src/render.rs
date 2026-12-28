@@ -8,7 +8,7 @@ use aeri_core::Track;
 use crate::eval::eval;
 use crate::format::Format;
 use crate::tree::{Expr, Node};
-use crate::value::put;
+use crate::value::{Value, put};
 
 impl Format {
     /// Appends the rendering of `track` to `out`.
@@ -16,7 +16,7 @@ impl Format {
     /// Never fails: a missing value renders as nothing. `out` is not cleared, so one buffer can
     /// hold a row of columns, or be reused by clearing it first.
     pub fn render_into(&self, track: &Track, out: &mut String) {
-        render_nodes(&self.nodes, track, out);
+        render_nodes(&self.nodes, track, out, &put);
     }
 
     /// The rendering of `track`.
@@ -26,16 +26,40 @@ impl Format {
         self.render_into(track, &mut out);
         out
     }
+
+    /// The rendering of `track`, with what each `{…}` gives passed through `show` and the
+    /// format's own text left as it is.
+    ///
+    /// `show` gets the finished value, so it changes neither what a function computes nor which
+    /// sections are shown.
+    #[must_use]
+    pub fn render_with(&self, track: &Track, show: impl Fn(&str) -> String) -> String {
+        let mut out = String::new();
+        render_nodes(&self.nodes, track, &mut out, &|out, value| {
+            out.push_str(&show(&value.to_string()));
+        });
+        out
+    }
 }
 
-fn render_nodes(nodes: &[Node], track: &Track, out: &mut String) {
+/// Renders `nodes` onto `out`, writing each value that is present with `insert`.
+fn render_nodes(
+    nodes: &[Node],
+    track: &Track,
+    out: &mut String,
+    insert: &impl Fn(&mut String, &Value<'_>),
+) {
     for node in nodes {
         match node {
             Node::Text(text) => out.push_str(text),
-            Node::Expr(expr) => render_expr(expr, track, out),
+            Node::Expr(expr) => {
+                if let Some(value) = eval(expr, track) {
+                    insert(out, &value);
+                }
+            }
             Node::Section(inside) => {
                 if inside.iter().all(|node| shown(node, track)) {
-                    render_nodes(inside, track, out);
+                    render_nodes(inside, track, out, insert);
                 }
             }
         }
@@ -53,12 +77,6 @@ pub(crate) fn shown(node: &Node, track: &Track) -> bool {
 
 fn present(expr: &Expr, track: &Track) -> bool {
     eval(expr, track).is_some()
-}
-
-fn render_expr(expr: &Expr, track: &Track, out: &mut String) {
-    if let Some(value) = eval(expr, track) {
-        put(out, &value);
-    }
 }
 
 #[cfg(test)]

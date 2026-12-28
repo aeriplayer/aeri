@@ -336,6 +336,33 @@ fn maybe(value: Option<&str>) -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// `format` with each value it inserts between `<` and `>`.
+fn marked(format: &str, track: &Track) -> String {
+    Format::parse(format, &Fallbacks::default())
+        .expect("the format parses")
+        .render_with(track, |value| format!("<{value}>"))
+}
+
+#[test]
+fn render_with_changes_each_value_and_leaves_the_text_and_the_sections() {
+    let song = track(&[("A", "x"), ("B", "y"), ("B", "z")]);
+
+    assert_eq!(
+        marked("{a}\t[({b}) ][{missing}!]{missing}.", &song),
+        "<x>\t(<y, z>) ."
+    );
+}
+
+#[test]
+fn render_with_changes_what_a_function_gives_and_not_what_it_reads() {
+    let song = track(&[("A", "\tab")]);
+
+    assert_eq!(
+        marked("{len(a)} {left(a, 2)} {upper(trim(a))}", &song),
+        "<3> <\ta> <AB>"
+    );
+}
+
 proptest! {
     #[test]
     fn an_alternative_renders_the_first_value_present(
