@@ -22,7 +22,7 @@ mod tests {
     use aeri_player::{
         Item, Listener, Player, PlayerError, Reached, RemoteCommand, RemoteError, RemotePlay,
         RemoteStatus, Seek, VolumeChange, open_or_hand_over, read_request, remote_play,
-        remote_queue, remote_status, send_command,
+        remote_queue, remote_reach, remote_status, send_command,
     };
     use tokio::time::timeout;
 
@@ -684,6 +684,61 @@ mod tests {
         let mut answer = String::new();
         cut.read_to_string(&mut answer).expect("closed");
         assert_eq!(answer, "");
+    }
+
+    #[test]
+    fn reaching_for_an_aeri_tells_whether_one_is_listening() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+
+        let nobody = remote_reach(&database).expect_err("nobody listens yet");
+        let _listener = Listener::start(open(&database).0).expect("the player listens");
+
+        assert!(matches!(nobody, RemoteError::NotRunning(_)), "{nobody:?}");
+        remote_reach(&database).expect("one listens now");
+    }
+
+    #[test]
+    fn a_refusal_from_the_running_aeri_is_not_asked_again() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let _held = hold_the_lock(&database);
+        let mut asked = 0;
+
+        let refused = open_or_hand_over(
+            || open_plainly(&database),
+            || {
+                asked += 1;
+                Err::<(), _>(RemoteError::Refused("no".to_owned()))
+            },
+        )
+        .expect_err("it was refused");
+
+        assert_eq!(refused.to_string(), "no");
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_request_longer_than_any_command_line_is_told_it_is_none() {
+        let rig = Opening::new();
+        // Exactly the most that is read, with no end of line in it.
+        let endless = vec![b' '; 16 << 20];
+
+        let answer = answer_to(&rig.database(), &endless);
+
+        assert!(answer.contains("not an aeri request"), "{answer}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_played_is_said_to_the_sender() {
+        let rig = Opening::new();
+        let broken = rig.directory.path().join("broken.flac");
+        fs_err::write(&broken, "no audio").expect("written");
+
+        let opened = remote_play(&rig.database(), &to_play(vec![broken])).expect("answered");
+
+        let why = opened.outcome.expect_err("there is no audio in it");
+        assert!(why.starts_with("nothing could be played: "), "{why}");
     }
 
     fn hold_the_lock(database: &Path) -> fs_err::File {
