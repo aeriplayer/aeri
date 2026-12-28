@@ -1,14 +1,19 @@
 //! The end that listens.
 //!
-//! One thread accepts, and each connection has its own, so that a sender that is slow or silent,
-//! and a command that takes long, hold up no other. They wait on the player as any frontend does.
+//! One thread accepts, one holds the player, and each connection has its own, so that a sender
+//! that is slow or silent, and a command that takes long, hold up no other. They wait on the
+//! player as any frontend does.
+//!
+//! The thread that accepts holds no player. It waits in `accept`, which only a connection ends,
+//! and none can be made once the socket's file is gone. The thread that holds the player waits on
+//! a channel, so it can always be told to stop.
 
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::Shutdown;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -33,17 +38,26 @@ pub struct ListenError {
     source: io::Error,
 }
 
+/// What the thread that holds the player is told.
+#[derive(Debug)]
+enum Message {
+    Connection(UnixStream),
+    Stop,
+}
+
 /// Does what other `aeri` commands ask of a [`Player`], until it is dropped.
 ///
 /// Dropping it answers the requests under way, removes the socket and lets go of the player, so
-/// that the player can close and a new listener can be started on another.
+/// that the player can close and a new listener can be started on another. That holds even when
+/// the socket's file is gone or is no longer this listener's, which is then left alone.
 #[derive(Debug)]
 pub struct Listener {
     socket: PathBuf,
     /// Which file the socket is, to tell it from one that has taken its place.
     inode: u64,
-    stop: mpsc::Sender<()>,
-    thread: Option<JoinHandle<()>>,
+    messages: mpsc::Sender<Message>,
+    server: Option<JoinHandle<()>>,
+    acceptor: Option<JoinHandle<()>>,
     /// Keeps the database's lock until the socket is gone: the next aeri makes its own there.
     _player: Player,
 }
@@ -64,17 +78,23 @@ impl Listener {
         };
         let listener = bind(&socket).map_err(failed)?;
         let inode = fs_err::symlink_metadata(&socket).map_err(failed)?.ino();
-        let (stop, stopped) = mpsc::channel();
-        let for_thread = player.clone();
-        let thread = thread::Builder::new()
+        let (messages, inbox) = mpsc::channel();
+        let for_server = player.clone();
+        let server = thread::Builder::new()
+            .name("aeri-server".into())
+            .spawn(move || serve_until_stopped(&inbox, &for_server))
+            .map_err(failed)?;
+        let connections = messages.clone();
+        let acceptor = thread::Builder::new()
             .name("aeri-listener".into())
-            .spawn(move || accept(&listener, &for_thread, &stopped))
+            .spawn(move || accept(&listener, &connections))
             .map_err(failed)?;
         Ok(Self {
             socket,
             inode,
-            stop,
-            thread: Some(thread),
+            messages,
+            server: Some(server),
+            acceptor: Some(acceptor),
             _player: player,
         })
     }
@@ -82,29 +102,34 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        if self.stop.send(()).is_err() {
-            tracing::debug!("the listener thread had already exited");
+        if self.messages.send(Message::Stop).is_err() {
+            tracing::debug!("the server thread had already exited");
         }
-        // The thread waits for a connection, so it is given one. Without our socket at its path
-        // there is no way to, and joining the thread would never return.
+        if let Some(server) = self.server.take()
+            && server.join().is_err()
+        {
+            tracing::error!("the server thread panicked");
+        }
         let ours =
             fs_err::symlink_metadata(&self.socket).is_ok_and(|found| found.ino() == self.inode);
         if !ours {
             tracing::warn!(socket = %self.socket.display(), "the socket was removed or replaced");
             return;
         }
+        // The other thread ends once it has a connection to find nobody waiting for.
         let woken = UnixStream::connect(&self.socket);
         if let Err(error) = fs_err::remove_file(&self.socket) {
             tracing::warn!(%error, "cannot remove the socket");
         }
         match woken {
             Ok(_) => {
-                if let Some(thread) = self.thread.take()
-                    && thread.join().is_err()
+                if let Some(acceptor) = self.acceptor.take()
+                    && acceptor.join().is_err()
                 {
                     tracing::error!("the listener thread panicked");
                 }
             }
+            // Left waiting until the process exits. It holds nothing but the old socket.
             Err(error) => tracing::warn!(%error, "cannot stop listening"),
         }
     }
@@ -142,21 +167,32 @@ fn directory_of(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-/// Serves each connection on a thread of its own until told to stop, then waits for them.
-fn accept(listener: &UnixListener, player: &Player, stopped: &mpsc::Receiver<()>) {
-    let mut connections: Vec<(UnixStream, JoinHandle<()>)> = Vec::new();
+/// Passes each connection on, until nothing waits for one.
+fn accept(listener: &UnixListener, connections: &mpsc::Sender<Message>) {
     for stream in listener.incoming() {
-        if stopped.try_recv() != Err(TryRecvError::Empty) {
-            break;
-        }
-        connections.retain(|(_, thread)| !thread.is_finished());
-        match stream.and_then(|stream| connect(stream, player.clone())) {
-            Ok(connection) => connections.push(connection),
+        match stream {
+            Ok(stream) => {
+                if connections.send(Message::Connection(stream)).is_err() {
+                    break;
+                }
+            }
             Err(error) => {
                 tracing::warn!(%error, "cannot take a connection");
                 // Such as too many open files, which would otherwise fail again at once.
                 thread::sleep(Duration::from_millis(100));
             }
+        }
+    }
+}
+
+/// Serves each connection on a thread of its own until told to stop, then waits for them.
+fn serve_until_stopped(inbox: &mpsc::Receiver<Message>, player: &Player) {
+    let mut connections: Vec<(UnixStream, JoinHandle<()>)> = Vec::new();
+    while let Ok(Message::Connection(stream)) = inbox.recv() {
+        connections.retain(|(_, thread)| !thread.is_finished());
+        match connect(stream, player.clone()) {
+            Ok(connection) => connections.push(connection),
+            Err(error) => tracing::warn!(%error, "cannot serve a connection"),
         }
     }
     for (stream, thread) in connections {

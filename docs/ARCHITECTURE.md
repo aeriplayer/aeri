@@ -29,7 +29,7 @@ A solid arrow is a request, which may wait for its reply; a dotted one is sent w
 ```mermaid
 flowchart TD
     frontend["frontend executor<br/>GPUI's, or the CLI's"]
-    listener["listener threads, while a frontend listens<br/>one accepts, one for each connection"]
+    listener["listener threads, while a frontend listens<br/>one accepts, one holds the Player, one for each connection"]
     player["player thread<br/>playlists, queue, order; chooses the next track"]
     search["search thread<br/>runs autoplaylist queries"]
     paths["path reader, one per read<br/>files, folders, M3U"]

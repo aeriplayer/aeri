@@ -274,13 +274,49 @@ mod tests {
         send_command(&database, RemoteCommand::Stop).expect("the new one answers");
     }
 
-    #[test]
-    fn a_listener_whose_socket_was_taken_away_can_still_be_dropped() {
+    /// Listens, lets `spoil` get at the socket, drops the listener, and opens the database
+    /// again, which only a player that has closed lets happen.
+    fn dropped_after(spoil: impl FnOnce(&Path)) -> (tempfile::TempDir, Player) {
         let directory = tempfile::tempdir().expect("the directory is created");
         let database = directory.path().join("library.db");
         let listener = Listener::start(open(&database).0).expect("the player listens");
-        fs_err::remove_file(socket(&database)).expect("removed");
+        spoil(&socket(&database));
 
         drop(listener);
+
+        let (next, _observer) = open(&database);
+        (directory, next)
+    }
+
+    #[test]
+    fn a_dropped_listener_lets_go_of_the_player_when_its_socket_is_gone() {
+        dropped_after(|socket| fs_err::remove_file(socket).expect("removed"));
+    }
+
+    #[test]
+    fn a_dropped_listener_leaves_a_socket_that_took_its_place() {
+        let mut other = None;
+
+        let (directory, _next) = dropped_after(|socket| {
+            fs_err::remove_file(socket).expect("removed");
+            other = Some(UnixListener::bind(socket).expect("another is bound"));
+        });
+
+        UnixStream::connect(socket(&directory.path().join("library.db")))
+            .expect("the other socket is still there");
+        other
+            .expect("it was bound")
+            .accept()
+            .expect("the connection reached it");
+    }
+
+    #[test]
+    fn a_dropped_listener_lets_go_of_the_player_when_it_cannot_connect_to_itself() {
+        let (directory, _next) = dropped_after(|socket| {
+            fs_err::set_permissions(socket, std::fs::Permissions::from_mode(0o000))
+                .expect("permissions are set");
+        });
+
+        assert!(!socket(&directory.path().join("library.db")).exists());
     }
 }
