@@ -3,7 +3,7 @@
 //! says cannot be written block it until the user leaves them out, which checks the rest again.
 //! While the change set is checked and written, the preview says how far along that is, and a write
 //! can be stopped. A file that a move's plan found no destination for is shown with why, and
-//! blocks it in the same way.
+//! blocks it in the same way. The preview calls what accepting it does by its [`Action`].
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use aeri_core::{Change, ChangeSet, FileChange, FolderNote, StayingFile, TagChange, Tally};
 use aeri_player::{
-    ApplyError, ApplyReport, CheckReport, Checked, FilePlan, Job, JobKind, PlayerError, Unplaced,
+    ApplyError, ApplyReport, CheckReport, Checked, FileAction, FilePlan, Job, JobKind, PlayerError,
+    Unplaced,
 };
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
@@ -44,7 +45,38 @@ const LIST_HEIGHT: f32 = 0.5;
 /// its first frame, so it must be more than the list can take.
 const OVERDRAW: Pixels = px(2000.0);
 
-/// Opens the preview of `changes`. Nothing is written until the user accepts.
+/// What accepting a preview does to its files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    Write,
+    Rename,
+    Move,
+    Copy,
+}
+
+impl Action {
+    /// As a button asks for it, and as a report says it was done.
+    fn verbs(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Write => ("Write", "written"),
+            Self::Rename => ("Rename", "renamed"),
+            Self::Move => ("Move", "moved"),
+            Self::Copy => ("Copy", "copied"),
+        }
+    }
+}
+
+impl From<&FileAction> for Action {
+    fn from(action: &FileAction) -> Self {
+        match action {
+            FileAction::Rename => Self::Rename,
+            FileAction::Move { .. } => Self::Move,
+            FileAction::Copy { .. } => Self::Copy,
+        }
+    }
+}
+
+/// Opens the preview of `changes` to tags. Nothing is written until the user accepts.
 pub(crate) fn open(
     changes: ChangeSet,
     commands: &Commands,
@@ -63,12 +95,12 @@ pub(crate) fn open(
     });
     window.open_dialog(cx, move |dialog, _, cx| {
         let state = shown.read(cx);
-        let tally = state.changes.tally();
+        let title = title(state.action, state.changes.tally(), state.unplaced.len());
         // Behind a closed dialog the write would go on, and its report would be lost.
         let writing = state.writing();
         dialog
             .w(WIDTH)
-            .title(Label::new(title(tally)))
+            .title(Label::new(title))
             .child(shown.clone())
             .footer(footer(&shown, cx))
             .overlay_closable(!writing)
@@ -96,9 +128,10 @@ pub(crate) fn open(
     preview
 }
 
-/// Opens the preview of a move, as [`open`] does, with the files that have no destination.
+/// Opens the preview of a rename, move or copy, as [`open`] does, with the files that have no
+/// destination.
 pub(crate) fn open_plan(
-    plan: FilePlan,
+    (action, plan): (Action, FilePlan),
     commands: &Commands,
     jobs: &Entity<Arc<[Job]>>,
     window: &mut Window,
@@ -106,7 +139,7 @@ pub(crate) fn open_plan(
 ) {
     let preview = open(plan.changes, commands, jobs, window, cx);
     preview.update(cx, |preview, cx| {
-        preview.without_destination(plan.unplaced, cx);
+        preview.planned(action, plan.unplaced, cx);
     });
 }
 
@@ -153,7 +186,7 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             })
     });
     let blocked = is_blocked.then(|| {
-        Label::new(cannot_be_written(blocked))
+        Label::new(cannot_be_written(state.action, blocked))
             .flex_1()
             .min_w_0()
             .text_color(cx.theme().danger)
@@ -186,10 +219,11 @@ fn footer(preview: &Entity<Preview>, cx: &App) -> DialogFooter {
             })
     };
     // Once every file has been left out there is nothing to write.
+    let action = state.action;
     let accept = ready.filter(|_| all != Tally::default()).map(|ready| {
         let preview = preview.clone();
         Button::new("accept-preview")
-            .label(write_label(all))
+            .label(write_label(action, all))
             .disabled(!ready)
             .on_click(move |_, window, cx| {
                 preview.update(cx, |preview, cx| preview.accept(window, cx));
@@ -214,6 +248,7 @@ enum Stage {
 }
 
 pub(crate) struct Preview {
+    action: Action,
     changes: Arc<ChangeSet>,
     /// The files of a move that have no destination, until the user leaves them out.
     unplaced: Box<[Unplaced]>,
@@ -268,6 +303,7 @@ impl Preview {
         Self {
             list: ListState::new(rows.len(), ListAlignment::Top, OVERDRAW),
             rows,
+            action: Action::Write,
             changes,
             unplaced: Box::default(),
             commands: commands.clone(),
@@ -279,8 +315,9 @@ impl Preview {
         }
     }
 
-    /// Takes the files that have no destination, before the check answers.
-    fn without_destination(&mut self, unplaced: Box<[Unplaced]>, cx: &mut Context<Self>) {
+    /// Takes what a plan says besides its changes, before the check answers.
+    fn planned(&mut self, action: Action, unplaced: Box<[Unplaced]>, cx: &mut Context<Self>) {
+        self.action = action;
         self.show(rows(&unplaced, &self.changes, &[]));
         self.unplaced = unplaced;
         cx.notify();
@@ -429,7 +466,7 @@ impl Preview {
                 if !report.applied.is_empty() {
                     cx.emit(Written);
                 }
-                self.show(report_rows(&self.changes, &report));
+                self.show(report_rows(self.action, &self.changes, &report));
                 self.stage = Stage::Done(report);
             }
             Err(error) => self.fail(&error),
@@ -544,21 +581,35 @@ fn files_and_folders(tally: Tally) -> String {
     }
 }
 
-fn title(tally: Tally) -> String {
-    format!("Preview changes to {}", files_and_folders(tally))
-}
-
-fn write_label(tally: Tally) -> String {
-    let folders = || counted(tally.folders, "folder");
-    match tally {
-        Tally { files, folders: 0 } => format!("Write {}", counted(files, "file")),
-        Tally { files: 0, .. } => format!("Rename {}", folders()),
-        Tally { files, .. } => format!("Write {} and rename {}", counted(files, "file"), folders()),
+fn title(action: Action, tally: Tally, unplaced: usize) -> String {
+    // Not "0 files", and true whether or not other chosen files are where they belong already.
+    if tally == Tally::default() && unplaced > 0 {
+        return format!("No destination for {}", counted(unplaced, "file"));
+    }
+    let what = files_and_folders(tally);
+    match action {
+        Action::Write => format!("Preview changes to {what}"),
+        Action::Rename => format!("Preview rename of {what}"),
+        Action::Move => format!("Preview move of {what}"),
+        Action::Copy => format!("Preview copy of {what}"),
     }
 }
 
-fn cannot_be_written(tally: Tally) -> String {
-    let files = || format!("{} cannot be written", counted(tally.files, "file"));
+fn write_label(action: Action, tally: Tally) -> String {
+    let (verb, _) = action.verbs();
+    let folders = || counted(tally.folders, "folder");
+    match tally {
+        Tally { files, folders: 0 } => format!("{verb} {}", counted(files, "file")),
+        Tally { files: 0, .. } => format!("Rename {}", folders()),
+        Tally { files, .. } => {
+            format!("{verb} {} and rename {}", counted(files, "file"), folders())
+        }
+    }
+}
+
+fn cannot_be_written(action: Action, tally: Tally) -> String {
+    let (_, done) = action.verbs();
+    let files = || format!("{} cannot be {done}", counted(tally.files, "file"));
     let folders = || format!("{} cannot be renamed", counted(tally.folders, "folder"));
     match tally {
         Tally { folders: 0, .. } => files(),
@@ -571,9 +622,10 @@ fn leave_out_label(tally: Tally) -> String {
     format!("Leave out {}", files_and_folders(tally))
 }
 
-fn written(tally: Tally) -> String {
+fn written(action: Action, tally: Tally) -> String {
+    let (_, done) = action.verbs();
     let folders = || format!("{} renamed", counted(tally.folders, "folder"));
-    let files = || format!("{} written", counted(tally.files, "file"));
+    let files = || format!("{} {done}", counted(tally.files, "file"));
     match tally {
         Tally { folders: 0, .. } => files(),
         Tally { files: 0, .. } => folders(),
@@ -700,10 +752,10 @@ fn field_rows(change: &TagChange) -> impl Iterator<Item = Row> {
 
 /// How far the write got: the count, the file it stopped at, and the files it never reached. A
 /// write that was stopped names the files written too: no failed file marks where it got to.
-fn report_rows(changes: &ChangeSet, report: &ApplyReport) -> Vec<Row> {
+fn report_rows(action: Action, changes: &ChangeSet, report: &ApplyReport) -> Vec<Row> {
     let path = |path: &Path| Row::File(one_line(&path.display().to_string()).into());
     let applied = report.applied.iter().map(|file| &*file.path);
-    let written = written(changes.tally_of(applied)).into();
+    let written = written(action, changes.tally_of(applied)).into();
     let mut rows = vec![Row::Note(Tone::Plain, written)];
     if report.failed.is_none() && !report.not_attempted.is_empty() {
         rows.extend(report.applied.iter().map(|file| path(&file.path)));

@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 
 use crate::commands::{Answer, Commands, PlanFiles};
-use crate::preview::{self, one_line};
+use crate::preview::{self, Action, one_line};
 use crate::startup::chain;
 use crate::tokens;
 
@@ -98,8 +98,11 @@ fn preview_button(
         .label("Preview")
         .disabled(!ready)
         .on_click(move |_, window, cx| {
-            if let Some(plan) = dialog.read(cx).plan() {
-                preview::open_plan(plan.clone(), &commands, &jobs, window, cx);
+            let state = dialog.read(cx);
+            let asked = state.request.as_ref().ok().zip(state.plan());
+            let asked = asked.map(|(request, plan)| (Action::from(&request.action), plan.clone()));
+            if let Some(asked) = asked {
+                preview::open_plan(asked, &commands, &jobs, window, cx);
             }
         })
 }

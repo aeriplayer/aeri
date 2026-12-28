@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 use super::{NO_FOLDER, Relocate, destination, title};
 use crate::actions::MoveOrRename;
 use crate::testing::{
-    Library, Rig, Rooted, bind_default_keys, click, click_id, labels, press, redraw,
+    Library, Rig, Rooted, bind_default_keys, button, click, click_id, labels, press, redraw,
     rig_with_library,
 };
 use crate::widget::Widget as _;
@@ -182,7 +182,7 @@ fn moves_to(drawn: &[String], path: &Path) -> bool {
 fn previewing(cx: &mut VisualTestContext) -> bool {
     labels(cx)
         .iter()
-        .any(|text| text.starts_with("Preview changes to "))
+        .any(|text| text.starts_with("Preview ") && text.contains(" of "))
 }
 
 /// The entries of the only playlist, each with its file.
@@ -443,8 +443,66 @@ fn a_file_the_check_refuses_reaches_the_preview_with_why(app: &TestAppContext) {
 
     let drawn = labels(cx);
     assert!(
-        drawn.contains(&"2 files cannot be written".to_owned()),
+        drawn.contains(&"2 files cannot be renamed".to_owned()),
         "{drawn:?}"
+    );
+}
+
+/// Previews the chosen kind of the two tracks, and checks what the preview calls it before and
+/// after it is accepted.
+fn preview_calls_it(cx: &mut VisualTestContext, title: &str, accept: &str, result: &str) {
+    click_id(cx, "preview-relocate");
+
+    let drawn = labels(cx);
+    assert!(drawn.contains(&title.to_owned()), "{drawn:?}");
+    assert_eq!(button(cx, "accept-preview").as_deref(), Some(accept));
+
+    click_id(cx, "accept-preview");
+
+    let drawn = labels(cx);
+    assert!(drawn.contains(&result.to_owned()), "{drawn:?}");
+}
+
+#[gpui_kit::test]
+fn the_preview_of_a_rename_says_rename(app: &TestAppContext) {
+    let (_library, cx) = harness(app, &ALBUM);
+    open(cx, 2);
+
+    preview_calls_it(
+        cx,
+        "Preview rename of 2 files",
+        "Rename 2 files",
+        "2 files renamed",
+    );
+}
+
+#[gpui_kit::test]
+fn the_preview_of_a_move_says_move(app: &TestAppContext) {
+    let (_library, cx) = harness(app, &ALBUM);
+    open(cx, 2);
+    click_label(cx, "Move");
+
+    preview_calls_it(
+        cx,
+        "Preview move of 2 files",
+        "Move 2 files",
+        "2 files moved",
+    );
+}
+
+#[gpui_kit::test]
+fn the_preview_of_a_copy_says_copy(app: &TestAppContext) {
+    let (library, cx) = harness(app, &ALBUM);
+    open(cx, 2);
+    click_label(cx, "Copy");
+    let folder = library.directory.path().canonicalize().expect("there");
+    type_folder(cx, &folder);
+
+    preview_calls_it(
+        cx,
+        "Preview copy of 2 files",
+        "Copy 2 files",
+        "2 files copied",
     );
 }
 
@@ -468,7 +526,7 @@ fn a_file_with_no_destination_is_shown_with_why_and_blocks_until_left_out(app: &
             .to_owned(),
     ];
     assert!(drawn.windows(2).any(|rows| rows == why), "{drawn:?}");
-    assert!(drawn.contains(&"1 file cannot be written".to_owned()));
+    assert!(drawn.contains(&"1 file cannot be renamed".to_owned()));
     click_id(cx, "accept-preview");
     assert!(library.path("a.flac").exists());
     // Neither does Enter, which accepts a preview that nothing blocks.
@@ -494,9 +552,14 @@ fn with_no_destination_for_any_file_there_is_nothing_to_leave_out(app: &TestAppC
     );
 
     click_id(cx, "preview-relocate");
+    let drawn = labels(cx);
+    assert!(
+        drawn.contains(&"No destination for 1 file".to_owned()),
+        "{drawn:?}"
+    );
     click_id(cx, "leave-out");
 
-    assert!(labels(cx).contains(&"1 file cannot be written".to_owned()));
+    assert!(labels(cx).contains(&"1 file cannot be renamed".to_owned()));
 }
 
 #[gpui_kit::test]

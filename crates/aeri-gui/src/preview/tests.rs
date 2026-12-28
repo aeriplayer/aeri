@@ -932,29 +932,46 @@ fn a_write_without_a_report_says_why(app: &TestAppContext) {
 
 #[test]
 fn the_counts_agree_with_their_nouns() {
+    use super::Action::{Copy, Move, Rename, Write};
     let tally = |files, folders| Tally { files, folders };
-    assert_eq!(super::title(tally(1, 0)), "Preview changes to 1 file");
-    assert_eq!(super::title(tally(0, 2)), "Preview changes to 2 folders");
-    assert_eq!(super::write_label(tally(2, 0)), "Write 2 files");
-    assert_eq!(super::write_label(tally(0, 1)), "Rename 1 folder");
+    let title = |action, tally| super::title(action, tally, 0);
+    assert_eq!(title(Write, tally(1, 0)), "Preview changes to 1 file");
+    assert_eq!(title(Write, tally(0, 2)), "Preview changes to 2 folders");
+    assert_eq!(title(Move, tally(0, 1)), "Preview move of 1 folder");
     assert_eq!(
-        super::cannot_be_written(tally(2, 0)),
+        super::title(Rename, tally(0, 0), 2),
+        "No destination for 2 files"
+    );
+    assert_eq!(
+        super::title(Rename, tally(1, 0), 1),
+        "Preview rename of 1 file"
+    );
+    assert_eq!(title(Write, tally(0, 0)), "Preview changes to 0 files");
+    assert_eq!(super::write_label(Write, tally(2, 0)), "Write 2 files");
+    assert_eq!(super::write_label(Move, tally(0, 1)), "Rename 1 folder");
+    assert_eq!(
+        super::write_label(Move, tally(2, 1)),
+        "Move 2 files and rename 1 folder"
+    );
+    assert_eq!(
+        super::cannot_be_written(Write, tally(2, 0)),
         "2 files cannot be written"
     );
     assert_eq!(
-        super::cannot_be_written(tally(0, 1)),
+        super::cannot_be_written(Move, tally(0, 1)),
         "1 folder cannot be renamed"
     );
     assert_eq!(
-        super::cannot_be_written(tally(1, 1)),
+        super::cannot_be_written(Write, tally(1, 1)),
         "1 file cannot be written and 1 folder cannot be renamed"
     );
     assert_eq!(
         super::leave_out_label(tally(1, 1)),
         "Leave out 1 file and 1 folder"
     );
-    assert_eq!(super::written(tally(0, 0)), "0 files written");
-    assert_eq!(super::written(tally(0, 1)), "1 folder renamed");
+    assert_eq!(super::written(Write, tally(0, 0)), "0 files written");
+    assert_eq!(super::written(Copy, tally(0, 0)), "0 files copied");
+    assert_eq!(super::written(Move, tally(0, 1)), "1 folder renamed");
     assert_eq!(super::warning(2), "2 other links keep the old tags");
 }
 
