@@ -33,13 +33,13 @@ use crate::{OutputSink, SinkError};
 #[derive(Debug)]
 pub struct CoreAudioSink {
     stream: Option<Stream>,
-    /// How long a pause takes to fade out, and a resume to fade in.
+    /// How long a pause or a flush takes to fade out, and a resume to fade in.
     fade: Duration,
 }
 
 impl CoreAudioSink {
-    /// A sink with no output open; [`configure`](OutputSink::configure) opens it. Pausing
-    /// and resuming fade over `fade`; zero cuts.
+    /// A sink with no output open; [`configure`](OutputSink::configure) opens it. Pausing,
+    /// resuming and flushing fade over `fade`; zero cuts.
     #[must_use]
     pub fn new(fade: Duration) -> Self {
         Self { stream: None, fade }
@@ -135,7 +135,7 @@ impl OutputSink for CoreAudioSink {
         let Stream { writer, device, .. } = self.stream()?;
         if !device.is_alive() {
             // The unit may render on, here or on another device: it gets nothing more to play.
-            writer.flush();
+            writer.silence();
             return Err(SinkError::DeviceLost {
                 source: "CoreAudio reports that the device is no longer alive".into(),
             });
@@ -154,6 +154,10 @@ impl OutputSink for CoreAudioSink {
 
     fn flush(&mut self) {
         if let Some(stream) = &mut self.stream {
+            // A fade would still play what is buffered.
+            if !stream.device.is_alive() {
+                stream.writer.silence();
+            }
             stream.writer.flush();
         }
     }
@@ -232,11 +236,22 @@ mod tests {
         Arc<AtomicBool>,
         Renderer<rtrb::Consumer<f32>>,
     ) {
+        fading_sink(Duration::ZERO)
+    }
+
+    /// [`open_sink`], fading over `fade`.
+    fn fading_sink(
+        fade: Duration,
+    ) -> (
+        CoreAudioSink,
+        Arc<AtomicBool>,
+        Renderer<rtrb::Consumer<f32>>,
+    ) {
         let spec = StreamSpec {
             sample_rate: SampleRate::new(48_000).expect("non-zero"),
             channels: Channels::new(2).expect("non-zero"),
         };
-        let (writer, renderer) = device_bridge(spec, Duration::ZERO);
+        let (writer, renderer) = device_bridge(spec, fade);
         let alive = Arc::new(AtomicBool::new(true));
         let stream = Stream {
             writer,
@@ -246,7 +261,7 @@ mod tests {
         (
             CoreAudioSink {
                 stream: Some(stream),
-                fade: Duration::ZERO,
+                fade,
             },
             alive,
             renderer,
@@ -281,5 +296,25 @@ mod tests {
         renderer.render(&mut out);
 
         assert_eq!(out, [0.0; 4]);
+    }
+
+    #[test]
+    fn a_lost_device_plays_nothing_more_even_with_fades_on() {
+        for noticed_by_a_flush in [false, true] {
+            let (mut sink, alive, mut renderer) = fading_sink(Duration::from_millis(100));
+            assert_eq!(sink.write(&[1.0; 8]).expect("the device is there"), 4);
+            renderer.render(&mut [0.0; 2]);
+            alive.store(false, Ordering::SeqCst);
+
+            if noticed_by_a_flush {
+                sink.flush();
+            } else {
+                assert!(sink.write(&[]).is_err());
+            }
+
+            let mut out = [9.0; 4];
+            renderer.render(&mut out);
+            assert_eq!(out, [0.0; 4], "noticed by a flush: {noticed_by_a_flush}");
+        }
     }
 }

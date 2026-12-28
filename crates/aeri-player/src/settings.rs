@@ -23,8 +23,8 @@ use crate::config_file::{ConfigFile, ConfigFileError};
 /// Where a file goes when the user gives no format.
 const DEFAULT_FILES_FORMAT: &str = r"{albumartist}[ \[{country}\]]/[({date}) ]{album} \[{codec}\]/[{if(gt(totaldiscs, 1), discnumber)}.][{num(tracknumber, 2)} ]{title}";
 
-/// How long a pause and a resume fade when the file does not say, and the longest it may say,
-/// in milliseconds.
+/// How long playback fades when the file does not say, and the longest it may say, in
+/// milliseconds.
 const DEFAULT_FADE_MS: u16 = 120;
 const LONGEST_FADE_MS: u16 = 150;
 
@@ -36,7 +36,7 @@ pub(crate) struct Settings {
     pub(crate) files: Format,
     /// [`files`](Self::files) as written, for a user to change.
     pub(crate) files_text: String,
-    /// How long a pause takes to fade out, and a resume to fade in.
+    /// How long pause, resume, stop, seek and skip take to fade.
     pub(crate) fade: Duration,
 }
 
@@ -230,8 +230,8 @@ fn default_text() -> String {
     );
     let _ = writeln!(text, "format = '{DEFAULT_FILES_FORMAT}'");
     text.push_str(
-        "\n# How long, in milliseconds, a pause takes to fade out and a resume to fade in: 0 to\n\
-         # 150, where 0 cuts. A key left out takes its default.\n\
+        "\n# How long, in milliseconds, pause, resume, stop, seek and skip take to fade: 0 to 150,\n\
+         # where 0 cuts. A key left out takes its default.\n\
          [playback]\n",
     );
     let _ = writeln!(text, "fade_ms = {DEFAULT_FADE_MS}");

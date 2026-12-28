@@ -13,6 +13,7 @@ use aeri_dsp::{Chain, Control, DEFAULT_CHAIN, Registry, TrackStart};
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::fade::FadeIn;
 use crate::{EngineError, EngineEvent, Opener};
 
 /// Position is published at most this often; transitions are published at once.
@@ -22,6 +23,8 @@ const BACKOFF: Duration = Duration::from_millis(5);
 /// How long after the end of a fade the output is still watched: it takes a callback to see the
 /// pause, and its count is that of whole buffers.
 const AFTER_FADE: Duration = Duration::from_millis(100);
+/// The longest to wait for the output to fall silent before closing it, which cuts it off.
+const CLOSE_WITHIN: Duration = Duration::from_millis(250);
 
 /// An error and its causes, innermost last: what a log line should say, since the file name
 /// and the reason are in the sources, not in the top-level message.
@@ -73,7 +76,7 @@ pub(crate) enum Command {
     },
 }
 
-/// The sink, and how long it goes on playing after a pause, fading out.
+/// The sink, and how long it goes on playing after a pause or a flush, fading out.
 pub(crate) struct Output {
     pub(crate) sink: Box<dyn OutputSink>,
     pub(crate) fade: Duration,
@@ -116,6 +119,8 @@ struct Active {
     written: u64,
     pause: Pause,
     end: End,
+    /// Under way after a seek or a start part-way, on into the next track if it gets that far.
+    fade_in: Option<FadeIn>,
 }
 
 /// Whether the track is held, and whether the output may still be fading out.
@@ -210,6 +215,7 @@ impl Active {
             written: 0,
             pause: Pause::No,
             end: End::NotYet,
+            fade_in: None,
         }
     }
 
@@ -302,7 +308,20 @@ impl Playback {
         }
         self.stop_hearing();
         self.flush();
+        self.wait_for_silence();
         self.refresh();
+    }
+
+    /// Waits for a flushed output to fade out, so that closing it does not cut it off. Gives up
+    /// after [`CLOSE_WITHIN`], and at once if the output is lost.
+    fn wait_for_silence(&mut self) {
+        if self.fade.is_zero() {
+            return;
+        }
+        let deadline = Instant::now() + CLOSE_WITHIN;
+        while !self.sink.is_drained() && Instant::now() < deadline && self.sink.write(&[]).is_ok() {
+            thread::sleep(BACKOFF);
+        }
     }
 
     /// Once a pause's fade is over, publishes where it left off, after which the thread waits.
@@ -425,6 +444,10 @@ impl Playback {
         if self.opened.is_some_and(|(open, _)| open == spec) && self.sink.write(&[]).is_ok() {
             self.sink.flush();
         } else {
+            if !self.sink.is_drained() {
+                self.sink.flush();
+                self.wait_for_silence();
+            }
             self.opened = None;
             let negotiated = self.sink.configure(spec)?;
             if negotiated != spec {
@@ -440,7 +463,11 @@ impl Playback {
         self.chain
             .start_track(&TrackStart::new(spec, decoder.replay_gain()));
         self.sink.set_paused(false);
-        self.active = Some(Active::new(track, decoder, from, announce));
+        let mut active = Active::new(track, decoder, from, announce);
+        if !from.is_zero() {
+            active.fade_in = FadeIn::new(self.fade, spec.sample_rate);
+        }
+        self.active = Some(active);
         Ok(())
     }
 
@@ -478,6 +505,7 @@ impl Playback {
         active.block.clear();
         active.offset = 0;
         active.written = 0;
+        active.fade_in = FadeIn::new(self.fade, active.start.rate);
         for (frame, _) in &mut active.announce {
             *frame = 0;
         }
@@ -502,8 +530,11 @@ impl Playback {
                     active.block.clear();
                     active.block.extend_from_slice(block);
                     active.offset = 0;
-                    self.chain
-                        .process(&mut active.block, active.decoder.spec().channels);
+                    let channels = active.decoder.spec().channels;
+                    self.chain.process(&mut active.block, channels);
+                    if let Some(fade_in) = &mut active.fade_in {
+                        fade_in.apply(&mut active.block, usize::from(channels.get()));
+                    }
                 }
                 Ok(None) => return self.end_of_track(),
                 Err(error) => {

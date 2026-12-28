@@ -2,36 +2,40 @@
 //!
 //! The sink owns a [`Writer`]; the platform callback owns a [`Renderer`]. Between them are a
 //! single-producer, single-consumer `rtrb` ring of interleaved samples, holding 200 ms of the
-//! configured spec, and four atomics, each written by one side only, all `Relaxed` but `paused`.
+//! configured spec, and five atomics, each written by one side only, all `Relaxed` but `paused`.
 //! Positions count samples since the bridge was built, with discarded samples counted as consumed.
 //!
 //! - `paused`: the callback fades out and then writes silence and consumes nothing.
-//! - `flush_at`: written by the writer. Nothing before this position may be played.
+//! - `silenced`: the callback writes silence from then on, whatever else it is told. For a device
+//!   that is lost.
+//! - `flush_at`: written by the writer. All before this position is faded out or dropped.
 //! - `read_pos`: written by the callback. The position of the next sample it will consume.
 //! - `underruns`: buffers the callback could not fill, counted only once audio has played since
 //!   the last flush, so the first buffer after a flush or a start is never one.
 //!
 //! # Fades
 //!
-//! The callback keeps the gain itself, so no more state is shared. It ramps down while paused and
-//! up otherwise, linearly, over the length the sink was built with; a fade out is never longer than
-//! what the ring holds, so it reaches silence. Until audio from after the last flush has played,
-//! nothing is sounding: a pause consumes nothing, and playing starts at full level. A flush itself
-//! cuts. At full level, and with a length of zero, samples are copied untouched.
+//! The callback keeps the gain itself, so no more state is shared. It ramps down while paused or
+//! while audio from before a flush is left, and up otherwise, linearly, over the length the sink
+//! was built with; a fade out is never longer than what it has left to play, so it reaches
+//! silence. At silence it consumes nothing more while paused, and drops what is left from before a
+//! flush. Until audio from after the last flush has played, nothing is sounding: it is neither
+//! faded out nor in. At full level, and with a length of zero, samples are copied untouched.
 //!
 //! # Flush without a handshake
 //!
 //! [`Writer::flush`] stores the writer's position into `flush_at` and returns, so new audio may be
-//! written at once. Each render reads the ring's fill level first and `flush_at` second, then
-//! discards up to `flush_at`. `rtrb` publishes samples with release and acquire, so a render that
-//! sees post-flush audio also sees the flush before it: no device buffer mixes pre-flush and
-//! post-flush audio. Swapping the two reads breaks that, and the `loom` model in this module fails.
-//! Frames played are `read_pos - flush_at`, floored at zero, so a flush resets them with no extra
-//! state.
+//! written at once. All that is played from before a flush comes first and, when the callback
+//! still holds some of it on seeing the flush, ends in silence. Each render reads the ring's fill
+//! level first and `flush_at` second. `rtrb` publishes samples with release and acquire, so a
+//! render that sees post-flush audio also sees the flush before it, and finishes with the old
+//! audio before it starts on the new. Swapping the two reads breaks that, and the `loom` model in
+//! this module fails. Frames played are `read_pos - flush_at`, floored at zero, so a flush resets
+//! them with no extra state.
 //!
 //! A resume is stored with release and read with acquire, before the fill level: a render that sees
-//! the resume also sees a flush made before it, and plays nothing from before that flush. The
-//! `loom` model checks this too.
+//! the resume also sees a flush made before it, and does not play on at full level. The `loom`
+//! model checks this too.
 
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -106,6 +110,8 @@ impl RingReader for rtrb::Consumer<f32> {
 #[derive(Debug)]
 struct Shared {
     paused: AtomicBool,
+    /// Written by the [`Writer`], once: the callback plays nothing more.
+    silenced: AtomicBool,
     /// Written by the [`Writer`]: nothing before this position may be played.
     flush_at: AtomicU64,
     /// Written by the [`Renderer`]: the position of the next sample it will consume.
@@ -122,6 +128,7 @@ pub(crate) fn bridge<W: RingWriter, R: RingReader>(
 ) -> (Writer<W>, Renderer<R>) {
     let shared = Arc::new(Shared {
         paused: AtomicBool::new(false),
+        silenced: AtomicBool::new(false),
         flush_at: AtomicU64::new(0),
         read_pos: AtomicU64::new(0),
         underruns: AtomicU64::new(0),
@@ -142,13 +149,12 @@ pub(crate) fn bridge<W: RingWriter, R: RingReader>(
             channels,
             read_pos: 0,
             fade_frames,
-            level: fade_frames,
+            level: None,
         },
     )
 }
 
-/// Builds a device sink's bridge: an `rtrb` ring holding 200 ms of `spec`, pausing and resuming
-/// over `fade`.
+/// Builds a device sink's bridge: an `rtrb` ring holding 200 ms of `spec`, fading over `fade`.
 pub(crate) fn device_bridge(
     spec: StreamSpec,
     fade: Duration,
@@ -189,7 +195,14 @@ impl<W: RingWriter> Writer<W> {
         pushed / self.channels
     }
 
-    /// Makes everything written so far unplayable. New audio may be written at once.
+    /// Makes the callback play nothing more, without a fade: for a device that is lost, which may
+    /// go on rendering, here or on another device. It cannot be undone.
+    pub(crate) fn silence(&self) {
+        self.shared.silenced.store(true, Ordering::Relaxed);
+    }
+
+    /// Makes everything written so far unplayable, but for the fade out of what is sounding. New
+    /// audio may be written at once.
     pub(crate) fn flush(&mut self) {
         self.flush_at = self.written;
         self.shared.flush_at.store(self.written, Ordering::Relaxed);
@@ -229,8 +242,10 @@ pub(crate) struct Renderer<R> {
     read_pos: u64,
     /// The length of a whole fade, in frames. Zero switches fading off.
     fade_frames: u32,
-    /// Where the gain is, in frames of fade from silence: `fade_frames` is full level.
-    level: u32,
+    /// Where the gain is, in frames of fade from silence: `fade_frames` is full level. `None`
+    /// until audio from after the last flush has played: nothing is sounding, so there is nothing
+    /// to fade out, and what comes next starts at full level.
+    level: Option<u32>,
 }
 
 impl<R: RingReader> Renderer<R> {
@@ -238,75 +253,117 @@ impl<R: RingReader> Renderer<R> {
     ///
     /// Real-time safe: no allocation, locking, blocking, or panicking.
     pub(crate) fn render(&mut self, out: &mut [f32]) {
+        if self.shared.silenced.load(Ordering::Relaxed) {
+            out.fill(0.0);
+            return;
+        }
         let paused = self.shared.paused.load(Ordering::Acquire);
         // The ring's fill level must be read before `flush_at`.
-        let available = self.ring.available();
+        let mut available = self.ring.available();
         let flush_at = self.shared.flush_at.load(Ordering::Relaxed);
-        let stale = usize::try_from(flush_at.saturating_sub(self.read_pos)).unwrap_or(usize::MAX);
-        let skipped = self.ring.skip(stale.min(available));
-        let available = available.saturating_sub(skipped);
-        self.read_pos = self.read_pos.saturating_add(skipped as u64);
-
-        // Audio has played since the last flush. Without any, nothing is sounding: there is
-        // nothing to fade out, and what comes next starts at full level.
         let playing = self.read_pos > flush_at;
-        if !playing {
-            self.level = if paused { 0 } else { self.fade_frames };
+        // Nothing has played since the last flush.
+        if self.read_pos == flush_at {
+            self.level = None;
         }
 
-        // A fade out is never longer than what is buffered, so it always reaches silence.
-        let buffered = u32::try_from(available / self.channels).unwrap_or(u32::MAX);
-        let fade_out = self.level.min(buffered);
-        let most = if paused {
-            fade_out as usize * self.channels
-        } else {
-            available
-        };
         let wanted = out.len() - out.len() % self.channels;
-        let take = most.min(wanted) / self.channels * self.channels;
-        // Clamped to `out.len()`, so the split cannot panic.
-        let (head, tail) = out.split_at_mut(take.min(out.len()));
-        let popped = self.ring.pop_into(head);
-        if let Some(unfilled) = head.get_mut(popped..) {
-            unfilled.fill(0.0);
-        }
-        tail.fill(0.0);
-        let frames = u32::try_from(popped / self.channels).unwrap_or(u32::MAX);
-        if paused {
-            self.ramp_down(head, fade_out, frames);
-        } else {
-            self.ramp_up(head, frames);
+        let mut filled = 0;
+        if self.read_pos < flush_at {
+            let stale = usize::try_from(flush_at - self.read_pos).unwrap_or(usize::MAX);
+            let mut stale = stale.min(available);
+            if let Some(level) = self.level {
+                let left = level.min(self.frames_in(stale));
+                let take = (left as usize * self.channels).min(wanted);
+                filled = self.pop_faded(out, take, Some(left));
+                available = available.saturating_sub(filled);
+                stale = stale.saturating_sub(filled);
+            }
+            // Nothing more of it can be heard: what is left is dropped.
+            if matches!(self.level, None | Some(0)) {
+                let skipped = self.ring.skip(stale);
+                available = available.saturating_sub(skipped);
+                self.read_pos = self.read_pos.saturating_add(skipped as u64);
+            }
+            if self.read_pos >= flush_at {
+                self.level = None;
+            }
         }
 
-        self.read_pos = self.read_pos.saturating_add(popped as u64);
+        // What follows the flush, once all before it is gone.
+        if self.read_pos >= flush_at {
+            let rest = out.get_mut(filled..).unwrap_or_default();
+            let (most, fade_out) = if paused {
+                // A fade out is never longer than what is buffered, so it always reaches silence.
+                let left = self.level.unwrap_or(0).min(self.frames_in(available));
+                (left as usize * self.channels, Some(left))
+            } else {
+                (available, None)
+            };
+            let take = most.min(wanted - filled);
+            filled += self.pop_faded(rest, take, fade_out);
+        }
+        out.get_mut(filled..).unwrap_or_default().fill(0.0);
+
         self.shared.read_pos.store(self.read_pos, Ordering::Relaxed);
-        if !paused && popped < out.len() && playing {
+        if !paused && filled < out.len() && playing {
             self.shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The whole frames in `samples`.
+    fn frames_in(&self, samples: usize) -> u32 {
+        u32::try_from(samples / self.channels).unwrap_or(u32::MAX)
+    }
+
+    /// Pops the whole frames of up to `take` samples into the front of `out`, going down if
+    /// `fade_out` says how many frames are left of a fade out, and up otherwise. Returns how many
+    /// samples it popped.
+    fn pop_faded(&mut self, out: &mut [f32], take: usize, fade_out: Option<u32>) -> usize {
+        let take = take.min(out.len()) / self.channels * self.channels;
+        let head = out.get_mut(..take).unwrap_or_default();
+        let popped = self.ring.pop_into(head);
+        let head = head.get_mut(..popped).unwrap_or_default();
+        let frames = self.frames_in(popped);
+        match fade_out {
+            Some(left) => self.ramp_down(head, left, frames),
+            None => self.ramp_up(head, frames),
+        }
+        self.read_pos = self.read_pos.saturating_add(popped as u64);
+        popped
     }
 
     /// Scales the first `frames` frames of a fade out that has `left` frames to go, from the
     /// present level to silence.
     fn ramp_down(&mut self, head: &mut [f32], left: u32, frames: u32) {
+        let Some(level) = self.level else {
+            return;
+        };
         let whole = u64::from(self.fade_frames) * u64::from(left);
         for (to_go, frame) in (0..left).rev().zip(head.chunks_exact_mut(self.channels)) {
-            scale(frame, gain(u64::from(self.level) * u64::from(to_go), whole));
+            scale(frame, gain(u64::from(level) * u64::from(to_go), whole));
         }
         let to_go = u64::from(left.saturating_sub(frames));
-        self.level = (u64::from(self.level) * to_go)
-            .checked_div(u64::from(left))
-            .and_then(|level| u32::try_from(level).ok())
-            .unwrap_or(0);
+        self.level = Some(
+            (u64::from(level) * to_go)
+                .checked_div(u64::from(left))
+                .and_then(|level| u32::try_from(level).ok())
+                .unwrap_or(0),
+        );
     }
 
     /// Scales `frames` frames rising from the present level. At full level they are untouched.
     fn ramp_up(&mut self, head: &mut [f32], frames: u32) {
-        let below = self.fade_frames.saturating_sub(self.level);
+        if frames == 0 {
+            return;
+        }
+        let level = self.level.unwrap_or(self.fade_frames);
+        let below = self.fade_frames.saturating_sub(level);
         for (step, frame) in (1..=below).zip(head.chunks_exact_mut(self.channels)) {
-            let part = u64::from(self.level + step);
+            let part = u64::from(level + step);
             scale(frame, gain(part, u64::from(self.fade_frames)));
         }
-        self.level += below.min(frames);
+        self.level = Some(level + below.min(frames));
     }
 }
 
@@ -636,6 +693,108 @@ mod tests {
     }
 
     #[test]
+    fn a_flush_ramps_old_audio_to_silence_then_new_audio_starts_at_full_level() {
+        let (mut writer, mut renderer) = fading(4);
+        writer.write(&[1.0; 12]);
+        assert_eq!(rendered(&mut renderer), [1.0; 2]);
+
+        writer.flush();
+        writer.write(&[0.5, 0.6]);
+
+        assert_eq!(rendered(&mut renderer), [0.75, 0.5, 0.25]);
+        assert_eq!(writer.frames_played(), 0);
+        assert_eq!(rendered(&mut renderer), [0.0, 0.5, 0.6, 0.0]);
+        assert_eq!(writer.frames_played(), 2);
+        assert!(writer.is_drained());
+        assert_eq!(writer.take_underruns(), None);
+    }
+
+    #[test]
+    fn a_second_flush_during_a_fade_continues_down() {
+        let (mut writer, mut renderer) = fading(4);
+        writer.write(&[1.0; 12]);
+        assert_eq!(rendered(&mut renderer), [1.0]);
+        writer.flush();
+        assert_eq!(rendered(&mut renderer), [0.75, 0.5]);
+
+        writer.write(&[1.0; 4]);
+        writer.flush();
+        writer.write(&[0.5]);
+
+        assert_eq!(rendered(&mut renderer), [0.25, 0.0, 0.5]);
+        assert!(writer.is_drained());
+    }
+
+    #[test]
+    fn a_flush_over_little_old_audio_still_reaches_silence() {
+        let (mut writer, mut renderer) = fading(8);
+        writer.write(&[1.0; 4]);
+        assert_eq!(rendered(&mut renderer), [1.0; 2]);
+
+        writer.flush();
+
+        assert_eq!(rendered(&mut renderer), [0.5, 0.0, 0.0]);
+        assert!(writer.is_drained());
+        assert_eq!(writer.take_underruns(), None);
+    }
+
+    #[test]
+    fn a_flush_while_paused_is_silent() {
+        let (mut writer, mut renderer) = fading(4);
+        writer.write(&[1.0; 12]);
+        assert_eq!(rendered(&mut renderer), [1.0]);
+        writer.set_paused(true);
+        assert_eq!(rendered(&mut renderer), [0.75, 0.5, 0.25, 0.0]);
+
+        writer.flush();
+
+        assert_eq!(rendered(&mut renderer), [0.0; 4]);
+        assert!(writer.is_drained());
+    }
+
+    #[test]
+    fn a_flush_part_way_through_a_pause_continues_down() {
+        let (mut writer, mut renderer) = fading(4);
+        writer.write(&[1.0; 12]);
+        assert_eq!(rendered(&mut renderer), [1.0]);
+        writer.set_paused(true);
+        assert_eq!(rendered(&mut renderer), [0.75, 0.5]);
+
+        writer.flush();
+
+        assert_eq!(rendered(&mut renderer), [0.25, 0.0, 0.0]);
+        assert!(writer.is_drained());
+    }
+
+    #[test]
+    fn audio_flushed_before_it_sounded_is_dropped_without_a_fade() {
+        let (mut writer, mut renderer) = fading(4);
+        writer.write(&[1.0; 8]);
+        assert_eq!(rendered(&mut renderer), [1.0]);
+        writer.flush();
+        assert_eq!(rendered(&mut renderer), [0.75, 0.5, 0.25, 0.0]);
+        writer.write(&[1.0; 8]);
+
+        writer.flush();
+        writer.write(&[0.5; 2]);
+
+        assert_eq!(rendered(&mut renderer), [0.5; 2]);
+    }
+
+    #[test]
+    fn a_silenced_callback_plays_nothing_more() {
+        let (mut writer, mut renderer) = fading(4);
+        writer.write(&[1.0; 8]);
+        assert_eq!(rendered(&mut renderer), [1.0]);
+
+        writer.silence();
+
+        assert_eq!(rendered(&mut renderer), [0.0; 4]);
+        assert_eq!(rendered(&mut renderer), [0.0; 4]);
+        assert_eq!(writer.take_underruns(), None);
+    }
+
+    #[test]
     fn a_flush_discards_buffered_audio_but_not_what_follows_it() {
         let (mut writer, mut renderer) = stereo(8);
         writer.write(&ramp(1, 4));
@@ -811,6 +970,38 @@ mod loom_model {
             let played: Vec<f32> = buffers.concat();
             let new: Vec<f32> = played.iter().copied().filter(|&s| s >= 10.0).collect();
             assert_eq!(new, [10.0, 11.0], "played {played:?}");
+        });
+    }
+
+    #[test]
+    fn all_that_plays_from_before_a_flush_comes_first_and_ends_in_silence() {
+        loom::model(|| {
+            let ring = ModelRing::new(5);
+            let (mut writer, mut renderer) = bridge((ring.clone(), ring), 1, 2);
+            writer.write(&[1.0; 4]);
+            let mut played = Vec::new();
+            let mut render = |frames| {
+                let mut out = vec![9.0; frames];
+                renderer.render(&mut out);
+                played.extend(out);
+            };
+            render(1);
+
+            let producer = loom::thread::spawn(move || {
+                writer.flush();
+                writer.write(&[10.0]);
+            });
+            // One frame at a time until the flush is surely seen, so that some old audio is left.
+            render(1);
+            producer.join().expect("the producer does not panic");
+            render(4);
+
+            let new = played.iter().position(|&sample| sample >= 10.0);
+            let (old, rest) = played.split_at(new.expect("new audio is never lost"));
+            assert!(old.windows(2).all(|pair| pair[0] >= pair[1]), "{played:?}");
+            assert_eq!(old.last(), Some(&0.0), "old audio was cut off: {played:?}");
+            let audible: Vec<f32> = rest.iter().copied().filter(|&s| s != 0.0).collect();
+            assert_eq!(audible, [10.0], "{played:?}");
         });
     }
 

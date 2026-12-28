@@ -37,6 +37,11 @@ pub trait OutputSink: Send {
     fn set_paused(&mut self, paused: bool);
 
     /// Discards everything buffered but not yet played (seek, stop, track skip).
+    ///
+    /// A sink may fade out what is sounding first, consuming while it does: what is written
+    /// next is then played after it, at full level, and [`is_drained`](Self::is_drained) stays
+    /// false until the fade is over. A sink that has faded out a pause, or whose device is
+    /// lost, plays nothing more of what was buffered.
     fn flush(&mut self);
 
     /// Frames handed to the device since the last `configure` or `flush`.
