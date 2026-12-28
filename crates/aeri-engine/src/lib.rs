@@ -11,6 +11,7 @@
 
 mod error;
 mod event;
+mod fade;
 mod guard;
 mod playback;
 
@@ -72,8 +73,10 @@ impl Drop for Inner {
 
 impl Engine {
     /// Starts the playback thread, which takes ownership of `sink`. `fade` is how long `sink`
-    /// takes to fade out a pause: the thread works on for that long, so that the published
-    /// position is where the sound stopped. Zero for a sink that does not fade.
+    /// takes to fade out a pause or a flush, and how long the engine fades in after a seek and
+    /// on a start part-way. After a pause the thread works on for that long, so that the
+    /// published position is where the sound stopped, and before it closes the output it waits
+    /// up to a quarter of a second for it to fall silent. Zero cuts.
     ///
     /// Events go to `events`, converted with `E::from`, so an owner can pass the sender of
     /// its own inbox. The channel is unbounded, so the playback thread never waits on a
@@ -143,8 +146,8 @@ impl Engine {
         })
     }
 
-    /// Starts the playback thread on this platform's default output device, pausing and
-    /// resuming over `fade`.
+    /// Starts the playback thread on this platform's default output device, fading over `fade`
+    /// as for [`spawn`](Self::spawn).
     ///
     /// # Errors
     ///

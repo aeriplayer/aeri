@@ -45,13 +45,13 @@ const FLAGS: StreamFlags = StreamFlags::AUTOCONNECT
 #[derive(Debug)]
 pub struct PipeWireSink {
     stream: Option<Stream>,
-    /// How long a pause takes to fade out, and a resume to fade in.
+    /// How long a pause or a flush takes to fade out, and a resume to fade in.
     fade: Duration,
 }
 
 impl PipeWireSink {
-    /// A sink with no output open; [`configure`](OutputSink::configure) opens it. Pausing
-    /// and resuming fade over `fade`; zero cuts.
+    /// A sink with no output open; [`configure`](OutputSink::configure) opens it. Pausing,
+    /// resuming and flushing fade over `fade`; zero cuts.
     #[must_use]
     pub fn new(fade: Duration) -> Self {
         Self { stream: None, fade }
@@ -163,9 +163,10 @@ impl OutputSink for PipeWireSink {
 
     fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
         let stream = self.stream()?;
-        if let Some(message) = stream.lost() {
+        if let Some(message) = stream.lost().map(str::to_owned) {
+            stream.writer.silence();
             return Err(SinkError::DeviceLost {
-                source: Box::new(io::Error::other(message.to_owned())),
+                source: Box::new(io::Error::other(message)),
             });
         }
         if let Some(underruns) = stream.writer.take_underruns() {
@@ -182,6 +183,10 @@ impl OutputSink for PipeWireSink {
 
     fn flush(&mut self) {
         if let Some(stream) = &mut self.stream {
+            // A fade would still play what is buffered.
+            if stream.lost().is_some() {
+                stream.writer.silence();
+            }
             stream.writer.flush();
         }
     }
@@ -372,7 +377,7 @@ fn frame_bytes(spec: StreamSpec) -> i32 {
 /// `bytes` and returns how many bytes it wrote.
 ///
 /// Real-time safe: no allocation, locking, blocking, or panicking. One
-/// render per buffer keeps the bridge's guarantee that no buffer mixes old and new audio.
+/// render per buffer, so that the bridge sees each one whole.
 fn fill<R: RingReader>(
     renderer: &mut Renderer<R>,
     bytes: &mut [u8],
@@ -575,6 +580,31 @@ mod tests {
 
         assert_lost(sink.write(&[0.0; 2]), "node was destroyed");
         assert_lost(sink.write(&[0.0; 2]), "node was destroyed");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "pipewire's channel opens a pipe")]
+    fn a_lost_device_plays_nothing_more_even_with_fades_on() {
+        for noticed_by_a_flush in [false, true] {
+            let (mut sink, events, _) = streaming_sink();
+            let (writer, mut renderer) = device_bridge(spec(2), Duration::from_millis(100));
+            sink.stream.as_mut().expect("streaming").writer = writer;
+            assert_eq!(sink.write(&[1.0; 8]).expect("streaming"), 4);
+            renderer.render(&mut [0.0; 2]);
+            events
+                .send(Event::Failed("node was destroyed".into()))
+                .expect("the sink listens");
+
+            if noticed_by_a_flush {
+                sink.flush();
+            } else {
+                assert!(sink.write(&[]).is_err());
+            }
+
+            let mut out = [9.0; 4];
+            renderer.render(&mut out);
+            assert_eq!(out, [0.0; 4], "noticed by a flush: {noticed_by_a_flush}");
+        }
     }
 
     #[test]

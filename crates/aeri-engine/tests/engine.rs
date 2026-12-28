@@ -6,7 +6,9 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::time::{Duration, SystemTime};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime};
 
     use aeri_audio::{FakeSink, FakeSinkObserver, OutputSink, SinkCall, SinkError};
     use aeri_core::{
@@ -1837,5 +1839,250 @@ mod tests {
     #[tokio::test]
     async fn the_default_engine_plays_a_real_mp3_to_the_end() {
         plays_to_the_end("sine.mp3").await;
+    }
+
+    /// 441 frames at 44.1 kHz.
+    const FADE: Duration = Duration::from_millis(10);
+
+    /// An engine that fades over `fade`, over a sink that does not.
+    fn engine_fading(
+        sink: impl OutputSink + 'static,
+        fade: Duration,
+    ) -> (Engine, watch::Receiver<PlaybackState>, Events) {
+        let (events, received) = mpsc::unbounded_channel();
+        let engine = Engine::spawn_with(
+            Box::new(sink),
+            fade,
+            events,
+            Box::new(aeri_engine::fake_open),
+        )
+        .expect("the playback thread starts");
+        let state = engine.subscribe();
+        (engine, state, received)
+    }
+
+    /// What `sine.flac` decodes to from where a seek to `at` lands.
+    fn decoded_from(at: Duration) -> Vec<f32> {
+        let mut decoder = aeri_engine::fake_open(&track("sine.flac", "").source).expect("decodes");
+        decoder.seek(at).expect("seeks");
+        let mut samples = Vec::new();
+        while let Some(block) = decoder.next_block().expect("decodes cleanly") {
+            samples.extend_from_slice(block);
+        }
+        samples
+    }
+
+    /// `samples` of stereo audio, rising linearly over [`FADE`].
+    fn faded_in(samples: &[f32]) -> Vec<f32> {
+        (1_u16..)
+            .zip(samples.chunks(2))
+            .flat_map(|(frame, pair)| scaled(pair, f32::from(frame.min(441)) / 441.0))
+            .collect()
+    }
+
+    /// Each sample is as expected, to within the steps a gain is made of.
+    #[track_caller]
+    fn assert_close(played: &[f32], expected: &[f32]) {
+        assert_eq!(played.len(), expected.len());
+        for (index, (played, expected)) in played.iter().zip(expected).enumerate() {
+            assert!(
+                (played - expected).abs() <= 1.0e-4,
+                "sample {index}: {played} is not {expected}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_seek_fades_in() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine_fading(sink, FADE);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+
+        let to = Duration::from_millis(500);
+        engine.seek(to).await.expect("the fixture seeks");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_close(&observer.played_since_flush(), &faded_in(&decoded_from(to)));
+    }
+
+    #[tokio::test]
+    async fn a_start_part_way_fades_in() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine_fading(sink, FADE);
+        let at = Duration::from_millis(500);
+
+        engine
+            .play_from(track("sine.flac", "one"), at)
+            .await
+            .expect("the fixture plays");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_close(&observer.played(), &faded_in(&decoded_from(at)));
+    }
+
+    #[tokio::test]
+    async fn a_track_played_from_its_start_does_not_fade_in() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine_fading(sink, FADE);
+
+        engine
+            .play_from(track("sine.flac", "one"), Duration::ZERO)
+            .await
+            .expect("the fixture plays");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_eq!(bits(&observer.played()), bits(&decoded("sine.flac")));
+    }
+
+    /// Like a device sink fading out a flush: once flushed it is not drained until `over`.
+    struct Lingering {
+        inner: FakeSink,
+        flushed: bool,
+        over: Arc<AtomicBool>,
+    }
+
+    impl OutputSink for Lingering {
+        fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
+            self.flushed = false;
+            self.inner.configure(requested)
+        }
+
+        fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
+            self.inner.write(interleaved)
+        }
+
+        fn set_paused(&mut self, paused: bool) {
+            self.inner.set_paused(paused);
+        }
+
+        fn flush(&mut self) {
+            self.flushed = true;
+            self.inner.flush();
+        }
+
+        fn frames_played(&self) -> u64 {
+            self.inner.frames_played()
+        }
+
+        fn is_drained(&self) -> bool {
+            (!self.flushed || self.over.load(Ordering::SeqCst)) && self.inner.is_drained()
+        }
+    }
+
+    /// A held engine playing "one" into a sink whose fade lasts until the flag is set.
+    async fn lingering() -> (Engine, FakeSinkObserver, Arc<AtomicBool>) {
+        let (inner, observer) = held_sink();
+        let over = Arc::new(AtomicBool::new(false));
+        let sink = Lingering {
+            inner,
+            flushed: false,
+            over: Arc::clone(&over),
+        };
+        let (engine, _state, _events) = engine_fading(sink, FADE);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        (engine, observer, over)
+    }
+
+    /// The longest the engine waits for an output to fall silent.
+    const DEADLINE: Duration = Duration::from_millis(250);
+
+    /// Drops the engine on a thread of its own, and says how long that took.
+    fn quit(engine: Engine) -> thread::JoinHandle<Duration> {
+        thread::Builder::new()
+            .name("test-quit".into())
+            .spawn(move || {
+                let started = Instant::now();
+                drop(engine);
+                started.elapsed()
+            })
+            .expect("the thread starts")
+    }
+
+    #[tokio::test]
+    async fn quitting_flushes_and_waits_for_the_fade_before_closing() {
+        let (engine, observer, over) = lingering().await;
+
+        let quitting = quit(engine);
+        // Proving that nothing happens needs a span of time in which it could have.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(flushes(&observer), 1);
+        assert!(!quitting.is_finished());
+
+        over.store(true, Ordering::SeqCst);
+        let took = quitting.join().expect("the engine drops");
+        assert!(took < DEADLINE, "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn quitting_gives_up_on_a_stalled_output_at_the_deadline() {
+        let (engine, _observer, _over) = lingering().await;
+
+        let took = quit(engine).join().expect("the engine drops");
+
+        assert!(took >= DEADLINE, "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn quitting_does_not_wait_for_a_lost_output() {
+        let (engine, observer, _over) = lingering().await;
+        observer.lose();
+
+        let took = quit(engine).join().expect("the engine drops");
+
+        assert!(took < DEADLINE, "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn a_skip_to_another_format_waits_for_the_fade_before_reopening() {
+        let (engine, observer, over) = lingering().await;
+
+        let skip = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.play(track("sine-48k.flac", "two")).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(flushes(&observer), 1);
+        assert_eq!(configures(&observer), [spec(44_100)]);
+
+        over.store(true, Ordering::SeqCst);
+        skip.await.expect("no panic").expect("the fixture plays");
+        assert_eq!(configures(&observer), [spec(44_100), spec(48_000)]);
+    }
+
+    #[tokio::test]
+    async fn a_skip_to_another_format_gives_up_on_a_stalled_output_at_the_deadline() {
+        let (engine, observer, _over) = lingering().await;
+        let started = Instant::now();
+
+        engine
+            .play(track("sine-48k.flac", "two"))
+            .await
+            .expect("the fixture plays");
+
+        assert!(started.elapsed() >= DEADLINE);
+        assert_eq!(configures(&observer), [spec(44_100), spec(48_000)]);
+    }
+
+    #[tokio::test]
+    async fn a_skip_within_a_format_does_not_wait() {
+        let (engine, observer, _over) = lingering().await;
+        let started = Instant::now();
+
+        engine
+            .play(track("sine.flac", "two"))
+            .await
+            .expect("the fixture plays");
+
+        assert!(started.elapsed() < DEADLINE);
+        assert_eq!(configures(&observer), [spec(44_100)]);
     }
 }

@@ -276,8 +276,8 @@ impl Player {
         self.settings.files_text.clone()
     }
 
-    /// How long a pause takes to fade out, and a resume to fade in: `fade_ms` in the
-    /// `[playback]` section of the settings.
+    /// How long pause, resume, stop, seek and skip take to fade: `fade_ms` in the `[playback]`
+    /// section of the settings.
     #[must_use]
     pub fn fade(&self) -> Duration {
         self.settings.fade
