@@ -55,7 +55,7 @@ divan = { package = "codspeed-divan-compat", version = "6.0.0", default-features
 ebur128 = { version = "0.1.11", default-features = false }
 fastrand = { version = "2.5.0", default-features = false }
 fs-err = { version = "3.3.2", default-features = false }
-gpui-kit = { version = "=1.0.0", default-features = false, features = [
+gpui-kit = { version = "=1.1.0", default-features = false, features = [
     "assets",
     "component",
     "gpui-pre",
