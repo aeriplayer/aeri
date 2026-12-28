@@ -28,7 +28,7 @@ use crate::paths::on_reader_thread;
 use crate::persist;
 use crate::replay_gain::{ReplayGainPlan, ReplayGainReport};
 use crate::searcher::Searcher;
-use crate::settings::{self, Settings};
+use crate::settings::{self, Loaded, SettingsChange, SettingsState, SettingsThread};
 use crate::state::{PlayerState, Seek};
 
 /// A cheap, cloneable handle to the player thread.
@@ -41,7 +41,7 @@ pub struct Player {
     state: watch::Receiver<PlayerState>,
     playback: watch::Receiver<PlaybackState>,
     jobs: watch::Receiver<Arc<[Job]>>,
-    settings: Arc<Settings>,
+    settings: SettingsThread,
     analyzer: Analyzer,
     /// Last, so that the library's writer is joined after the player thread has queued its final
     /// writes.
@@ -68,15 +68,6 @@ pub struct PlayerConfig {
     pub settings: PathBuf,
 }
 
-/// The settings of a player for tests: the fake sink does not fade, so the engine waits for none.
-#[cfg(feature = "test-util")]
-fn without_fades() -> Settings {
-    Settings {
-        fade: Duration::ZERO,
-        ..Settings::with_fallbacks(Fallbacks::defaults())
-    }
-}
-
 impl PlayerConfig {
     /// A config for the database at `database` and the settings file at `settings`.
     #[must_use]
@@ -86,6 +77,17 @@ impl PlayerConfig {
             settings: settings.into(),
         }
     }
+}
+
+/// Where the settings of a player for tests are, when the test names no file. A file that is
+/// not there yet is written first, with no fades: the fake sink does not fade.
+#[cfg(feature = "test-util")]
+fn settings_beside(database: &Path) -> Result<PathBuf, settings::SettingsError> {
+    let mut path = database.as_os_str().to_owned();
+    path.push(".config.toml");
+    let path = PathBuf::from(path);
+    crate::config_file::ConfigFile::open(&path, "[playback]\nfade_ms = 0\n")?;
+    Ok(path)
 }
 
 #[derive(Debug)]
@@ -130,7 +132,7 @@ impl Player {
         let settings = settings::load(&settings);
         let lock = DatabaseLock::acquire(&database)?;
         let settings = settings?;
-        let fade = settings.fade;
+        let fade = settings.parsed.fade();
         Self::start(
             lock,
             settings,
@@ -142,7 +144,8 @@ impl Player {
 
     /// Starts a player over an in-memory sink and in-memory decoders, with a given
     /// shuffle seed and the database at `database`, for tests. Tracks are the fixture names
-    /// `aeri_engine::fake_open` knows.
+    /// `aeri_engine::fake_open` knows. Its settings file is beside the database, named after
+    /// it with `.config.toml` added, and is created holding no fades and every other default.
     ///
     /// # Errors
     ///
@@ -153,9 +156,27 @@ impl Player {
         seed: u64,
         database: &Path,
     ) -> Result<Self, PlayerError> {
+        Self::with_fake_sink_and_settings(sink, seed, database, &settings_beside(database)?)
+    }
+
+    /// As [`with_fake_sink`](Self::with_fake_sink), but with the settings in the file at
+    /// `settings`, which is created with the defaults when there is none. The fake sink does
+    /// not fade, so the engine waits for no fade whatever the file says.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open).
+    #[cfg(feature = "test-util")]
+    pub fn with_fake_sink_and_settings(
+        sink: aeri_engine::FakeSink,
+        seed: u64,
+        database: &Path,
+        settings: &Path,
+    ) -> Result<Self, PlayerError> {
+        let lock = DatabaseLock::acquire(database)?;
         Self::start(
-            DatabaseLock::acquire(database)?,
-            without_fades(),
+            lock,
+            settings::load(settings)?,
             |events| {
                 let open = Box::new(aeri_engine::fake_open);
                 Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
@@ -180,9 +201,10 @@ impl Player {
     ) -> Result<Self, PlayerError> {
         let open = Arc::new(open);
         let for_engine = Arc::clone(&open);
+        let lock = DatabaseLock::acquire(database)?;
         Self::start(
-            DatabaseLock::acquire(database)?,
-            without_fades(),
+            lock,
+            settings::load(&settings_beside(database)?)?,
             |events| {
                 let open = Box::new(move |source: &aeri_core::Source| for_engine(source));
                 Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
@@ -194,14 +216,14 @@ impl Player {
 
     fn start(
         lock: DatabaseLock,
-        settings: Settings,
+        settings: Loaded,
         make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
         analyzer: Analyzer,
         seed: u64,
     ) -> Result<Self, PlayerError> {
         let (inbox, receiver) = mpsc::unbounded_channel();
         let library = Library::open(lock.database(), inbox.clone())?;
-        let restored = persist::restore(seed, library.session()?, &settings.fallbacks);
+        let restored = persist::restore(seed, library.session()?, &settings.parsed.fallbacks);
         let engine = make_engine(inbox.clone())?;
         let playback = engine.subscribe();
         let (volume, replay_gain, resume) = (
@@ -215,8 +237,9 @@ impl Player {
         if replay_gain != ReplayGainMode::default() {
             block_on(engine.set_replay_gain(replay_gain))?;
         }
-        if !settings.crossfade.is_zero() {
-            block_on(engine.set_crossfade(settings.crossfade))?;
+        let crossfade = settings.parsed.crossfade();
+        if !crossfade.is_zero() {
+            block_on(engine.set_crossfade(crossfade))?;
         }
         let (publisher, state) = watch::channel(Actor::snapshot(
             &restored.sequence,
@@ -244,7 +267,7 @@ impl Player {
             state,
             playback,
             jobs,
-            settings: Arc::new(settings),
+            settings: SettingsThread::spawn(settings).map_err(PlayerError::Spawn)?,
             analyzer,
             library,
             lock: Arc::new(lock),
@@ -271,21 +294,21 @@ impl Player {
     /// The fallback table the settings define, for frontends to parse formats and queries with.
     #[must_use]
     pub fn fallbacks(&self) -> Fallbacks {
-        self.settings.fallbacks.clone()
+        self.settings.running().fallbacks.clone()
     }
 
     /// The format that names files when the user gives none: `format` in the `[files]` section
     /// of the settings.
     #[must_use]
     pub fn files_format(&self) -> Format {
-        self.settings.files.clone()
+        self.settings.files()
     }
 
     /// [`files_format`](Self::files_format) as the settings write it, for a frontend that lets
     /// the user change it. Parsing it with [`fallbacks`](Self::fallbacks) gives the format.
     #[must_use]
     pub fn files_format_text(&self) -> String {
-        self.settings.files_text.clone()
+        self.settings.files_format()
     }
 
     /// How long a track that ends by itself overlaps the next: `crossfade_seconds` in the
@@ -293,14 +316,47 @@ impl Player {
     /// track of an album whatever this is.
     #[must_use]
     pub fn crossfade(&self) -> Duration {
-        self.settings.crossfade
+        self.settings.running().crossfade()
     }
 
     /// How long pause, resume, stop, seek and skip take to fade: `fade_ms` in the `[playback]`
     /// section of the settings.
     #[must_use]
     pub fn fade(&self) -> Duration {
-        self.settings.fade
+        self.settings.running().fade()
+    }
+
+    /// The settings: those saved in `config.toml`, those the player goes by, and what is
+    /// wrong with the file, if anything.
+    #[must_use]
+    pub fn settings(&self) -> watch::Receiver<SettingsState> {
+        self.settings.subscribe()
+    }
+
+    /// Writes `change` to the settings file, keeping its comments, and then publishes it on
+    /// [`settings`](Self::settings). A new file name format is used from then on; every other
+    /// change takes effect when aeri is next started.
+    ///
+    /// The change is saved even when this future is dropped, once it has been polled.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::SettingsNotSaved`] when the changed file would not be valid, the file
+    /// has been written by something else since it was read, or it cannot be written;
+    /// [`PlayerError::SettingsProblem`] while the file has a problem. Nothing is changed.
+    pub async fn change_setting(&self, change: SettingsChange) -> Result<(), PlayerError> {
+        self.settings.change(change).await
+    }
+
+    /// Reads the settings file again, after it has been changed outside aeri, and publishes
+    /// what it says on [`settings`](Self::settings). A file that cannot be read or is not
+    /// valid is published as the problem, and the settings stay as they were.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Stopped`] if the settings thread has exited.
+    pub async fn reload_settings(&self) -> Result<(), PlayerError> {
+        self.settings.reload().await
     }
 
     /// Latest-value subscription to everything but playback position. A new subscriber sees

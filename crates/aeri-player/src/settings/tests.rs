@@ -33,7 +33,7 @@ fn a_first_run_writes_the_defaults_and_the_language_uses_them() {
     let directory = directory();
     let path = directory.path().join("nested/aeri/config.toml");
 
-    let table = load(&path).expect("the settings load").fallbacks;
+    let table = load(&path).expect("the settings load").parsed.fallbacks;
 
     assert_eq!(table, Fallbacks::defaults());
     assert_eq!(read(&path), default_text());
@@ -54,7 +54,7 @@ fn an_edited_file_is_what_the_language_uses() {
     )
     .expect("the file is written");
 
-    let table = load(&path).expect("the settings load").fallbacks;
+    let table = load(&path).expect("the settings load").parsed.fallbacks;
 
     let mut expected = Fallbacks::default();
     expected.insert("artist", &["composer"]);
@@ -70,7 +70,7 @@ fn a_deleted_entry_stays_deleted_and_the_file_is_not_written_again() {
     let edited = "[fallbacks]\nartist = [\"albumartist\"]\n";
     fs_err::write(&path, edited).expect("the file is written");
 
-    let table = load(&path).expect("the settings load").fallbacks;
+    let table = load(&path).expect("the settings load").parsed.fallbacks;
 
     let mut expected = Fallbacks::default();
     expected.insert("artist", &["albumartist"]);
@@ -194,24 +194,27 @@ fn a_file_that_is_not_settings_names_its_path_and_line() {
 }
 
 #[test]
-fn an_empty_name_is_refused() {
+fn an_empty_name_is_refused_with_its_line() {
     let directory = directory();
     let path = directory.path().join("config.toml");
 
-    for text in [
-        "[fallbacks]\n\"\" = [\"a\"]\n",
-        "[fallbacks]\nartist = [\"\"]\n",
+    for (text, line) in [
+        ("[fallbacks]\n\"\" = [\"a\"]\n", 2),
+        ("[fallbacks]\ntitle = [\"a\"]\nartist = [\"\"]\n", 3),
+        ("[fallbacks]\nartist = [\n  \"a\",\n  \"\",\n]\n", 4),
     ] {
         fs_err::write(&path, text).expect("the file is written");
 
         let error = load(&path).expect_err("an empty name is no field");
 
         assert!(
-            matches!(error, SettingsError::EmptyName { .. }),
+            matches!(error, SettingsError::EmptyName { line: found, .. } if found == line),
             "{text:?}: {error:?}"
         );
         assert!(
-            error.to_string().starts_with(&path.display().to_string()),
+            error
+                .to_string()
+                .starts_with(&format!("{}:{line}:", path.display())),
             "{error}"
         );
     }

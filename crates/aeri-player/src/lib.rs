@@ -1,5 +1,7 @@
 //! Playlists, the queue, and playback order, and the [`Player`] handle that frontends use.
 //!
+//! [`Player::change_setting`] is how a frontend changes `config.toml`.
+//!
 //! [`Player`] is a cloneable handle to one thread that owns a [`Sequence`], which decides what
 //! plays after what, and the playback engine, whose slot it keeps filled
 //!. Frontends depend on this crate and on nothing beneath it.
@@ -20,8 +22,8 @@
 //!.
 //!
 //! The `test-util` feature adds [`Player::with_fake_sink`],
-//! [`Player::with_fake_sink_opening`] and [`Player::append_tracks`], and re-exports the fake sink
-//! the first two take, so frontends can test against a real player. It is for dev-dependencies
+//! [`Player::with_fake_sink_and_settings`], [`Player::with_fake_sink_opening`] and [`Player::append_tracks`], and re-exports the fake sink
+//! they take, so frontends can test against a real player. It is for dev-dependencies
 //! only.
 
 mod actor;
@@ -92,7 +94,7 @@ pub use replay_gain::{
 };
 pub use restore::restore;
 pub use sequence::Sequence;
-pub use settings::SettingsError;
+pub use settings::{Settings, SettingsChange, SettingsError, SettingsState};
 pub use state::{PlayerState, ResumePoint, Seek, place};
 pub use tag_edit::{FieldState, TagEdits, TagSelection, UnplannableError};
 pub use volume::{VOLUME_STEP_DB, step_volume};

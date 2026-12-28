@@ -31,13 +31,11 @@ fn crossfading(database: &Path) -> (Player, aeri_engine::FakeSinkObserver) {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
     let observer = sink.observer();
     observer.hold();
-    let settings = Settings {
-        crossfade: Duration::from_secs(1),
-        ..without_fades()
-    };
+    let file = database.with_file_name("config.toml");
+    fs_err::write(&file, "[playback]\nfade_ms = 0\ncrossfade_seconds = 1\n").expect("written");
     let player = Player::start(
         DatabaseLock::acquire(database).expect("nobody else has it"),
-        settings,
+        settings::load(&file).expect("the settings load"),
         |events| {
             let open = |source: &Source| -> aeri_engine::Opened { Ok(Box::new(decoder(source))) };
             Engine::spawn_with(Box::new(sink), Duration::ZERO, events, Box::new(open))
