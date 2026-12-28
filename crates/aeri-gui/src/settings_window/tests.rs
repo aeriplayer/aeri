@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use aeri_player::{FakeSink, Player, Settings};
+use aeri_player::{FakeSink, Player, Settings, SettingsChange};
 use gpui_kit::component::GlobalState;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Empty, Entity, Focusable as _, OwnedMenuItem, TestAppContext,
@@ -290,18 +290,21 @@ fn a_format_with_a_mistake_shows_it_and_is_not_saved(app: &TestAppContext) {
 fn a_half_typed_format_is_not_saved_until_it_is_done_with(app: &TestAppContext) {
     let aeri = Aeri::new(app);
     let cx = aeri.open();
-    let before = aeri.file();
-
     aeri.type_into(cx, Key::FilesFormat, "{title}");
-    // A change made after it has been answered, so the thread has seen what was sent before.
-    aeri.type_into(cx, Key::Fade, "90");
+    // The player makes changes in the order asked, so once this one is in the file, anything
+    // the typing had sent would be there too. It is asked for without leaving the box.
+    app.update(|cx| {
+        let change = SettingsChange::FadeMs(90);
+        aeri.models.commands.change_setting(change, cx).detach();
+    });
+    aeri.until_file_has("fade_ms = 90");
     assert!(
         !aeri.file().contains("format = \"{title}\""),
         "not left yet"
     );
-    assert!(before.contains("format"));
 
-    // Leaving the box, which turning to the other page did, saves it.
+    // Turning to the other page leaves the box.
+    show(cx, Key::Fade);
     aeri.until_file_has("format = \"{title}\"");
 }
 
