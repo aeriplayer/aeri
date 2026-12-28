@@ -1,0 +1,286 @@
+//! The queue in a headless window: clicks and keys in, commands out.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use aeri_core::PlaybackState;
+use aeri_player::{PlayerState, Queued, Seek};
+use aeri_script::Fallbacks;
+use gpui_kit::{
+    AppContext as _, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
+    WindowOptions, point, px,
+};
+
+use super::QueueView;
+use crate::commands::Command;
+use crate::testing::{
+    Library, Rig, Rooted, Seed, block_on, catalog, click, labels, press, redraw, rig,
+    rig_with_library, seed, track,
+};
+use crate::widget::Widget as _;
+
+/// The view in a window, over a rig that records what it sends.
+fn harness<'a>(
+    app: &'a mut TestAppContext,
+    state: PlayerState,
+    settings: &str,
+) -> (Rig, &'a mut VisualTestContext) {
+    let rig = rig(app, state, PlaybackState::Stopped);
+    crate::testing::bind_default_keys(app);
+    let table: toml::Table = settings.parse().expect("the settings are TOML");
+    let settings = QueueView::settings(&table, &Fallbacks::default()).expect("they read");
+    let models = rig.models.clone();
+    let (_, cx) = app.add_window_view(|window, cx| QueueView::new(settings, &models, window, cx));
+    redraw(cx);
+    (rig, cx)
+}
+
+/// Publishes `change` of the state, as the player would.
+fn publish(harness: &Rig, cx: &mut VisualTestContext, change: impl FnOnce(&mut PlayerState)) {
+    harness.session.update(cx, |session, cx| {
+        change(session);
+        cx.notify();
+    });
+    redraw(cx);
+}
+
+fn state_of(seed: &Seed) -> PlayerState {
+    seed.player.subscribe().borrow().clone()
+}
+
+/// The seed's playlist `c a b e d`, with its entries `c` and `a` queued, then a track on its
+/// own, `z`.
+fn queued() -> PlayerState {
+    let seed = seed();
+    block_on(async {
+        let entries = vec![seed.entries[0], seed.entries[1]];
+        seed.player.enqueue(seed.playlist, entries).await?;
+        seed.player.enqueue_tracks(vec![track("z", "Z", "1")]).await
+    })
+    .expect("queued");
+    state_of(&seed)
+}
+
+/// Takes the front of the queue away, as playing it does.
+fn play_front(state: &mut PlayerState) {
+    state.queue = state
+        .queue
+        .iter()
+        .skip(1)
+        .cloned()
+        .collect::<Arc<[Queued]>>();
+}
+
+const ROW: f32 = 22.0;
+
+/// The middle of the row at `index` under the column headers.
+fn row(index: u8) -> Point<Pixels> {
+    point(px(100.0), px(ROW * (f32::from(index) + 1.5)))
+}
+
+/// The titles of the tracks a command queues.
+fn queued_titles(command: &Command) -> Vec<String> {
+    let Command::EnqueueTracks { tracks } = command else {
+        panic!("tracks are queued, got {command:?}");
+    };
+    tracks
+        .iter()
+        .map(|track| track.tags.title().expect("a title").to_owned())
+        .collect()
+}
+
+/// The titles of the rows, found by selecting every row and queuing the selection.
+fn titles(harness: &Rig, cx: &mut VisualTestContext) -> Vec<String> {
+    click(cx, row(0));
+    cx.simulate_keystrokes("secondary-a q");
+    selected_by(harness)
+}
+
+/// The titles the last command queued.
+fn selected_by(harness: &Rig) -> Vec<String> {
+    queued_titles(harness.sent().last().expect("a command"))
+}
+
+/// The titles of the selected rows.
+fn selected(harness: &Rig, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.simulate_keystrokes("q");
+    selected_by(harness)
+}
+
+#[gpui_kit::test]
+fn the_rows_are_what_is_queued_and_follow_the_queue_as_it_changes(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, queued(), "");
+    assert_eq!(titles(&harness, cx), ["c", "a", "z"]);
+
+    publish(&harness, cx, play_front);
+
+    assert_eq!(titles(&harness, cx), ["a", "z"]);
+}
+
+#[gpui_kit::test]
+fn the_selection_stays_on_its_places_when_the_front_one_plays(app: &mut TestAppContext) {
+    let seed = seed();
+    let (first, second) = (seed.entries[0], seed.entries[1]);
+    block_on(
+        seed.player
+            .enqueue(seed.playlist, vec![first, second, first]),
+    )
+    .expect("queued");
+    let (harness, cx) = harness(app, state_of(&seed), "");
+    click(cx, row(2));
+
+    publish(&harness, cx, play_front);
+
+    assert_eq!(selected(&harness, cx), ["c"]);
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected(&harness, cx), ["a"], "it was the second `c`");
+}
+
+#[gpui_kit::test]
+fn an_empty_queue_says_so(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, queued(), "");
+    // Texts of earlier frames are remembered, so the queue that has something comes first.
+    assert!(!labels(cx).contains(&"The queue is empty.".to_owned()));
+
+    publish(&harness, cx, |state| state.queue = Arc::from([]));
+
+    assert!(labels(cx).contains(&"The queue is empty.".to_owned()));
+}
+
+#[gpui_kit::test]
+fn add_to_queue_queues_a_selection_of_both_kinds_once_more_in_order(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, queued(), "");
+    click(cx, row(2));
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    press(cx, row(1), secondary, 1);
+
+    cx.simulate_keystrokes("q");
+
+    let sent = harness.sent();
+    let [command] = sent.as_slice() else {
+        panic!("one command, got {sent:?}");
+    };
+    assert_eq!(queued_titles(command), ["a", "z"]);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_row_queues_it(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, queued(), "");
+    let at = row(2);
+
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    for key in ["down", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
+
+    assert_eq!(selected_by(&harness), ["z"]);
+}
+
+#[gpui_kit::test]
+fn the_arrows_seek_and_nothing_removes_or_plays_a_row(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, queued(), "");
+    click(cx, row(0));
+
+    cx.simulate_keystrokes("right left delete enter");
+    press(cx, row(0), Modifiers::none(), 2);
+
+    assert_eq!(
+        harness.sent(),
+        [
+            Command::Seek(Seek::Forward(Duration::from_secs(5))),
+            Command::Seek(Seek::Back(Duration::from_secs(5))),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn edit_tags_opens_the_editor_on_the_selected_tracks(app: &TestAppContext) {
+    let seed = seed();
+    block_on(seed.player.enqueue_tracks(catalog())).expect("queued");
+    let rig = rig_with_library(app, state_of(&seed), PlaybackState::Stopped, catalog());
+    crate::testing::bind_default_keys(app);
+    let settings =
+        QueueView::settings(&toml::Table::new(), &Fallbacks::default()).expect("they read");
+    let models = rig.models.clone();
+    let window = crate::testing::opened(app, WindowOptions::default(), move |window, cx| {
+        let view = cx.new(|cx| QueueView::new(settings, &models, window, cx));
+        cx.new(|cx| Rooted::new(view.into(), window, cx))
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    redraw(cx);
+    click(cx, row(0));
+    cx.simulate_keystrokes("shift-down");
+
+    cx.simulate_keystrokes(&crate::keys::spelled("secondary-i"));
+    redraw(cx);
+
+    assert!(labels(cx).contains(&"Edit tags of 2 tracks".to_owned()));
+    assert_eq!(rig.sent(), []);
+}
+
+/// The new title of every track of `state`'s queue, once the player has read them again.
+fn retitled(state: &PlayerState) -> bool {
+    state.queue.iter().all(|queued| {
+        state
+            .track(&queued.item)
+            .is_some_and(|track| track.tags.title() == Some("New"))
+    })
+}
+
+#[gpui_kit::test]
+fn edited_tags_show_for_an_entry_and_for_a_track_on_its_own(app: &mut TestAppContext) {
+    let library = Library::new(&[
+        ("one.flac", "flac-picard-totals.flac"),
+        ("two.flac", "flac-picard-totals.flac"),
+    ]);
+    library.hold(&["one.flac"]);
+    let playlist = Arc::clone(&library.player.subscribe().borrow().playlists[0]);
+    block_on(async {
+        let entries = vec![playlist.entries()[0].id];
+        library.player.enqueue(playlist.id(), entries).await?;
+        library
+            .player
+            .enqueue_files(vec![library.path("two.flac")])
+            .await
+    })
+    .expect("queued");
+    let mut states = library.player.subscribe();
+    let (harness, cx) = harness(app, states.borrow().clone(), "");
+
+    library.apply(&library.retitle(&["one.flac", "two.flac"]));
+    let edited = block_on(states.wait_for(retitled))
+        .expect("the player runs")
+        .clone();
+    publish(&harness, cx, |state| *state = edited);
+
+    assert_eq!(titles(&harness, cx), ["New", "New"]);
+}
+
+#[test]
+fn a_column_cannot_be_sorted_by() {
+    let table: toml::Table =
+        r#"columns = [{ title = "Title", format = "{title}", sort = "title" }]"#
+            .parse()
+            .expect("TOML");
+
+    let Err(error) = QueueView::settings(&table, &Fallbacks::default()) else {
+        panic!("`sort` was accepted");
+    };
+
+    assert!(
+        error.to_string().contains("unknown field `sort`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_default_columns_are_title_and_artist() {
+    let settings =
+        QueueView::settings(&toml::Table::new(), &Fallbacks::default()).expect("they read");
+
+    let titles: Vec<&str> = settings.columns.iter().map(|c| c.title.as_ref()).collect();
+    assert_eq!(titles, ["Title", "Artist"]);
+}

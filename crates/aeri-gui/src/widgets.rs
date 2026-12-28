@@ -14,6 +14,7 @@ mod filter;
 mod health;
 mod library_tree;
 pub(crate) mod playlist;
+mod queue;
 pub(crate) mod search;
 mod seekbar;
 pub(crate) mod status;
@@ -60,6 +61,7 @@ fn no_settings(id: &str, table: &toml::Table) -> Result<(), SettingsError> {
 pub(crate) static REGISTRY: &[WidgetEntry] = &[
     WidgetEntry::of::<text::Text>(),
     WidgetEntry::of::<playlist::PlaylistView>(),
+    WidgetEntry::of::<queue::QueueView>(),
     WidgetEntry::of::<tabs::PlaylistTabs>(),
     WidgetEntry::of::<search::Search>(),
     WidgetEntry::of::<filter::Filter>(),

@@ -57,6 +57,19 @@ pub(crate) struct ColumnFile {
     pub(crate) sort: Option<String>,
 }
 
+impl ColumnFile {
+    /// A column that shares what is left of the width.
+    pub(crate) fn flexible(title: &str, format: &str) -> Self {
+        Self {
+            title: title.to_owned(),
+            format: format.to_owned(),
+            width: None,
+            align: Align::Left,
+            sort: None,
+        }
+    }
+}
+
 /// One column: a format rendered for each row's track, under a title.
 pub(crate) struct Column {
     pub(crate) title: SharedString,
