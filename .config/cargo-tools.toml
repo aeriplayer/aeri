@@ -2,7 +2,7 @@
 # Renovate's custom manager matches that shape.
 cargo-about    = "0.9.3"
 cargo-codspeed = "6.0.0"
-cargo-dist     = "0.32.0"
+cargo-dist     = "0.34.0"
 cargo-fuzz     = "0.13.2"
 cargo-hack     = "0.6.46"
 cargo-llvm-cov = "0.9.1"

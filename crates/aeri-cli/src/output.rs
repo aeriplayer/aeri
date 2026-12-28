@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{PlaybackState, Tally, Transport, Volume};
+use aeri_core::{PlaybackState, Tally, Track, Transport, Volume};
 use aeri_player::{
     Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind, Item,
     Normalization, PlaybackOrder, PlayerState, Playlist, Position, Restored, UnmeasuredError,
     Unplaced,
 };
+use aeri_script::Format;
 
 /// How lines end, and whether the progress line may clear what a longer one left behind.
 #[derive(Debug, Clone, Copy)]
@@ -141,6 +142,17 @@ pub(crate) fn measuring(out: &mut impl Write, done: u64, total: u64) -> io::Resu
 pub(crate) fn erase_line(out: &mut impl Write) -> io::Result<()> {
     write!(out, "\r\x1b[K")?;
     out.flush()
+}
+
+/// `track` as `format` shows it. A terminal gets the values escaped, since a tag or a file name can
+/// hold control characters; anything else gets them as they are. The format's own text is the
+/// user's, and is never escaped.
+pub(crate) fn rendered(format: &Format, track: &Track, to_terminal: bool) -> String {
+    if to_terminal {
+        format.render_with(track, |value| Printable(value).to_string())
+    } else {
+        format.render(track)
+    }
 }
 
 /// Names the track that has started playing, on a line of its own.
@@ -665,7 +677,7 @@ mod tests {
     use std::num::{NonZeroU64, NonZeroUsize};
     use std::sync::Arc;
 
-    use aeri_core::{Source, Track};
+    use aeri_core::{FieldName, Source};
     use aeri_player::{FakeSink, Player, Sequence, TagEdits, TagProblem, TagSelection, WriteError};
 
     use super::*;
@@ -835,6 +847,24 @@ mod tests {
         assert_eq!(
             shown(|out| now_playing(out, Style::PLAIN, "Artist — Title")),
             "Artist — Title\n"
+        );
+    }
+
+    #[test]
+    fn a_track_is_rendered_with_its_values_escaped_only_for_a_terminal() {
+        let mut track = Track::new(Source::File("/m/a\n\x1b[31mred.flac".into()));
+        track.tags =
+            iter::once((FieldName::from("ALBUM"), Arc::<str>::from("b\t\u{9b}2J"))).collect();
+        let format = Format::parse("{title}\t{album}", &aeri_script::Fallbacks::defaults())
+            .expect("the format parses");
+
+        assert_eq!(
+            rendered(&format, &track, true),
+            "a\\n\\u{1b}[31mred\tb\\t\\u{9b}2J"
+        );
+        assert_eq!(
+            rendered(&format, &track, false),
+            "a\n\x1b[31mred\tb\t\u{9b}2J"
         );
     }
 

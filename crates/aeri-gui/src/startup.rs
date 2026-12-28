@@ -26,11 +26,11 @@ pub(crate) struct Locations {
 }
 
 impl Locations {
-    /// The default places for this user: the layout sits beside the settings.
-    pub(crate) fn resolve() -> Result<Self, LocationError> {
-        let settings = default_settings()?;
+    /// The default places for this user, or why there are none: the layout sits beside the settings.
+    pub(crate) fn resolve() -> Result<Self, Failure> {
+        let settings = default_settings().map_err(|error| location_failure(&error))?;
         Ok(Self {
-            database: default_database()?,
+            database: default_database().map_err(|error| location_failure(&error))?,
             layout: settings.with_file_name(LAYOUT_FILE),
             keys: settings.with_file_name(KEYS_FILE),
             settings,
@@ -108,7 +108,7 @@ pub(crate) fn keys_failure(path: &Path, line: usize, column: usize, message: &st
 }
 
 fn location_failure(error: &LocationError) -> Failure {
-    Failure::new("aeri cannot find its files", error.to_string())
+    Failure::new("aeri cannot find its files", chain(error))
 }
 
 fn player_failure(error: &PlayerError, locations: &Locations) -> Failure {

@@ -29,6 +29,7 @@ Text is literal. Anything in braces is an expression.
 - **Quote a format in single quotes,** in TOML (`format = '\[{codec}\]'`) and in the shell, so the backslashes arrive as you typed them.
 - **A field with several values** displays them joined with `", "`. `join`, `first`, `nth` and `count` choose otherwise.
 - **Spaces inside braces** do not matter. Spaces and line breaks outside them are text.
+- **A terminal gets control characters escaped.** `aeri search` and `aeri play` show one in what a `{…}` gives as `\n` or `\u{1b}`, so that a tag or a file name cannot move the cursor or split a line. A tab you type outside braces stays a tab; one inside, such as the separator of a `join`, is escaped with the rest. Piped or written to a file, everything is printed as it is.
 - **A mistake is an error, not output.** An unknown function, or the wrong number of arguments, is reported with the offending text underlined, and the format is not used.
 
 ### Fields
@@ -81,9 +82,13 @@ A property is missing when it is unknown.
 **Plays.** A track counts as played once half of it, or four minutes, whichever is less, has been heard; a track of unknown length needs four minutes. Time paused and parts skipped by seeking are not heard. It is counted when the track stops being heard: at its end, on a skip or stop, when the output fails, or when aeri quits. The track playing now shows its count from before this play.
 
 - Never played is `play_count:=0`. `play_count:0` also finds 10 and 20, as `:` finds text that a value contains.
+
 - Never played has no `last_played`, so `-has:last_played` finds those too.
+
 - `last_played` is a date: `year`, `month` and `day` read it, and `last_played:2026-12` finds tracks last played in that month.
+
 - `sort:last_played` orders by when the plays happened, so turning the clocks back does not reorder them. A sort format with text around it, such as `[{last_played}]`, orders by the local time as written. A change of time zone shows after a restart.
+
 - Columns for `layout.toml`:
 
   ```toml

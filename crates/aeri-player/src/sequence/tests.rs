@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use aeri_core::{FieldName, Source, Tags};
 use proptest::prelude::*;
@@ -529,6 +529,14 @@ fn previous_under_repeat_playlist_wraps_to_the_last_entry() {
     sequence.take(at(list, ids[0]));
 
     assert_eq!(sequence.peek_previous(), Some(at(list, ids[2])));
+}
+
+#[test]
+fn previous_under_repeat_playlist_with_one_entry_finds_nothing() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::RepeatPlaylist, &["a"]);
+    sequence.take(at(list, ids[0]));
+
+    assert_eq!(sequence.peek_previous(), None);
 }
 
 #[test]
@@ -2238,6 +2246,150 @@ fn a_drop_in_a_playlist_the_order_is_not_in_leaves_the_order_alone() {
 
     assert_eq!(ids_of(&sequence, list), [ids[0]]);
     assert_eq!(sequence.peek_next(), Some(at(other, added[1])));
+}
+
+/// An autoplaylist of the files `new0…` and `old0…`, in the order `titles` names them.
+fn autoplaylist(seed: u64, titles: &[String]) -> (Sequence, PlaylistId, Vec<EntryId>) {
+    let mut sequence = Sequence::new(seed);
+    let list = sequence.create_playlist("list".to_owned());
+    let ids = sequence
+        .append(list, titles.iter().map(|title| track(title)).collect())
+        .expect("the playlist exists");
+    sequence
+        .set_fill(list, Some(Fill::Stale("new".to_owned())))
+        .expect("the playlist exists");
+    (sequence, list, ids)
+}
+
+/// Moves the file `old<n>` onto `new<n>` for each of `files`, in one call.
+fn move_onto_duplicates(sequence: &mut Sequence, files: &[usize]) -> Vec<Dropped> {
+    let new: HashMap<String, Arc<Track>> = files
+        .iter()
+        .map(|n| (format!("old{n}"), track(&format!("new{n}"))))
+        .collect();
+    sequence.relocate(|held| new.get(held.tags.title()?).map(Arc::clone))
+}
+
+#[test]
+fn a_following_pass_headed_by_an_earlier_drop_is_still_entered_at_the_kept_entry() {
+    let titles = ["new0", "new1", "old0", "old1", "new2", "new3"].map(str::to_owned);
+    // The pass ends on the second entry to be dropped, and the following one starts with
+    // the first, then the entry that stays for the second.
+    let (mut sequence, list, ids, following) = (0..)
+        .find_map(|seed| {
+            let (mut sequence, list, ids) = autoplaylist(seed, &titles);
+            sequence.set_order(PlaybackOrder::Shuffle);
+            take_entries(&mut sequence, ids.len());
+            let (_, _, following) = sequence.shuffle.as_ref()?.parts();
+            let following = following.to_vec();
+            (sequence.cursor() == Some(ids[3]) && following.starts_with(&[ids[2], ids[1]]))
+                .then_some((sequence, list, ids, following))
+        })
+        .expect("some seed draws it");
+
+    move_onto_duplicates(&mut sequence, &[0, 1]);
+
+    let stayed: Vec<EntryId> = following
+        .into_iter()
+        .filter(|&entry| entry != ids[2] && entry != ids[3])
+        .collect();
+    let (pass, taken, _) = sequence.shuffle.as_ref().expect("shuffled").parts();
+    assert_eq!((pass, taken), (stayed.as_slice(), 1));
+    assert_eq!(sequence.current(), Some(at(list, ids[1])));
+}
+
+/// Where a place kept at `entry` ends up after `removed`, applied in the order reported.
+fn resolved(removed: &[(EntryId, Option<EntryId>)], entry: EntryId) -> Option<EntryId> {
+    removed.iter().try_fold(
+        entry,
+        |place, &(gone, before)| {
+            if place == gone { before } else { Some(place) }
+        },
+    )
+}
+
+proptest! {
+    #[test]
+    fn files_moved_together_drop_as_files_moved_one_at_a_time(
+        (seed, titles, order, taken, back, queued) in (1..6_usize).prop_flat_map(|files| {
+            let titles: Vec<String> = (0..files)
+                .flat_map(|n| [format!("new{n}"), format!("old{n}")])
+                .collect();
+            (
+                any::<u64>(),
+                Just(titles).prop_shuffle(),
+                prop_oneof![
+                    Just(PlaybackOrder::Default),
+                    Just(PlaybackOrder::RepeatPlaylist),
+                    Just(PlaybackOrder::Shuffle),
+                ],
+                0..files * 6,
+                0..3_usize,
+                prop::collection::vec(0..files * 4, 0..6),
+            )
+        })
+    ) {
+        let (mut together, list, ids) = autoplaylist(seed, &titles);
+        // A second autoplaylist of the same files, which the order is not in.
+        let other = together.create_playlist("other".to_owned());
+        let others = together
+            .append(other, titles.iter().map(|title| track(title)).collect())
+            .expect("the playlist exists");
+        together
+            .set_fill(other, Some(Fill::Stale("new".to_owned())))
+            .expect("the playlist exists");
+        together.set_order(order);
+        // Past the end of an order that ends, this takes nothing.
+        for _ in 0..taken {
+            together.advance();
+        }
+        for _ in 0..back {
+            if let Some(previous) = together.peek_previous() {
+                together.take(previous);
+            }
+        }
+        for n in queued {
+            let (from, entry) = if n < ids.len() {
+                (list, ids[n])
+            } else {
+                (other, others[n - ids.len()])
+            };
+            together.enqueue(from, &[entry]).expect("the entry exists");
+        }
+        together.take_removed();
+        let mut singly = together.clone();
+
+        // The younger entry of each pair is dropped, the oldest drop first.
+        let mut files: Vec<(usize, usize)> = (0..titles.len() / 2)
+            .map(|n| {
+                let at = |title: String| titles.iter().position(|held| *held == title);
+                (at(format!("old{n}")).max(at(format!("new{n}"))).expect("held"), n)
+            })
+            .collect();
+        files.sort_unstable();
+        let mut expected = Vec::new();
+        for &(_, n) in &files {
+            expected.extend(move_onto_duplicates(&mut singly, &[n]));
+        }
+        let all: Vec<usize> = files.iter().map(|&(_, n)| n).collect();
+        let dropped = move_onto_duplicates(&mut together, &all);
+        expected.sort_by_key(|drop| (drop.playlist, drop.entry));
+
+        prop_assert_eq!(&dropped, &expected);
+        for list in [list, other] {
+            prop_assert_eq!(ids_of(&together, list), ids_of(&singly, list));
+        }
+        prop_assert_eq!(together.queue().collect::<Vec<_>>(), singly.queue().collect::<Vec<_>>());
+        prop_assert_eq!(together.current(), singly.current());
+        prop_assert_eq!(together.cursor(), singly.cursor());
+        prop_assert_eq!(format!("{:?}", together.shuffle), format!("{:?}", singly.shuffle));
+        prop_assert_eq!(together.rng.get_seed(), singly.rng.get_seed());
+        let (removed, expected) = (together.take_removed(), singly.take_removed());
+        for drop in dropped.iter().filter(|drop| drop.playlist == list) {
+            prop_assert_eq!(resolved(&removed, drop.entry), resolved(&expected, drop.entry));
+        }
+        check(&together);
+    }
 }
 
 /// The track `title` again, its tags read anew.

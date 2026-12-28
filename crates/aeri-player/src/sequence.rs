@@ -348,9 +348,11 @@ impl Sequence {
         let at = list.position(cursor)?;
         let entry = match self.order {
             PlaybackOrder::RepeatPlaylist => {
-                entries
-                    .get(at.checked_sub(1).or_else(|| entries.len().checked_sub(1))?)?
-                    .id
+                // The only entry of a playlist is its own last one.
+                let before = at
+                    .checked_sub(1)
+                    .or_else(|| entries.len().checked_sub(1).filter(|&last| last != at))?;
+                entries.get(before)?.id
             }
             PlaybackOrder::Shuffle => self.shuffle.as_ref()?.peek_previous()?,
             PlaybackOrder::Default | PlaybackOrder::RepeatTrack | _ => {
@@ -866,32 +868,49 @@ impl Sequence {
             }
             Arc::make_mut(list).set_entries(entries);
         }
-        for &Dropped {
-            playlist,
-            entry,
-            kept,
-        } in &dropped
-        {
-            let gone = Item::Entry(Position { playlist, entry });
-            let kept_at = Item::Entry(Position {
-                playlist,
-                entry: kept,
-            });
-            for item in self.queue.iter_mut().chain(&mut self.current) {
-                if *item == gone {
-                    *item = kept_at.clone();
-                }
-            }
-            if self.active == Some(playlist) && self.cursor == Some(entry) {
-                self.cursor = Some(kept);
-                if let Some(shuffle) = &mut self.shuffle {
-                    shuffle.take(kept, &mut self.rng);
-                }
-            }
-            // One at a time: the next one kept may be taken with this one already gone.
-            self.remove_together(playlist, &HashSet::from([entry]));
-        }
+        self.drop_duplicates(&dropped);
         dropped
+    }
+
+    /// Takes out the `dropped` entries, those of each playlist side by side, oldest first,
+    /// after handing their places to the entries kept.
+    fn drop_duplicates(&mut self, dropped: &[Dropped]) {
+        let kept: HashMap<Position, Position> = dropped
+            .iter()
+            .map(|drop| {
+                let at = |entry| Position {
+                    playlist: drop.playlist,
+                    entry,
+                };
+                (at(drop.entry), at(drop.kept))
+            })
+            .collect();
+        for item in self.queue.iter_mut().chain(&mut self.current) {
+            if let Some(&position) = item.entry().and_then(|gone| kept.get(&gone)) {
+                *item = Item::Entry(position);
+            }
+        }
+        for drops in dropped.chunk_by(|a, b| a.playlist == b.playlist) {
+            let Some(playlist) = drops.first().map(|drop| drop.playlist) else {
+                continue;
+            };
+            let mut gone: Vec<EntryId> = drops.iter().map(|drop| drop.entry).collect();
+            let cursor = drops
+                .iter()
+                .position(|drop| self.active == Some(playlist) && self.cursor == Some(drop.entry));
+            // Shuffle takes the entry kept for the cursor's with the older drops gone and the
+            // younger still there: which of its passes it is taken into depends on both.
+            if let Some(at) = cursor {
+                let younger = gone.split_off(at);
+                self.remove_together(playlist, &gone.into_iter().collect());
+                gone = younger;
+                self.cursor = Some(drops[at].kept);
+                if let Some(shuffle) = &mut self.shuffle {
+                    shuffle.take(drops[at].kept, &mut self.rng);
+                }
+            }
+            self.remove_together(playlist, &gone.into_iter().collect());
+        }
     }
 
     /// Removes every entry from the playlist and from the queue.
