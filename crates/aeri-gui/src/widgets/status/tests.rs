@@ -3,7 +3,10 @@ use std::time::Duration;
 use aeri_core::PlaybackState;
 use aeri_player::{Job, JobKind, Stopper};
 use aeri_script::{Fallbacks, Format};
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
+};
 
 use super::Status;
 use crate::testing::{Rig, click, playing, redraw, rig, seed};
@@ -221,4 +224,107 @@ fn a_check_of_the_files_is_shown_with_how_far_it_is(app: &mut TestAppContext) {
     wait(cx, 1000);
 
     assert_eq!(drawn_jobs(cx, &view), ["Checking files: 3 of 12"]);
+}
+
+const LONG: &str = "/private/tmp/look/A Very Long Folder Name For An Album A Very Long Folder Name For \
+    An Album A Very Long Folder Name For An Album A Very Long Folder Name For An Album/music";
+
+/// Where the text `wanted` was last drawn, if it is drawn as a text of its own. Without a window
+/// root nothing forgets the texts of earlier frames, so the last one is the one on screen.
+fn text_at(cx: &mut VisualTestContext, wanted: &str) -> Option<Bounds<Pixels>> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .rfind(|text| text.text() == wanted)
+            .map(gpui_kit::base::test_support::TextSnapshot::bounds)
+    })
+}
+
+/// Lists a scan of `root` with a Stop button in a bar of `width`, and checks that its count and its
+/// button are drawn whole, side by side, inside the bar.
+fn assert_count_and_stop_are_whole(
+    rig: &Rig,
+    cx: &mut VisualTestContext,
+    root: &str,
+    width: Pixels,
+) {
+    let mut job = Job::new(JobKind::Scan { root: root.into() });
+    (job.done, job.total) = (256, Some(2000));
+    job.stopper = Some(Stopper::default());
+    // The bounds of a drawn element are looked up by a `&'static str`.
+    let button: &'static str = format!("stop-job-{}", job.id.number()).leak();
+    list(rig, cx, &[job]);
+    wait(cx, 1000);
+
+    cx.simulate_resize(size(px(4000.0), px(24.0)));
+    redraw(cx);
+    let whole = text_at(cx, ": 256 of 2000").expect("the count is a text of its own");
+    let whole_stop = cx.debug_bounds(button).expect("a button");
+    cx.simulate_resize(size(width, px(24.0)));
+    redraw(cx);
+    let count = text_at(cx, ": 256 of 2000").expect("the count is drawn");
+    let stop = cx.debug_bounds(button).expect("a button");
+
+    assert_eq!(count.size.width, whole.size.width, "the count is cut");
+    assert_eq!(stop.size.width, whole_stop.size.width, "the button is cut");
+    assert!(count.left() >= px(0.0), "{count:?}");
+    assert!(count.right() <= stop.left(), "{count:?} {stop:?}");
+    assert!(stop.right() <= width, "{stop:?} is past {width:?}");
+}
+
+#[gpui_kit::test]
+fn a_long_folder_path_leaves_the_count_and_stop_of_its_scan_whole(app: &mut TestAppContext) {
+    let (rig, _, cx) = harness(app, PlaybackState::Stopped);
+
+    assert_count_and_stop_are_whole(&rig, cx, LONG, px(500.0));
+}
+
+#[gpui_kit::test]
+fn a_long_error_leaves_the_count_and_stop_of_a_scan_whole(app: &mut TestAppContext) {
+    let (rig, _, cx) = harness(app, PlaybackState::Stopped);
+    rig.models.error.update(cx, |error, cx| {
+        *error = Some("a file could not be read ".repeat(20).into());
+        cx.notify();
+    });
+
+    assert_count_and_stop_are_whole(&rig, cx, "/music", px(500.0));
+}
+
+#[gpui_kit::test]
+fn a_long_track_text_leaves_the_count_and_stop_of_a_scan_whole(app: &mut TestAppContext) {
+    let rig = rig(app, seed().state, playing(5, 125));
+    let models = rig.models.clone();
+    let format = Format::parse(&"{filename} ".repeat(30), &Fallbacks::default()).expect("a format");
+    let (_, cx) = app.add_window_view(|window, cx| Status::new(format, &models, window, cx));
+
+    assert_count_and_stop_are_whole(&rig, cx, LONG, px(500.0));
+}
+
+#[gpui_kit::test]
+fn a_long_folder_path_leaves_what_the_engine_is_doing_whole(app: &mut TestAppContext) {
+    let (rig, _, cx) = harness(app, PlaybackState::Stopped);
+    let whole = text_at(cx, "Stopped").expect("the state is drawn");
+
+    assert_count_and_stop_are_whole(&rig, cx, LONG, px(500.0));
+
+    let state = text_at(cx, "Stopped").expect("the state is drawn");
+    assert_eq!(state.size.width, whole.size.width, "the state is cut");
+}
+
+#[gpui_kit::test]
+fn a_long_track_text_has_the_bar_to_itself_while_no_job_runs(app: &mut TestAppContext) {
+    let rig = rig(app, seed().state, playing(5, 125));
+    let format = Format::parse(&"{filename} ".repeat(5), &Fallbacks::default()).expect("a format");
+    let (view, cx) = app.add_window_view(|window, cx| Status::new(format, &rig.models, window, cx));
+    let drawn = drawn(cx, &view);
+    cx.simulate_resize(size(px(4000.0), px(24.0)));
+    redraw(cx);
+    let whole = text_at(cx, &drawn).expect("the track is drawn").size.width;
+
+    cx.simulate_resize(size(whole + px(40.0), px(24.0)));
+    redraw(cx);
+
+    let track = text_at(cx, &drawn).expect("the track is drawn");
+    assert_eq!(track.size.width, whole, "the track is cut");
 }

@@ -286,7 +286,12 @@ fn a_moved_file_shows_its_old_and_new_path(app: &TestAppContext) {
 
     assert_eq!(
         labels(cx),
-        ["Preview changes to 1 file", "/m/a.flac", r"→ /n/a\nb.flac",]
+        [
+            "Preview changes to 1 file",
+            "/m/a.flac",
+            "→",
+            r"/n/a\nb.flac",
+        ]
     );
 }
 
@@ -402,6 +407,98 @@ fn a_file_with_an_error_blocks_accepting_and_shows_why(app: &TestAppContext) {
     key(cx, "enter");
 
     assert_eq!(applies(&calls), 0);
+}
+
+/// Where the first text containing `part` is drawn.
+fn drawn_bounds(cx: &mut VisualTestContext, part: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .find(|text| text.visible() && text.text().contains(part))
+            .map_or_else(
+                || panic!("`{part}` is not drawn"),
+                gpui_kit::base::test_support::TextSnapshot::bounds,
+            )
+    })
+}
+
+#[gpui_kit::test]
+fn a_reason_longer_than_the_dialog_is_wrapped_and_not_cut(app: &TestAppContext) {
+    let name = format!("{}/a.flac", ["Every Bridge Burning"; 8].join("/"));
+    let library = Library::new(&[(&name, "cover-embedded.flac")]);
+    let changes = library.retitle(&[&name]);
+    library.make_read_only(&name);
+    let answers = checked(library.check(&changes));
+    let (_calls, cx) = harness(app, changes, answers);
+
+    let path = drawn_bounds(cx, "a.flac");
+    let reason = drawn_bounds(cx, "is read-only; make it writable");
+
+    assert!(reason.size.height >= path.size.height * 2.0, "{reason:?}");
+    assert!(reason.right() <= path.right(), "{reason:?} {path:?}");
+}
+
+#[gpui_kit::test]
+fn a_destination_longer_than_the_dialog_keeps_its_arrow(app: &TestAppContext) {
+    let stamp = FileStamp {
+        size: 1,
+        modified: SystemTime::UNIX_EPOCH,
+    };
+    let to = format!("/n/{}/a.flac", ["Every Bridge Burning"; 8].join("/"));
+    let moved =
+        FileChange::moved("/m/a.flac".into(), stamp, to.clone().into()).expect("another path");
+
+    let (_calls, cx) = harness(app, changes([moved]), Answers::default());
+
+    let arrow = drawn_bounds(cx, "→");
+    let destination = drawn_bounds(cx, &to);
+    assert!(
+        arrow.right() <= destination.left(),
+        "{arrow:?} {destination:?}"
+    );
+    assert_ne!(arrow, destination);
+}
+
+#[gpui_kit::test]
+fn the_list_stays_where_it_was_scrolled_to_when_the_check_answers(app: &TestAppContext) {
+    let names: Vec<String> = (0..30).map(|at| format!("{at:02}.flac")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), "cover-embedded.flac"))
+        .collect();
+    let library = Library::new(&files);
+    let many = library.retitle(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let report = library.check(&many);
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        tokens::install(cx);
+    });
+    // The check is answered by hand, once the list has been scrolled.
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}")).reviewing(
+        None,
+        None,
+        Calls::default(),
+    );
+    let jobs = app.update(|cx| cx.new(|_| Arc::from([])));
+    let cx = window_showing_nothing(app);
+    let preview = cx.update(|window, cx| super::open(many, &commands, &jobs, window, cx));
+    redraw(cx);
+    preview.update(cx, |preview, cx| {
+        preview.list.scroll_by(gpui_kit::px(500.0));
+        cx.notify();
+    });
+    redraw(cx);
+    let scrolled = labels(cx);
+    assert!(
+        !scrolled.iter().any(|text| text.ends_with("00.flac")),
+        "{scrolled:?}"
+    );
+
+    preview.update(cx, |preview, cx| preview.checked(Some(Ok(report)), cx));
+    redraw(cx);
+
+    assert_eq!(labels(cx), scrolled);
 }
 
 /// Three files, those of `bad` read-only, and the change set that retitles all of them.

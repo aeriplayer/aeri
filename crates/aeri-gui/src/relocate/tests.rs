@@ -170,8 +170,10 @@ fn first_track(path: &Path) -> String {
     format!("First track: {}", path.display())
 }
 
-fn moved_to(path: &Path) -> String {
-    format!("→ {}", path.display())
+/// Whether a destination row, its arrow and then `path`, is drawn.
+fn moves_to(drawn: &[String], path: &Path) -> bool {
+    let row = ["→".to_owned(), path.display().to_string()];
+    drawn.windows(2).any(|texts| texts == row)
 }
 
 fn previewing(cx: &mut VisualTestContext) -> bool {
@@ -384,7 +386,7 @@ fn a_rename_reaches_the_preview_with_its_files(app: &TestAppContext) {
 
     let drawn = labels(cx);
     for name in ["old/One.flac", "old/Two.flac"] {
-        assert!(drawn.contains(&moved_to(&library.path(name))), "{drawn:?}");
+        assert!(moves_to(&drawn, &library.path(name)), "{drawn:?}");
     }
     assert!(!drawn.contains(&"removed, left empty".to_owned()));
 }
@@ -399,7 +401,7 @@ fn a_move_reaches_the_preview_with_its_files_and_the_folders_to_be_removed(app: 
 
     let drawn = labels(cx);
     for name in ["Album/One.flac", "Album/Two.flac"] {
-        assert!(drawn.contains(&moved_to(&library.path(name))), "{drawn:?}");
+        assert!(moves_to(&drawn, &library.path(name)), "{drawn:?}");
     }
     let removed = [
         library.path("old").display().to_string(),
@@ -420,7 +422,7 @@ fn a_copy_reaches_the_preview_with_its_files_and_removes_no_folder(app: &TestApp
 
     let drawn = labels(cx);
     for name in ["Album/One.flac", "Album/Two.flac"] {
-        assert!(drawn.contains(&moved_to(&folder.join(name))), "{drawn:?}");
+        assert!(moves_to(&drawn, &folder.join(name)), "{drawn:?}");
     }
     assert!(!drawn.contains(&"removed, left empty".to_owned()));
 }

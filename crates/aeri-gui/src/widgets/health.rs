@@ -198,7 +198,7 @@ impl Health {
                 .label("Check files")
                 .on_click(cx.listener(|this, _, _, cx| this.check_files(cx)))
         };
-        let said = job.map(job_text).or_else(|| {
+        let said = job.map(|job| job_text(job).to_string()).or_else(|| {
             self.checked.as_ref().map(|checked| {
                 let ago = SystemTime::now()
                     .duration_since(checked.at)
