@@ -1,6 +1,6 @@
 //! The preview in a headless window, over commands that are recorded and answered by the test.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
+use crate::actions::Quit;
 use crate::commands::{Commands, Review};
 use crate::testing::{
     Library, PAUSED_AT, button, click, click_id, hold_enter, key_down, key_up, labels,
@@ -1321,4 +1322,24 @@ fn a_move_with_every_file_left_out_offers_no_write(app: &TestAppContext) {
 
     assert_eq!(button(cx, "accept-preview"), None);
     assert_eq!(applies(&calls), 0);
+}
+
+#[gpui_kit::test]
+fn quit_waits_for_the_report_of_a_write(app: &TestAppContext) {
+    let (library, changes, mut answers) = passing();
+    let report = library.apply(&changes);
+    answers.apply = None;
+    let (_calls, cx) = harness(app, changes, answers);
+    let quit = Rc::new(Cell::new(0));
+    let asked = Rc::clone(&quit);
+    cx.update(|_, cx| crate::menu::install(move |_| asked.set(asked.get() + 1), cx));
+    cx.dispatch_action(Quit);
+    assert_eq!(quit.get(), 1, "nothing is being written yet");
+
+    click_id(cx, "accept-preview");
+    cx.dispatch_action(Quit);
+
+    assert_eq!(quit.get(), 1);
+    assert!(dialog_is_open(cx));
+    drop(report);
 }

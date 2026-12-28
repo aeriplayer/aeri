@@ -5,23 +5,24 @@
 //! until the next command succeeds.
 
 use std::cell::RefCell;
-use std::future::poll_fn;
+use std::future::{Future as _, poll_fn};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::task::Poll;
+use std::task::{Context as Polling, Poll, Waker};
 
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
     ApplyReport, BringForward, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, FileAction,
     FilePlan, HealthReport, Imported, Listener, Opening, PlaybackOrder, Player, PlayerError,
-    PlaylistId, QueueId, ReplayGainPlan, ReplayGainReport, Seek, Snapshot,
+    PlaylistId, QueueId, ReplayGainPlan, ReplayGainReport, Seek, SettingsChange, SettingsState,
+    Snapshot,
 };
 use aeri_script::{Format, Query, SortKey};
 use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::file_drop::{self, Onto};
 use crate::opened::Opened;
@@ -264,7 +265,7 @@ impl Lender {
 struct Loan<F>(RefCell<Option<Pin<Box<F>>>>);
 
 impl<T, F: Future<Output = Option<T>>> Loan<F> {
-    fn poll(&self, cx: &mut std::task::Context<'_>) -> Poll<Option<T>> {
+    fn poll(&self, cx: &mut Polling<'_>) -> Poll<Option<T>> {
         let mut work = self.0.borrow_mut();
         work.as_mut()
             .map_or(Poll::Ready(None), |work| work.as_mut().poll(cx))
@@ -614,6 +615,35 @@ impl Commands {
         self.lender.in_background(cx, move |player| async move {
             player.export_m3u(playlist, &to, overwrite)
         })
+    }
+
+    /// The settings as the player has them, or `None` once the player is released.
+    pub(crate) fn settings(&self) -> Option<watch::Receiver<SettingsState>> {
+        self.lender.player.borrow().as_ref().map(Player::settings)
+    }
+
+    /// Saves `change` to the settings file. It is on its way before this returns, so that
+    /// changes are made in the order asked and a quit right after loses none: the player does
+    /// not stop before it has made them.
+    pub(crate) fn change_setting(&self, change: SettingsChange, cx: &App) -> Task<Answer<()>> {
+        let Some(player) = self.lender.player.borrow().clone() else {
+            return Task::ready(None);
+        };
+        let mut work = Box::pin(async move { player.change_setting(change).await });
+        // The first poll is what sends the request, and the task that awaits the answer may
+        // not run before the player is released.
+        match work.as_mut().poll(&mut Polling::from_waker(Waker::noop())) {
+            Poll::Ready(answer) => Task::ready(Some(answer)),
+            Poll::Pending => self.lender.lend(cx, |_| async move { Some(work.await) }),
+        }
+    }
+
+    /// Reads the settings file again, after it may have been changed outside aeri.
+    pub(crate) fn reload_settings(&self, cx: &App) -> Task<Answer<()>> {
+        self.lender.lend(
+            cx,
+            |player| async move { Some(player.reload_settings().await) },
+        )
     }
 
     /// The cover of `track`, read on a thread of its own, or `None` when it has none.

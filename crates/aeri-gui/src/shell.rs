@@ -4,10 +4,13 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 use aeri_layout::{Axis, shares};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div, px,
 };
 
@@ -64,6 +67,8 @@ pub(crate) struct Shell {
     /// Where focus rests when nothing in the window has it, so that the keys that belong to the
     /// window (`!Input` in `keys.toml`) have a context to be true of.
     focus: FocusHandle,
+    /// The menus, where the system draws none.
+    menu_row: Option<Entity<AppMenuBar>>,
 }
 
 impl Shell {
@@ -80,7 +85,14 @@ impl Shell {
             extent,
             pages: HashMap::new(),
             focus,
+            menu_row: None,
         }
+    }
+
+    /// Draws `row` above the layout.
+    pub(crate) fn with_menu_row(mut self, row: Option<Entity<AppMenuBar>>) -> Self {
+        self.menu_row = row;
+        self
     }
 
     fn element(
@@ -155,7 +167,26 @@ impl Render for Shell {
                     window.focus(&focus, cx);
                 }
             })
-            .child(self.element(&self.root, "root", extent, cx))
+            .flex()
+            .flex_col()
+            .when_some(self.menu_row.clone(), |shell, row| {
+                shell.child(
+                    div()
+                        .id("menu-row")
+                        .flex_none()
+                        .h(tokens::MENU_ROW_HEIGHT)
+                        .px(tokens::SPACE_2)
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(row),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.element(&self.root, "root", extent, cx)),
+            )
     }
 }
 

@@ -357,7 +357,7 @@ pub(crate) fn keyed<V: TrackRows, E: InteractiveElement>(
                     commands: &models.commands,
                     jobs: &models.jobs,
                     fallbacks: &models.fallbacks,
-                    format: &models.files_format,
+                    format: &models.settings.read(cx).running.files_format.clone().into(),
                 };
                 relocate::open(files, &host, window, cx);
             }

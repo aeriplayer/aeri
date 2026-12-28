@@ -89,6 +89,14 @@ pub(crate) struct MoveOrRename;
 #[action(namespace = aeri)]
 pub(crate) struct ScanReplayGain;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
+pub(crate) struct OpenSettings;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
+pub(crate) struct Quit;
+
 /// How to make an action.
 type Make = fn() -> Box<dyn Action>;
 
@@ -115,6 +123,8 @@ const ACTIONS: &[(&str, Make)] = &[
     ("edit-tags", || Box::new(EditTags)),
     ("move-or-rename", || Box::new(MoveOrRename)),
     ("scan-replaygain", || Box::new(ScanReplayGain)),
+    ("open-settings", || Box::new(OpenSettings)),
+    ("quit", || Box::new(Quit)),
 ];
 
 /// The id of every action.

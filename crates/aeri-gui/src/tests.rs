@@ -446,3 +446,29 @@ fn the_window_has_its_title_as_soon_as_it_opens(cx: &TestAppContext) {
 
     assert_eq!(title_of_the_window(cx).as_deref(), Some("aeri"));
 }
+
+#[gpui_kit::test]
+fn the_row_of_menus_is_drawn_above_the_layout(cx: &TestAppContext) {
+    use gpui_kit::component::menu::AppMenuBar;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+
+    cx.update(gpui_kit::init);
+    cx.update(|cx| crate::menu::install(|_| {}, cx));
+    let window = crate::testing::opened(cx, WindowOptions::default(), |window, cx| {
+        let row = AppMenuBar::new(cx);
+        let root = crate::load::BuiltNode::View(cx.new(|_| gpui_kit::Empty).into());
+        let extent = Extent {
+            width: 800,
+            height: 600,
+        };
+        cx.new(|cx| Shell::new(root, extent, window, cx).with_menu_row(Some(row)))
+    });
+    let mut visual = VisualTestContext::from_window(window, cx);
+
+    let top = visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("aeri").bounds().origin.y
+    });
+
+    assert!(top < px(28.0), "{top:?}");
+}

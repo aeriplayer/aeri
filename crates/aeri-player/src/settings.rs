@@ -54,6 +54,11 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The longest [`fade_ms`](Self::fade_ms) the file may say.
+    pub const LONGEST_FADE_MS: u16 = LONGEST_FADE_MS;
+    /// The longest [`crossfade_seconds`](Self::crossfade_seconds) the file may say.
+    pub const LONGEST_CROSSFADE_SECONDS: u8 = LONGEST_CROSSFADE_SECONDS;
+
     /// How long pause, resume, stop, seek and skip take to fade.
     pub(crate) fn fade(&self) -> Duration {
         Duration::from_millis(self.fade_ms.into())
@@ -62,6 +67,18 @@ impl Settings {
     /// How long a track that ends by itself overlaps the next; zero is gapless.
     pub(crate) fn crossfade(&self) -> Duration {
         Duration::from_secs(self.crossfade_seconds.into())
+    }
+}
+
+/// What a new settings file holds.
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            fade_ms: DEFAULT_FADE_MS,
+            crossfade_seconds: 0,
+            files_format: DEFAULT_FILES_FORMAT.to_owned(),
+            fallbacks: Fallbacks::defaults().entries().collect(),
+        }
     }
 }
 
