@@ -107,6 +107,7 @@ unicode-width = { version = "0.2.3", default-features = false }
 # release with the one-line fix, in our fork. All its crates come from the fork: inside it they
 # depend on each other by path. Drop this, fuzz/Cargo.toml's copy, deny.toml's `allow-git` and
 # about.hbs's note once a release has the fix.
+url = { version = "2.5.9", default-features = false, features = ["std"] }
 [patch.crates-io]
 symphonia             = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }
 symphonia-bundle-flac = { git = "https://github.com/aeriplayer/Symphonia", rev = "65bf7d2969eead0236c24bfdbd5ff252e6496140" }

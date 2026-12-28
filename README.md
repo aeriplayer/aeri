@@ -40,6 +40,8 @@ cargo xtask bundle
 cp -R target/bundle/aeri.app /Applications/
 ```
 
+Finder then offers aeri under "Open with" for FLAC, MP3 and M3U files. It does not make itself the default for any of them.
+
 ## Use
 
 ```sh

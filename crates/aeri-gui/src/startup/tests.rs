@@ -8,6 +8,7 @@ use aeri_script::Fallbacks;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::*;
+use crate::opened::Opened;
 use crate::widgets::REGISTRY;
 
 fn layout_in(directory: &tempfile::TempDir) -> PathBuf {
@@ -165,7 +166,7 @@ fn a_data_folder_that_cannot_be_made_is_a_failure_naming_it_and_the_reason() {
         keys: directory.path().join("keys.toml"),
     };
 
-    let Err(failure) = start(&locations, &[]) else {
+    let Err(failure) = start(&locations, &Opened::default()) else {
         panic!("a file is in the way");
     };
 
@@ -235,8 +236,16 @@ fn audio(directory: &tempfile::TempDir, name: &str) -> PathBuf {
     to
 }
 
+/// A request to open `paths`.
+fn of(paths: &[PathBuf]) -> Opened {
+    Opened {
+        paths: paths.to_vec(),
+        ..Opened::default()
+    }
+}
+
 fn handed_over(running: &Running, paths: &[PathBuf]) {
-    match start(&running.locations, paths) {
+    match start(&running.locations, &of(paths)) {
         Ok(None) => {}
         Ok(Some(_)) => panic!("the database was free"),
         Err(failure) => panic!("{}: {}", failure.headline, failure.detail),
@@ -244,7 +253,7 @@ fn handed_over(running: &Running, paths: &[PathBuf]) {
 }
 
 fn shown(running: &Running, paths: &[PathBuf]) -> Failure {
-    match start(&running.locations, paths) {
+    match start(&running.locations, &of(paths)) {
         Err(failure) => failure,
         Ok(_) => panic!("nothing to show"),
     }
@@ -301,6 +310,23 @@ fn what_could_not_be_opened_is_for_the_open_window_to_say() {
     assert!(left_out[0].contains("list.m3u8"), "{left_out:?}");
     let failed = asked.try_recv().expect("the second is told").problems;
     assert!(failed[0].contains("gone.flac"), "{failed:?}");
+}
+
+#[test]
+fn what_is_no_file_is_for_the_open_window_to_say() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (window, mut asked) = unbounded_channel();
+    let running = Running::start(&directory, Some(window));
+    let opened = Opened {
+        paths: vec![audio(&directory, "one.flac")],
+        left_out: vec!["https://example.com cannot be opened".to_owned()],
+    };
+
+    assert!(matches!(start(&running.locations, &opened), Ok(None)));
+
+    assert_eq!(running.opened(), ["one.flac"]);
+    let problems = asked.try_recv().expect("the window is told").problems;
+    assert_eq!(problems, opened.left_out);
 }
 
 #[test]

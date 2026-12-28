@@ -24,6 +24,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
 
 use crate::file_drop::{self, Onto};
+use crate::opened::Opened;
 use crate::startup::chain;
 
 /// What a new playlist is called until it is renamed.
@@ -107,8 +108,8 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         tracks: Arc<[Arc<Track>]>,
     },
-    /// Open and play what `paths` hold, as [`Player::play_paths`] does.
-    Open { paths: Vec<PathBuf> },
+    /// Open and play what was asked for, as [`Player::play_paths`] does.
+    Open(Opened),
     /// Add what `paths` hold, as files dropped from the file manager do.
     AddFiles { paths: Vec<PathBuf>, onto: Onto },
     /// Make an empty playlist.
@@ -767,14 +768,19 @@ pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made,
                 None => Ok(()),
             }
         }
-        Command::Open { paths } => {
-            let Opening {
-                left_out, outcome, ..
-            } = player.play_paths(paths).await;
-            let mut problems: Vec<String> =
-                left_out.iter().map(|left_out| chain(left_out)).collect();
-            if let Err(error) = outcome {
-                problems.push(chain(&error));
+        Command::Open(Opened {
+            paths,
+            left_out: mut problems,
+        }) => {
+            // With none, `play_paths` would only add that there is nothing to play.
+            if !paths.is_empty() {
+                let Opening {
+                    left_out, outcome, ..
+                } = player.play_paths(paths).await;
+                problems.extend(left_out.iter().map(|left_out| chain(left_out)));
+                if let Err(error) = outcome {
+                    problems.push(chain(&error));
+                }
             }
             if !problems.is_empty() {
                 return Err(Failed::LeftOut(problems));

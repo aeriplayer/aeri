@@ -1,4 +1,6 @@
+use crate::opened::Opened;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -166,6 +168,14 @@ fn appending_adds_the_tracks_at_the_end_even_twice() {
     );
 }
 
+/// A request to open `paths`.
+fn of(paths: Vec<PathBuf>) -> Opened {
+    Opened {
+        paths,
+        ..Opened::default()
+    }
+}
+
 #[test]
 fn opened_paths_are_played_and_what_is_left_out_is_named() {
     let library = Library::new(&[("sine.flac", "cover-embedded.flac")]);
@@ -176,15 +186,42 @@ fn opened_paths_are_played_and_what_is_left_out_is_named() {
         track.source.file().map(std::path::Path::to_path_buf)
     };
 
-    block_on(carry_out(&library.player, Command::Open { paths })).expect("they are opened");
+    block_on(carry_out(&library.player, Command::Open(of(paths)))).expect("they are opened");
 
     assert_eq!(heard(), Some(library.path("sine.flac")));
 
     let paths = vec![library.path("gone.flac")];
-    let error = block_on(carry_out(&library.player, Command::Open { paths }))
+    let error = block_on(carry_out(&library.player, Command::Open(of(paths))))
         .expect_err("there is no such file");
 
     assert!(error.to_string().contains("gone.flac"), "{error}");
+}
+
+#[test]
+fn what_is_no_file_is_named_beside_what_was_opened() {
+    let library = Library::new(&[("sine.flac", "cover-embedded.flac")]);
+    let no_file = "https://example.com/a.mp3 cannot be opened".to_owned();
+    let asked = |paths| {
+        Command::Open(Opened {
+            paths,
+            left_out: vec![no_file.clone()],
+        })
+    };
+
+    let error = block_on(carry_out(
+        &library.player,
+        asked(vec![library.path("sine.flac")]),
+    ))
+    .expect_err("one was left out");
+
+    assert_eq!(error.to_string(), no_file);
+    assert!(library.player.subscribe().borrow().current.is_some());
+
+    // With nothing else asked for, that there is nothing to play is not news.
+    let error =
+        block_on(carry_out(&library.player, asked(Vec::new()))).expect_err("it was left out");
+
+    assert_eq!(error.to_string(), no_file);
 }
 
 #[gpui_kit::test]

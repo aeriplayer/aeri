@@ -11,6 +11,7 @@ mod load;
 mod logging;
 mod models;
 mod moved;
+mod opened;
 mod playlist_files;
 mod presentation;
 mod preview;
@@ -40,6 +41,7 @@ use crate::failure::{Failure, FailureView};
 use crate::launch::launch;
 use crate::load::Loaded;
 use crate::models::Models;
+use crate::opened::Opened;
 use crate::presentation::{error_title, window_title};
 use crate::shell::{Extent, Shell};
 use crate::startup::{Locations, Ready, chain, prepare, start};
@@ -78,15 +80,24 @@ fn main() {
     // Before GPUI, so that a panic while it starts is in the log, and before the hand-over, which
     // can warn.
     start_log();
-    // Before any window, so that an aeri that hands over opens none.
-    let opening = Locations::resolve()
-        .and_then(|locations| Ok(start(&locations, &paths)?.map(|player| (locations, player))));
-    let opening = match opening {
-        Ok(None) => return,
-        Ok(Some(here)) => Ok(here),
-        Err(failure) => Err(failure),
-    };
-    launch(application(), move |cx| {
+    let locations = Locations::resolve();
+    let application = application();
+    // Before it runs: what "Open with" chose to start aeri arrives before `launch` calls back.
+    let mut urls = opened::receive(&application);
+    launch(application, move |cx| {
+        let mut asked = Opened {
+            paths,
+            ..Opened::default()
+        };
+        asked.add_waiting(&mut urls);
+        // Before any window, so that an aeri that hands over opens none.
+        let player = locations
+            .and_then(|locations| Ok(start(&locations, &asked)?.map(|player| (locations, player))));
+        let opening = match player {
+            Ok(None) => return cx.quit(),
+            Ok(Some(here)) => Ok(here),
+            Err(failure) => Err(failure),
+        };
         init(cx);
         tokens::install(cx);
         cx.on_window_closed(|cx, _| {
@@ -96,7 +107,7 @@ fn main() {
         })
         .detach();
         match opening.and_then(|(locations, player)| prepare(&locations, player, REGISTRY)) {
-            Ok(ready) => open_shell(ready, paths, cx),
+            Ok(ready) => open_shell(ready, asked, urls, cx),
             Err(failure) => open_failure(failure, cx),
         }
     });
@@ -118,7 +129,7 @@ fn pixels(value: NonZeroU32) -> u16 {
     u16::try_from(value.get()).unwrap_or(u16::MAX)
 }
 
-fn open_shell(ready: Ready, paths: Vec<PathBuf>, cx: &mut App) {
+fn open_shell(ready: Ready, asked: Opened, urls: UnboundedReceiver<Vec<String>>, cx: &mut App) {
     let Ready {
         player,
         loaded,
@@ -141,9 +152,11 @@ fn open_shell(ready: Ready, paths: Vec<PathBuf>, cx: &mut App) {
         come_forward(asked, models.error.clone(), cx);
     }
     show_layout(loaded, &models, cx);
-    if !paths.is_empty() {
-        models.commands.send(Command::Open { paths }, cx);
+    if asked != Opened::default() {
+        models.commands.send(Command::Open(asked), cx);
     }
+    // What is opened while aeri runs.
+    opened::follow(urls, models.commands.clone(), bring_forward, cx);
 }
 
 /// Brings the window forward each time `asked` says so, and puts in `error` what it says could
@@ -158,16 +171,21 @@ fn come_forward(mut asked: UnboundedReceiver<BringForward>, error: Entity<LastEr
                         cx.notify();
                     });
                 }
-                cx.activate(true);
-                for window in cx.windows() {
-                    if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
-                        tracing::debug!(%error, "the window closed before it came forward");
-                    }
-                }
+                bring_forward(cx);
             });
         }
     })
     .detach();
+}
+
+/// Puts aeri in front of the other applications.
+fn bring_forward(cx: &mut App) {
+    cx.activate(true);
+    for window in cx.windows() {
+        if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
+            tracing::debug!(%error, "the window closed before it came forward");
+        }
+    }
 }
 
 /// Opens the window that draws `loaded` over `models`.
