@@ -434,3 +434,23 @@ fn rows_that_were_never_filled_are_not_saved(app: &TestAppContext) {
 
     assert!(aeri.file().starts_with(CONFIG), "{}", aeri.file());
 }
+
+#[gpui_kit::test]
+fn a_row_held_back_for_its_name_still_holds_the_one_in_the_file(app: &TestAppContext) {
+    let aeri = Aeri::over(app, Some(CONFIG));
+    let cx = open_page(&aeri);
+    // Used twice, so the file keeps this row as `album`.
+    type_cell(&aeri, cx, row(&aeri, "album"), Cell::Name, "artist");
+
+    click_element(cx, "add-fallback");
+    cx.simulate_input("album");
+    enter(cx);
+
+    // Both rows of `artist`, and the new one.
+    let twice = super::texts(cx)
+        .iter()
+        .filter(|text| *text == "This name is used twice")
+        .count();
+    assert_eq!(twice, 3);
+    assert_eq!(aeri.file(), CONFIG);
+}
