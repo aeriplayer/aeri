@@ -3,11 +3,12 @@
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use aeri_core::{Channels, ReplayGain, SampleRate, Source, StreamSpec};
+use aeri_core::{Channels, FieldName, ReplayGain, SampleRate, Source, StreamSpec, Tags, Track};
 use aeri_engine::{FakeDecoder, FakeSink};
 use tokio::time::timeout;
 
 use super::*;
+use crate::{Item, Position, TagEdits, TagSelection};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 const RATE: u32 = 44_100;
@@ -108,4 +109,123 @@ async fn both_tracks_of_a_crossfade_count_as_played_by_all_that_was_heard_of_the
         .map(|entry| entry.track.play_count())
         .collect();
     assert_eq!(counts, [1, 1]);
+}
+
+/// Track `number` of one album.
+fn of_album(number: u32) -> Arc<Track> {
+    let tags = [
+        ("ALBUM", "Takk".to_owned()),
+        ("TRACKNUMBER", number.to_string()),
+    ];
+    Arc::new(Track {
+        tags: tags
+            .into_iter()
+            .map(|(name, value)| (FieldName::from(name), Arc::<str>::from(value)))
+            .collect::<Tags>(),
+        ..Track::new(Source::File(format!("{number}.flac").into()))
+    })
+}
+
+/// How many frames are heard of three tracks of a second each, numbered `numbers` on their
+/// album, played in that order with a crossfade of a second.
+async fn frames_heard_of(numbers: [u32; 3]) -> u64 {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (player, observer) = crossfading(&directory.path().join("library.db"));
+    let list = player
+        .create_playlist("all".to_owned())
+        .await
+        .expect("creates");
+    let ids = player
+        .append_tracks(list, numbers.map(of_album).to_vec())
+        .await
+        .expect("appends");
+    let mut state = player.subscribe();
+    player.play().await.expect("plays");
+
+    // The order is past a track once the engine has taken it, and the slot is then refilled:
+    // the device is held short of the end of the track just taken until that is seen.
+    for &entry in &ids[1..] {
+        observer.allow(u64::from(RATE));
+        let taken = Some(Item::Entry(Position {
+            playlist: list,
+            entry,
+        }));
+        timeout(PATIENCE, state.wait_for(|state| state.current == taken))
+            .await
+            .expect("the track is taken")
+            .expect("the player is running");
+    }
+    observer.release();
+    let mut playback = player.playback();
+    timeout(
+        PATIENCE,
+        playback.wait_for(|state| matches!(state, PlaybackState::Stopped)),
+    )
+    .await
+    .expect("the last track ends")
+    .expect("the engine is running");
+    observer.played().len() as u64 / 2
+}
+
+#[tokio::test]
+async fn an_album_played_in_order_is_gapless_with_crossfade_on() {
+    assert_eq!(frames_heard_of([1, 2, 3]).await, 3 * u64::from(RATE));
+}
+
+#[tokio::test]
+async fn an_album_played_out_of_order_crossfades() {
+    // Each of the two changes overlaps half of the track coming in.
+    assert_eq!(frames_heard_of([3, 2, 1]).await, 2 * u64::from(RATE));
+}
+
+/// The track in the slot is the same, but whether it follows on is not.
+#[tokio::test]
+async fn an_edit_that_makes_the_next_track_follow_on_makes_the_change_gapless() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let music = directory.path().join("music");
+    fs_err::create_dir_all(&music).expect("a directory");
+    // As the library names it, so that the files are found in its snapshot.
+    let music = fs_err::canonicalize(music).expect("the directory is there");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../aeri-decode/tests/fixtures/sine.flac");
+    let files: Vec<PathBuf> = ["one.flac", "two.flac"]
+        .iter()
+        .map(|name| {
+            let file = music.join(name);
+            fs_err::copy(&fixture, &file).expect("the fixture is copied");
+            file
+        })
+        .collect();
+    let (player, observer) = crossfading(&directory.path().join("library.db"));
+    player.scan(music).await.expect("scans");
+    let list = player
+        .create_playlist("all".to_owned())
+        .await
+        .expect("creates");
+    player.append(list, files.clone()).await.expect("appends");
+    player.play().await.expect("plays");
+
+    for (file, number) in files.into_iter().zip(["1", "2"]) {
+        let mut edits = TagEdits::default();
+        edits.set("ALBUM".into(), vec!["Takk".into()]);
+        edits.set("TRACKNUMBER".into(), vec![number.into()]);
+        let snapshot = Arc::clone(&player.library().borrow());
+        let selection = TagSelection::new(&snapshot, [file]).expect("the file is scanned");
+        let report = player
+            .apply(Arc::new(selection.plan(&edits)))
+            .await
+            .expect("writes the tags");
+        assert!(report.failed.is_none(), "{report:?}");
+    }
+    observer.release();
+    let mut playback = player.playback();
+    timeout(
+        PATIENCE,
+        playback.wait_for(|state| matches!(state, PlaybackState::Stopped)),
+    )
+    .await
+    .expect("the last track ends")
+    .expect("the engine is running");
+
+    assert_eq!(observer.played().len() as u64 / 2, 2 * u64::from(RATE));
 }

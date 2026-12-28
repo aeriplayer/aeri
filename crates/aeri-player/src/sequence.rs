@@ -806,8 +806,9 @@ impl Sequence {
     /// differs from the one it holds. Ids, order and the queue stay as they are. Says whether
     /// anything changed.
     ///
-    /// The track playing now, and the one already in the engine's slot, keep the tags they were
-    /// offered with until they are next started.
+    /// The track playing now keeps the tags it was offered with until it is next started. So does
+    /// the one in the engine's slot, unless the new tags change whether it follows on gaplessly,
+    /// and it is offered again.
     pub(crate) fn follow(&mut self, newest: impl Fn(&Path) -> Option<Arc<Track>>) -> bool {
         let newer = |entry: &Entry| {
             newest_of(&entry.track, &newest)

@@ -16,7 +16,7 @@ mod tests {
         Transport, Volume,
     };
     use aeri_decode::{DecodeError, Decoder};
-    use aeri_engine::{Engine, EngineEvent};
+    use aeri_engine::{Engine, EngineEvent, Next, Transition};
     use proptest::prelude::*;
     use proptest::test_runner::TestCaseError;
     use tokio::sync::{mpsc, watch};
@@ -127,6 +127,13 @@ mod tests {
         Arc::new(Track::new(Source::File(PathBuf::from(index.to_string()))))
     }
 
+    fn next(index: usize) -> Next {
+        Next {
+            track: track(index),
+            transition: Transition::Crossfade,
+        }
+    }
+
     /// An engine crossfading over `crossfade` frames, its tracks `plans` by index, into a held
     /// device.
     async fn rig(plans: &[Plan], crossfade: u64) -> Rig {
@@ -177,7 +184,7 @@ mod tests {
         async fn start(&self, frames: u64) {
             self.engine.play(track(0)).await.expect("it plays");
             self.engine
-                .set_next(Some(track(1)))
+                .set_next(Some(next(1)))
                 .await
                 .expect("the slot is set");
             self.until_read(0, frames).await;
@@ -304,7 +311,7 @@ mod tests {
             self.observer.allow(frames);
             assert_eq!(label(&self.next_event().await), "took 1");
             self.engine
-                .set_next(Some(track(2)))
+                .set_next(Some(next(2)))
                 .await
                 .expect("the slot is set");
             self.observer.release();
@@ -373,7 +380,7 @@ mod tests {
         rig.hear(0, 4_000, 4_000).await;
 
         rig.engine
-            .set_next(Some(track(2)))
+            .set_next(Some(next(2)))
             .await
             .expect("the slot is set");
 
@@ -381,6 +388,23 @@ mod tests {
             &rig.finish().await,
             &crossfaded(&whole(0, 8_000), &whole(2, 3_000), 1_500),
         );
+    }
+
+    #[tokio::test]
+    async fn a_gapless_next_track_does_not_crossfade() {
+        let mut rig = rig(&[plan(8_000), plan(6_000)], 2_000).await;
+        rig.start(3_000).await;
+
+        rig.engine
+            .set_next(Some(Next {
+                transition: Transition::Gapless,
+                ..next(1)
+            }))
+            .await
+            .expect("the slot is set");
+
+        let expected = [whole(0, 8_000), whole(1, 6_000)].concat();
+        assert_close(&rig.finish().await, &expected);
     }
 
     #[tokio::test]

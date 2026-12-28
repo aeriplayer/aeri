@@ -24,6 +24,7 @@
 //! only.
 
 mod actor;
+mod album;
 mod block_on;
 mod config_file;
 mod error;
