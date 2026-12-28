@@ -9,6 +9,7 @@ mod keys;
 mod launch;
 mod load;
 mod logging;
+mod menu;
 mod models;
 mod moved;
 mod playlist_files;
@@ -16,6 +17,7 @@ mod presentation;
 mod preview;
 mod relocate;
 mod replay_gain;
+mod settings_window;
 mod shell;
 mod startup;
 mod tag_editor;
@@ -89,12 +91,7 @@ fn main() {
     launch(application(), move |cx| {
         init(cx);
         tokens::install(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        cx.on_window_closed(settings_window::window_closed).detach();
         match opening.and_then(|(locations, player)| prepare(&locations, player, REGISTRY)) {
             Ok(ready) => open_shell(ready, paths, cx),
             Err(failure) => open_failure(failure, cx),
@@ -136,6 +133,9 @@ fn open_shell(ready: Ready, paths: Vec<PathBuf>, cx: &mut App) {
     }
     let models = Models::new(player, cx);
     keys::handle(&models, cx);
+    // Before the player is released on quit: the window saves what is still being typed.
+    settings_window::install(&models, cx);
+    menu::install(App::quit, cx);
     models.commands.release_on_quit(cx);
     if let Some(asked) = models.commands.listen() {
         come_forward(asked, models.error.clone(), cx);
@@ -160,6 +160,9 @@ fn come_forward(mut asked: UnboundedReceiver<BringForward>, error: Entity<LastEr
                 }
                 cx.activate(true);
                 for window in cx.windows() {
+                    if settings_window::is_open_in(window, cx) {
+                        continue;
+                    }
                     if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
                         tracing::debug!(%error, "the window closed before it came forward");
                     }
@@ -202,7 +205,7 @@ fn show_layout(loaded: Loaded, models: &Models, cx: &mut App) {
                 retitle(window, cx);
             })
             .detach();
-            Shell::new(root, extent, window, cx)
+            Shell::new(root, extent, window, cx).with_menu_row(menu::row(cx))
         })
     });
     cx.spawn(async move |cx| {

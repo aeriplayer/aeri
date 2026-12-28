@@ -42,6 +42,26 @@ action  = "new-playlist"
 context = "global"
 
 [[binding]]
+key     = "secondary-,"
+action  = "open-settings"
+context = "global"
+
+[[binding]]
+key     = "secondary-,"
+action  = "open-settings"
+context = "text"
+
+[[binding]]
+key     = "secondary-q"
+action  = "quit"
+context = "global"
+
+[[binding]]
+key     = "secondary-q"
+action  = "quit"
+context = "text"
+
+[[binding]]
 key     = "right"
 action  = "seek-forward"
 context = "playlist"

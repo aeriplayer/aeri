@@ -20,6 +20,8 @@ const RADIUS_LARGE_SIZE: usize = 6;
 pub(crate) const TEXT_SMALL: Pixels = px(TEXT_SMALL_SIZE);
 /// The height of every row in every list and table.
 pub(crate) const ROW_HEIGHT: Pixels = px(ROW_HEIGHT_SIZE);
+/// The height of the row of menus.
+pub(crate) const MENU_ROW_HEIGHT: Pixels = px(28.0);
 /// Spacing, on a 4-point grid: 4, 8, 12, 16, 24.
 pub(crate) const SPACE_2: Pixels = px(8.0);
 pub(crate) const SPACE_3: Pixels = px(12.0);

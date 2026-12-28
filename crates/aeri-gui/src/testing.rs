@@ -14,7 +14,7 @@ use std::time::Duration;
 use aeri_core::{ChangeSet, FileStamp, PlaybackState, Source, Track};
 use aeri_player::{
     ApplyReport, CheckReport, EntryId, FakeSink, Job, Opened, Player, PlayerError, PlayerState,
-    PlaylistId, Queued, Seek, Snapshot, TagEdits, TagSelection,
+    PlaylistId, Queued, Seek, Settings, SettingsState, Snapshot, TagEdits, TagSelection,
 };
 use aeri_script::Fallbacks;
 
@@ -561,7 +561,7 @@ pub(crate) fn rig_with_library(
         jobs: jobs.clone(),
         viewed: viewed.clone(),
         fallbacks: Fallbacks::default(),
-        files_format: FILES_FORMAT.into(),
+        settings: app.update(|cx| cx.new(|_| settings_state(FILES_FORMAT))),
         moved,
         commands,
         error,
@@ -577,6 +577,19 @@ pub(crate) fn rig_with_library(
         browse,
         requests,
         sent,
+    }
+}
+
+/// The settings of a player whose file names moved files with `files_format`.
+pub(crate) fn settings_state(files_format: &str) -> SettingsState {
+    let settings = Settings {
+        files_format: files_format.to_owned(),
+        ..Settings::default()
+    };
+    SettingsState {
+        saved: settings.clone(),
+        running: settings,
+        problem: None,
     }
 }
 
