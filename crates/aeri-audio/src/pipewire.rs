@@ -453,7 +453,7 @@ mod tests {
 
     /// `frames` stereo frames of distinct samples, already in the ring.
     fn stereo_ring(frames: u16) -> Renderer<rtrb::Consumer<f32>> {
-        let (mut writer, renderer) = bridge(rtrb::RingBuffer::new(64), 2);
+        let (mut writer, renderer) = bridge(rtrb::RingBuffer::new(64), 2, 0);
         let samples: Vec<f32> = (1..=frames * 2).map(f32::from).collect();
         assert_eq!(writer.write(&samples), usize::from(frames));
         renderer
