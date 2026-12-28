@@ -198,6 +198,28 @@ fn opened_paths_are_played_and_what_is_left_out_is_named() {
 }
 
 #[test]
+fn what_was_sent_to_be_opened_last_stays_whichever_is_read_first() {
+    let library = Library::new(&[
+        ("sine.flac", "cover-embedded.flac"),
+        ("sine-48k.flac", "cover-embedded.flac"),
+    ]);
+    let open = |name| Command::Open(of(vec![library.path(name)]));
+    let earlier = carry_out(&library.player, open("sine.flac"));
+    let later = carry_out(&library.player, open("sine-48k.flac"));
+
+    block_on(later).expect("they are opened");
+    block_on(earlier).expect("they are opened");
+
+    let state = library.player.subscribe().borrow().clone();
+    let held: Vec<_> = state.playlists[0]
+        .entries()
+        .iter()
+        .filter_map(|entry| entry.track.source.file().map(std::path::Path::to_path_buf))
+        .collect();
+    assert_eq!(held, [library.path("sine-48k.flac")]);
+}
+
+#[test]
 fn what_is_no_file_is_named_beside_what_was_opened() {
     let library = Library::new(&[("sine.flac", "cover-embedded.flac")]);
     let no_file = "https://example.com/a.mp3 cannot be opened".to_owned();

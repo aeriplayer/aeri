@@ -74,12 +74,14 @@ mod tests {
             .await
             .expect("runs");
 
-        let opening = player.play_paths(vec![first.clone()]).await;
+        let opening = player
+            .play_paths(player.open_turn(), vec![first.clone()])
+            .await;
         opening.outcome.expect("it plays");
         assert_eq!(heard(&player), Some(first));
 
         let opening = player
-            .play_paths(vec![directory.path().join("album")])
+            .play_paths(player.open_turn(), vec![directory.path().join("album")])
             .await;
 
         opening.outcome.expect("it plays");
@@ -98,8 +100,8 @@ mod tests {
         let player = open(directory.path());
 
         let (one, two) = tokio::join!(
-            player.play_paths(vec![first]),
-            player.play_paths(vec![second]),
+            player.play_paths(player.open_turn(), vec![first]),
+            player.play_paths(player.open_turn(), vec![second]),
         );
 
         one.outcome.expect("it plays");
@@ -115,13 +117,16 @@ mod tests {
         let first = put(directory.path(), "first.flac");
         let player = open(directory.path());
         player
-            .play_paths(vec![first.clone()])
+            .play_paths(player.open_turn(), vec![first.clone()])
             .await
             .outcome
             .expect("it plays");
 
         let opening = player
-            .play_paths(vec![directory.path().join("missing.flac")])
+            .play_paths(
+                player.open_turn(),
+                vec![directory.path().join("missing.flac")],
+            )
             .await;
 
         let refused = opening.outcome.expect_err("it is not there");
@@ -135,13 +140,13 @@ mod tests {
         let first = put(directory.path(), "first.flac");
         let player = open(directory.path());
         player
-            .play_paths(vec![first])
+            .play_paths(player.open_turn(), vec![first])
             .await
             .outcome
             .expect("it plays");
 
         let refused = player
-            .play_paths(Vec::new())
+            .play_paths(player.open_turn(), Vec::new())
             .await
             .outcome
             .expect_err("nothing was named");
@@ -161,7 +166,7 @@ mod tests {
         fs_err::write(&list, "http://example.com/stream\nfirst.flac\n").expect("written");
         let player = open(directory.path());
 
-        let opening = player.play_paths(vec![list]).await;
+        let opening = player.play_paths(player.open_turn(), vec![list]).await;
 
         opening.outcome.expect("it plays");
         assert_eq!(opening.left_out.len(), 1, "{:?}", opening.left_out);
@@ -175,7 +180,7 @@ mod tests {
         let player = open(directory.path());
 
         let refused = player
-            .play_paths(vec![directory.path().join("empty")])
+            .play_paths(player.open_turn(), vec![directory.path().join("empty")])
             .await
             .outcome
             .expect_err("it is empty");

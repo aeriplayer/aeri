@@ -24,8 +24,9 @@ use crate::album;
 use crate::block_on::block_on;
 use crate::error::{PlayerError, SequenceError};
 use crate::ids::{EntryId, Item, PlaylistId, Position, QueueId, Queued, Upcoming};
-use crate::message::{Command, Message, PlaylistCommand, Reply};
+use crate::message::{Command, Message, Open, PlaylistCommand, Reply};
 use crate::persist::{self, Kept, Restored};
+use crate::player::Modes;
 use crate::playlist::Fill;
 use crate::plays;
 use crate::searcher::{Found, Request, Searcher};
@@ -139,6 +140,10 @@ pub(crate) struct Actor {
     /// for any other version is out of date and ignored.
     searching: HashMap<PlaylistId, u64>,
     next_version: u64,
+    /// The number the next open asked for gets.
+    next_turn: u64,
+    /// The number of the latest asked for of the opens done.
+    opened_turn: u64,
     /// The library has told of a move and not yet of the snapshot that has it, so a search can
     /// still find the old paths.
     move_unpublished: bool,
@@ -206,6 +211,8 @@ impl Actor {
             searcher,
             searching: HashMap::new(),
             next_version: 0,
+            next_turn: 0,
+            opened_turn: 0,
             move_unpublished: false,
             waiting: HashMap::new(),
             resume,
@@ -829,13 +836,45 @@ impl Actor {
         self.answer(reply, result.map_err(PlayerError::from));
     }
 
+    fn take_turn(&mut self, reply: tokio::sync::oneshot::Sender<u64>) {
+        if reply.send(self.next_turn).is_err() {
+            tracing::debug!("an open was given up before it had its turn");
+        }
+        self.next_turn += 1;
+    }
+
     /// What [`Player::play_files`](crate::Player::play_files) asks: each step is the one a
     /// frontend's command for it would take.
-    fn open(&mut self, tracks: Vec<Arc<Track>>) -> Result<(), PlayerError> {
+    fn open(&mut self, open: Open) -> Result<(), PlayerError> {
+        let Open {
+            turn,
+            modes,
+            tracks,
+        } = open;
         if tracks.is_empty() {
             return Err(PlayerError::NothingToPlay);
         }
+        // Overtaken: reading its files took until after a later one was done.
+        if turn < self.opened_turn {
+            return Ok(());
+        }
         let (playlist, entries) = self.opened()?;
+        // Only now: an open that is refused overtakes none.
+        self.opened_turn = turn;
+        let Modes {
+            order,
+            volume,
+            replay_gain,
+        } = modes;
+        if let Some(order) = order {
+            self.sequence.set_order(order);
+        }
+        if let Some(volume) = volume {
+            self.set_volume(volume)?;
+        }
+        if let Some(mode) = replay_gain {
+            self.set_replay_gain(mode)?;
+        }
         if !entries.is_empty() {
             self.sequence.remove(playlist, &entries)?;
             self.send(persist::remove(playlist, &entries));
@@ -1085,8 +1124,9 @@ impl Actor {
                 sequence.set_stop_after_current(stop);
                 Ok(())
             }),
-            Command::Open { tracks, reply } => {
-                let result = self.open(tracks);
+            Command::TakeTurn(reply) => self.take_turn(reply),
+            Command::Open(open, reply) => {
+                let result = self.open(open);
                 self.answer(reply, result);
             }
             Command::Play(reply) => {
@@ -1145,8 +1185,7 @@ impl Actor {
                 self.answer(reply, result);
             }
             Command::SetReplayGain { mode, reply } => {
-                self.replay_gain = mode;
-                let result = block_on(self.engine.set_replay_gain(mode)).map_err(Into::into);
+                let result = self.set_replay_gain(mode);
                 self.answer(reply, result);
             }
         }
@@ -1212,6 +1251,11 @@ impl Actor {
     fn set_volume(&mut self, volume: Volume) -> Result<(), PlayerError> {
         self.volume = volume;
         block_on(self.engine.set_volume(volume)).map_err(Into::into)
+    }
+
+    fn set_replay_gain(&mut self, mode: ReplayGainMode) -> Result<(), PlayerError> {
+        self.replay_gain = mode;
+        block_on(self.engine.set_replay_gain(mode)).map_err(Into::into)
     }
 
     fn toggle_pause(&mut self) -> Result<(), PlayerError> {

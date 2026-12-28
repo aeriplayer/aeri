@@ -53,7 +53,7 @@ pub struct Player {
 mod files;
 mod listed;
 
-pub use files::{Exported, Imported};
+pub use files::{Exported, Imported, Modes, OpenTurn};
 use listed::Listed;
 
 /// What a [`Player`] needs to start.

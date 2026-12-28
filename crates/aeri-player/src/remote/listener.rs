@@ -31,7 +31,7 @@ use crate::error::PlayerError;
 use crate::ids::Item;
 use crate::lock::beside;
 use crate::paths::{OpenPathsError, Opening, files_to_open};
-use crate::player::Player;
+use crate::player::{Modes, OpenTurn, Player};
 use crate::state::place;
 use crate::volume::VOLUME_STEP_DB;
 
@@ -247,10 +247,13 @@ fn connect(
     window: Window,
 ) -> io::Result<(UnixStream, JoinHandle<()>)> {
     let ours = stream.try_clone()?;
+    // Here, on the thread that takes connections one at a time, so that what two senders open is
+    // done in the order they came, however long each takes to read.
+    let turn = player.open_turn();
     let thread = thread::Builder::new()
         .name("aeri-connection".into())
         .spawn(move || {
-            if let Err(error) = serve(&stream, &player, &window) {
+            if let Err(error) = serve(&stream, turn, &player, &window) {
                 tracing::debug!(%error, "a sender was not answered");
             }
             // The other handle keeps the stream open, and the sender waits for its end.
@@ -262,7 +265,12 @@ fn connect(
 }
 
 /// Reads one request, carries it out and answers.
-fn serve(mut stream: &UnixStream, player: &Player, window: &Window) -> io::Result<()> {
+fn serve(
+    mut stream: &UnixStream,
+    turn: OpenTurn,
+    player: &Player,
+    window: &Window,
+) -> io::Result<()> {
     stream.set_read_timeout(Some(SENDER_PATIENCE))?;
     stream.set_write_timeout(Some(SENDER_PATIENCE))?;
     let mut request = Vec::new();
@@ -275,14 +283,14 @@ fn serve(mut stream: &UnixStream, player: &Player, window: &Window) -> io::Resul
         return Ok(());
     }
     let response = match read_request(&request) {
-        Ok(asked) => answer(asked, player, window),
+        Ok(asked) => answer(asked, turn, player, window),
         Err(refused) => Response::Failed(refused.to_string()),
     };
     stream.write_all(&line_of(&response)?)
 }
 
 /// Does what was asked and says how it went.
-fn answer(asked: RemoteRequest, player: &Player, window: &Window) -> Response {
+fn answer(asked: RemoteRequest, turn: OpenTurn, player: &Player, window: &Window) -> Response {
     match asked {
         RemoteRequest::Do(command) => match block_on(carry_out(command, player)) {
             Ok(()) => Response::Done,
@@ -296,7 +304,7 @@ fn answer(asked: RemoteRequest, player: &Player, window: &Window) -> Response {
             Err(error) => bad_format(error),
         },
         RemoteRequest::Play(asked) => match Format::parse(&asked.format, &player.fallbacks()) {
-            Ok(format) => block_on(play(asked, player, &format)),
+            Ok(format) => block_on(play(asked, turn, player, &format)),
             Err(error) => bad_format(error),
         },
         RemoteRequest::Queue(paths) => block_on(queue(paths, player)),
@@ -315,12 +323,12 @@ fn bad_format(error: aeri_script::ParseError) -> Response {
 }
 
 /// Opens or resumes as `aeri play` does, and names what started.
-async fn play(asked: RemotePlay, player: &Player, format: &Format) -> Response {
+async fn play(asked: RemotePlay, turn: OpenTurn, player: &Player, format: &Format) -> Response {
     // With no paths there is nothing to read.
     let Opening { left_out, outcome } = files_to_open(asked.paths.clone()).await;
     // What is named is read first, so that a wrong path changes nothing.
     let done = match outcome {
-        Ok(files) => start(&asked, files, player).await,
+        Ok(files) => start(&asked, turn, files, player).await,
         Err(error) => Err(error),
     };
     Response::Opened {
@@ -337,22 +345,21 @@ async fn play(asked: RemotePlay, player: &Player, format: &Format) -> Response {
 
 async fn start(
     asked: &RemotePlay,
+    turn: OpenTurn,
     files: Vec<PathBuf>,
     player: &Player,
 ) -> Result<(), OpenPathsError> {
-    if let Some(order) = asked.order {
-        player.set_order(order).await?;
-    }
-    if let Some(volume) = asked.volume {
-        player.set_volume(volume).await?;
-    }
-    if let Some(mode) = asked.replay_gain {
-        player.set_replay_gain(mode).await?;
-    }
+    let modes = Modes {
+        order: asked.order,
+        volume: asked.volume,
+        replay_gain: asked.replay_gain,
+    };
+    // With no files nothing is opened: what is there plays on, or starts.
     if files.is_empty() {
+        player.set_modes(modes).await?;
         player.play().await?;
     } else {
-        player.play_files(files).await?;
+        player.play_files(turn, files, modes).await?;
     }
     Ok(())
 }
