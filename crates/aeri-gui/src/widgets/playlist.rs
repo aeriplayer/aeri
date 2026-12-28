@@ -22,8 +22,8 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
-use super::add_to::{self, AddTracks, Destination, DraggedTracks};
-use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, cell, script};
+use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged};
+use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, cell, drag_label, script};
 use crate::actions::{Activate, AddToQueue, RemoveSelected};
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
@@ -474,7 +474,7 @@ impl PlaylistView {
         let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist) else {
             return;
         };
-        if !drag.moves_within(playlist.id()) {
+        if !drag.moves_within(Rearranged::Playlist(playlist.id())) {
             return;
         }
         let before = match self.selection.drop_before(at, playlist.len()) {
@@ -509,7 +509,7 @@ impl PlaylistView {
         };
         let row = row
             .drag_over::<DraggedTracks>(move |style, drag, _, cx| {
-                if drag.moves_within(playlist) {
+                if drag.moves_within(Rearranged::Playlist(playlist)) {
                     style.border_t_2().border_color(cx.theme().primary)
                 } else {
                     style
@@ -633,7 +633,7 @@ impl PlaylistView {
             moves_in: source
                 .playlist()
                 .filter(|_| source.is_editable())
-                .map(|playlist| playlist.id()),
+                .map(|playlist| Rearranged::Playlist(playlist.id())),
             add: Rc::clone(&add),
         };
         let (view, session) = (cx.entity(), self.session.clone());
@@ -647,14 +647,6 @@ impl PlaylistView {
             track_rows::menu_items(menu)
         })
         .into_any_element()
-    }
-}
-
-/// The text that follows the pointer while `count` rows are dragged.
-fn drag_label(count: usize) -> SharedString {
-    match count {
-        1 => SharedString::from("1 track"),
-        count => SharedString::from(format!("{count} tracks")),
     }
 }
 

@@ -1,5 +1,7 @@
 //! Tracks dragged from another widget onto a tab, with both in one headless window.
 
+use std::sync::Arc;
+
 use aeri_player::PlaylistId;
 use aeri_script::Fallbacks;
 use gpui_kit::{
@@ -11,12 +13,15 @@ use super::PlaylistTabs;
 use crate::browse::Part;
 use crate::commands::Command;
 use crate::models::Viewed;
-use crate::testing::{Library, Rig, block_on, browse_rig, drag, playlists, press, redraw};
+use crate::testing::{
+    Library, Rig, block_on, browse_rig, drag, playlists, press, redraw, seed, track,
+};
 use crate::tokens;
 use crate::widget::Widget;
 use crate::widgets::filter::Filter;
 use crate::widgets::library_tree::LibraryTree;
 use crate::widgets::playlist::PlaylistView;
+use crate::widgets::queue::QueueView;
 
 /// The tabs in a row above another widget.
 struct Above {
@@ -216,6 +221,47 @@ fn an_autoplaylists_rows_dragged_among_themselves_move_nothing(app: &mut TestApp
     show_autoplaylist(cx, &rig);
 
     drag(cx, entry(0), entry(1));
+
+    assert_eq!(rig.sent(), []);
+}
+
+/// Queues two tracks, on their own, in what the views show.
+fn queue_two(cx: &mut VisualTestContext, rig: &Rig) {
+    let seed = seed();
+    let tracks = vec![track("y", "Y", "1"), track("z", "Z", "1")];
+    block_on(seed.player.enqueue_tracks(tracks)).expect("queued");
+    let queue = Arc::clone(&seed.player.subscribe().borrow().queue);
+    rig.session.update(cx, |session, cx| {
+        session.queue = queue;
+        cx.notify();
+    });
+    redraw(cx);
+}
+
+#[gpui_kit::test]
+fn queued_rows_dropped_on_a_tab_are_added_and_stay_queued(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let (other, _, cx) = above::<QueueView>(app, &rig, "");
+    queue_two(cx, &rig);
+    press(cx, entry(0), Modifiers::none(), 1);
+    press(cx, entry(1), Modifiers::shift(), 1);
+    redraw(cx);
+
+    let to = tab(cx, 2);
+    drag(cx, entry(1), to);
+
+    // One command, an append: nothing is moved or removed.
+    assert_eq!(appended(&rig), (other, 2));
+}
+
+#[gpui_kit::test]
+fn an_autoplaylists_tab_refuses_queued_rows(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let (_, _, cx) = above::<QueueView>(app, &rig, "");
+    queue_two(cx, &rig);
+
+    let to = tab(cx, 1);
+    drag(cx, entry(0), to);
 
     assert_eq!(rig.sent(), []);
 }

@@ -900,6 +900,28 @@ impl Player {
             .await
     }
 
+    /// Moves places of the queue, together and in the order they are queued in, to just before
+    /// `before`, or to the end when it is `None`. A place that has already gone is ignored, and
+    /// when `before` has, they go to the front. The playlists stay as they are. A track the
+    /// engine has already taken has left the queue: should playback stop before it is heard,
+    /// it returns to the front.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Stopped`] if the player thread has exited.
+    pub async fn move_queued(
+        &self,
+        places: Vec<QueueId>,
+        before: Option<QueueId>,
+    ) -> Result<(), PlayerError> {
+        self.request(|reply| Command::MoveQueued {
+            places,
+            before,
+            reply,
+        })
+        .await
+    }
+
     /// Changes how the active playlist is played through.
     ///
     /// # Errors

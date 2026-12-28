@@ -14,7 +14,7 @@ use gpui_kit::{
 use super::QueueView;
 use crate::commands::Command;
 use crate::testing::{
-    Library, Rig, Rooted, Seed, block_on, catalog, click, labels, press, redraw, rig,
+    Library, Rig, Rooted, Seed, block_on, catalog, click, drag, labels, press, redraw, rig,
     rig_with_library, seed, track,
 };
 use crate::widget::Widget as _;
@@ -243,6 +243,72 @@ fn the_menu_of_a_row_removes_it(app: &mut TestAppContext) {
     }
 
     assert_eq!(harness.sent(), [Command::RemoveQueued { places }]);
+}
+
+#[gpui_kit::test]
+fn a_row_dragged_onto_another_moves_before_it(app: &mut TestAppContext) {
+    let state = queued();
+    let places = places(&state);
+    let (harness, cx) = harness(app, state, "");
+
+    drag(cx, row(2), row(0));
+
+    assert_eq!(
+        harness.sent(),
+        [Command::MoveQueued {
+            places: vec![places[2]],
+            before: Some(places[0]),
+        }]
+    );
+}
+
+#[gpui_kit::test]
+fn selected_rows_dragged_move_together(app: &mut TestAppContext) {
+    let state = queued();
+    let places = places(&state);
+    let (harness, cx) = harness(app, state, "");
+    click(cx, row(2));
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    press(cx, row(0), secondary, 1);
+
+    drag(cx, row(0), row(1));
+
+    assert_eq!(
+        harness.sent(),
+        [Command::MoveQueued {
+            places: vec![places[0], places[2]],
+            before: Some(places[1]),
+        }]
+    );
+}
+
+#[gpui_kit::test]
+fn rows_dragged_onto_themselves_move_nothing(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, queued(), "");
+    click(cx, row(0));
+    press(cx, row(1), Modifiers::shift(), 1);
+
+    drag(cx, row(0), row(1));
+    drag(cx, row(1), row(0));
+
+    assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
+fn a_row_dropped_below_the_last_moves_to_the_end(app: &mut TestAppContext) {
+    let state = queued();
+    let places = places(&state);
+    let (harness, cx) = harness(app, state, "");
+
+    drag(cx, row(0), row(3));
+
+    assert_eq!(
+        harness.sent(),
+        [Command::MoveQueued {
+            places: vec![places[0]],
+            before: None,
+        }]
+    );
 }
 
 #[gpui_kit::test]

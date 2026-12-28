@@ -141,6 +141,14 @@ pub(crate) fn header<V>(cells: impl IntoIterator<Item = impl IntoElement>, cx: &
         .children(cells)
 }
 
+/// The text that follows the pointer while `count` rows are dragged.
+pub(crate) fn drag_label(count: usize) -> SharedString {
+    match count {
+        1 => SharedString::from("1 track"),
+        count => SharedString::from(format!("{count} tracks")),
+    }
+}
+
 /// A view that lists tracks in rows that can be selected.
 pub(crate) trait TrackRows: Sized + 'static {
     /// Brings the rows and the selection up to what there is to show.

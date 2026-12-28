@@ -15,6 +15,7 @@
 //!   an entry nobody heard.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hash;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -55,34 +56,35 @@ pub struct Sequence {
     rng: Rng,
 }
 
-/// `current` with the entries in `moving` taken out and put back side by side, in the order they
-/// had, just before `before`, or at the end when `before` is `None`. When `before` is one of
-/// the moving entries, the block goes before the first staying entry that follows it.
-fn order_after_move(
-    current: &[EntryId],
-    moving: &HashSet<EntryId>,
-    before: Option<EntryId>,
-) -> Vec<EntryId> {
-    let block: Vec<EntryId> = current
+/// The order `current` is in once `moving` have moved, together and in the order they had, to
+/// just before `before`, or to the end when it is `None`. When `before` is itself among them
+/// they gather where the first that stays at or after it is, and when it is not in `current`
+/// they go to the front.
+fn order_after_move<T: Copy + Eq + Hash>(
+    current: &[T],
+    moving: &HashSet<T>,
+    before: Option<T>,
+) -> Vec<T> {
+    let block: Vec<T> = current
         .iter()
         .copied()
         .filter(|id| moving.contains(id))
         .collect();
-    let mut staying: Vec<EntryId> = current
+    let mut staying: Vec<T> = current
         .iter()
         .copied()
         .filter(|id| !moving.contains(id))
         .collect();
-    let anchor = before.and_then(|before| {
-        let at = current.iter().position(|id| *id == before)?;
+    let at = before.map_or(staying.len(), |before| {
+        let Some(at) = current.iter().position(|id| *id == before) else {
+            return 0;
+        };
         current[at..]
             .iter()
             .find(|id| !moving.contains(id))
-            .copied()
+            .and_then(|anchor| staying.iter().position(|id| id == anchor))
+            .unwrap_or(staying.len())
     });
-    let at = anchor
-        .and_then(|anchor| staying.iter().position(|id| *id == anchor))
-        .unwrap_or(staying.len());
     staying.splice(at..at, block);
     staying
 }
@@ -1093,6 +1095,20 @@ impl Sequence {
     /// the order stay as they are.
     pub fn remove_queued(&mut self, places: &HashSet<QueueId>) {
         self.queue.retain(|queued| !places.contains(&queued.id));
+    }
+
+    /// Moves these places, together and in the order they had, to just before `before`, or to
+    /// the end when it is `None`. A place that has gone is ignored, and when `before` has, they
+    /// go to the front. The playlists and the order stay as they are.
+    pub fn move_queued(&mut self, places: &HashSet<QueueId>, before: Option<QueueId>) {
+        let current: Vec<QueueId> = self.queue.iter().map(|queued| queued.id).collect();
+        let moved: HashMap<QueueId, usize> = order_after_move(&current, places, before)
+            .into_iter()
+            .zip(0..)
+            .collect();
+        self.queue
+            .make_contiguous()
+            .sort_by_key(|queued| moved.get(&queued.id).copied());
     }
 
     /// Gives each track queued or current on its own the one `newer` answers with for it. Says

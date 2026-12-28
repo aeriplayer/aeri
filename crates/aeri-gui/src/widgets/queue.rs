@@ -4,23 +4,24 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_core::Track;
-use aeri_layout::Selection;
+use aeri_layout::{Drop, Selection};
 use aeri_player::{QueueId, Queued};
 use aeri_script::Fallbacks;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{
-    AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollStrategy, Styled as _, UniformListScrollHandle, Window, div,
-    uniform_list,
+    AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollStrategy, Stateful, Styled as _, UniformListScrollHandle,
+    Window, div, uniform_list,
 };
 use serde::Deserialize;
 
-use super::add_to::Destination;
+use super::add_to::{self, Destination, DraggedTracks, Rearranged};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows};
 use crate::actions::{Activate, AddToQueue, RemoveSelected};
 use crate::commands::Command;
@@ -112,11 +113,7 @@ impl QueueView {
 
     fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
         self.sync(cx);
-        let places: Vec<_> = self
-            .selection
-            .positions()
-            .filter_map(|at| Some(self.shown.get(at)?.id))
-            .collect();
+        let places = self.selected_places();
         if !places.is_empty() {
             self.models
                 .commands
@@ -127,42 +124,107 @@ impl QueueView {
     /// Queues the selected tracks once more, by file: the rows can come from several playlists
     /// or none.
     fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
+        self.add_selected(Destination::Queue, cx);
+    }
+
+    /// Adds the selected tracks, on their own, to `to`.
+    fn add_selected(&mut self, to: Destination, cx: &mut Context<Self>) {
         self.sync(cx);
         let tracks: Arc<[_]> = self.selected_tracks(cx).cloned().collect();
         if !tracks.is_empty() {
-            let command = Destination::Queue.take(String::new(), tracks);
+            let command = to.take(String::new(), tracks);
             self.models.commands.send(command, cx);
         }
     }
 
+    /// The selection dropped just before the place `onto`, or at the end when it is `None`.
+    /// A place that has gone since its row was drawn means the front, as it does to the player.
+    fn dropped(&mut self, drag: &DraggedTracks, onto: Option<QueueId>, cx: &mut Context<Self>) {
+        if !drag.moves_within(Rearranged::Queue) {
+            return;
+        }
+        self.sync(cx);
+        let at = onto.map_or(self.shown.len(), |onto| {
+            let found = self.shown.iter().position(|queued| queued.id == onto);
+            found.unwrap_or(0)
+        });
+        let before = match self.selection.drop_before(at, self.shown.len()) {
+            Drop::Nothing => return,
+            Drop::Before(at) => Some(self.shown[at].id),
+            Drop::End => None,
+        };
+        let places = self.selected_places();
+        self.models
+            .commands
+            .send(Command::MoveQueued { places, before }, cx);
+    }
+
+    /// The selected places, in queue order.
+    fn selected_places(&self) -> Vec<QueueId> {
+        self.selection
+            .positions()
+            .filter_map(|at| Some(self.shown.get(at)?.id))
+            .collect()
+    }
+
+    /// `row` as a place where the dragged rows of the queue can be dropped, as
+    /// [`dropped`](Self::dropped) says.
+    fn drop_zone(row: Stateful<Div>, onto: Option<QueueId>, cx: &Context<Self>) -> Stateful<Div> {
+        row.drag_over::<DraggedTracks>(|style, drag, _, cx| {
+            if drag.moves_within(Rearranged::Queue) {
+                style.border_t_2().border_color(cx.theme().primary)
+            } else {
+                style
+            }
+        })
+        .on_drop(cx.listener(move |this, drag, _, cx| this.dropped(drag, onto, cx)))
+    }
+
+    /// The rows in `range`. The one after the last is empty: a drop there moves to the end.
     fn rows_in(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
         self.sync(cx);
-        let state = self.models.session.read(cx);
         range
-            .filter_map(|position| {
-                let queued = self.shown.get(position)?;
-                let listed = Listed {
-                    track: state.track(&queued.item).map(Arc::as_ref),
-                    position,
-                    selected: self.selection.contains(position),
-                    marked: false,
+            .map(|position| {
+                let Some(queued) = self.shown.get(position).cloned() else {
+                    let row = div().id("queue-end").w_full().h(tokens::ROW_HEIGHT);
+                    return Self::drop_zone(row, None, cx).into_any_element();
                 };
-                let row = track_rows::track_row(
-                    ("queued", position),
-                    listed,
-                    &self.settings.columns,
-                    &mut self.scratch,
-                    cx,
-                );
-                Some(
-                    row.context_menu(|menu, _, _| {
-                        track_rows::menu_items(menu)
-                            .menu("Remove from queue", Box::new(RemoveSelected))
-                    })
-                    .into_any_element(),
-                )
+                self.queued_row(position, &queued, cx)
             })
             .collect()
+    }
+
+    fn queued_row(&mut self, position: usize, queued: &Queued, cx: &Context<Self>) -> AnyElement {
+        let state = self.models.session.read(cx);
+        let listed = Listed {
+            track: state.track(&queued.item).map(Arc::as_ref),
+            position,
+            selected: self.selection.contains(position),
+            marked: false,
+        };
+        let row = track_rows::track_row(
+            ("queued", position),
+            listed,
+            &self.settings.columns,
+            &mut self.scratch,
+            cx,
+        );
+        let view = cx.entity().downgrade();
+        let tracks = DraggedTracks {
+            moves_in: Some(Rearranged::Queue),
+            add: Rc::new(move |to, cx| {
+                view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
+            }),
+        };
+        let view = cx.entity();
+        let row = Self::drop_zone(row, Some(queued.id), cx);
+        add_to::draggable(row, tracks, move |cx| {
+            track_rows::drag_label(view.read(cx).selection.len())
+        })
+        .context_menu(|menu, _, _| {
+            track_rows::menu_items(menu).menu("Remove from queue", Box::new(RemoveSelected))
+        })
+        .into_any_element()
     }
 }
 
@@ -241,7 +303,7 @@ impl Render for QueueView {
         } else {
             uniform_list(
                 "queue-rows",
-                self.shown.len(),
+                self.shown.len() + 1,
                 cx.processor(|this, range, _, cx| this.rows_in(range, cx)),
             )
             .track_scroll(&self.scroll)

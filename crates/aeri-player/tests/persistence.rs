@@ -277,6 +277,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_moved_queue_keeps_its_new_order_after_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .enqueue(lists[0], vec![entries[0], entries[1], entries[2]])
+            .await
+            .expect("exists");
+        let queued = state(&session.player).queue;
+        session
+            .player
+            .move_queued(vec![queued[2].id], Some(queued[0].id))
+            .await
+            .expect("runs");
+        let before = state(&session.player);
+        drop(session);
+
+        let session = open(&database(&directory));
+        let after = state(&session.player);
+
+        assert_eq!(queued_items(&after), queued_items(&before));
+        assert_eq!(queued_items(&after), [2, 0, 1].map(|at| &queued[at].item));
+    }
+
+    #[tokio::test]
     async fn a_removed_place_is_gone_after_reopening() {
         let directory = tempfile::tempdir().expect("a directory");
         let (session, lists, entries) = furnished(&database(&directory)).await;
