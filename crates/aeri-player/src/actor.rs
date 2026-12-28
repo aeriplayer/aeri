@@ -1395,6 +1395,9 @@ impl Actor {
         let offer = self.ahead.remove(at);
         if let Some(sequence) = as_heard {
             self.sequence = sequence;
+            // What would not open is offered again, and counted again when it fails.
+            let unopened = self.ahead.iter().filter(|offer| offer.unopened).count();
+            self.failures = self.failures.saturating_sub(unopened);
             self.ahead.clear();
         }
         // The engine can take it again before it reads what is sent next.
