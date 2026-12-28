@@ -279,6 +279,7 @@ dependencies = [
  "aeri-layout",
  "aeri-player",
  "aeri-script",
+ "clap",
  "fs-err",
  "gpui-kit",
  "proptest",

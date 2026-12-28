@@ -24,7 +24,7 @@ xtask           repository checks that hooks and CI run
 
 ## Threads
 
-A solid arrow is a request, which may wait for its reply; a dotted one is sent without waiting, onto the player's one inbox. Waits therefore never form a cycle (invariant 4). The player, the engine and the library also publish their state on `watch` channels that any thread above them reads.
+A solid arrow is a request, which may wait for its reply; a dotted one is sent without waiting: onto the player's one inbox, or to the frontend's window. Waits therefore never form a cycle (invariant 4). The player, the engine and the library also publish their state on `watch` channels that any thread above them reads.
 
 ```mermaid
 flowchart TD
@@ -39,6 +39,7 @@ flowchart TD
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
     frontend -->|"commands: mpsc + oneshot reply"| player
     listener -->|"commands, as a frontend's"| player
+    listener -.->|"come forward"| frontend
     frontend -->|"scans, track lookups, checks of the files, checks and writes of a change set: oneshot reply"| library
     player -->|"commands: mpsc + oneshot reply"| engine
     player -->|"writes, session restore"| library
