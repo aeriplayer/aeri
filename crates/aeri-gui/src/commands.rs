@@ -155,9 +155,9 @@ pub(crate) enum Review {
 
 /// Where widgets send commands, and every handle on the player that the window has.
 ///
-/// The handle is held here, and a clone of it only by work lent or started from here, so that
-/// [`release`](Self::release) is the last drop of the [`Player`], which stores where playback was
-/// and waits for the library to write it.
+/// The handle is held here, and a clone of it only by the [`Listener`] and by work lent or
+/// started from here, so that [`release`](Self::release) is the last drop of the [`Player`], which
+/// stores where playback was and waits for the library to write it.
 #[derive(Clone)]
 pub(crate) struct Commands {
     send: Sender,
