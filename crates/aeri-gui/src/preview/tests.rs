@@ -460,6 +460,47 @@ fn a_destination_longer_than_the_dialog_keeps_its_arrow(app: &TestAppContext) {
     assert_ne!(arrow, destination);
 }
 
+#[gpui_kit::test]
+fn the_list_stays_where_it_was_scrolled_to_when_the_check_answers(app: &TestAppContext) {
+    let names: Vec<String> = (0..30).map(|at| format!("{at:02}.flac")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), "cover-embedded.flac"))
+        .collect();
+    let library = Library::new(&files);
+    let many = library.retitle(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let report = library.check(&many);
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        tokens::install(cx);
+    });
+    // The check is answered by hand, once the list has been scrolled.
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}")).reviewing(
+        None,
+        None,
+        Calls::default(),
+    );
+    let jobs = app.update(|cx| cx.new(|_| Arc::from([])));
+    let cx = window_showing_nothing(app);
+    let preview = cx.update(|window, cx| super::open(many, &commands, &jobs, window, cx));
+    redraw(cx);
+    preview.update(cx, |preview, cx| {
+        preview.list.scroll_by(gpui_kit::px(500.0));
+        cx.notify();
+    });
+    redraw(cx);
+    let scrolled = labels(cx);
+    assert!(
+        !scrolled.iter().any(|text| text.ends_with("00.flac")),
+        "{scrolled:?}"
+    );
+
+    preview.update(cx, |preview, cx| preview.checked(Some(Ok(report)), cx));
+    redraw(cx);
+
+    assert_eq!(labels(cx), scrolled);
+}
+
 /// Three files, those of `bad` read-only, and the change set that retitles all of them.
 fn three_files(bad: &[&str]) -> (Library, ChangeSet) {
     let library = Library::new(&[

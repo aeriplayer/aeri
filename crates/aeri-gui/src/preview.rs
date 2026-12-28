@@ -383,7 +383,10 @@ impl Preview {
     fn checked(&mut self, answer: Answer<CheckReport>, cx: &mut Context<Self>) {
         match answer.unwrap_or(Err(PlayerError::Stopped)) {
             Ok(report) => {
+                // The same files with notes between them: the user may be reading down the list.
+                let top = self.list.logical_scroll_top();
                 self.show(rows(&self.unplaced, &self.changes, &report.files));
+                self.list.scroll_to(top);
                 self.stage = Stage::Checked(report);
             }
             Err(error) => self.fail(&error),
