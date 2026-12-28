@@ -348,9 +348,11 @@ impl Sequence {
         let at = list.position(cursor)?;
         let entry = match self.order {
             PlaybackOrder::RepeatPlaylist => {
-                entries
-                    .get(at.checked_sub(1).or_else(|| entries.len().checked_sub(1))?)?
-                    .id
+                // The only entry of a playlist is its own last one.
+                let before = at
+                    .checked_sub(1)
+                    .or_else(|| entries.len().checked_sub(1).filter(|&last| last != at))?;
+                entries.get(before)?.id
             }
             PlaybackOrder::Shuffle => self.shuffle.as_ref()?.peek_previous()?,
             PlaybackOrder::Default | PlaybackOrder::RepeatTrack | _ => {

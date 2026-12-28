@@ -1351,20 +1351,28 @@ impl Actor {
     }
 
     /// Playback stopped on its own. If the sequence has something after all (the slot could
-    /// not be opened, or was filled too late), play it; otherwise stop for good.
+    /// not be opened, or was filled too late), play it; otherwise stop for good. When nothing
+    /// more can be heard, the order and the queue go back to the track heard, as for a stop.
     fn ended(&mut self) {
         if !self.is_active() || self.transport().is_some() {
             tracing::debug!("ignoring a stale end event");
             return;
         }
-        self.forget_playback_keeping_failures();
-        if let Some(next) = self.sequence.peek_next() {
-            if let Err(error) = self.begin(next, false) {
-                tracing::warn!(%error, "cannot continue after the track ended");
-            }
-        } else {
+        let Some(next) = self.sequence.peek_next() else {
+            self.rewind_to_heard();
+            self.forget_playback();
             self.sequence.stopped();
-            self.failures = 0;
+            return;
+        };
+        let heard = self
+            .sequence_as_heard()
+            .unwrap_or_else(|| self.sequence.clone());
+        self.forget_playback_keeping_failures();
+        if let Err(error) = self.begin(next, false) {
+            if matches!(error, PlayerError::CannotPlay { .. }) {
+                self.sequence = heard;
+            }
+            tracing::warn!(%error, "cannot continue after the track ended");
         }
     }
 

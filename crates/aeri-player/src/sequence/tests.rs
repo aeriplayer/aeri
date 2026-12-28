@@ -532,6 +532,14 @@ fn previous_under_repeat_playlist_wraps_to_the_last_entry() {
 }
 
 #[test]
+fn previous_under_repeat_playlist_with_one_entry_finds_nothing() {
+    let (mut sequence, list, ids) = with(PlaybackOrder::RepeatPlaylist, &["a"]);
+    sequence.take(at(list, ids[0]));
+
+    assert_eq!(sequence.peek_previous(), None);
+}
+
+#[test]
 fn previous_from_a_queued_entry_goes_to_the_entry_it_interrupted() {
     let (mut sequence, list, ids) = with(PlaybackOrder::Default, &["a", "b", "c"]);
     sequence.take(at(list, ids[1]));
