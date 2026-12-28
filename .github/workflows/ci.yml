@@ -136,6 +136,15 @@ jobs:
       - name: Tests, doctests, rustdoc, feature powerset, per-crate targets
         run: prek run --all-files --stage pre-push --group target
 
+      # The icon needs Xcode 26, which the runner has but does not select. Only `actool` gets it,
+      # so the binary is built as the steps above build it.
+      - name: Build and check the application bundle
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          xcode="$(printf '%s\n' /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+          export AERI_ACTOOL_DEVELOPER_DIR="$xcode/Contents/Developer"
+          prek run bundle --all-files --stage manual
+
   coverage:
     name: coverage
     needs: plan

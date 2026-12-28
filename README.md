@@ -33,6 +33,13 @@ cargo install --locked --path crates/aeri-cli
 cargo install --locked --path crates/aeri-gui
 ```
 
+On macOS, building the window needs Xcode, and the application needs Xcode 26 or later:
+
+```sh
+cargo xtask bundle
+cp -R target/bundle/aeri.app /Applications/
+```
+
 ## Use
 
 ```sh

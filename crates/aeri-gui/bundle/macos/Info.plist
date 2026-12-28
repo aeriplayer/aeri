@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- `cargo xtask bundle` adds the version and the oldest macOS. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>aeri</string>
+	<key>CFBundleExecutable</key>
+	<string>aeri-gui</string>
+	<key>CFBundleIconFile</key>
+	<string>aeri</string>
+	<key>CFBundleIconName</key>
+	<string>aeri</string>
+	<!-- A contract: a change makes macOS ask for its permissions again and breaks pinned icons. -->
+	<key>CFBundleIdentifier</key>
+	<string>io.github.aeriplayer.aeri</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>aeri</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>aeri reads the music you keep on your Desktop, to list and play it.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>aeri reads the music you keep in Documents, to list and play it.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>aeri reads the music you keep in Downloads, to list and play it.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>aeri reads the music you keep on network volumes, to list and play it.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>aeri reads the music you keep on removable volumes, to list and play it.</string>
+</dict>
+</plist>
