@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 const DATABASE: &str = "library.db";
 const SETTINGS: &str = "config.toml";
+const LOG: &str = "aeri-gui.log";
 
 /// Why a default location could not be worked out or made.
 #[derive(Debug, thiserror::Error)]
@@ -64,6 +65,25 @@ pub fn default_settings() -> Result<PathBuf, LocationError> {
     settings_in(home.as_deref(), config_home.as_deref())
 }
 
+/// The graphical interface's log for this user on this platform.
+///
+/// On macOS it is `~/Library/Logs/aeri/aeri-gui.log`. On Linux it is
+/// `$XDG_STATE_HOME/aeri/aeri-gui.log`, or `~/.local/state/aeri/aeri-gui.log` when that is unset
+/// or not an absolute path.
+///
+/// # Errors
+///
+/// [`LocationError::NoHome`] when no home directory can be found.
+pub fn default_log() -> Result<PathBuf, LocationError> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+    log_in(
+        cfg!(target_os = "macos"),
+        home.as_deref(),
+        state_home.as_deref(),
+    )
+}
+
 /// Makes the directory `database` goes in, and gives the path back.
 ///
 /// # Errors
@@ -107,6 +127,23 @@ fn settings_in(home: Option<&Path>, config_home: Option<&Path>) -> Result<PathBu
         .ok_or(LocationError::NoHome {
             what: "the settings file",
         })
+}
+
+fn log_in(
+    macos: bool,
+    home: Option<&Path>,
+    state_home: Option<&Path>,
+) -> Result<PathBuf, LocationError> {
+    let base = if macos {
+        home.map(|home| home.join("Library/Logs"))
+    } else {
+        state_home
+            .filter(|state_home| state_home.is_absolute())
+            .map(Path::to_owned)
+            .or_else(|| home.map(|home| home.join(".local/state")))
+    };
+    base.map(|base| base.join("aeri").join(LOG))
+        .ok_or(LocationError::NoHome { what: "the log" })
 }
 
 #[cfg(test)]
@@ -223,6 +260,60 @@ mod tests {
         assert_eq!(
             settings_in(None, Some(Path::new("/config"))).expect("a path"),
             Path::new("/config/aeri/config.toml")
+        );
+    }
+
+    #[test]
+    fn the_log_of_this_machine_is_named_for_the_gui() {
+        let path = default_log().expect("a home directory");
+
+        assert!(path.ends_with("aeri/aeri-gui.log"), "{}", path.display());
+    }
+
+    #[test]
+    fn on_macos_the_log_is_in_library_logs() {
+        let path = log_in(
+            true,
+            Some(Path::new("/Users/me")),
+            Some(Path::new("/ignored")),
+        );
+
+        assert_eq!(
+            path.expect("a path"),
+            Path::new("/Users/me/Library/Logs/aeri/aeri-gui.log")
+        );
+    }
+
+    #[test]
+    fn on_linux_the_log_is_in_the_state_home() {
+        let path = log_in(
+            false,
+            Some(Path::new("/home/me")),
+            Some(Path::new("/state")),
+        );
+
+        assert_eq!(path.expect("a path"), Path::new("/state/aeri/aeri-gui.log"));
+    }
+
+    #[test]
+    fn on_linux_an_unset_or_relative_state_home_falls_back_to_the_home_directory() {
+        let home = Some(Path::new("/home/me"));
+        let wanted = Path::new("/home/me/.local/state/aeri/aeri-gui.log");
+
+        assert_eq!(log_in(false, home, None).expect("a path"), wanted);
+        assert_eq!(
+            log_in(false, home, Some(Path::new("relative/state"))).expect("a path"),
+            wanted
+        );
+    }
+
+    #[test]
+    fn without_a_home_directory_there_is_no_log_path_unless_the_state_home_is_set() {
+        assert!(log_in(true, None, None).is_err());
+        assert!(log_in(false, None, None).is_err());
+        assert_eq!(
+            log_in(false, None, Some(Path::new("/state"))).expect("a path"),
+            Path::new("/state/aeri/aeri-gui.log")
         );
     }
 

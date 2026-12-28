@@ -13,18 +13,20 @@ description            = "The graphical interface: a window drawn from a layout 
 workspace = true
 
 [dependencies]
-aeri-core.workspace   = true
-aeri-layout.workspace = true
-aeri-player.workspace = true
-aeri-script.workspace = true
-clap.workspace        = true
-fs-err.workspace      = true
-gpui-kit.workspace    = true
-serde.workspace       = true
-thiserror.workspace   = true
-tokio.workspace       = true
-toml.workspace        = true
-tracing.workspace     = true
+aeri-core.workspace          = true
+aeri-layout.workspace        = true
+aeri-player.workspace        = true
+aeri-script.workspace        = true
+clap.workspace               = true
+file-rotate.workspace        = true
+fs-err.workspace             = true
+gpui-kit.workspace           = true
+serde.workspace              = true
+thiserror.workspace          = true
+tokio.workspace              = true
+toml.workspace               = true
+tracing.workspace            = true
+tracing-subscriber.workspace = true
 
 # Runs on the main thread, without the standard harness.
 [[test]]
@@ -34,6 +36,7 @@ harness = false
 [dev-dependencies]
 aeri-player        = { workspace = true, features = ["test-util"] }
 gpui-kit           = { workspace = true, features = ["test-support"] }
+log.workspace      = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio              = { workspace = true, features = ["macros", "rt"] }

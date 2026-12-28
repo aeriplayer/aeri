@@ -54,6 +54,7 @@ crossterm = { version = "0.29.0", default-features = false, features = ["events"
 divan = { package = "codspeed-divan-compat", version = "6.0.0", default-features = false }
 ebur128 = { version = "0.1.11", default-features = false }
 fastrand = { version = "2.5.0", default-features = false }
+file-rotate = { version = "0.9.0", default-features = false }
 fs-err = { version = "3.3.2", default-features = false }
 gpui-kit = { version = "=1.1.0", default-features = false, features = [
     "assets",
@@ -67,6 +68,7 @@ icu_properties = { version = "2.4.0", default-features = false, features = ["com
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 jwalk = { version = "0.9.0", default-features = false }
 lofty = { version = "0.26.0", default-features = false }
+log = { version = "0.4.35", default-features = false }
 loom = { version = "0.7.3", default-features = false }
 nice-assert-no-alloc = { version = "1.0.0", default-features = false, features = [
     "warn_debug",

@@ -132,3 +132,7 @@ context = "global"
 | `extend-next`, `extend-previous` | Grow the selection down or up | `shift-down`, `shift-up`, playlist |
 | `edit-tags` | Open the tag editor on the selected tracks | `secondary-i`, playlist |
 | `move-or-rename` | Rename, move or copy the files of the selected tracks | none |
+
+## The log
+
+`aeri-gui` writes warnings, errors, panics and GPUI's choice of GPU (graphics processor) to `aeri-gui.log`, in `~/Library/Logs/aeri/` on macOS and in `$XDG_STATE_HOME/aeri/` on Linux (`~/.local/state/aeri/` unless `XDG_STATE_HOME` says otherwise). A file holds 1 MiB; then it is renamed to `aeri-gui.log.1`, and at most three older files are kept.
