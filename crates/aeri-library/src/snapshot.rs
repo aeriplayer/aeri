@@ -21,12 +21,21 @@ use crate::read::TrackRead;
 use crate::scan;
 use crate::store;
 
+/// What stays of a track when its file is moved: aeri's own handle, which no file holds.
+///
+/// Compare ids of snapshots that follow one another: the id of a track that another took in is
+/// free for a track added later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TrackId(i64);
+
 /// Every track whose file is present, immutable and shared by `Arc`.
 ///
 /// A track marked missing is not in it.
 #[derive(Debug, Default)]
 pub struct Snapshot {
     tracks: Box<[Arc<Track>]>,
+    /// Index for index with `tracks`, or empty for a snapshot made without ids.
+    ids: Box<[TrackId]>,
     /// Index for index with `tracks`.
     stamps: Box<[Option<FileStamp>]>,
     /// Indices into `tracks`, ordered by path; built the first time a path is looked up.
@@ -53,10 +62,20 @@ impl Snapshot {
         let (tracks, stamps): (Vec<_>, Vec<_>) = tracks.into_iter().unzip();
         Self {
             tracks: tracks.into(),
+            ids: Box::default(),
             stamps: stamps.into(),
             by_path: OnceLock::new(),
             folders: Arc::default(),
         }
+    }
+
+    /// This snapshot with an id for each track, in the tracks' order. Without them
+    /// [`id`](Self::id) finds none.
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn with_ids(mut self, ids: Vec<i64>) -> Self {
+        self.ids = ids.into_iter().map(TrackId).collect();
+        self
     }
 
     /// This snapshot with `folders` as the library's.
@@ -87,6 +106,13 @@ impl Snapshot {
     #[must_use]
     pub fn get(&self, path: &Path) -> Option<&Arc<Track>> {
         self.tracks.get(self.index_of(path)?)
+    }
+
+    /// The id of the track for the file at `path`, which is the same in a later snapshot once
+    /// aeri has moved the file and the track with it.
+    #[must_use]
+    pub fn id(&self, path: &Path) -> Option<TrackId> {
+        self.ids.get(self.index_of(path)?).copied()
     }
 
     /// The size and modification time the file at `path` had when its tags in this snapshot were
@@ -154,6 +180,7 @@ pub(crate) struct Catalog {
 impl Catalog {
     /// A snapshot of the catalog: one pointer and one stamp per track.
     pub(crate) fn snapshot(&self) -> Snapshot {
+        let ids = self.tracks.keys().copied().map(TrackId).collect();
         let (tracks, stamps): (Vec<_>, Vec<_>) = self
             .tracks
             .values()
@@ -161,6 +188,7 @@ impl Catalog {
             .unzip();
         Snapshot {
             tracks: tracks.into(),
+            ids,
             stamps: stamps.into(),
             by_path: OnceLock::new(),
             folders: Arc::clone(&self.folders),
@@ -355,6 +383,18 @@ mod tests {
             catalog.insert(i64::try_from(id).expect("small"), entry);
         }
         catalog.snapshot()
+    }
+
+    #[test]
+    fn a_snapshot_made_from_tracks_has_the_ids_given_to_it() {
+        let tracks = vec![track("/m/b.flac"), track("/m/a.flac")];
+        let path = Path::new("/m/a.flac");
+
+        let without = Snapshot::from_tracks(tracks.clone());
+        let with = Snapshot::from_tracks(tracks).with_ids(vec![7, 3]);
+
+        assert_eq!(without.id(path), None);
+        assert_eq!(with.id(path), Some(TrackId(3)));
     }
 
     #[test]

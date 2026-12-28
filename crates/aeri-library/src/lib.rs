@@ -49,7 +49,7 @@ pub use read::{ReadError, TagEntry, TrackRead, read_track};
 pub use reconnect::doubtful::DoubtfulMatch;
 pub use scan::ScanReport;
 pub use session::{Edit, Resume, Session, State, StoredEntry, StoredItem, StoredPlaylist};
-pub use snapshot::Snapshot;
+pub use snapshot::{Snapshot, TrackId};
 pub use tracks::resolved;
 #[cfg(any(fuzzing, test))]
 pub use write::check_bytes;

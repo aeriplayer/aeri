@@ -876,6 +876,107 @@ fn publish(cx: &mut VisualTestContext, rig: &Rig, tracks: Vec<std::sync::Arc<aer
     redraw(cx);
 }
 
+/// Publishes the catalog's tracks as `change` leaves them, each with its id.
+fn publish_with_ids(
+    cx: &mut VisualTestContext,
+    harness: &Harness,
+    change: impl FnOnce(&mut Vec<(std::sync::Arc<aeri_core::Track>, i64)>),
+) {
+    let mut tracks: Vec<_> = crate::testing::catalog().into_iter().zip(1..).collect();
+    change(&mut tracks);
+    let (tracks, ids) = tracks.into_iter().unzip();
+    harness.rig.library.update(cx, |library, cx| {
+        *library = std::sync::Arc::new(aeri_player::Snapshot::from_tracks(tracks).with_ids(ids));
+        cx.notify();
+    });
+    redraw(cx);
+}
+
+/// Where the track with `id` is among `tracks`.
+fn at_id(tracks: &[(std::sync::Arc<aeri_core::Track>, i64)], id: i64) -> usize {
+    tracks
+        .iter()
+        .position(|&(_, held)| held == id)
+        .expect("it is there")
+}
+
+fn move_to(track: &mut std::sync::Arc<aeri_core::Track>, path: &str) {
+    std::sync::Arc::make_mut(track).source = aeri_core::Source::File(path.into());
+}
+
+/// The ids of Cher's Believe and Love in [`publish_with_ids`].
+const BELIEVE: i64 = 1;
+const LOVE: i64 = 2;
+
+/// The harness over a library with ids, Love's row selected.
+fn love_selected(app: &mut TestAppContext) -> (Harness, &mut VisualTestContext, Vec<usize>) {
+    let (harness, cx) = selection_harness(app);
+    publish_with_ids(cx, &harness, |_| {});
+    click(cx, row(2));
+    let selected = harness.selected(cx);
+    assert_eq!(selected.len(), 1);
+    (harness, cx, selected)
+}
+
+#[gpui_kit::test]
+fn a_selected_row_of_the_library_follows_its_file_to_a_new_path(app: &mut TestAppContext) {
+    let (harness, cx, selected) = love_selected(app);
+
+    publish_with_ids(cx, &harness, |tracks| {
+        let love = at_id(tracks, LOVE);
+        move_to(&mut tracks[love].0, "/m/moved/Love.flac");
+    });
+
+    assert_eq!(harness.selected(cx), selected);
+}
+
+#[gpui_kit::test]
+fn a_selected_row_follows_its_track_when_two_files_swap_names(app: &mut TestAppContext) {
+    let (harness, cx, selected) = love_selected(app);
+
+    publish_with_ids(cx, &harness, |tracks| {
+        let (believe, love) = (at_id(tracks, BELIEVE), at_id(tracks, LOVE));
+        let other = tracks[believe].0.source.clone();
+        let mine = tracks[love].0.source.clone();
+        std::sync::Arc::make_mut(&mut tracks[love].0).source = other;
+        std::sync::Arc::make_mut(&mut tracks[believe].0).source = mine;
+    });
+
+    // Love is still the row with its title, whatever its path says.
+    assert_eq!(harness.selected(cx), selected);
+}
+
+#[gpui_kit::test]
+fn a_selected_row_stays_when_a_missing_track_takes_in_the_one_at_its_path(
+    app: &mut TestAppContext,
+) {
+    let (harness, cx, selected) = love_selected(app);
+
+    // As when a moved file is accepted: the track that was missing has the path now, under its
+    // own id.
+    publish_with_ids(cx, &harness, |tracks| {
+        let love = at_id(tracks, LOVE);
+        tracks[love].1 = 100;
+    });
+
+    assert_eq!(harness.selected(cx), selected);
+}
+
+#[gpui_kit::test]
+fn another_listed_track_at_the_path_of_a_gone_one_is_not_selected(app: &mut TestAppContext) {
+    let (harness, cx, _) = love_selected(app);
+
+    publish_with_ids(cx, &harness, |tracks| {
+        let love = at_id(tracks, LOVE);
+        let path = tracks[love].0.source.clone();
+        tracks.remove(love);
+        let believe = at_id(tracks, BELIEVE);
+        std::sync::Arc::make_mut(&mut tracks[believe].0).source = path;
+    });
+
+    assert_eq!(harness.selected(cx), Vec::<usize>::new());
+}
+
 #[gpui_kit::test]
 fn selected_rows_of_the_library_follow_their_files_and_a_gone_one_is_dropped(
     app: &mut TestAppContext,
