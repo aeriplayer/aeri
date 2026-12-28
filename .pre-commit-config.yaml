@@ -83,7 +83,7 @@ repos:
       - { id: check-useless-excludes, priority: check }
 
   - repo: https://github.com/crate-ci/typos
-    rev: 276087d9a4f06398b3e04825487805e2d7375888 # frozen: v1.52.2
+    rev: 530a344fe896d73d3051f14d9985d10463c95fba # frozen: v1.53.0
     hooks:
       # Reports only: its autocorrect once renamed a dependency's method.
       - { id: typos, priority: check, args: [--force-exclude] }
@@ -94,7 +94,7 @@ repos:
       - { id: taplo-format, priority: fix-toml }
 
   - repo: https://github.com/rvben/rumdl-pre-commit
-    rev: df5a947a3af0dba56640e644c6b9316184749168 # frozen: v0.3.4
+    rev: 1f6f8de598174a974d62541e46694dfa52d6b563 # frozen: v0.4.3
     hooks:
       - { id: rumdl-fmt, priority: fix-markdown }
       - { id: rumdl-check, priority: check }
@@ -105,7 +105,7 @@ repos:
       - { id: actionlint, priority: check }
 
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: 06a39750ec31860bb44f2acf67182c40016cd1e7 # frozen: v1.32.0
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8 # frozen: v1.33.1
     hooks:
       - { id: zizmor, priority: check }
 
@@ -265,7 +265,7 @@ repos:
         priority: manual
 
   - repo: https://github.com/EmbarkStudios/cargo-deny
-    rev: bca0dde53651ee946720e4540b5ce2610bec8f06 # frozen: 0.20.2
+    rev: ad2e4bfa0993badcdc05f40041a967f181494886 # frozen: 0.22.3
     hooks:
       - id: cargo-deny
         args: [--all-features, check]
