@@ -16,7 +16,9 @@ mod tests {
         StreamSpec, Tags, Track, Transport, Volume,
     };
     use aeri_decode::{DecodeError, Decoder};
-    use aeri_engine::{Engine, EngineError, EngineEvent, FakeDecoder, Next, Opener, Transition};
+    use aeri_engine::{
+        Engine, EngineError, EngineEvent, FadeLength, FakeDecoder, Next, Opener, Transition,
+    };
     use tokio::sync::{mpsc, watch};
     use tokio::time::timeout;
 
@@ -1930,7 +1932,7 @@ mod tests {
         // Held until the track is seen: played freely, it can end before the test looks.
         observer.hold();
         let (events, _received) = mpsc::unbounded_channel::<EngineEvent>();
-        let engine = Engine::spawn(Box::new(sink), Duration::ZERO, events)
+        let engine = Engine::spawn(Box::new(sink), FadeLength::new(Duration::ZERO), events)
             .expect("the playback thread starts");
         let mut state = engine.subscribe();
         engine
@@ -2012,6 +2014,24 @@ mod tests {
             .play(track("sine.flac", "one"))
             .await
             .expect("the fixture plays");
+
+        let to = Duration::from_millis(500);
+        engine.seek(to).await.expect("the fixture seeks");
+        observer.release();
+        until(&mut state, "stopped", stopped).await;
+
+        assert_close(&observer.played_since_flush(), &faded_in(&decoded_from(to)));
+    }
+
+    #[tokio::test]
+    async fn a_seek_fades_in_over_the_length_last_set() {
+        let (sink, observer) = held_sink();
+        let (engine, mut state, _events) = engine_fading(sink, Duration::ZERO);
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        engine.set_fade(FADE).await.expect("the engine is running");
 
         let to = Duration::from_millis(500);
         engine.seek(to).await.expect("the fixture seeks");

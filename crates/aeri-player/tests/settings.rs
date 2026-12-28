@@ -8,6 +8,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::pin::pin;
     use std::task::{Context, Waker};
+    use std::time::Duration;
 
     use aeri_player::{
         ConfigEditError, FakeSink, FileAction, Player, PlayerError, SettingsChange, SettingsError,
@@ -48,6 +49,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_changed_or_reloaded_playback_setting_is_the_running_one_at_once() {
+        let Fixture { player, path, .. } = &fixture(FILE);
+        let running = || {
+            let state = player.settings().borrow().clone();
+            assert_eq!(state.running.fade_ms, state.saved.fade_ms);
+            assert_eq!(
+                state.running.crossfade_seconds,
+                state.saved.crossfade_seconds
+            );
+            (player.fade(), player.crossfade())
+        };
+
+        for change in [
+            SettingsChange::FadeMs(20),
+            SettingsChange::CrossfadeSeconds(3),
+        ] {
+            player.change_setting(change).await.expect("it is saved");
+        }
+        assert_eq!(
+            running(),
+            (Duration::from_millis(20), Duration::from_secs(3))
+        );
+
+        fs_err::write(path, "[playback]\nfade_ms = 0\n").expect("the file is written");
+        player.reload_settings().await.expect("it reloads");
+        assert_eq!(running(), (Duration::ZERO, Duration::ZERO));
+    }
+
+    #[tokio::test]
     async fn a_change_is_in_the_file_with_its_comments_and_in_the_published_settings() {
         let Fixture { player, path, .. } = &fixture(FILE);
 
@@ -59,7 +89,7 @@ mod tests {
         assert_eq!(read(path), FILE.replace("100", "20"));
         let published = player.settings().borrow().clone();
         assert_eq!(published.saved.fade_ms, 20);
-        assert_eq!(published.running.fade_ms, 100, "until aeri restarts");
+        assert_eq!(published.running.fade_ms, 20);
         assert!(published.problem.is_none());
     }
 
@@ -185,7 +215,7 @@ mod tests {
 
         let published = player.settings().borrow().clone();
         assert_eq!(published.saved.fade_ms, 50);
-        assert_eq!(published.running.fade_ms, 100);
+        assert_eq!(published.running.fade_ms, 50);
         assert_eq!(player.files_format_text(), "theirs/{title}");
         player
             .change_setting(SettingsChange::CrossfadeSeconds(2))

@@ -136,3 +136,7 @@ context = "global"
 | `quit` | Quit aeri, unless a write is still running | `secondary-q`, global and text |
 
 `open-settings` and `quit` are also in the menu bar, which is the system's on macOS and a row above the layout on Linux, whatever the layout holds. A `keys.toml` written before these actions existed does not bind them: add the bindings, or use the menu.
+
+## The log
+
+`aeri-gui` writes warnings, errors, panics and GPUI's choice of GPU (graphics processor) to `aeri-gui.log`, in `~/Library/Logs/aeri/` on macOS and in `$XDG_STATE_HOME/aeri/` on Linux (`~/.local/state/aeri/` unless `XDG_STATE_HOME` says otherwise). A file holds 1 MiB; then it is renamed to `aeri-gui.log.1`, and at most three older files are kept.

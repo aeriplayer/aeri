@@ -8,7 +8,7 @@ use aeri_engine::{FakeDecoder, FakeSink};
 use tokio::time::timeout;
 
 use super::*;
-use crate::{EntryId, Item, PlaylistId, Position, Seek, TagEdits, TagSelection};
+use crate::{EntryId, Item, PlaylistId, Position, Seek, SettingsChange, TagEdits, TagSelection};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 const RATE: u32 = 44_100;
@@ -47,24 +47,29 @@ fn crossfading(database: &Path) -> (Player, aeri_engine::FakeSinkObserver) {
     (player, observer)
 }
 
+/// A copy of the sine fixture in each of `folders` of `music`, which `decoder` tells apart.
+fn copies(music: &Path, folders: [&str; 2]) -> Vec<PathBuf> {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../aeri-decode/tests/fixtures/sine.flac");
+    folders
+        .iter()
+        .map(|folder| {
+            let folder = music.join(folder);
+            fs_err::create_dir_all(&folder).expect("a directory");
+            let file = folder.join("sine.flac");
+            fs_err::copy(&fixture, &file).expect("the fixture is copied");
+            file
+        })
+        .collect()
+}
+
 /// Nearly all of the first track is heard only under the second, and all that is heard of
 /// the second only over the first: neither would count without the overlap.
 #[tokio::test]
 async fn both_tracks_of_a_crossfade_count_as_played_by_all_that_was_heard_of_them() {
     let directory = tempfile::tempdir().expect("a directory");
     let music = directory.path().join("music");
-    let files: Vec<PathBuf> = ["0", "1"]
-        .iter()
-        .map(|folder| {
-            let folder = music.join(folder);
-            fs_err::create_dir_all(&folder).expect("a directory");
-            let file = folder.join("sine.flac");
-            let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../aeri-decode/tests/fixtures/sine.flac");
-            fs_err::copy(fixture, &file).expect("the fixture is copied");
-            file
-        })
-        .collect();
+    let files = copies(&music, ["0", "1"]);
     let database = directory.path().join("library.db");
     let (player, observer) = crossfading(&database);
     player.scan(music).await.expect("scans");
@@ -304,4 +309,80 @@ async fn a_taken_track_removed_after_a_seek_back_does_not_crossfade_in() {
 
     // The third follows the first, overlapping by half.
     assert_eq!(heard, BEFORE_SEEK + u64::from(RATE) * 3 / 2);
+}
+
+/// A crossfade saved after the start is the one the engine plays with.
+#[tokio::test]
+async fn a_crossfade_saved_while_aeri_runs_reaches_the_engine() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (player, observer) = crossfading(&directory.path().join("library.db"));
+    let list = player
+        .create_playlist("all".to_owned())
+        .await
+        .expect("creates");
+    let tracks = ["0.flac", "1.flac"].map(|name| Arc::new(Track::new(Source::File(name.into()))));
+    player
+        .append_tracks(list, tracks.to_vec())
+        .await
+        .expect("appends");
+
+    player
+        .change_setting(SettingsChange::CrossfadeSeconds(0))
+        .await
+        .expect("saves");
+    player.play().await.expect("plays");
+    assert_eq!(
+        frames_until_stopped(&player, &observer).await,
+        2 * u64::from(RATE),
+        "gapless"
+    );
+}
+
+/// The engine makes the fade in after a seek itself, over the length last saved.
+#[tokio::test]
+async fn a_fade_length_saved_while_aeri_runs_reaches_the_engine() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (player, observer) = crossfading(&directory.path().join("library.db"));
+    let list = player
+        .create_playlist("all".to_owned())
+        .await
+        .expect("creates");
+    let track = Arc::new(Track::new(Source::File("0.flac".into())));
+    player
+        .append_tracks(list, vec![track])
+        .await
+        .expect("appends");
+    player.play().await.expect("plays");
+
+    player
+        .change_setting(SettingsChange::FadeMs(150))
+        .await
+        .expect("saves");
+    player
+        .seek(Seek::To(Duration::from_millis(500)))
+        .await
+        .expect("seeks");
+    frames_until_stopped(&player, &observer).await;
+
+    let samples = observer.played_since_flush();
+    let peak = |frames: std::ops::Range<usize>| {
+        samples[frames.start * 2..frames.end * 2]
+            .iter()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
+    };
+    // Ten milliseconds are the first fifteenth of the fade; the fade is over at 6,615 frames.
+    assert!(peak(0..441) < peak(6_615..7_056) / 10.0);
+}
+
+async fn frames_until_stopped(player: &Player, observer: &aeri_engine::FakeSinkObserver) -> u64 {
+    observer.release();
+    let mut playback = player.playback();
+    timeout(
+        PATIENCE,
+        playback.wait_for(|state| matches!(state, PlaybackState::Stopped)),
+    )
+    .await
+    .expect("the last track ends")
+    .expect("the engine is running");
+    observer.played().len() as u64 / 2
 }

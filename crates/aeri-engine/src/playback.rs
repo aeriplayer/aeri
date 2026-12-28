@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use aeri_audio::OutputSink;
+use aeri_audio::{FadeLength, OutputSink};
 use aeri_core::{PlaybackState, ReplayGainMode, SampleRate, StreamSpec, Track, Transport, Volume};
 use aeri_decode::{DecodeError, Decoder};
 use aeri_dsp::{Chain, Control, MIX_CHAIN, Registry, TRACK_CHAIN, TrackStart};
@@ -85,6 +85,10 @@ pub(crate) enum Command {
         length: Duration,
         reply: Reply,
     },
+    SetFade {
+        length: Duration,
+        reply: Reply,
+    },
 }
 
 /// The slot's track, opened.
@@ -97,13 +101,13 @@ struct Slot {
 /// The sink, and how long it goes on playing after a pause or a flush, fading out.
 pub(crate) struct Output {
     pub(crate) sink: Box<dyn OutputSink>,
-    pub(crate) fade: Duration,
+    pub(crate) fade: FadeLength,
 }
 
 pub(crate) struct Playback {
     sink: Box<dyn OutputSink>,
-    /// As in [`Output`].
-    fade: Duration,
+    /// As in [`Output`]. The sink's callback reads it too.
+    fade: FadeLength,
     commands: mpsc::Receiver<Command>,
     state: watch::Sender<PlaybackState>,
     events: Emit,
@@ -507,7 +511,7 @@ impl Playback {
     /// Waits for a flushed output to fade out, so that closing it does not cut it off. Gives up
     /// after [`CLOSE_WITHIN`], and at once if the output is lost.
     fn wait_for_silence(&mut self) {
-        if self.fade.is_zero() {
+        if self.fade.get().is_zero() {
             return;
         }
         let deadline = Instant::now() + CLOSE_WITHIN;
@@ -589,6 +593,10 @@ impl Playback {
             }
             Command::SetCrossfade { length, reply } => {
                 self.crossfade = length;
+                (reply, Ok(()))
+            }
+            Command::SetFade { length, reply } => {
+                self.fade.set(length);
                 (reply, Ok(()))
             }
         };
@@ -685,7 +693,7 @@ impl Playback {
         let chain = track_chain(self.replay_gain_mode, &start);
         let mut active = Active::new(track, Deck::new(decoder, chain), from, announce);
         if !from.is_zero() {
-            active.fade_in = FadeIn::new(self.fade, spec.sample_rate);
+            active.fade_in = FadeIn::new(self.fade.get(), spec.sample_rate);
         }
         self.active = Some(active);
         Ok(())
@@ -695,10 +703,11 @@ impl Playback {
         if let Some(active) = &mut self.active
             && matches!(active.pause, Pause::No) == paused
         {
-            active.pause = match (paused, self.fade.is_zero()) {
+            let fade = self.fade.get();
+            active.pause = match (paused, fade.is_zero()) {
                 (false, _) => Pause::No,
                 (true, true) => Pause::Silent,
-                (true, false) => Pause::Fading(Instant::now() + watched_for(self.fade)),
+                (true, false) => Pause::Fading(Instant::now() + watched_for(fade)),
             };
             self.sink.set_paused(paused);
         }
@@ -742,7 +751,7 @@ impl Playback {
         active.block.clear();
         active.offset = 0;
         active.written = 0;
-        active.fade_in = FadeIn::new(self.fade, active.start.rate);
+        active.fade_in = FadeIn::new(self.fade.get(), active.start.rate);
         for (frame, _) in &mut active.announce {
             *frame = 0;
         }
@@ -1195,7 +1204,7 @@ mod tests {
         let mut playback = Playback::new(
             Output {
                 sink: Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
-                fade: Duration::ZERO,
+                fade: FadeLength::new(Duration::ZERO),
             },
             inbox,
             watch::channel(PlaybackState::Stopped).0,
@@ -1240,7 +1249,7 @@ mod tests {
         let mut playback = Playback::new(
             Output {
                 sink: Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
-                fade: Duration::ZERO,
+                fade: FadeLength::new(Duration::ZERO),
             },
             inbox,
             watch::channel(PlaybackState::Stopped).0,

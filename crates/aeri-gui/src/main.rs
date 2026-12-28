@@ -8,6 +8,7 @@ mod file_drop;
 mod keys;
 mod launch;
 mod load;
+mod logging;
 mod menu;
 mod models;
 mod moved;
@@ -24,10 +25,11 @@ mod tokens;
 mod widget;
 mod widgets;
 
+use std::io::Write as _;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use aeri_player::BringForward;
+use aeri_player::{BringForward, default_log};
 use clap::Parser;
 use gpui_kit::{
     App, AppContext as _, Bounds, Entity, WindowBounds, WindowOptions, application, init,
@@ -42,8 +44,22 @@ use crate::load::Loaded;
 use crate::models::Models;
 use crate::presentation::{error_title, window_title};
 use crate::shell::{Extent, Shell};
-use crate::startup::{Locations, Ready, prepare, start};
+use crate::startup::{Locations, Ready, chain, prepare, start};
 use crate::widgets::REGISTRY;
+
+/// What one file of the log holds, in bytes.
+const LOG_LIMIT: usize = 1 << 20;
+
+/// Starts the log, and says on standard error when there will be none.
+fn start_log() {
+    let started = default_log()
+        .map_err(|error| chain(&error))
+        .and_then(|path| logging::install(&path, LOG_LIMIT).map_err(|error| chain(&error)));
+    if let Err(reason) = started {
+        // Nothing is left to tell when standard error is gone too.
+        let _ = writeln!(std::io::stderr(), "aeri keeps no log: {reason}");
+    }
+}
 
 const FAILURE_EXTENT: Extent = Extent {
     width: 640,
@@ -61,6 +77,9 @@ struct Args {
 
 fn main() {
     let Args { paths } = Args::parse();
+    // Before GPUI, so that a panic while it starts is in the log, and before the hand-over, which
+    // can warn.
+    start_log();
     // Before any window, so that an aeri that hands over opens none.
     let opening = Locations::resolve()
         .and_then(|locations| Ok(start(&locations, &paths)?.map(|player| (locations, player))));

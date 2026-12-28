@@ -1,6 +1,7 @@
 //! What the player thread is sent.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aeri_core::{Job, JobId, PlaybackOrder, ReplayGainMode, Track, Volume};
 use aeri_engine::EngineEvent;
@@ -30,6 +31,12 @@ pub(crate) enum Message {
     JobEnded(JobId),
     /// What the search thread found for an autoplaylist.
     Searched(Found),
+    /// The fade and the crossfade of the settings file, as last saved or reloaded, for the
+    /// engine to take up.
+    Fades {
+        fade: Duration,
+        crossfade: Duration,
+    },
     /// Sent when the last handle is dropped. The engine holds a sender to the inbox too, so
     /// closing the handles' side alone would not close it.
     Shutdown,

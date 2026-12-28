@@ -222,17 +222,19 @@ fn each_setting_changed_in_the_window_is_then_in_the_file(app: &TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn a_setting_that_waits_for_a_restart_says_so(app: &TestAppContext) {
+fn a_changed_fade_and_crossfade_take_effect_without_a_restart(app: &TestAppContext) {
     let aeri = Aeri::new(app);
     let cx = aeri.open();
-    assert!(!shows(cx, "Takes effect when aeri is started again"));
 
     aeri.type_into(cx, Key::Fade, "90");
-    aeri.until_file_has("fade_ms = 90");
+    aeri.type_into(cx, Key::Crossfade, "4");
 
-    aeri.until("the note", || {
-        redraw(cx);
-        shows(cx, "Takes effect when aeri is started again")
+    let settings = &aeri.models.settings;
+    aeri.until("the player goes by them", || {
+        app.read(|cx| {
+            let running = &settings.read(cx).running;
+            running.fade_ms == 90 && running.crossfade_seconds == 4
+        })
     });
 }
 

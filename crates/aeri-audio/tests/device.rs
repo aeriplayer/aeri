@@ -10,9 +10,9 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     use aeri_audio::CoreAudioSink as DeviceSink;
-    use aeri_audio::OutputSink as _;
     #[cfg(target_os = "linux")]
     use aeri_audio::PipeWireSink as DeviceSink;
+    use aeri_audio::{FadeLength, OutputSink as _};
     use aeri_core::{Channels, SampleRate, StreamSpec};
 
     #[test]
@@ -33,7 +33,7 @@ mod tests {
             .flat_map(|sample| [sample, sample])
             .collect();
 
-        let mut sink = DeviceSink::new(Duration::ZERO);
+        let mut sink = DeviceSink::new(FadeLength::new(Duration::ZERO));
         assert_eq!(sink.configure(spec).expect("default output opens"), spec);
 
         let mut rest = samples.as_slice();

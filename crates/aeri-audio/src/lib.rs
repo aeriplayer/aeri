@@ -18,6 +18,7 @@ mod pipewire;
 mod sink;
 mod sync;
 
+pub use bridge::FadeLength;
 #[cfg(target_os = "macos")]
 pub use coreaudio::CoreAudioSink;
 #[cfg(target_os = "linux")]

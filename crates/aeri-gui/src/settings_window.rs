@@ -406,7 +406,6 @@ impl SettingsView {
 
     fn item(&self, key: Key, state: &SettingsState, cx: &Context<Self>) -> SettingItem {
         let field = &self.fields[key as usize];
-        let waits = key.text(&state.saved) != key.text(&state.running);
         let at_default = {
             let default = key.text(&Settings::default());
             key.text(&state.saved) == default && *field.input.read(cx).value() == default
@@ -452,10 +451,6 @@ impl SettingsView {
                             .child(control)
                             .child(reset),
                     )
-                    .when(waits, |column| {
-                        let note = Label::new("Takes effect when aeri is started again.");
-                        column.child(note.text_color(cx.theme().muted_foreground))
-                    })
                     .when_some(mistake.clone(), |column, mistake| {
                         column.child(Label::new(mistake).text_color(cx.theme().danger))
                     })

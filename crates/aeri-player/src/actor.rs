@@ -241,12 +241,24 @@ impl Actor {
                 Message::JobAdvanced(id) => self.job_advanced(id),
                 Message::JobEnded(id) => self.job_ended(id),
                 Message::Searched(found) => self.searched(found),
+                Message::Fades { fade, crossfade } => self.set_fades(fade, crossfade),
                 Message::Shutdown => {
                     self.save_position(None);
                     self.count_what_is_playing(&mut inbox);
                     break;
                 }
             }
+        }
+    }
+
+    /// Hands the engine the fade and the crossfade of the settings.
+    fn set_fades(&self, fade: Duration, crossfade: Duration) {
+        let set = block_on(async {
+            self.engine.set_fade(fade).await?;
+            self.engine.set_crossfade(crossfade).await
+        });
+        if let Err(error) = set {
+            tracing::warn!(%error, "cannot change the fades");
         }
     }
 

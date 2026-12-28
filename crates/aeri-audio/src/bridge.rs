@@ -2,7 +2,8 @@
 //!
 //! The sink owns a [`Writer`]; the platform callback owns a [`Renderer`]. Between them are a
 //! single-producer, single-consumer `rtrb` ring of interleaved samples, holding 200 ms of the
-//! configured spec, and five atomics, each written by one side only, all `Relaxed` but `paused`.
+//! configured spec, and six atomics, each written by one side only, all `Relaxed` but `paused`.
+//! Five are the bridge's own; the sixth is the [`FadeLength`], which the sink is given.
 //! Positions count samples since the bridge was built, with discarded samples counted as consumed.
 //!
 //! - `paused`: the callback fades out and then writes silence and consumes nothing.
@@ -12,13 +13,15 @@
 //! - `read_pos`: written by the callback. The position of the next sample it will consume.
 //! - `underruns`: buffers the callback could not fill, counted only once audio has played since
 //!   the last flush, so the first buffer after a flush or a start is never one.
+//! - The fade's length: written by whoever owns the [`FadeLength`].
 //!
 //! # Fades
 //!
 //! The callback keeps the gain itself, so no more state is shared. It ramps down while paused or
-//! while audio from before a flush is left, and up otherwise, linearly, over the length the sink
-//! was built with; a fade out is never longer than what it has left to play, so it reaches
-//! silence. At silence it consumes nothing more while paused, and drops what is left from before a
+//! while audio from before a flush is left, and up otherwise, linearly, over the [`FadeLength`];
+//! a fade out is never longer than what it has left to play, so it reaches silence. A new length
+//! is taken up only while the gain rests, silent or at full level, so a fade under way ends at
+//! the length it began with. At silence it consumes nothing more while paused, and drops what is left from before a
 //! flush. Until audio from after the last flush has played, nothing is sounding: it is neither
 //! faded out nor in. At full level, and with a length of zero, samples are copied untouched.
 //!
@@ -40,12 +43,44 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use aeri_core::StreamSpec;
+use aeri_core::{SampleRate, StreamSpec};
 
 use crate::sync::{Arc, AtomicBool, AtomicU64, Ordering};
 
 /// How much audio a device sink's ring holds: a fifth of a second.
 const BUFFERED_SECONDS_RECIPROCAL: usize = 5;
+
+/// Full level, where zero is silence: what the callback's gain is counted in. A fraction of
+/// it, not a number of frames, so that it means the same whatever the length of a fade.
+const FULL: u32 = 1 << 30;
+
+/// How long a fade takes, shared between whoever changes it and the callbacks that fade over it.
+/// A clone is the same length, so a sink made later is given one and follows it too.
+#[derive(Debug, Clone)]
+pub struct FadeLength(Arc<AtomicU64>);
+
+impl FadeLength {
+    /// A length of `length`; zero cuts.
+    #[must_use]
+    pub fn new(length: Duration) -> Self {
+        Self(Arc::new(AtomicU64::new(micros(length))))
+    }
+
+    /// Changes the length, for every clone: the next fade a callback begins takes it.
+    pub fn set(&self, length: Duration) {
+        self.0.store(micros(length), Ordering::Relaxed);
+    }
+
+    /// The length now.
+    #[must_use]
+    pub fn get(&self) -> Duration {
+        Duration::from_micros(self.0.load(Ordering::Relaxed))
+    }
+}
+
+fn micros(length: Duration) -> u64 {
+    u64::try_from(length.as_micros()).unwrap_or(u64::MAX)
+}
 
 /// The producer end of a sample ring.
 pub(crate) trait RingWriter: Send {
@@ -120,11 +155,12 @@ struct Shared {
     underruns: AtomicU64,
 }
 
-/// Builds a bridge over a ring for `channels`-channel audio.
+/// Builds a bridge over an empty ring for `channels`-channel audio at `rate`, fading over `fade`.
 pub(crate) fn bridge<W: RingWriter, R: RingReader>(
     (writer, reader): (W, R),
     channels: usize,
-    fade_frames: u32,
+    rate: SampleRate,
+    fade: FadeLength,
 ) -> (Writer<W>, Renderer<R>) {
     let shared = Arc::new(Shared {
         paused: AtomicBool::new(false),
@@ -134,6 +170,8 @@ pub(crate) fn bridge<W: RingWriter, R: RingReader>(
         underruns: AtomicU64::new(0),
     });
     let channels = channels.max(1);
+    // No fade is longer than the ring, which also keeps the ramp's arithmetic in range.
+    let longest = u32::try_from(writer.free() / channels).unwrap_or(u32::MAX);
     (
         Writer {
             ring: writer,
@@ -148,7 +186,10 @@ pub(crate) fn bridge<W: RingWriter, R: RingReader>(
             shared,
             channels,
             read_pos: 0,
-            fade_frames,
+            fade,
+            rate,
+            longest,
+            fade_frames: 0,
             level: None,
         },
     )
@@ -157,17 +198,15 @@ pub(crate) fn bridge<W: RingWriter, R: RingReader>(
 /// Builds a device sink's bridge: an `rtrb` ring holding 200 ms of `spec`, fading over `fade`.
 pub(crate) fn device_bridge(
     spec: StreamSpec,
-    fade: Duration,
+    fade: FadeLength,
 ) -> (Writer<rtrb::Producer<f32>>, Renderer<rtrb::Consumer<f32>>) {
     let channels = usize::from(spec.channels.get());
     let capacity = spec.sample_rate.get() as usize / BUFFERED_SECONDS_RECIPROCAL * channels;
-    let fade_frames = fade.as_micros() * u128::from(spec.sample_rate.get()) / 1_000_000;
-    // No longer than the ring, which also keeps the ramp's arithmetic in range.
-    let fade_frames = u32::try_from(fade_frames.min((capacity / channels) as u128));
     bridge(
         rtrb::RingBuffer::new(capacity),
         channels,
-        fade_frames.unwrap_or_default(),
+        spec.sample_rate,
+        fade,
     )
 }
 
@@ -240,11 +279,16 @@ pub(crate) struct Renderer<R> {
     shared: Arc<Shared>,
     channels: usize,
     read_pos: u64,
-    /// The length of a whole fade, in frames. Zero switches fading off.
+    fade: FadeLength,
+    rate: SampleRate,
+    /// The frames the ring holds.
+    longest: u32,
+    /// The length of a whole fade, in frames, as `fade` had it when the gain last rested. Zero
+    /// switches fading off.
     fade_frames: u32,
-    /// Where the gain is, in frames of fade from silence: `fade_frames` is full level. `None`
-    /// until audio from after the last flush has played: nothing is sounding, so there is nothing
-    /// to fade out, and what comes next starts at full level.
+    /// Where the gain is, from zero for silence to [`FULL`]. `None` until audio from after the
+    /// last flush has played: nothing is sounding, so there is nothing to fade out, and what
+    /// comes next starts at full level.
     level: Option<u32>,
 }
 
@@ -266,13 +310,17 @@ impl<R: RingReader> Renderer<R> {
         if self.read_pos == flush_at {
             self.level = None;
         }
+        // Read after `paused`, so that a pause is faded over the length set before it.
+        if matches!(self.level, None | Some(0 | FULL)) {
+            self.fade_frames = self.frames_of(self.fade.get());
+        }
 
         let mut filled = 0;
         if let Some(stale) = NonZeroU64::new(flush_at.saturating_sub(self.read_pos)) {
             let stale = usize::try_from(stale.get()).unwrap_or(usize::MAX);
             let mut stale = stale.min(available);
             if let Some(level) = self.level {
-                let left = level.min(self.frames_in(stale));
+                let left = self.frames_down_from(level).min(self.frames_in(stale));
                 let take = left as usize * self.channels;
                 filled = self.pop_faded(out, take, Some(left));
                 available = available.saturating_sub(filled);
@@ -294,7 +342,10 @@ impl<R: RingReader> Renderer<R> {
             let rest = out.get_mut(filled..).unwrap_or_default();
             let (most, fade_out) = if paused {
                 // A fade out is never longer than what is buffered, so it always reaches silence.
-                let left = self.level.unwrap_or(0).min(self.frames_in(available));
+                let left = self
+                    .level
+                    .map_or(0, |level| self.frames_down_from(level))
+                    .min(self.frames_in(available));
                 (left as usize * self.channels, Some(left))
             } else {
                 (available, None)
@@ -307,6 +358,18 @@ impl<R: RingReader> Renderer<R> {
         if !paused && filled < out.len() && playing {
             self.shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The frames a whole fade of `length` takes.
+    fn frames_of(&self, length: Duration) -> u32 {
+        let frames = micros(length).saturating_mul(u64::from(self.rate.get())) / 1_000_000;
+        u32::try_from(frames).map_or(self.longest, |frames| frames.min(self.longest))
+    }
+
+    /// The frames it takes to fade from `level` to silence.
+    fn frames_down_from(&self, level: u32) -> u32 {
+        let frames = (u64::from(level) * u64::from(self.fade_frames)).div_ceil(u64::from(FULL));
+        u32::try_from(frames).unwrap_or(self.fade_frames)
     }
 
     /// The whole frames in `samples`.
@@ -337,7 +400,7 @@ impl<R: RingReader> Renderer<R> {
         let Some(level) = self.level else {
             return;
         };
-        let whole = u64::from(self.fade_frames) * u64::from(left);
+        let whole = u64::from(FULL) * u64::from(left);
         for (to_go, frame) in (0..left).rev().zip(head.chunks_exact_mut(self.channels)) {
             scale(frame, gain(u64::from(level) * u64::from(to_go), whole));
         }
@@ -355,13 +418,23 @@ impl<R: RingReader> Renderer<R> {
         if frames == 0 {
             return;
         }
-        let level = self.level.unwrap_or(self.fade_frames);
-        let below = self.fade_frames.saturating_sub(level);
+        let level = self.level.unwrap_or(FULL);
+        let fade = u64::from(self.fade_frames);
+        let below = self.frames_down_from(FULL.saturating_sub(level));
+        let start = u64::from(level) * fade;
+        let whole = u64::from(FULL) * fade;
         for (step, frame) in (1..=below).zip(head.chunks_exact_mut(self.channels)) {
-            let part = u64::from(level + step);
-            scale(frame, gain(part, u64::from(self.fade_frames)));
+            let part = start.saturating_add(u64::from(step) * u64::from(FULL));
+            scale(frame, gain(part.min(whole), whole));
         }
-        self.level = Some(level + below.min(frames));
+        self.level = Some(if frames >= below {
+            FULL
+        } else {
+            // Below `FULL`, as `frames` is less than the frames that reach it.
+            let rise = (u64::from(frames) * u64::from(FULL)).div_ceil(fade.max(1));
+            u32::try_from(u64::from(level).saturating_add(rise))
+                .map_or(FULL, |level| level.min(FULL))
+        });
     }
 }
 
@@ -388,15 +461,33 @@ mod tests {
     use super::*;
     use crate::no_alloc::assert_no_alloc;
 
+    fn khz() -> SampleRate {
+        SampleRate::new(1_000).expect("non-zero")
+    }
+
+    fn millis(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    /// A bridge for `channels` channels over `capacity` samples that fades over `frames`.
+    fn faded(
+        capacity: usize,
+        channels: usize,
+        frames: u64,
+    ) -> (Writer<rtrb::Producer<f32>>, Renderer<rtrb::Consumer<f32>>) {
+        let length = FadeLength::new(millis(frames));
+        bridge(rtrb::RingBuffer::new(capacity), channels, khz(), length)
+    }
+
     fn stereo(
         capacity_frames: usize,
     ) -> (Writer<rtrb::Producer<f32>>, Renderer<rtrb::Consumer<f32>>) {
-        bridge(rtrb::RingBuffer::new(capacity_frames * 2), 2, 0)
+        faded(capacity_frames * 2, 2, 0)
     }
 
     /// A mono bridge that fades over `fade_frames`, so a sample shows its gain.
-    fn fading(fade_frames: u32) -> (Writer<rtrb::Producer<f32>>, Renderer<rtrb::Consumer<f32>>) {
-        bridge(rtrb::RingBuffer::new(64), 1, fade_frames)
+    fn fading(fade_frames: u64) -> (Writer<rtrb::Producer<f32>>, Renderer<rtrb::Consumer<f32>>) {
+        faded(64, 1, fade_frames)
     }
 
     fn rendered<const N: usize>(renderer: &mut Renderer<rtrb::Consumer<f32>>) -> [f32; N] {
@@ -407,6 +498,124 @@ mod tests {
 
     fn ramp(from: u16, samples: u16) -> Vec<f32> {
         (from..from + samples).map(f32::from).collect()
+    }
+
+    /// A mono bridge whose length the test can change, over `frames` to begin with.
+    fn changeable(
+        frames: u64,
+    ) -> (
+        FadeLength,
+        Writer<rtrb::Producer<f32>>,
+        Renderer<rtrb::Consumer<f32>>,
+    ) {
+        let length = FadeLength::new(millis(frames));
+        let (writer, renderer) = bridge(rtrb::RingBuffer::new(64), 1, khz(), length.clone());
+        (length, writer, renderer)
+    }
+
+    #[test]
+    fn a_new_length_is_used_by_the_next_fade() {
+        let (length, mut writer, mut renderer) = changeable(4);
+        writer.write(&[1.0; 32]);
+        assert_eq!(rendered(&mut renderer), [1.0]);
+
+        length.set(millis(2));
+        writer.set_paused(true);
+        assert_eq!(rendered(&mut renderer), [0.5, 0.0, 0.0]);
+
+        length.set(millis(8));
+        writer.set_paused(false);
+        assert_eq!(
+            rendered(&mut renderer),
+            [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]
+        );
+    }
+
+    #[test]
+    fn a_new_length_is_used_by_the_fade_out_of_a_flush() {
+        let (length, mut writer, mut renderer) = changeable(4);
+        writer.write(&[1.0; 32]);
+        assert_eq!(rendered(&mut renderer), [1.0]);
+
+        length.set(millis(2));
+        writer.flush();
+
+        assert_eq!(rendered(&mut renderer), [0.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_fade_out_under_way_reaches_silence_at_the_length_it_began_with() {
+        for changed_to in [0, 2, 8] {
+            let (length, mut writer, mut renderer) = changeable(4);
+            writer.write(&[1.0; 32]);
+            assert_eq!(rendered(&mut renderer), [1.0]);
+            writer.set_paused(true);
+            assert_eq!(rendered(&mut renderer), [0.75, 0.5]);
+
+            length.set(millis(changed_to));
+
+            assert_eq!(rendered(&mut renderer), [0.25, 0.0, 0.0], "{changed_to}");
+        }
+    }
+
+    #[test]
+    fn a_fade_in_under_way_reaches_full_level_at_the_length_it_began_with() {
+        for changed_to in [0, 2, 8] {
+            let (length, mut writer, mut renderer) = changeable(4);
+            writer.write(&[1.0; 32]);
+            assert_eq!(rendered(&mut renderer), [1.0]);
+            writer.set_paused(true);
+            assert_eq!(rendered(&mut renderer), [0.75, 0.5, 0.25, 0.0]);
+            writer.set_paused(false);
+            assert_eq!(rendered(&mut renderer), [0.25, 0.5]);
+
+            length.set(millis(changed_to));
+
+            assert_eq!(rendered(&mut renderer), [0.75, 1.0, 1.0], "{changed_to}");
+        }
+    }
+
+    #[test]
+    fn a_length_changed_to_nothing_cuts_and_back_again_fades() {
+        let (length, mut writer, mut renderer) = changeable(4);
+        writer.write(&[1.0; 32]);
+        assert_eq!(rendered(&mut renderer), [1.0]);
+
+        length.set(Duration::ZERO);
+        writer.set_paused(true);
+        assert_eq!(rendered(&mut renderer), [0.0; 2]);
+        writer.set_paused(false);
+        assert_eq!(rendered(&mut renderer), [1.0; 2]);
+
+        length.set(millis(2));
+        writer.set_paused(true);
+        assert_eq!(rendered(&mut renderer), [0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_length_given_while_playing_without_one_leaves_the_level_alone() {
+        let (length, mut writer, mut renderer) = changeable(0);
+        writer.write(&[1.0; 32]);
+        assert_eq!(rendered(&mut renderer), [1.0; 2]);
+
+        length.set(millis(4));
+
+        assert_eq!(rendered(&mut renderer), [1.0; 2]);
+    }
+
+    #[test]
+    fn a_length_given_while_paused_without_one_fades_the_resume_in() {
+        let (length, mut writer, mut renderer) = changeable(0);
+        writer.write(&[1.0; 32]);
+        assert_eq!(rendered(&mut renderer), [1.0; 2]);
+        writer.set_paused(true);
+        assert_eq!(rendered(&mut renderer), [0.0; 2]);
+
+        length.set(millis(4));
+        assert_eq!(rendered(&mut renderer), [0.0; 2]);
+        writer.set_paused(false);
+
+        assert_eq!(rendered(&mut renderer), [0.25, 0.5, 0.75, 1.0]);
     }
 
     #[test]
@@ -465,13 +674,13 @@ mod tests {
 
     #[test]
     fn the_device_ring_holds_two_hundred_milliseconds() {
-        use aeri_core::{Channels, SampleRate, StreamSpec};
+        use aeri_core::{Channels, StreamSpec};
 
         let spec = StreamSpec {
             sample_rate: SampleRate::new(48_000).expect("non-zero"),
             channels: Channels::new(2).expect("non-zero"),
         };
-        let (mut writer, _renderer) = device_bridge(spec, Duration::ZERO);
+        let (mut writer, _renderer) = device_bridge(spec, FadeLength::new(Duration::ZERO));
 
         let accepted = writer.write(&vec![0.0; 2 * 20_000]);
 
@@ -480,7 +689,7 @@ mod tests {
 
     #[test]
     fn a_device_bridge_fades_over_the_length_given_at_its_sample_rate() {
-        use aeri_core::{Channels, SampleRate, StreamSpec};
+        use aeri_core::{Channels, StreamSpec};
 
         let spec = StreamSpec {
             sample_rate: SampleRate::new(1_000).expect("non-zero"),
@@ -488,7 +697,8 @@ mod tests {
         };
         // The last is longer than the ring of 200 frames, which bounds it.
         for (millis, frames) in [(0, 0), (4, 4), (1_000, 200)] {
-            let (mut writer, mut renderer) = device_bridge(spec, Duration::from_millis(millis));
+            let (mut writer, mut renderer) =
+                device_bridge(spec, FadeLength::new(Duration::from_millis(millis)));
             writer.write(&[1.0; 400]);
             renderer.render(&mut [0.0; 2]);
             writer.set_paused(true);
@@ -619,7 +829,7 @@ mod tests {
 
     #[test]
     fn a_fade_counts_frames_not_samples() {
-        let (mut writer, mut renderer) = bridge(rtrb::RingBuffer::new(32), 2, 8);
+        let (mut writer, mut renderer) = faded(32, 2, 8);
         writer.write(&[1.0, -1.0].repeat(5));
         assert_eq!(rendered(&mut renderer), [1.0, -1.0]);
 
@@ -709,7 +919,7 @@ mod tests {
 
     #[test]
     fn a_flush_fade_counts_frames_not_samples() {
-        let (mut writer, mut renderer) = bridge(rtrb::RingBuffer::new(32), 2, 4);
+        let (mut writer, mut renderer) = faded(32, 2, 4);
         writer.write(&[1.0, -1.0].repeat(8));
         assert_eq!(rendered(&mut renderer), [1.0, -1.0]);
 
@@ -848,7 +1058,7 @@ mod tests {
 
     #[test]
     fn a_ring_with_a_partial_frame_of_space_is_never_given_part_of_a_frame() {
-        let (mut writer, mut renderer) = bridge(rtrb::RingBuffer::new(3), 2, 0);
+        let (mut writer, mut renderer) = faded(3, 2, 0);
 
         assert_eq!(writer.write(&ramp(1, 4)), 1);
         let mut out = [9.0; 4];
@@ -950,6 +1160,16 @@ mod loom_model {
         }
     }
 
+    /// A mono bridge at 1 kHz, so that it fades over `frames`.
+    fn faded(
+        ring: (ModelRing, ModelRing),
+        frames: u64,
+    ) -> (Writer<ModelRing>, Renderer<ModelRing>) {
+        let rate = SampleRate::new(1_000).expect("non-zero");
+        let length = FadeLength::new(Duration::from_millis(frames));
+        bridge(ring, 1, rate, length)
+    }
+
     /// Renders one device buffer; returns its audible samples.
     fn render(renderer: &mut Renderer<ModelRing>, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0; frames];
@@ -961,7 +1181,7 @@ mod loom_model {
     fn a_flush_never_mixes_old_and_new_audio_and_never_loses_new() {
         loom::model(|| {
             let ring = ModelRing::new(4);
-            let (mut writer, mut renderer) = bridge((ring.clone(), ring), 1, 0);
+            let (mut writer, mut renderer) = faded((ring.clone(), ring), 0);
             writer.write(&[1.0, 2.0]);
 
             let producer = loom::thread::spawn(move || {
@@ -990,7 +1210,7 @@ mod loom_model {
     fn all_that_plays_from_before_a_flush_comes_first_and_ends_in_silence() {
         loom::model(|| {
             let ring = ModelRing::new(5);
-            let (mut writer, mut renderer) = bridge((ring.clone(), ring), 1, 2);
+            let (mut writer, mut renderer) = faded((ring.clone(), ring), 2);
             writer.write(&[1.0; 4]);
             let mut played = Vec::new();
             let mut render = |frames| {
@@ -1022,7 +1242,7 @@ mod loom_model {
     fn a_pause_loses_and_repeats_nothing() {
         loom::model(|| {
             let ring = ModelRing::new(4);
-            let (mut writer, mut renderer) = bridge((ring.clone(), ring), 1, 0);
+            let (mut writer, mut renderer) = faded((ring.clone(), ring), 0);
             writer.write(&[1.0, 2.0]);
 
             let producer = loom::thread::spawn(move || {
@@ -1043,7 +1263,7 @@ mod loom_model {
     fn a_flush_followed_by_a_resume_plays_nothing_old() {
         loom::model(|| {
             let ring = ModelRing::new(4);
-            let (mut writer, mut renderer) = bridge((ring.clone(), ring), 1, 0);
+            let (mut writer, mut renderer) = faded((ring.clone(), ring), 0);
             writer.write(&[1.0, 2.0]);
             writer.set_paused(true);
 
@@ -1064,7 +1284,7 @@ mod loom_model {
     fn audio_written_between_a_flush_and_a_resume_is_all_that_plays() {
         loom::model(|| {
             let ring = ModelRing::new(4);
-            let (mut writer, mut renderer) = bridge((ring.clone(), ring), 1, 0);
+            let (mut writer, mut renderer) = faded((ring.clone(), ring), 0);
             writer.write(&[1.0, 2.0]);
             writer.set_paused(true);
 
