@@ -331,7 +331,8 @@ impl SettingsView {
     }
 
     fn remove_row(&mut self, at: usize, cx: &mut Context<Self>) {
-        if at < self.table.drawn.len() {
+        // Not there when the rows have followed the file since the button was drawn.
+        if self.table.drawn.get(at).is_some() {
             self.table.drawn.remove(at);
             self.save_table(Cause::Button, cx);
             cx.notify();

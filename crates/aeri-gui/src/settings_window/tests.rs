@@ -638,3 +638,27 @@ fn a_box_that_was_emptied_can_be_put_back(app: &TestAppContext) {
         Settings::default().fade_ms.to_string()
     );
 }
+
+#[gpui_kit::test]
+fn a_format_that_fails_to_save_stays_and_is_saved_when_asked_again(app: &TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    let directory = aeri.settings.parent().expect("a directory");
+    let allow = |mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        fs_err::set_permissions(directory, permissions).expect("set");
+    };
+    allow(0o500);
+    aeri.type_into(cx, Key::FilesFormat, "{album}");
+    cx.simulate_keystrokes("enter");
+    aeri.until("the failure shows", || aeri.notice().is_some());
+    redraw(cx);
+    assert_eq!(aeri.text(Key::FilesFormat), "{album}");
+    allow(0o700);
+
+    cx.simulate_keystrokes("enter");
+
+    aeri.until_file_has("format = \"{album}\"");
+}
