@@ -283,6 +283,7 @@ mod tests {
     fn label(event: &EngineEvent) -> String {
         match event {
             EngineEvent::TookNext(track) => format!("took {}", title(track)),
+            EngineEvent::PutBack(track) => format!("put back {}", title(track)),
             EngineEvent::NowPlaying(track) => format!("now {}", title(track)),
             EngineEvent::Failed(track) => format!("failed {}", title(track)),
             EngineEvent::Heard { track, heard, .. } => {
@@ -630,7 +631,15 @@ mod tests {
         );
         assert_eq!(
             events,
-            ["took 1", "heard 0 14950", "now 1", "heard 1 6000", "ended"]
+            [
+                "took 1",
+                "put back 1",
+                "took 1",
+                "heard 0 14950",
+                "now 1",
+                "heard 1 6000",
+                "ended"
+            ]
         );
     }
 
@@ -644,7 +653,15 @@ mod tests {
         );
         assert_eq!(
             events,
-            ["took 1", "now 1", "heard 0 12980", "heard 1 6000", "ended"]
+            [
+                "took 1",
+                "put back 1",
+                "took 1",
+                "now 1",
+                "heard 0 12980",
+                "heard 1 6000",
+                "ended"
+            ]
         );
     }
 
@@ -658,9 +675,9 @@ mod tests {
         );
     }
 
-    /// The output can hold more than one change.
+    /// The output can hold more than one change. The slot takes one track: the first of them.
     #[tokio::test]
-    async fn a_seek_puts_back_every_track_taken_and_not_yet_heard() {
+    async fn a_seek_puts_back_the_first_track_taken_and_drops_those_after_it() {
         let other = Plan {
             rate: 2_000,
             ..plan(3_000)
@@ -686,16 +703,18 @@ mod tests {
 
             assert_close(
                 &rig.observer.played_since_flush(),
-                // The other format reopens the output, which forgets the two before it.
-                &if third.rate == RATE {
-                    [samples(0, 1_000..8_000), whole(1, 20), whole(2, 3_000)].concat()
-                } else {
-                    whole(2, 3_000)
-                },
+                &[samples(0, 1_000..8_000), whole(1, 20)].concat(),
             );
             let count = |label: &str| events.iter().filter(|event| *event == label).count();
-            for once in ["took 1", "took 2", "now 1", "now 2", "heard 1 20"] {
-                assert_eq!(count(once), 1, "{once} in {events:?}");
+            for (label, times) in [
+                ("put back 1", 1),
+                ("took 1", 2),
+                ("took 2", 1),
+                ("now 1", 1),
+                ("now 2", 0),
+                ("heard 1 20", 1),
+            ] {
+                assert_eq!(count(label), times, "{label} in {events:?}");
             }
         }
     }
@@ -708,37 +727,36 @@ mod tests {
                 reopened,
                 ..plan(20)
             };
-            let mut rig = rig(&[plan(8_000), second, plan(3_000)], 0).await;
+            let mut rig = rig(&[plan(8_000), second], 0).await;
             rig.start(BLOCK).await;
             rig.observer.allow(7_946);
-            let mut events = rig.events_until("took 1").await;
-            rig.engine
-                .set_next(Some(next(2)))
-                .await
-                .expect("the slot is set");
-            rig.observer.allow(20);
-            events.extend(rig.events_until("took 2").await);
+            rig.events_until("took 1").await;
 
             rig.engine
                 .seek(Duration::from_millis(1_000))
                 .await
                 .expect("it seeks");
+            rig.events_until("put back 1").await;
+            if reopened == Reopened::Fails {
+                // The slot is empty, and offering the track again says why.
+                rig.engine
+                    .set_next(Some(next(1)))
+                    .await
+                    .expect("the slot is set");
+                rig.events_until("failed 1").await;
+            }
             rig.observer.release();
-            events.extend(rig.events_until("ended").await);
+            rig.events_until("ended").await;
 
-            let failed = events.iter().any(|event| event == "failed 1");
-            assert_eq!(failed, reopened == Reopened::Fails, "{events:?}");
-            // The third follows either way. A second in another format reopens the output for
-            // itself, and again for the third.
+            // In another format the output is reopened, which forgets the track before.
             assert_close(
                 &rig.observer.played_since_flush(),
                 &if reopened == Reopened::Fails {
-                    [samples(0, 1_000..8_000), whole(2, 3_000)].concat()
+                    samples(0, 1_000..8_000)
                 } else {
-                    whole(2, 3_000)
+                    whole(1, 20)
                 },
             );
-            assert!(events.contains(&"now 2".to_owned()), "{events:?}");
         }
     }
 

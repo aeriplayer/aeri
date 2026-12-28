@@ -1268,6 +1268,12 @@ impl Actor {
     /// Makes the engine's slot hold what the sequence says plays next, to come in as
     /// [`album::transition`] says.
     fn refill(&mut self) {
+        self.fill_slot(false);
+    }
+
+    /// As [`refill`](Self::refill); with `resend`, also when the slot is thought to hold that
+    /// already.
+    fn fill_slot(&mut self, resend: bool) {
         if !self.is_active() {
             return;
         }
@@ -1285,10 +1291,11 @@ impl Actor {
         };
         // Compared before the track is copied for an offer, which most calls do not need.
         let held = self.in_slot.as_ref();
-        if wanted
-            .as_ref()
-            .map(|(next, transition, _)| (next, *transition))
-            == held.map(|(next, transition)| (next, *transition))
+        if !resend
+            && wanted
+                .as_ref()
+                .map(|(next, transition, _)| (next, *transition))
+                == held.map(|(next, transition)| (next, *transition))
         {
             return;
         }
@@ -1328,6 +1335,7 @@ impl Actor {
     fn on_event(&mut self, event: EngineEvent) {
         match event {
             EngineEvent::TookNext(track) => self.took_next(&track),
+            EngineEvent::PutBack(track) => self.put_back(&track),
             EngineEvent::NowPlaying(track) => self.now_playing(&track),
             EngineEvent::Failed(track) => self.failed(&track),
             EngineEvent::Heard {
@@ -1370,6 +1378,31 @@ impl Actor {
         }
         self.move_past(offer);
         self.refill();
+    }
+
+    /// A seek put `track`, taken and not yet heard, back in the engine's slot: the order and
+    /// the queue go back to the track heard, and the slot is chosen again.
+    fn put_back(&mut self, track: &Arc<Track>) {
+        let Some(at) = self
+            .ahead
+            .iter()
+            .position(|offer| Arc::ptr_eq(&offer.track, track))
+        else {
+            tracing::debug!("ignoring a stale put-back event");
+            return;
+        };
+        let as_heard = self.sequence_as_heard();
+        let offer = self.ahead.remove(at);
+        if let Some(sequence) = as_heard {
+            self.sequence = sequence;
+            self.ahead.clear();
+        }
+        // The engine can take it again before it reads what is sent next.
+        if let Some(offer) = offer {
+            self.offers.push_front(offer);
+        }
+        // What was sent since the seek has replaced it, so the engine is told in any case.
+        self.fill_slot(true);
     }
 
     /// Moves the order past `offer`, which nobody has heard yet.

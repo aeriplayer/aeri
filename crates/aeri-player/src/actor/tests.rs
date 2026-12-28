@@ -145,6 +145,37 @@ fn stranger() -> Arc<Track> {
     track("sine.flac", "stranger")
 }
 
+// ---- a track put back by a seek ----
+
+#[test]
+fn a_track_put_back_is_still_to_come_and_is_offered_again() {
+    let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
+    harness.play();
+    let slot = offered(&harness, 0);
+    harness
+        .actor
+        .on_event(EngineEvent::TookNext(Arc::clone(&slot)));
+
+    harness.actor.on_event(EngineEvent::PutBack(slot));
+
+    assert!(harness.actor.ahead.is_empty());
+    assert_eq!(harness.actor.sequence.cursor(), Some(harness.ids[0]));
+    assert_eq!(in_slot(&harness), Some(harness.at(1)));
+}
+
+#[test]
+fn a_put_back_of_a_track_no_longer_ahead_is_ignored() {
+    let mut harness = harness(&["sine.flac", "sine.flac", "sine.flac"]);
+    harness.play();
+    let calls = harness.calls();
+    let offers = harness.actor.offers.len();
+
+    harness.actor.on_event(EngineEvent::PutBack(stranger()));
+
+    assert_eq!(harness.actor.offers.len(), offers);
+    assert_eq!(harness.calls(), calls);
+}
+
 // ---- is_active and refill ----
 
 #[test]

@@ -8,7 +8,7 @@ use aeri_engine::{FakeDecoder, FakeSink};
 use tokio::time::timeout;
 
 use super::*;
-use crate::{Item, Position, TagEdits, TagSelection};
+use crate::{EntryId, Item, PlaylistId, Position, Seek, TagEdits, TagSelection};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 const RATE: u32 = 44_100;
@@ -228,4 +228,82 @@ async fn an_edit_that_makes_the_next_track_follow_on_makes_the_change_gapless() 
     .expect("the engine is running");
 
     assert_eq!(observer.played().len() as u64 / 2, 2 * u64::from(RATE));
+}
+
+/// What is heard of the first track before the seek back: short of the crossfade, which starts
+/// half way, but by less than the device has room for, so the next track has been taken.
+const BEFORE_SEEK: u64 = RATE as u64 / 2 - 1_000;
+
+/// Plays three tracks of a second each, out of album order, so that they crossfade, seeks back
+/// to the start once the second has been taken and is not yet heard, makes `change`, and lets
+/// them all play. The frames heard.
+async fn frames_heard_after_a_seek_back(
+    change: impl AsyncFnOnce(&Player, PlaylistId, &[EntryId]),
+) -> u64 {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (player, observer) = crossfading(&directory.path().join("library.db"));
+    let list = player
+        .create_playlist("all".to_owned())
+        .await
+        .expect("creates");
+    let ids = player
+        .append_tracks(list, [3, 2, 1].map(of_album).to_vec())
+        .await
+        .expect("appends");
+    player.play().await.expect("plays");
+    observer.allow(BEFORE_SEEK);
+    let mut playback = player.playback();
+    let nearly = Duration::from_millis(470);
+    timeout(
+        PATIENCE,
+        playback.wait_for(
+            |state| matches!(state, PlaybackState::Active { position, .. } if *position >= nearly),
+        ),
+    )
+    .await
+    .expect("that much is heard")
+    .expect("the engine is running");
+    // Nothing says when the engine has taken the next track, and it takes microseconds.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    player.seek(Seek::To(Duration::ZERO)).await.expect("seeks");
+
+    change(&player, list, &ids).await;
+    observer.release();
+    timeout(
+        PATIENCE,
+        playback.wait_for(|state| matches!(state, PlaybackState::Stopped)),
+    )
+    .await
+    .expect("the last track ends")
+    .expect("the engine is running");
+    observer.played().len() as u64 / 2
+}
+
+#[tokio::test]
+async fn a_crossfade_not_yet_heard_at_a_seek_back_still_comes() {
+    let heard = frames_heard_after_a_seek_back(async |_, _, _| {}).await;
+
+    // Each of the two changes overlaps half of the track coming in.
+    assert_eq!(heard, BEFORE_SEEK + 2 * u64::from(RATE));
+}
+
+#[tokio::test]
+async fn stop_after_current_holds_after_a_seek_back_with_crossfade_on() {
+    let heard = frames_heard_after_a_seek_back(async |player, _, _| {
+        player.set_stop_after_current(true).await.expect("sets");
+    })
+    .await;
+
+    assert_eq!(heard, BEFORE_SEEK + u64::from(RATE));
+}
+
+#[tokio::test]
+async fn a_taken_track_removed_after_a_seek_back_does_not_crossfade_in() {
+    let heard = frames_heard_after_a_seek_back(async |player, list, ids| {
+        player.remove(list, vec![ids[1]]).await.expect("removes");
+    })
+    .await;
+
+    // The third follows the first, overlapping by half.
+    assert_eq!(heard, BEFORE_SEEK + u64::from(RATE) * 3 / 2);
 }
