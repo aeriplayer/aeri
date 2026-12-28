@@ -395,3 +395,42 @@ fn the_table_is_found_by_a_name_in_it(app: &TestAppContext) {
     // The search turns to the page that matches; `find` fails when the button is not there.
     assert!(super::enabled(cx, "add-fallback"));
 }
+
+#[gpui_kit::test]
+fn a_name_is_free_as_soon_as_its_row_is_renamed(app: &TestAppContext) {
+    let aeri = Aeri::over(app, Some(CONFIG));
+    let cx = open_page(&aeri);
+    let album = row(&aeri, "album");
+    type_cell(&aeri, cx, album, Cell::Name, "");
+    click_element(cx, "add-fallback");
+    cx.simulate_input("album");
+
+    type_cell(&aeri, cx, album, Cell::Name, "disc");
+    enter(cx);
+
+    aeri.until_file_has("disc = [\"venue\"]");
+    aeri.until_file_has("album = []");
+}
+
+#[gpui_kit::test]
+fn rows_that_were_never_filled_are_not_saved(app: &TestAppContext) {
+    let aeri = Aeri::over(app, Some(CONFIG));
+    let cx = aeri.open();
+    let view = aeri.view().expect("open");
+
+    // As before the first frame: the page has no rows yet, and takes the file to hold nothing.
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.table = crate::settings_window::fallbacks::Rows::default();
+            view.commit(cx);
+        });
+    });
+    // Changes are made in the order asked, so a save of the table would be in the file too.
+    app.update(|cx| {
+        let change = aeri_player::SettingsChange::FadeMs(90);
+        aeri.models.commands.change_setting(change, cx).detach();
+    });
+    aeri.until_file_has("fade_ms = 90");
+
+    assert!(aeri.file().starts_with(CONFIG), "{}", aeri.file());
+}

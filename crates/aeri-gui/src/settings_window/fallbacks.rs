@@ -88,10 +88,11 @@ struct Standing {
 }
 
 impl Standing {
-    /// Whether this row holds `name`, in its box or in the file. Names ignore case.
-    fn holds(&self, name: &str) -> bool {
-        let kept = self.kept.as_ref().map(|(kept, _)| kept.as_str());
-        [Some(self.name.trim()), kept]
+    /// Whether this row holds `name`, in its box or, when it has a `mistake` and so is written
+    /// as it was, in the file. Names ignore case.
+    fn holds(&self, name: &str, mistake: bool) -> bool {
+        let kept = self.kept.as_ref().filter(|_| mistake);
+        [Some(self.name.trim()), kept.map(|(kept, _)| kept.as_str())]
             .into_iter()
             .flatten()
             .any(|held| held.eq_ignore_ascii_case(name))
@@ -101,22 +102,38 @@ impl Standing {
 /// What each row asks for, or why it cannot be saved. A row that is new and has nothing in it
 /// yet asks for nothing and has no mistake.
 fn judge(rows: &[Standing]) -> Vec<Option<Result<Entry, Mistake>>> {
+    let mut mistaken: Vec<bool> = rows.iter().map(|row| row.read.is_err()).collect();
+    // A mistake makes its row hold its old name too, which another row may be asking for, so
+    // this goes on until no more are found.
+    let twice = loop {
+        let twice: Vec<bool> = rows
+            .iter()
+            .enumerate()
+            .map(|(at, row)| {
+                row.read.as_ref().is_ok_and(|(name, _)| {
+                    rows.iter()
+                        .zip(&mistaken)
+                        .enumerate()
+                        .any(|(other, (row, mistake))| other != at && row.holds(name, *mistake))
+                })
+            })
+            .collect();
+        let mut found = false;
+        for (mistake, twice) in mistaken.iter_mut().zip(&twice) {
+            found |= *twice && !*mistake;
+            *mistake |= *twice;
+        }
+        if !found {
+            break twice;
+        }
+    };
     rows.iter()
-        .enumerate()
-        .map(|(at, row)| match &row.read {
+        .zip(twice)
+        .map(|(row, twice)| match &row.read {
             Err(Mistake::NoName) if row.kept.is_none() && row.name.is_empty() => None,
             Err(mistake) => Some(Err(*mistake)),
-            Ok((name, chain)) => {
-                let twice = rows
-                    .iter()
-                    .enumerate()
-                    .any(|(other, row)| other != at && row.holds(name));
-                Some(if twice {
-                    Err(Mistake::NameTwice)
-                } else {
-                    Ok((name.clone(), chain.clone()))
-                })
-            }
+            Ok(_) if twice => Some(Err(Mistake::NameTwice)),
+            Ok(entry) => Some(Ok(entry.clone())),
         })
         .collect()
 }
@@ -253,6 +270,11 @@ impl SettingsView {
     /// Saves the table the rows ask for, if it is not what the file has.
     fn save_table(&mut self, cause: Cause, cx: &Context<Self>) {
         if self.receiver.borrow().problem.is_some() {
+            return;
+        }
+        // Rows that do not yet stand for the file, before the first frame or once it has been
+        // found changed, have nothing typed in them to save.
+        if cause == Cause::Typed && self.table.seen.is_none() {
             return;
         }
         let judged = self.judged(cx);
