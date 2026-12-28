@@ -17,15 +17,15 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div,
+    Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled, Window, div, relative,
 };
 use serde::Deserialize;
 
 use crate::commands::LastError;
 use crate::models::Models;
 use crate::moved::{Moved, dialog};
-use crate::presentation::{Scanned, job_text, may_have_moved, status_text};
+use crate::presentation::{JobText, Scanned, job_text, may_have_moved, status_text};
 use crate::preview::with_tooltip;
 use crate::replay_gain::{self, Scan};
 use crate::tokens;
@@ -58,7 +58,7 @@ pub(crate) struct Status {
 #[derive(PartialEq)]
 struct DrawnJob {
     id: JobId,
-    text: SharedString,
+    text: JobText,
     stopper: Option<Stopper>,
 }
 
@@ -145,7 +145,7 @@ impl Status {
             .filter(|job| self.seen.get(&job.id) == Some(&true))
             .map(|job| DrawnJob {
                 id: job.id,
-                text: job_text(job).into(),
+                text: job_text(job),
                 stopper: job.stopper.clone(),
             })
             .collect();
@@ -170,19 +170,25 @@ impl Render for Status {
             .size_full()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(tokens::SPACE_3)
             .px(tokens::SPACE_2)
             .border_t_1()
             .border_color(theme.border)
             .text_size(tokens::TEXT_SMALL)
-            .child(SharedString::from(self.drawn.clone()))
-            .children(self.drawn_jobs.iter().map(draw_job))
+            .child(
+                // Shrinking with a long path would cut even the one word it is while stopped.
+                div()
+                    .flex_none()
+                    .when(!self.drawn_jobs.is_empty(), |line| {
+                        line.max_w(relative(0.5))
+                    })
+                    .child(Label::new(self.drawn.clone()).truncate()),
+            )
+            .children(self.drawn_jobs.iter().flat_map(draw_job))
             .when(moved > 0, |bar| bar.child(self.draw_moved(moved)))
             .children(scanned)
             .when_some(self.error.read(cx).clone(), |bar, message| {
                 // What a command left out can be long: the rest is in the tooltip.
-                let line = div().id("last-error").min_w_0().text_color(danger);
+                let line = apart(div().id("last-error")).min_w_0().text_color(danger);
                 bar.child(with_tooltip(line, message.clone()).child(Label::new(message).truncate()))
             })
     }
@@ -191,7 +197,7 @@ impl Render for Status {
 impl Status {
     fn draw_moved(&self, tracks: usize) -> impl IntoElement {
         let moved = self.moved.clone();
-        div()
+        apart(div())
             .flex_none()
             .flex()
             .items_center()
@@ -226,7 +232,7 @@ impl Status {
             .label("Dismiss")
             .xsmall()
             .on_click(move |_, _, cx| scan.update(cx, Scan::dismiss));
-        div()
+        apart(div())
             .min_w_0()
             .flex()
             .items_center()
@@ -237,25 +243,49 @@ impl Status {
     }
 }
 
-fn draw_job(job: &DrawnJob) -> impl IntoElement {
+/// `group` kept clear of what is before it in the bar, sharing out the room to spare.
+fn apart<E: Styled>(group: E) -> E {
+    group.ml_auto().pl(tokens::SPACE_3)
+}
+
+/// The parts of `job`, each an item of the bar itself. In a box of their own they would shrink as
+/// one with the bar's other texts, and a long error would push the count and the button out of it.
+fn draw_job(job: &DrawnJob) -> impl Iterator<Item = Div> + use<> {
     let id = job.id.number();
-    div()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(tokens::SPACE_2)
-        .child(div().min_w_0().truncate().child(job.text.clone()))
-        .when_some(job.stopper.clone(), |shown, stopper| {
-            let button = Button::new(("stop-job", id))
-                .label("Stop")
-                .xsmall()
-                .on_click(move |_, _, _| stopper.stop());
-            let slot = div().flex_none();
-            #[cfg(test)]
-            let slot =
-                gpui_kit::InteractiveElement::debug_selector(slot, || format!("stop-job-{id}"));
-            shown.child(slot.child(button))
-        })
+    let JobText {
+        what,
+        folder,
+        count,
+    } = job.text.clone();
+    let what = apart(div())
+        .flex_none()
+        .child(Label::new(what).id(("job-what", id)));
+    // Cut at the start, so that the folder's own name stays, and drawn against the count.
+    let folder = folder.map(|folder| {
+        div().min_w_0().child(
+            Label::new(folder)
+                .id(("job-folder", id))
+                .truncate()
+                .text_ellipsis_start()
+                .text_right(),
+        )
+    });
+    let count = count.map(|count| {
+        div()
+            .flex_none()
+            .child(Label::new(count).id(("job-count", id)))
+    });
+    let stop = job.stopper.clone().map(|stopper| {
+        let button = Button::new(("stop-job", id))
+            .label("Stop")
+            .xsmall()
+            .on_click(move |_, _, _| stopper.stop());
+        let slot = div().flex_none().pl(tokens::SPACE_2);
+        #[cfg(test)]
+        let slot = gpui_kit::InteractiveElement::debug_selector(slot, || format!("stop-job-{id}"));
+        slot.child(button)
+    });
+    [Some(what), folder, count, stop].into_iter().flatten()
 }
 
 #[cfg(test)]
