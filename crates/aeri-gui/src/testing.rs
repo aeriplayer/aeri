@@ -281,13 +281,13 @@ pub(crate) fn tap(cx: &mut VisualTestContext, key: &'static str) {
     key_up(cx, key);
 }
 
-/// Draws the window, which is when the view catches up with the models.
 /// Lets a dialog that was just opened slide to where it stays, so that what is found in it stays put.
 pub(crate) fn settle(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     redraw(cx);
 }
 
+/// Draws the window, which is when the view catches up with the models.
 pub(crate) fn redraw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));

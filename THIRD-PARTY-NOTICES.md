@@ -464,12 +464,12 @@ Software.
 
 Used by:
 
-- [clap 4.6.7](https://github.com/clap-rs/clap)
-- [clap_builder 4.6.7](https://github.com/clap-rs/clap)
-- [clap_derive 4.6.7](https://github.com/clap-rs/clap)
+- [clap 4.6.10](https://github.com/clap-rs/clap)
+- [clap_builder 4.6.10](https://github.com/clap-rs/clap)
+- [clap_derive 4.6.9](https://github.com/clap-rs/clap)
 - [clap_lex 1.1.1](https://github.com/clap-rs/clap)
 - [serde_spanned 1.1.3](https://github.com/toml-rs/toml)
-- [toml 1.2.1+spec-1.1.0](https://github.com/toml-rs/toml)
+- [toml 1.2.3+spec-1.1.0](https://github.com/toml-rs/toml)
 - [toml_datetime 1.1.3+spec-1.1.0](https://github.com/toml-rs/toml)
 - [toml_edit 0.25.22+spec-1.1.0](https://github.com/toml-rs/toml)
 - [toml_parser 1.1.7+spec-1.1.0](https://github.com/toml-rs/toml)
@@ -1863,7 +1863,7 @@ Used by:
 - [aeri-library 0.1.0](https://github.com/aeriplayer/aeri)
 - [aeri-player 0.1.0](https://github.com/aeriplayer/aeri)
 - [aeri-script 0.1.0](https://github.com/aeriplayer/aeri)
-- [anyhow 1.0.104](https://github.com/dtolnay/anyhow)
+- [anyhow 1.0.105](https://github.com/dtolnay/anyhow)
 - [dasp_frame 0.11.0](https://github.com/rustaudio/dasp.git)
 - [dasp_sample 0.11.0](https://github.com/rustaudio/sample.git)
 - [document-features 0.2.12](https://github.com/slint-ui/document-features)
@@ -1885,7 +1885,7 @@ Used by:
 - [serde 1.0.230](https://github.com/serde-rs/serde)
 - [serde_core 1.0.230](https://github.com/serde-rs/serde)
 - [serde_derive 1.0.230](https://github.com/serde-rs/serde)
-- [syn 3.0.9](https://github.com/dtolnay/syn)
+- [syn 3.0.10](https://github.com/dtolnay/syn)
 - [thiserror-impl 2.0.21](https://github.com/dtolnay/thiserror)
 - [thiserror 2.0.21](https://github.com/dtolnay/thiserror)
 - [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident)
@@ -2129,7 +2129,7 @@ THE SOFTWARE.
 
 Used by:
 
-- [mio 1.2.4](https://github.com/tokio-rs/mio)
+- [mio 1.2.6](https://github.com/tokio-rs/mio)
 
 ```text
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -2249,8 +2249,8 @@ Used by:
 
 - [tracing-core 0.1.36](https://github.com/tokio-rs/tracing)
 - [tracing-log 0.2.0](https://github.com/tokio-rs/tracing)
-- [tracing-subscriber 0.3.23](https://github.com/tokio-rs/tracing)
-- [tracing 0.1.44](https://github.com/tokio-rs/tracing)
+- [tracing-subscriber 0.3.24](https://github.com/tokio-rs/tracing)
+- [tracing 0.1.45](https://github.com/tokio-rs/tracing)
 
 ```text
 Copyright (c) 2019 Tokio Contributors
@@ -2398,7 +2398,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [tokio 1.54.1](https://github.com/tokio-rs/tokio)
+- [tokio 1.55.0](https://github.com/tokio-rs/tokio)
 
 ```text
 MIT License
@@ -2520,8 +2520,8 @@ SOFTWARE.
 Used by:
 
 - [byteorder 1.5.1](https://github.com/BurntSushi/byteorder)
-- [jiff-core 1.0.2](https://github.com/BurntSushi/jiff)
-- [jiff 1.0.3](https://github.com/BurntSushi/jiff)
+- [jiff-core 1.1.1](https://github.com/BurntSushi/jiff)
+- [jiff 1.1.1](https://github.com/BurntSushi/jiff)
 - [memchr 2.8.3](https://github.com/BurntSushi/memchr)
 - [walkdir 2.5.0](https://github.com/BurntSushi/walkdir)
 

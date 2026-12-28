@@ -1,12 +1,18 @@
 use aeri_core::Volume;
 use aeri_layout::{DEFAULT_KEYS, Keymap};
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::{AppContext as _, Entity, ParentElement as _, TestAppContext, VisualTestContext};
 
 use super::{CONTEXTS, bindings, handle, spelled};
 use crate::actions;
 use crate::commands::Command;
 use crate::models::Request;
-use crate::testing::{Rig, Rooted, bind_default_keys, browse_rig, redraw};
+use crate::testing::{
+    Rig, Rooted, bind_default_keys, browse_rig, key_down, key_up, redraw, tap,
+    window_showing_nothing,
+};
+use crate::tokens;
 use crate::widget::Widget as _;
 use crate::widgets::playlist::CONTEXT as PLAYLIST_CONTEXT;
 use crate::widgets::search::Search;
@@ -182,4 +188,49 @@ fn each_context_has_its_own_predicate() {
     assert_eq!(super::predicate("playlist"), PLAYLIST_CONTEXT);
     assert_eq!(super::predicate("text"), "Input");
     assert_eq!(super::predicate("global"), "!Input && !Dialog");
+}
+
+/// How often Enter confirmed a dialog with the focus in a text box: pressed, repeated twice, let
+/// go, and pressed again. `marked` is whether the platform says that a repeat is one.
+fn confirms_from_a_text_box(app: &TestAppContext, marked: bool) -> [usize; 2] {
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        tokens::install(cx);
+    });
+    let cx = window_showing_nothing(app);
+    let confirms = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = std::rc::Rc::clone(&confirms);
+    cx.update(|window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let shown = input.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let counted = std::rc::Rc::clone(&counted);
+            dialog.child(Input::new(&shown)).on_ok(move |_, _, _| {
+                counted.set(counted.get() + 1);
+                false
+            })
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    redraw(cx);
+
+    for is_held in [false, marked, marked] {
+        key_down(cx, "enter", is_held);
+    }
+    let held = confirms.get();
+    key_up(cx, "enter");
+    tap(cx, "enter");
+    [held, confirms.get()]
+}
+
+#[gpui_kit::test]
+fn an_enter_held_in_a_dialogs_text_box_confirms_once(app: &TestAppContext) {
+    assert_eq!(confirms_from_a_text_box(app, true), [1, 2]);
+}
+
+#[gpui_kit::test]
+fn an_enter_held_in_a_dialogs_text_box_confirms_once_when_repeats_are_not_marked(
+    app: &TestAppContext,
+) {
+    assert_eq!(confirms_from_a_text_box(app, false), [1, 2]);
 }

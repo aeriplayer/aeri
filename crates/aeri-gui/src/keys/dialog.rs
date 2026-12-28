@@ -1,8 +1,10 @@
 //! Enter and Escape on a dialog, once for each press.
 //!
 //! A held key repeats, and GPUI runs a key binding for a repeat as it does for the first press,
-//! telling the action nothing. So the dialogs have no binding for these keys: what is here sees
-//! every press, and a listener around the whole window asks the dialog only for the first.
+//! telling the action nothing. What is here sees every press, so it can tell them apart. The
+//! component library decides which Enter confirms a dialog, and a listener around the whole window
+//! stops the `Confirm` of a repeat before the dialog sees it. Escape has no binding on a dialog:
+//! the listener asks the dialog to cancel, only for the first press.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -12,18 +14,16 @@ use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::{Cancel, Confirm};
 use gpui_kit::{
-    Action, AnyElement, App, Context, Empty, InteractiveElement as _, IntoElement, KeyBinding,
-    Keystroke, NoAction, ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    AnyElement, App, Context, Empty, InteractiveElement as _, IntoElement, KeyBinding, Keystroke,
+    NoAction, ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 
 /// The context the dialog of the component library has.
 const CONTEXT: &str = "Dialog";
 
-/// Takes Enter and Escape from the bindings of a dialog, in every window opened from now on.
+/// Has a dialog act once for each press, in every window opened from now on.
 pub(super) fn install(cx: &mut App) {
-    cx.bind_keys(
-        [Key::Enter, Key::Escape].map(|key| KeyBinding::new(key.name(), NoAction, Some(CONTEXT))),
-    );
+    cx.bind_keys([KeyBinding::new(Key::Escape.name(), NoAction, Some(CONTEXT))]);
     Root::register_plugin::<DialogKeys>(cx, DialogKeys::new);
 }
 
@@ -46,14 +46,6 @@ impl Key {
             .into_iter()
             .find(|key| keystroke.key == key.name())
     }
-
-    /// What a dialog is asked to do.
-    fn action(self) -> Box<dyn Action> {
-        match self {
-            Self::Enter => Box::new(Confirm { secondary: false }),
-            Self::Escape => Box::new(Cancel),
-        }
-    }
 }
 
 /// Which of the two keys are down in one window.
@@ -64,6 +56,13 @@ struct Held {
     down: HashSet<Key>,
     /// The key whose press is being dispatched, if it was up before.
     fresh: Option<Key>,
+}
+
+impl Held {
+    /// Whether what is being dispatched comes from a repeat of `key`.
+    fn repeats(&self, key: Key) -> bool {
+        self.down.contains(&key) && self.fresh != Some(key)
+    }
 }
 
 struct DialogKeys {
@@ -102,20 +101,25 @@ impl RootPlugin for DialogKeys {
         _: &mut Window,
         _: &mut App,
     ) -> impl IntoElement {
-        let (pressed, released) = (Rc::clone(&self.held), Rc::clone(&self.held));
+        let [marked, confirmed, pressed, released] = std::array::from_fn(|_| Rc::clone(&self.held));
         div()
             .size_full()
+            // A key that was down before the window had it is a repeat from the start.
+            .capture_key_down(move |event, _, _| {
+                if event.is_held {
+                    marked.borrow_mut().fresh = None;
+                }
+            })
+            .capture_action(move |_: &Confirm, window, cx| {
+                if confirmed.borrow().repeats(Key::Enter) && window.has_active_dialog(cx) {
+                    cx.stop_propagation();
+                }
+            })
             // Last of all, so that a key something else takes never reaches the dialog.
             .on_key_down(move |event, window, cx| {
-                let Some(key) = Key::of(&event.keystroke) else {
-                    return;
-                };
-                if event.prefer_character_input {
-                    return;
-                }
-                let first = pressed.borrow().fresh == Some(key) && !event.is_held;
-                if first && window.has_active_dialog(cx) {
-                    window.dispatch_action(key.action(), cx);
+                let first = pressed.borrow().fresh == Some(Key::Escape);
+                if first && !event.prefer_character_input && window.has_active_dialog(cx) {
+                    window.dispatch_action(Box::new(Cancel), cx);
                 }
             })
             // First of all, so that no release is missed.
