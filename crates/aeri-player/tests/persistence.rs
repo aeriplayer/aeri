@@ -13,8 +13,11 @@ mod tests {
     use aeri_core::{FieldName, PlaybackState, ReplayGainMode, Source, Tags, Track, Volume};
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
-        EntryId, Item, PlaybackOrder, Player, PlayerState, PlaylistId, Position, ResumePoint, Seek,
+        EntryId, Item, PlaybackOrder, Player, PlayerState, PlaylistId, Position, QueueId, Queued,
+        ResumePoint, Seek,
     };
+    use proptest::prelude::*;
+    use proptest::sample::Index;
     use tempfile::TempDir;
     use tokio::sync::watch;
     use tokio::time::timeout;
@@ -271,6 +274,154 @@ mod tests {
         assert_eq!(after.order, PlaybackOrder::RepeatPlaylist);
         assert_eq!(after.volume, quiet);
         assert_eq!(after.replay_gain, ReplayGainMode::Track);
+    }
+
+    #[tokio::test]
+    async fn a_removed_place_is_gone_after_reopening() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .enqueue(lists[0], vec![entries[1], entries[2]])
+            .await
+            .expect("exists");
+        let front = state(&session.player).queue[0].id;
+
+        session
+            .player
+            .remove_queued(vec![front])
+            .await
+            .expect("runs");
+        drop(session);
+
+        let third = Item::Entry(Position {
+            playlist: lists[0],
+            entry: entries[2],
+        });
+        let reopened = open(&database(&directory));
+        assert_eq!(queued_items(&state(&reopened.player)), [&third]);
+    }
+
+    #[tokio::test]
+    async fn a_taken_track_that_is_removed_is_not_queued_after_a_restart() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session.player.play().await.expect("plays");
+        session
+            .player
+            .enqueue(lists[0], vec![entries[2]])
+            .await
+            .expect("exists");
+        let queued = state(&session.player).queue[0].id;
+        let length = 44_100;
+        session.observer.allow(length - 100);
+        until(&session.player, "the queued one to be taken", |s| {
+            s.queue.is_empty()
+        })
+        .await;
+
+        session
+            .player
+            .remove_queued(vec![queued])
+            .await
+            .expect("runs");
+        drop(session);
+
+        let reopened = open(&database(&directory));
+        assert_eq!(queued_items(&state(&reopened.player)), Vec::<&Item>::new());
+    }
+
+    #[tokio::test]
+    async fn a_place_played_now_is_not_queued_after_a_restart() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        session
+            .player
+            .enqueue(lists[0], vec![entries[1], entries[2]])
+            .await
+            .expect("exists");
+        let back = state(&session.player).queue[1].id;
+
+        session.player.play_queued(back).await.expect("plays");
+        drop(session);
+
+        let second = Item::Entry(Position {
+            playlist: lists[0],
+            entry: entries[1],
+        });
+        let reopened = open(&database(&directory));
+        assert_eq!(queued_items(&state(&reopened.player)), [&second]);
+    }
+
+    /// One thing done to the queue, naming places by where they are.
+    #[derive(Debug, Clone)]
+    enum QueueEdit {
+        Remove(Vec<Index>),
+        Play(Index),
+    }
+
+    fn queue_edit() -> impl Strategy<Value = QueueEdit> {
+        prop_oneof![
+            prop::collection::vec(any::<Index>(), 1..4).prop_map(QueueEdit::Remove),
+            any::<Index>().prop_map(QueueEdit::Play),
+        ]
+    }
+
+    /// Queues the entries `picks` name, edits the queue, and says what is queued then and after
+    /// reopening, with what a list edited the same way holds.
+    async fn edited_queue(picks: &[Index], edits: &[QueueEdit]) -> [Vec<Item>; 3] {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (session, lists, entries) = furnished(&database(&directory)).await;
+        let picked: Vec<EntryId> = picks.iter().map(|pick| entries[pick.index(3)]).collect();
+        session
+            .player
+            .enqueue(lists[0], picked)
+            .await
+            .expect("they exist");
+        let mut model: Vec<_> = state(&session.player).queue.to_vec();
+        for edit in edits {
+            if model.is_empty() {
+                break;
+            }
+            match edit {
+                QueueEdit::Remove(picks) => {
+                    let gone: Vec<QueueId> = picks
+                        .iter()
+                        .map(|pick| model[pick.index(model.len())].id)
+                        .collect();
+                    model.retain(|queued| !gone.contains(&queued.id));
+                    session.player.remove_queued(gone).await.expect("runs");
+                }
+                QueueEdit::Play(pick) => {
+                    let played = model.remove(pick.index(model.len()));
+                    session.player.play_queued(played.id).await.expect("plays");
+                }
+            }
+        }
+        let items = |queue: &[Queued]| queue.iter().map(|q| q.item.clone()).collect();
+        let before = items(&state(&session.player).queue);
+        drop(session);
+        let reopened = open(&database(&directory));
+        [before, items(&state(&reopened.player).queue), items(&model)]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn removing_and_playing_places_leaves_the_rest_across_a_restart(
+            picks in prop::collection::vec(any::<Index>(), 1..8),
+            edits in prop::collection::vec(queue_edit(), 1..6),
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("a runtime");
+            let [before, after, model] = runtime.block_on(edited_queue(&picks, &edits));
+
+            prop_assert_eq!(&before, &model);
+            prop_assert_eq!(&after, &model);
+        }
     }
 
     fn queued_items(state: &PlayerState) -> Vec<&Item> {

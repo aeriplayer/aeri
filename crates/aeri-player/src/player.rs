@@ -21,7 +21,7 @@ use crate::block_on::block_on;
 use crate::error::PlayerError;
 use crate::file_plan::{self, FileAction, FilePlan};
 use crate::health::HealthReport;
-use crate::ids::{EntryId, PlaylistId};
+use crate::ids::{EntryId, PlaylistId, QueueId};
 use crate::lock::DatabaseLock;
 use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::paths::on_reader_thread;
@@ -874,6 +874,29 @@ impl Player {
     #[cfg(feature = "test-util")]
     pub async fn enqueue_tracks(&self, tracks: Vec<Arc<Track>>) -> Result<(), PlayerError> {
         self.request(|reply| Command::EnqueueTracks { tracks, reply })
+            .await
+    }
+
+    /// Plays what is queued at `place` now. It leaves the queue, those ahead of it stay, and the
+    /// order afterwards continues from where it was. One that has already gone is ignored.
+    ///
+    /// # Errors
+    ///
+    /// As [`play_entry`](Self::play_entry).
+    pub async fn play_queued(&self, place: QueueId) -> Result<(), PlayerError> {
+        self.request(|reply| Command::PlayQueued { place, reply })
+            .await
+    }
+
+    /// Takes places out of the queue. One that has already gone is ignored, because the queue
+    /// empties by itself as it plays. The playlists stay as they are. A track the engine has
+    /// already taken may still be heard, but does not come back to the queue.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Stopped`] if the player thread has exited.
+    pub async fn remove_queued(&self, places: Vec<QueueId>) -> Result<(), PlayerError> {
+        self.request(|reply| Command::RemoveQueued { places, reply })
             .await
     }
 

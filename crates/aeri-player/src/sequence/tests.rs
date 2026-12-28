@@ -1131,6 +1131,10 @@ enum Op {
     },
     Previous,
     SkipNext,
+    /// Takes these places out of the queue.
+    Unqueue(Vec<usize>),
+    /// Takes one place, as playing it now does.
+    PlayQueued(usize),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -1152,6 +1156,8 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (any::<usize>(), any::<usize>()).prop_map(|(list, entry)| Op::Jump { list, entry }),
         2 => Just(Op::Previous),
         2 => Just(Op::SkipNext),
+        2 => prop::collection::vec(any::<usize>(), 1..3).prop_map(Op::Unqueue),
+        2 => any::<usize>().prop_map(Op::PlayQueued),
     ]
 }
 
@@ -1173,6 +1179,41 @@ fn insert(sequence: &mut Sequence, list: usize, before: usize, count: usize) {
             .insert_before(list, before, tracks(&titles))
             .expect("exists");
     }
+}
+
+/// Removes some places, and checks that exactly they have gone and nothing else moved.
+fn unqueue(sequence: &mut Sequence, picks: &[usize]) {
+    let mut queued: Vec<Queued> = sequence.queue().collect();
+    if queued.is_empty() {
+        return;
+    }
+    let gone: HashSet<QueueId> = picks
+        .iter()
+        .map(|pick| queued[pick % queued.len()].id)
+        .collect();
+    let (cursor, current) = (sequence.cursor(), sequence.current());
+
+    sequence.remove_queued(&gone);
+
+    queued.retain(|place| !gone.contains(&place.id));
+    assert_eq!(sequence.queue().collect::<Vec<_>>(), queued);
+    assert_eq!((sequence.cursor(), sequence.current()), (cursor, current));
+}
+
+/// Plays a queued place, and checks that the others stay and the order does too.
+fn play_queued(sequence: &mut Sequence, pick: usize) {
+    let mut queued: Vec<Queued> = sequence.queue().collect();
+    if queued.is_empty() {
+        return;
+    }
+    let played = queued.remove(pick % queued.len());
+    let cursor = sequence.cursor();
+
+    sequence.take(Upcoming::from(played.clone()));
+
+    assert_eq!(sequence.queue().collect::<Vec<_>>(), queued);
+    assert_eq!(sequence.cursor(), cursor);
+    assert_eq!(sequence.current(), Some(played.item));
 }
 
 fn apply(sequence: &mut Sequence, op: &Op) {
@@ -1238,6 +1279,8 @@ fn apply(sequence: &mut Sequence, op: &Op) {
             ][*index % 4],
         ),
         Op::Stop(stop) => sequence.set_stop_after_current(*stop),
+        Op::Unqueue(picks) => unqueue(sequence, picks),
+        Op::PlayQueued(pick) => play_queued(sequence, *pick),
         Op::Advance => {
             let mut queued: Vec<Queued> = sequence.queue().collect();
             let cursor = sequence.cursor();

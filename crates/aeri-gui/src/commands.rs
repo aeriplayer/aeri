@@ -15,7 +15,7 @@ use std::task::Poll;
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
     ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, FileAction, FilePlan,
-    HealthReport, Imported, Listener, PlaybackOrder, Player, PlayerError, PlaylistId,
+    HealthReport, Imported, Listener, PlaybackOrder, Player, PlayerError, PlaylistId, QueueId,
     ReplayGainPlan, ReplayGainReport, Seek, Snapshot,
 };
 use aeri_script::{Format, Query, SortKey};
@@ -44,6 +44,10 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         entries: Vec<EntryId>,
     },
+    /// Play what is queued in this place now.
+    PlayQueued { place: QueueId },
+    /// Take these places out of the queue.
+    RemoveQueued { places: Vec<QueueId> },
     /// Add these entries to the back of the queue.
     Enqueue {
         playlist: PlaylistId,
@@ -709,6 +713,8 @@ pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made,
         }
         Command::PlayEntry { playlist, entry } => player.play_entry(playlist, entry).await,
         Command::Remove { playlist, entries } => player.remove(playlist, entries).await,
+        Command::PlayQueued { place } => player.play_queued(place).await,
+        Command::RemoveQueued { places } => player.remove_queued(places).await,
         Command::Enqueue { playlist, entries } => player.enqueue(playlist, entries).await,
         Command::EnqueueTracks { tracks } => player.enqueue_files(files(&tracks)).await,
         Command::MoveEntriesBefore {

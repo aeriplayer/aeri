@@ -718,6 +718,215 @@ mod tests {
         assert_eq!(rig.state.borrow().queue[..], queued[1..]);
     }
 
+    fn places(state: &watch::Receiver<PlayerState>) -> Vec<QueueId> {
+        state
+            .borrow()
+            .queue
+            .iter()
+            .map(|queued| queued.id)
+            .collect()
+    }
+
+    fn queued_entries(state: &watch::Receiver<PlayerState>) -> Vec<Item> {
+        let state = state.borrow();
+        state
+            .queue
+            .iter()
+            .map(|queued| queued.item.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn removing_one_of_two_equal_places_leaves_the_other_and_the_playlist() {
+        let rig = rig(vec![good("a"), good("b")]).await;
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[1], rig.ids[1]])
+            .await
+            .expect("it exists");
+        let queued = places(&rig.state);
+
+        rig.player
+            .remove_queued(vec![queued[0]])
+            .await
+            .expect("the player is running");
+
+        assert_eq!(places(&rig.state), queued[1..]);
+        assert_eq!(rig.state.borrow().playlists[0].len(), 2);
+    }
+
+    #[tokio::test]
+    async fn removing_the_front_of_the_queue_changes_what_follows_gaplessly() {
+        let mut rig = rig(vec![good("a"), good("b"), good("c"), good("d")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[3], rig.ids[2]])
+            .await
+            .expect("they exist");
+        let front = places(&rig.state)[0];
+
+        rig.player
+            .remove_queued(vec![front])
+            .await
+            .expect("the player is running");
+        rig.observer.allow(FRAMES + 500);
+
+        rig.current_is(2).await;
+        assert_eq!(flushes(&rig.observer), 0);
+    }
+
+    #[tokio::test]
+    async fn a_place_that_has_gone_is_ignored_and_the_rest_are_removed() {
+        let rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player
+            .enqueue(rig.list, rig.ids.clone())
+            .await
+            .expect("they exist");
+        let queued = places(&rig.state);
+        rig.player
+            .remove_queued(vec![queued[0]])
+            .await
+            .expect("the player is running");
+
+        rig.player
+            .remove_queued(vec![queued[0], queued[2]])
+            .await
+            .expect("the player is running");
+
+        assert_eq!(queued_entries(&rig.state), [rig.at(1)]);
+    }
+
+    /// Playing `a`, the first of `a`, `b` and `c`, with `c` queued, taken by the engine and then
+    /// removed, all before it is heard.
+    async fn removed_once_taken() -> Rig {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[2]])
+            .await
+            .expect("it exists");
+        let queued = places(&rig.state);
+        heard(&mut rig, FRAMES - 100).await;
+        until_state(&mut rig.state, "the queued one to be taken", |s| {
+            s.queue.is_empty()
+        })
+        .await;
+        rig.player
+            .remove_queued(queued)
+            .await
+            .expect("the player is running");
+        rig
+    }
+
+    #[tokio::test]
+    async fn a_taken_track_that_is_removed_plays_once_and_the_order_stays_where_it_was() {
+        let mut rig = removed_once_taken().await;
+
+        rig.observer.allow(600);
+        rig.current_is(2).await;
+        rig.observer.allow(FRAMES);
+        rig.current_is(1).await;
+        rig.observer.release();
+        rig.current_is(2).await;
+        rig.stopped().await;
+
+        assert_eq!(frames(&rig.observer), 4 * FRAMES);
+    }
+
+    #[tokio::test]
+    async fn a_taken_track_that_is_removed_does_not_come_back_when_playback_stops_first() {
+        let rig = removed_once_taken().await;
+
+        rig.player.stop().await.expect("stop is answered");
+
+        assert_eq!(places(&rig.state), []);
+    }
+
+    #[tokio::test]
+    async fn playing_a_queued_place_leaves_those_ahead_of_it_and_the_order_where_it_was() {
+        let mut rig = rig(vec![good("a"), good("b"), good("c"), good("d")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[3], rig.ids[2]])
+            .await
+            .expect("they exist");
+        let queued = places(&rig.state);
+
+        rig.player
+            .play_queued(queued[1])
+            .await
+            .expect("the fixture plays");
+
+        assert_eq!(rig.state.borrow().current, Some(rig.at(2)));
+        assert_eq!(places(&rig.state), queued[..1]);
+        rig.observer.allow(FRAMES + 500);
+        rig.current_is(3).await;
+        rig.observer.allow(FRAMES);
+        rig.current_is(1).await;
+    }
+
+    #[tokio::test]
+    async fn playing_a_queued_place_from_stopped_starts_it() {
+        let rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[1], rig.ids[2]])
+            .await
+            .expect("they exist");
+        let queued = places(&rig.state);
+
+        rig.player
+            .play_queued(queued[1])
+            .await
+            .expect("the fixture plays");
+
+        assert_eq!(rig.state.borrow().current, Some(rig.at(2)));
+        assert_eq!(places(&rig.state), queued[..1]);
+    }
+
+    #[tokio::test]
+    async fn playing_a_queued_place_that_has_gone_does_nothing() {
+        let rig = rig(vec![good("a"), good("b")]).await;
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[1]])
+            .await
+            .expect("it exists");
+        let queued = places(&rig.state);
+        rig.player
+            .remove_queued(queued.clone())
+            .await
+            .expect("the player is running");
+
+        rig.player
+            .play_queued(queued[0])
+            .await
+            .expect("there is nothing to do");
+
+        assert_eq!(rig.state.borrow().current, None);
+    }
+
+    #[tokio::test]
+    async fn a_taken_place_that_is_not_yet_heard_can_be_played_now() {
+        let mut rig = rig(vec![good("a"), good("b"), good("c")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[2]])
+            .await
+            .expect("it exists");
+        let queued = places(&rig.state);
+        heard(&mut rig, FRAMES - 100).await;
+        until_state(&mut rig.state, "the queued one to be taken", |s| {
+            s.queue.is_empty()
+        })
+        .await;
+
+        rig.player
+            .play_queued(queued[0])
+            .await
+            .expect("the fixture plays");
+
+        assert_eq!(rig.state.borrow().current, Some(rig.at(2)));
+        assert_eq!(places(&rig.state), []);
+    }
+
     #[tokio::test]
     async fn entries_queued_together_keep_their_order_and_one_that_is_gone_queues_none() {
         let rig = rig(vec![good("a"), good("b"), good("c")]).await;
