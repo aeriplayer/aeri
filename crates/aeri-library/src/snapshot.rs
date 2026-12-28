@@ -22,6 +22,9 @@ use crate::scan;
 use crate::store;
 
 /// What stays of a track when its file is moved: aeri's own handle, which no file holds.
+///
+/// Compare ids of snapshots that follow one another: the id of a track that another took in is
+/// free for a track added later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrackId(i64);
 
