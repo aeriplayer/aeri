@@ -500,6 +500,127 @@ mod tests {
         assert_eq!(frames(&rig.observer), 3 * FRAMES);
     }
 
+    // ---- a seek back once the next track has been taken ----
+
+    /// What is heard of the first track before the seek back.
+    const BEFORE_SEEK: u64 = FRAMES - 1_000;
+
+    /// Plays the first of `tracks` until the engine has taken the track after it and the
+    /// first is still heard, then seeks back to its start. The device is left held.
+    async fn sought_back(tracks: Vec<Arc<Track>>, queued: &[usize]) -> Rig {
+        let mut rig = rig(tracks).await;
+        rig.player.play().await.expect("the fixture plays");
+        if !queued.is_empty() {
+            let entries = queued.iter().map(|&index| rig.ids[index]).collect();
+            rig.player
+                .enqueue(rig.list, entries)
+                .await
+                .expect("the entries exist");
+        }
+        rig.observer.allow(BEFORE_SEEK);
+        until_playback(&mut rig.playback, "nearly the end", |s| {
+            position(s).is_some_and(|at| at >= Duration::from_millis(970))
+        })
+        .await;
+        // The held device has room for more than is left of the first track, so the engine
+        // goes on to take the next. Nothing says when it has, and it takes microseconds.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        rig.player
+            .seek(Seek::To(Duration::ZERO))
+            .await
+            .expect("it seeks");
+        rig
+    }
+
+    #[tokio::test]
+    async fn stop_after_current_holds_after_a_seek_back_once_the_next_track_was_taken() {
+        let mut rig = sought_back(vec![good("a"), good("b"), good("c")], &[2]).await;
+
+        rig.player
+            .set_stop_after_current(true)
+            .await
+            .expect("the player is running");
+        rig.observer.release();
+        rig.stopped().await;
+
+        assert_eq!(frames(&rig.observer), BEFORE_SEEK + FRAMES);
+    }
+
+    #[tokio::test]
+    async fn a_taken_track_removed_after_a_seek_back_does_not_play() {
+        let mut rig = sought_back(vec![good("a"), good("b"), good("c")], &[2]).await;
+
+        rig.player
+            .remove(rig.list, vec![rig.ids[2]])
+            .await
+            .expect("the entry exists");
+        rig.observer.allow(FRAMES + 500);
+        rig.current_is(1).await;
+        rig.observer.release();
+        rig.stopped().await;
+
+        assert_eq!(frames(&rig.observer), BEFORE_SEEK + 2 * FRAMES);
+    }
+
+    #[tokio::test]
+    async fn a_track_queued_after_a_seek_back_comes_before_the_one_that_was_taken() {
+        let mut rig = sought_back(vec![good("a"), good("b"), good("c")], &[]).await;
+
+        rig.player
+            .enqueue(rig.list, vec![rig.ids[2]])
+            .await
+            .expect("the entry exists");
+        rig.observer.allow(FRAMES + 500);
+        rig.current_is(2).await;
+        rig.observer.release();
+        rig.stopped().await;
+
+        // Then the order goes on from where it was.
+        assert_eq!(frames(&rig.observer), BEFORE_SEEK + 4 * FRAMES);
+    }
+
+    #[tokio::test]
+    async fn an_order_set_after_a_seek_back_chooses_what_follows() {
+        let mut rig = sought_back(vec![good("a"), good("b")], &[]).await;
+
+        rig.player
+            .set_order(PlaybackOrder::RepeatTrack)
+            .await
+            .expect("the player is running");
+        // Into what follows the first track, where the device holds.
+        rig.observer.allow(FRAMES + 500);
+        let observer = rig.observer.clone();
+        let state = until_playback(&mut rig.playback, "what follows", |s| {
+            frames(&observer) == BEFORE_SEEK + FRAMES + 500
+                && position(s).is_some_and(|at| {
+                    (Duration::from_millis(1)..Duration::from_millis(20)).contains(&at)
+                })
+        })
+        .await;
+
+        assert!(
+            matches!(&state, PlaybackState::Active { track, .. }
+                if track.tags == good("a").tags),
+            "{state:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_queued_track_put_back_by_a_seek_plays_once_and_the_order_resumes() {
+        let mut rig = sought_back(vec![good("a"), good("b"), good("c")], &[2]).await;
+
+        rig.observer.allow(FRAMES + 500);
+        rig.current_is(2).await;
+        rig.observer.allow(FRAMES);
+        rig.current_is(1).await;
+        rig.observer.release();
+        rig.stopped().await;
+
+        // a again, c from the queue, then b and c in the order.
+        assert_eq!(frames(&rig.observer), BEFORE_SEEK + 4 * FRAMES);
+        assert_eq!(flushes(&rig.observer), 1, "only the seek flushes");
+    }
+
     // ---- 6: next and previous at the ends ----
 
     async fn playing(order: PlaybackOrder) -> Rig {

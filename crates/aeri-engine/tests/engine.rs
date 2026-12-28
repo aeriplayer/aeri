@@ -637,6 +637,7 @@ mod tests {
         let name = |track: &Arc<Track>| track.tags.title().unwrap_or_default().to_owned();
         match event {
             EngineEvent::TookNext(track) => format!("took {}", name(track)),
+            EngineEvent::PutBack(track) => format!("put back {}", name(track)),
             EngineEvent::NowPlaying(track) => format!("now {}", name(track)),
             EngineEvent::Failed(track) => format!("failed {}", name(track)),
             EngineEvent::Ended => "ended".to_owned(),
@@ -804,7 +805,7 @@ mod tests {
 
         assert_eq!(
             events_until_ended(&mut events).await,
-            ["now second", "ended"]
+            ["put back second", "took second", "now second", "ended"]
         );
         assert_eq!(configures(&observer), [spec(44_100), spec(48_000)]);
     }

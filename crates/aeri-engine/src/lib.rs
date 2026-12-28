@@ -262,8 +262,8 @@ impl Engine {
     /// Moves the track heard to the nearest decodable point at or before `to`.
     ///
     /// Until the first audible frame of a track taken from the slot, that is the track before
-    /// it. The one taken still follows, coming in as it was offered, with no second
-    /// [`TookNext`](EngineEvent::TookNext).
+    /// it, and the one taken goes back in the slot: see
+    /// [`PutBack`](EngineEvent::PutBack).
     ///
     /// # Errors
     ///
