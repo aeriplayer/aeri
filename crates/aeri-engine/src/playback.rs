@@ -659,10 +659,8 @@ impl Playback {
         active.start.hear(played);
         active.start = Segment {
             heard: active.start.heard_by(played),
-            frame: 0,
-            position: landed,
-            silent_from: None,
-            ..active.start
+            began: active.start.began,
+            ..Segment::new(0, landed, active.start.rate)
         };
         active.block.clear();
         active.offset = 0;
@@ -699,23 +697,22 @@ impl Playback {
         };
         let spec = active.deck.decoder.spec();
         let hold = frames_in(self.crossfade, spec.sample_rate);
-        self.read(hold, READ_PER_CHUNK);
+        // A mix needs the next block of the track fading in, whatever is being read ahead: the
+        // setting can have changed since it started.
+        let mixing = active.outgoing.as_ref().map_or(0, |outgoing| {
+            usize::try_from(outgoing.fade.left()).map_or(CHUNK, |left| left.min(CHUNK))
+        });
+        self.read(read_ahead(hold).max(mixing), READ_PER_CHUNK);
         let Some(active) = &mut self.active else {
             return false;
         };
         let channels = active.deck.channels();
 
         if let Some(outgoing) = &mut active.outgoing {
-            let frames = usize::try_from(outgoing.fade.left()).unwrap_or(usize::MAX);
-            let frames = frames.min(CHUNK);
-            // The track fading in has to keep up with the one fading out.
-            if active.deck.stored() < frames && !active.deck.done {
-                return false;
-            }
-            take(&mut outgoing.store, frames, channels, &mut active.block);
+            take(&mut outgoing.store, mixing, channels, &mut active.block);
             outgoing.chain.process(&mut active.block, spec.channels);
             let incoming = &mut outgoing.incoming;
-            take(&mut active.deck.store, frames, channels, incoming);
+            take(&mut active.deck.store, mixing, channels, incoming);
             active.deck.chain.process(incoming, spec.channels);
             if incoming.len() < active.block.len() && active.start.silent_from.is_none() {
                 active.start.silent_from =
@@ -751,13 +748,13 @@ impl Playback {
         !active.block.is_empty()
     }
 
-    /// Decodes towards what a crossfade of `hold` frames needs, `most` frames at a time.
+    /// Decodes towards holding `frames` of the current track, `most` frames at a time.
     /// Whether anything was read or found out.
-    fn read(&mut self, hold: usize, most: usize) -> bool {
+    fn read(&mut self, frames: usize, most: usize) -> bool {
         let Some(active) = &mut self.active else {
             return false;
         };
-        match active.deck.fill(read_ahead(hold), most) {
+        match active.deck.fill(frames, most) {
             Ok(read) => read,
             Err(error) => {
                 tracing::error!(
@@ -786,10 +783,10 @@ impl Playback {
         match self.sink.write(rest) {
             // A full output is time to read ahead in.
             Ok(0) => {
-                let read = hold > 0 && self.read(hold, CHUNK);
-                if !read {
-                    thread::sleep(BACKOFF);
+                if hold > 0 && self.read(read_ahead(hold), CHUNK) {
+                    return;
                 }
+                thread::sleep(BACKOFF);
             }
             Ok(frames) => {
                 active.offset += frames * channels;
@@ -1142,6 +1139,51 @@ mod tests {
 
         assert_eq!(heard(22_050), (true, Duration::from_millis(500)));
         assert_eq!(heard(44_100), (false, Duration::ZERO));
+    }
+
+    fn second_of_audio() -> Box<dyn Decoder> {
+        aeri_decode::fake_open(&Source::File("sine.flac".into())).expect("the fixture opens")
+    }
+
+    /// The setting can change while two tracks sound, with little of the new one read ahead.
+    #[test]
+    fn a_crossfade_under_way_reads_what_it_needs_whatever_the_setting_has_become() {
+        let (_commands, inbox) = mpsc::channel(1);
+        let mut playback = Playback::new(
+            Output {
+                sink: Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
+                fade: Duration::ZERO,
+            },
+            inbox,
+            watch::channel(PlaybackState::Stopped).0,
+            Box::new(|_| {}),
+            Box::new(aeri_decode::fake_open),
+        );
+        let mut active = Active::new(
+            track(),
+            Deck::new(second_of_audio(), Chain::new()),
+            Duration::ZERO,
+            false,
+        );
+        active.deck.store.extend([0.0, 0.0]);
+        active.outgoing = Some(Outgoing {
+            chain: Chain::new(),
+            store: VecDeque::from(vec![0.5; 4_000]),
+            fade: Crossfade::new(2_000).expect("some frames"),
+            incoming: Vec::new(),
+        });
+        playback.active = Some(active);
+
+        assert!(playback.produce(), "a block is mixed");
+    }
+
+    #[test]
+    fn a_store_that_holds_enough_reads_nothing_more() {
+        let mut deck = Deck::new(second_of_audio(), Chain::new());
+
+        assert!(deck.fill(4_096, 44_100).expect("decodes"));
+        assert!(!deck.fill(4_096, 44_100).expect("decodes"));
+        assert_eq!(deck.stored(), 4_096);
     }
 
     fn active(track: &Arc<Track>, transport: Transport, millis: u64) -> PlaybackState {

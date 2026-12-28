@@ -549,6 +549,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn turning_crossfade_off_during_one_lets_it_finish() {
+        let mut rig = mid_crossfade().await;
+
+        rig.engine.set_crossfade(Duration::ZERO).await.expect("set");
+
+        assert_close(
+            &rig.finish().await,
+            &crossfaded(&whole(0, 8_000), &whole(1, 6_000), 2_000),
+        );
+    }
+
+    #[tokio::test]
+    async fn without_crossfade_nothing_is_read_beyond_the_block_being_written() {
+        let rig = rig(&[plan(8_000), plan(6_000)], 0).await;
+        rig.start(BLOCK).await;
+
+        // Proving that nothing happens needs a span of time in which it could have.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_eq!(rig.decoded[0].load(Ordering::SeqCst), BLOCK);
+    }
+
+    #[tokio::test]
     async fn a_pause_during_a_crossfade_holds_both_tracks() {
         let mut rig = mid_crossfade().await;
 
