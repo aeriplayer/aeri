@@ -37,7 +37,7 @@ pub(crate) struct Cli {
 pub(crate) enum Control {
     /// Pause the running aeri. Does nothing when it is already paused.
     ///
-    /// The running aeri is `aeri play` on the same `--database`.
+    /// The running aeri is `aeri-gui`, or `aeri play` on the same `--database`.
     Pause,
 
     /// Pause the running aeri, or resume it when paused.
@@ -139,7 +139,7 @@ pub(crate) enum Command {
 
     /// Say what the running aeri is playing, how far into it, at what volume and in what order.
     ///
-    /// The running aeri is `aeri play` on the same `--database`.
+    /// The running aeri is `aeri-gui`, or `aeri play` on the same `--database`.
     Status {
         /// Print only the track, as a format such as `{artist} - {title}`, and nothing when it
         /// is stopped. The running aeri reads it with its own settings.

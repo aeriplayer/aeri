@@ -15,8 +15,8 @@ use std::task::Poll;
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
     ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, FileAction, FilePlan,
-    HealthReport, Imported, PlaybackOrder, Player, PlayerError, PlaylistId, ReplayGainPlan,
-    ReplayGainReport, Seek, Snapshot,
+    HealthReport, Imported, Listener, PlaybackOrder, Player, PlayerError, PlaylistId,
+    ReplayGainPlan, ReplayGainReport, Seek, Snapshot,
 };
 use aeri_script::{Format, Query, SortKey};
 use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
@@ -155,9 +155,9 @@ pub(crate) enum Review {
 
 /// Where widgets send commands, and every handle on the player that the window has.
 ///
-/// The handle is held here, and a clone of it only by work lent or started from here, so that
-/// [`release`](Self::release) is the last drop of the [`Player`], which stores where playback was
-/// and waits for the library to write it.
+/// The handle is held here, and a clone of it only by the [`Listener`] and by work lent or
+/// started from here, so that [`release`](Self::release) is the last drop of the [`Player`], which
+/// stores where playback was and waits for the library to write it.
 #[derive(Clone)]
 pub(crate) struct Commands {
     send: Sender,
@@ -178,6 +178,8 @@ pub(crate) struct Commands {
 #[derive(Default)]
 struct Lender {
     player: RefCell<Option<Player>>,
+    /// Does what other `aeri` commands ask of the player, on a handle of its own.
+    listener: RefCell<Option<Listener>>,
     lent: RefCell<Vec<Weak<dyn Recall>>>,
     /// The work that runs on background threads, each job with a handle of its own.
     jobs: RefCell<Vec<(ForegroundExecutor, Task<()>)>>,
@@ -225,9 +227,11 @@ impl Lender {
         cx.spawn(async move |_| answer.await.ok())
     }
 
-    /// Drops the work it can and waits for the rest, then drops the window's handle, which is
-    /// then the last.
+    /// Stops listening, drops the work it can and waits for the rest, then drops the window's
+    /// handle, which is then the last.
     fn recall(&self) {
+        // Answers the requests under way first: the listener holds a handle too.
+        drop(self.listener.take());
         for loan in self.lent.take().iter().filter_map(Weak::upgrade) {
             loan.recall();
         }
@@ -603,6 +607,21 @@ impl Commands {
     /// Sends `command`, which does nothing after [`release`](Self::release).
     pub(crate) fn send(&self, command: Command, cx: &mut App) {
         (self.send)(command, cx);
+    }
+
+    /// Lets other `aeri` commands control the player until it is released. Where that cannot be
+    /// done, the window does without it.
+    pub(crate) fn listen(&self) {
+        let Some(player) = self.lender.player.borrow().clone() else {
+            return;
+        };
+        match Listener::start(player) {
+            Ok(listener) => drop(self.lender.listener.replace(Some(listener))),
+            Err(error) => tracing::warn!(
+                "other aeri commands cannot control this one: {}",
+                chain(&error)
+            ),
+        }
     }
 
     /// Lets go of the player when the application quits, however it is asked to.

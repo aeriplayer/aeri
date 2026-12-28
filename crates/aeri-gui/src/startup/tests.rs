@@ -388,3 +388,21 @@ fn a_layout_that_would_not_load_is_not_saved() {
         DEFAULT_LAYOUT
     );
 }
+
+#[test]
+fn a_queue_column_that_does_not_parse_is_a_failure_naming_the_file_and_the_line() {
+    let failure = failure_of(
+        "[root]\nkind = \"widget\"\nwidget = \"queue\"\nsettings = { columns = [{ title = \"T\", format = \"{title\" }] }\n",
+    );
+
+    assert!(
+        failure.detail.contains("layout.toml:4:"),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        failure.detail.contains("queue: `format` does not parse"),
+        "{}",
+        failure.detail
+    );
+}

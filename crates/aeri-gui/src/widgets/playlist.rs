@@ -7,55 +7,33 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
-use aeri_player::{EntryId, Item, Job, PlayerState, PlaylistId, Position, Seek, Snapshot, TrackId};
-use aeri_script::{Direction, Fallbacks, Format, Key, SortKey};
+use aeri_player::{EntryId, Item, PlayerState, PlaylistId, Position, Snapshot, TrackId};
+use aeri_script::{Direction, Fallbacks, Format, SortKey};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div,
+    uniform_list,
 };
 use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks};
-use crate::actions::{
-    Activate, AddToQueue, EditTags, ExtendNext, ExtendPrevious, MoveOrRename, RemoveSelected,
-    ScanReplayGain, SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
-};
+use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, cell, script};
+use crate::actions::{Activate, AddToQueue, RemoveSelected};
 use crate::browse::Browse;
-use crate::commands::{Command, Commands, LastError};
+use crate::commands::{Command, Commands};
 use crate::file_drop::{self, Onto};
 use crate::models::{Models, Viewed, shown_playlist};
-use crate::relocate;
-use crate::replay_gain;
-use crate::tag_editor;
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
 /// What a playlist made from the selected rows, or from the chosen tracks, is called.
 const SELECTION_NAME: &str = "Selection";
-
-/// The keymap context the playlist's bindings apply in.
-pub(crate) const CONTEXT: &str = "Playlist";
-
-/// How far the arrow keys seek.
-const SEEK_STEP: Duration = Duration::from_secs(5);
-
-#[derive(Deserialize, Clone, Copy, Default)]
-#[serde(rename_all = "lowercase")]
-enum Align {
-    #[default]
-    Left,
-    Right,
-    Center,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,36 +42,10 @@ struct File {
     columns: Vec<ColumnFile>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ColumnFile {
-    title: String,
-    format: String,
-    width: Option<u16>,
-    #[serde(default)]
-    align: Align,
-    sort: Option<String>,
-}
-
-/// One column: a format rendered for each entry, under a title.
-pub(crate) struct Column {
-    title: SharedString,
-    format: Format,
-    width: Option<Pixels>,
-    align: Align,
-    /// What a click on the title sorts by: `sort` in the settings, or the column's own format
-    /// when that is a key, and nothing when it is neither.
-    sort: Option<Key>,
-}
-
 /// What the playlist view reads from its settings.
 pub(crate) struct Settings {
     group: Option<Format>,
     columns: Vec<Column>,
-}
-
-fn script(key: &'static str) -> impl Fn(aeri_script::ParseError) -> SettingsError {
-    move |source| SettingsError::Script { key, source }
 }
 
 /// One entry's row: where it is in the list, which entry it shows, and whether it is playing.
@@ -184,14 +136,7 @@ pub(crate) struct PlaylistView {
     session: Entity<PlayerState>,
     viewed: Entity<Viewed>,
     browse: Entity<Browse>,
-    library: Entity<Arc<Snapshot>>,
-    error: Entity<LastError>,
     commands: Commands,
-    fallbacks: Fallbacks,
-    files_format: SharedString,
-    /// Handed to the tag editor, whose preview shows its own.
-    jobs: Entity<Arc<[Job]>>,
-    /// Handed to the `ReplayGain` dialog.
     models: Models,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -217,27 +162,8 @@ impl Widget for PlaylistView {
             .map_err(script("group"))?;
         let columns = columns
             .into_iter()
-            .map(|column| {
-                let ColumnFile {
-                    title,
-                    format,
-                    width,
-                    align,
-                    sort,
-                } = column;
-                let sort = match sort {
-                    Some(source) => Some(Key::parse(&source, fallbacks).map_err(script("sort"))?),
-                    None => Key::parse(&format, fallbacks).ok(),
-                };
-                Ok(Column {
-                    title: title.into(),
-                    format: Format::parse(&format, fallbacks).map_err(script("format"))?,
-                    width: width.map(|width| px(f32::from(width))),
-                    align,
-                    sort,
-                })
-            })
-            .collect::<Result<_, SettingsError>>()?;
+            .map(|column| Column::parse(column, fallbacks))
+            .collect::<Result<_, _>>()?;
         Ok(Settings { group, columns })
     }
 
@@ -250,12 +176,7 @@ impl Widget for PlaylistView {
             session: models.session.clone(),
             viewed: models.viewed.clone(),
             browse: models.browse.clone(),
-            library: models.library.clone(),
-            error: models.error.clone(),
             commands: models.commands.clone(),
-            fallbacks: models.fallbacks.clone(),
-            files_format: models.files_format.clone(),
-            jobs: models.jobs.clone(),
             models: models.clone(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -304,6 +225,66 @@ fn follow<'a>(was: Found<'a>, now: Found<'a>) -> impl Fn(usize) -> Option<usize>
     }
 }
 
+impl TrackRows for PlaylistView {
+    fn sync(&mut self, cx: &App) {
+        self.sync_shown(cx);
+    }
+
+    fn len(&self) -> usize {
+        self.shown.as_ref().map_or(0, |shown| shown.source.len())
+    }
+
+    fn selection(&mut self) -> &mut Selection {
+        &mut self.selection
+    }
+
+    fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    fn reveal(&self, position: usize) {
+        if let Some(shown) = &self.shown {
+            self.scroll
+                .scroll_to_item(row_of(&shown.rows, position), ScrollStrategy::Nearest);
+        }
+    }
+
+    fn selected_files(&self, _: &App) -> Vec<PathBuf> {
+        let Some(shown) = &self.shown else {
+            return Vec::new();
+        };
+        self.selection
+            .positions()
+            .filter_map(|at| shown.source.track(at)?.source.file().map(Path::to_path_buf))
+            .collect()
+    }
+
+    fn models(&self) -> &Models {
+        &self.models
+    }
+
+    /// Plays the row: the entry, or for the selection, a new playlist of all of it from there.
+    fn activate_at(&self, position: usize, cx: &mut App) {
+        match self.shown.as_ref().map(|shown| &shown.source) {
+            Some(Source::Playlist(_)) => {
+                if let Some((playlist, entry)) = self.entry_at(position) {
+                    self.commands
+                        .send(Command::PlayEntry { playlist, entry }, cx);
+                }
+            }
+            Some(Source::Selection(tracks)) => self.commands.send(
+                Command::SendToNewPlaylist {
+                    name: SELECTION_NAME.to_owned(),
+                    tracks: Arc::clone(tracks),
+                    play: Some(position),
+                },
+                cx,
+            ),
+            None => {}
+        }
+    }
+}
+
 impl PlaylistView {
     /// What to show: the selection while that is chosen, else the playlist chosen, else the
     /// active one, else the first.
@@ -329,7 +310,7 @@ impl PlaylistView {
     /// Makes what is shown what there is to show, grouping it again only when it is not the same
     /// `Arc` as before, and keeping the selection on the entries it was on, or for the library's
     /// tracks on the tracks it was on, wherever their files have moved.
-    fn sync(&mut self, cx: &App) {
+    fn sync_shown(&mut self, cx: &App) {
         let now = self.source_to_show(cx);
         if unchanged(self.shown.as_ref().map(|shown| &shown.source), now.as_ref()) {
             return;
@@ -386,10 +367,6 @@ impl PlaylistView {
         )
     }
 
-    fn len(&self) -> usize {
-        self.shown.as_ref().map_or(0, |shown| shown.source.len())
-    }
-
     fn entry_at(&self, position: usize) -> Option<(PlaylistId, EntryId)> {
         let playlist = self.shown.as_ref()?.playlist()?;
         Some((playlist.id(), playlist.entries().get(position)?.id))
@@ -399,17 +376,6 @@ impl PlaylistView {
         self.selection
             .positions()
             .filter_map(|at| self.entry_at(at).map(|(_, entry)| entry))
-            .collect()
-    }
-
-    /// The files of the selected rows.
-    fn selected_files(&self) -> Vec<PathBuf> {
-        let Some(shown) = &self.shown else {
-            return Vec::new();
-        };
-        self.selection
-            .positions()
-            .filter_map(|at| shown.source.track(at)?.source.file().map(Path::to_path_buf))
             .collect()
     }
 
@@ -430,73 +396,10 @@ impl PlaylistView {
         }
     }
 
-    fn edit_tags(&mut self, _: &EditTags, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync(cx);
-        let files = self.selected_files();
-        if !files.is_empty() {
-            let host = tag_editor::Host {
-                library: &self.library,
-                error: &self.error,
-                commands: &self.commands,
-                jobs: &self.jobs,
-            };
-            tag_editor::open(files, &host, window, cx);
-        }
-    }
-
-    fn move_or_rename(&mut self, _: &MoveOrRename, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync(cx);
-        let files = self.selected_files();
-        if !files.is_empty() {
-            let host = relocate::Host {
-                library: &self.library,
-                commands: &self.commands,
-                jobs: &self.jobs,
-                fallbacks: &self.fallbacks,
-                format: &self.files_format,
-            };
-            relocate::open(files, &host, window, cx);
-        }
-    }
-
-    fn scan_replay_gain(
-        &mut self,
-        _: &ScanReplayGain,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync(cx);
-        let files = self.selected_files();
-        if !files.is_empty() {
-            replay_gain::dialog::open(files, &self.models, window, cx);
-        }
-    }
-
     fn is_editable(&self) -> bool {
         self.shown
             .as_ref()
             .is_some_and(|shown| shown.source.is_editable())
-    }
-
-    /// Plays the row: the entry, or for the selection, a new playlist of all of it from there.
-    fn activate_at(&self, position: usize, cx: &mut App) {
-        match self.shown.as_ref().map(|shown| &shown.source) {
-            Some(Source::Playlist(_)) => {
-                if let Some((playlist, entry)) = self.entry_at(position) {
-                    self.commands
-                        .send(Command::PlayEntry { playlist, entry }, cx);
-                }
-            }
-            Some(Source::Selection(tracks)) => self.commands.send(
-                Command::SendToNewPlaylist {
-                    name: SELECTION_NAME.to_owned(),
-                    tracks: Arc::clone(tracks),
-                    play: Some(position),
-                },
-                cx,
-            ),
-            None => {}
-        }
     }
 
     fn activate(&mut self, _: &Activate, _: &mut Window, cx: &mut Context<Self>) {
@@ -504,18 +407,6 @@ impl PlaylistView {
         if let Some(focus) = self.selection.focus() {
             self.activate_at(focus, cx);
         }
-    }
-
-    fn seek(&self, to: Seek, cx: &mut Context<Self>) {
-        self.commands.send(Command::Seek(to), cx);
-    }
-
-    fn seek_forward(&mut self, _: &SeekForward, _: &mut Window, cx: &mut Context<Self>) {
-        self.seek(Seek::Forward(SEEK_STEP), cx);
-    }
-
-    fn seek_back(&mut self, _: &SeekBack, _: &mut Window, cx: &mut Context<Self>) {
-        self.seek(Seek::Back(SEEK_STEP), cx);
     }
 
     fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
@@ -541,87 +432,6 @@ impl PlaylistView {
         if !entries.is_empty() {
             self.commands
                 .send(Command::Enqueue { playlist, entries }, cx);
-        }
-    }
-
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.sync(cx);
-        self.selection.all(self.len());
-        cx.notify();
-    }
-
-    fn step(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
-        self.sync(cx);
-        if let Some(to) = self.selection.step(delta, extend, self.len())
-            && let Some(shown) = &self.shown
-        {
-            self.scroll
-                .scroll_to_item(row_of(&shown.rows, to), ScrollStrategy::Nearest);
-        }
-        cx.notify();
-    }
-
-    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(1, false, cx);
-    }
-
-    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-1, false, cx);
-    }
-
-    fn extend_next(&mut self, _: &ExtendNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(1, true, cx);
-    }
-
-    fn extend_previous(&mut self, _: &ExtendPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-1, true, cx);
-    }
-
-    fn mouse_down(
-        &mut self,
-        position: usize,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        window.focus(&self.focus, cx);
-        if event.modifiers.shift {
-            self.selection.extend(position);
-        } else if event.modifiers.secondary(cx) {
-            self.selection.toggle(position);
-        } else if !self.selection.contains(position) {
-            self.selection.click(position);
-        }
-        cx.notify();
-    }
-
-    /// What the row's context menu acts on: the row alone, unless it is one of those selected.
-    fn right_mouse_down(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        if !self.selection.contains(position) {
-            self.selection.click(position);
-        }
-        cx.notify();
-    }
-
-    /// A press and release on the same row that did not become a drag: a double-click plays the
-    /// row, and a plain click on one of several selected rows selects it alone.
-    fn clicked(
-        &mut self,
-        position: usize,
-        event: &ClickEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let modifiers = event.modifiers();
-        if modifiers.shift || modifiers.secondary(cx) {
-            return;
-        }
-        if event.click_count() == 2 {
-            self.activate_at(position, cx);
-        } else if narrows_to_row(self.selection.len(), self.selection.contains(position)) {
-            self.selection.click(position);
-            cx.notify();
         }
     }
 
@@ -720,7 +530,6 @@ impl PlaylistView {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let sortable = self.is_editable();
         let cells = self
             .settings
@@ -736,18 +545,7 @@ impl PlaylistView {
                     cell
                 }
             });
-        div()
-            .h(tokens::ROW_HEIGHT)
-            .flex()
-            .items_center()
-            .px(tokens::SPACE_2)
-            .gap(tokens::SPACE_2)
-            .bg(theme.table_head)
-            .text_color(theme.table_head_foreground)
-            .text_size(tokens::TEXT_SMALL)
-            .border_b_1()
-            .border_color(theme.border)
-            .children(cells)
+        track_rows::header(cells, cx)
     }
 
     fn rows_in(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -815,47 +613,18 @@ impl PlaylistView {
         let Some(track) = source.track(at) else {
             return div().into_any_element();
         };
-        let mut cells = Vec::with_capacity(self.settings.columns.len());
-        for column in &self.settings.columns {
-            self.scratch.clear();
-            column.format.render_into(track, &mut self.scratch);
-            cells.push(cell(column).child(SharedString::from(self.scratch.clone())));
-        }
-        let theme = cx.theme();
-        let (selected, hover, accent) =
-            (self.selection.contains(at), theme.list_hover, theme.primary);
-        let selected_color = theme.list_active;
-        let mut row = div()
-            .id(("entry", index))
-            .w_full()
-            .h(tokens::ROW_HEIGHT)
-            .flex()
-            .items_center()
-            .px(tokens::SPACE_2)
-            .gap(tokens::SPACE_2)
-            .border_l_2()
-            .border_color(if marked {
-                accent
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .when(selected, |row| row.bg(selected_color))
-            .hover(move |style| style.bg(hover))
-            .children(cells)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event, window, cx| this.mouse_down(at, event, window, cx)),
-            )
-            .on_click(cx.listener(move |this, event, window, cx| {
-                this.clicked(at, event, window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, window, cx| this.right_mouse_down(at, window, cx)),
-            );
-        if marked {
-            row = row.font_weight(FontWeight::SEMIBOLD);
-        }
+        let row = track_rows::track_row(
+            ("entry", index),
+            Listed {
+                track: Some(track),
+                position: at,
+                selected: self.selection.contains(at),
+                marked,
+            },
+            &self.settings.columns,
+            &mut self.scratch,
+            cx,
+        );
         let view = cx.entity().downgrade();
         let add: AddTracks = Rc::new(move |to, cx| {
             view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
@@ -875,19 +644,10 @@ impl PlaylistView {
         .context_menu(move |menu, window, cx| {
             let add = Rc::clone(&add);
             let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
-            menu.menu("Add to queue", Box::new(AddToQueue))
-                .menu("Edit tags…", Box::new(EditTags))
-                .menu("Move or rename…", Box::new(MoveOrRename))
-                .menu("Scan ReplayGain…", Box::new(ScanReplayGain))
+            track_rows::menu_items(menu)
         })
         .into_any_element()
     }
-}
-
-/// Whether a plain click on a row narrows the selection to it: it does when the row is one of
-/// several selected.
-const fn narrows_to_row(selected: usize, row_is_selected: bool) -> bool {
-    selected > 1 && row_is_selected
 }
 
 /// The text that follows the pointer while `count` rows are dragged.
@@ -929,20 +689,6 @@ const fn can_sort(sortable: bool, has_key: bool) -> bool {
     sortable && has_key
 }
 
-/// An empty cell of `column`'s width and alignment, for its text.
-fn cell(column: &Column) -> Div {
-    let cell = div().overflow_hidden().whitespace_nowrap().text_ellipsis();
-    let cell = match column.width {
-        Some(width) => cell.w(width).flex_none(),
-        None => cell.flex_1().min_w_0(),
-    };
-    match column.align {
-        Align::Left => cell,
-        Align::Right => cell.text_right(),
-        Align::Center => cell.text_center(),
-    }
-}
-
 impl Render for PlaylistView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
@@ -965,26 +711,13 @@ impl Render for PlaylistView {
             Some(onto) => self.files_target(list, onto),
             None => list,
         };
-        let view = div()
-            .id("playlist")
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
+        let view = track_rows::keyed(div().id("playlist"), &self.focus, cx)
             .size_full()
             .flex()
             .flex_col()
             .on_action(cx.listener(Self::activate))
-            .on_action(cx.listener(Self::seek_forward))
-            .on_action(cx.listener(Self::seek_back))
             .on_action(cx.listener(Self::remove_selected))
             .on_action(cx.listener(Self::add_to_queue))
-            .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_previous))
-            .on_action(cx.listener(Self::extend_next))
-            .on_action(cx.listener(Self::extend_previous))
-            .on_action(cx.listener(Self::edit_tags))
-            .on_action(cx.listener(Self::move_or_rename))
-            .on_action(cx.listener(Self::scan_replay_gain))
             .child(self.header(cx))
             .child(list);
         if nowhere {

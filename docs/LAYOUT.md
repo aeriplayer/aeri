@@ -46,6 +46,7 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 | `widget` | Settings | What it shows |
 | --- | --- | --- |
 | `playlist` | `columns`, `group` | The playlist on screen, or the tracks the library browser chose. |
+| `queue` | `columns` | What will play, in order. |
 | `playlist-tabs` | none | One tab per playlist, and `+`. |
 | `library-tree` | `levels` | The library grouped level by level. |
 | `filter` | `key` | The values of one key as a list. |
@@ -69,12 +70,24 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 
 - **What it lists** is what `aeri health` reports, under a heading for each kind. The problems in tags are worked out again when the library changes. The problems in files are those the last **Check files** found, and the tab says when that was. **Stop** ends a check between two files and lists what it had found.
 - **Choosing a finding** chooses its tracks, together with what the tree, the filters and the search box choose, so they can be edited. Choosing it again, or **Clear**, lets them go; they stay chosen after the finding is fixed. A finding about something that is not a track of the library chooses nothing.
-- **A `layout.toml` written before this widget existed** does not have it: aeri never rewrites the file. Add a page to a `tabs` node, with a title in `titles` and the widget in `children`, at the same place in each. In the default layout the node becomes:
+- **A `layout.toml` written before this widget existed** does not have it: see [adding a tab to an existing layout](#adding-a-tab-to-an-existing-layout).
+
+#### `queue`
+
+- **What it lists** is what is still to come, the first to play first. A track leaves the list when the engine takes it, up to 0.2 s before it is heard. While nothing is queued, the list says so.
+- **`columns`** is as the [playlist](#playlist)'s, without `sort`, because the queue is an order of play. There is no `group`. Without `columns` there are two, Title and Artist.
+- **Selection** works as in the playlist view, and the selection stays on its tracks as the queue moves up. Its keys are those of the `playlist` context: the arrows select and seek, `edit-tags`, `move-or-rename` and `scan-replaygain` act on the selected files, and `add-to-queue` queues the selected tracks once more. A right-click opens a menu of the same.
+- **A `layout.toml` written before this widget existed** does not have it: see [adding a tab to an existing layout](#adding-a-tab-to-an-existing-layout).
+
+#### Adding a tab to an existing layout
+
+aeri never rewrites `layout.toml`, so a widget newer than the file has to be added by hand. Add a page to a `tabs` node, with a title in `titles` and the widget in `children`, at the same place in each. In the default layout the node is:
 
 ```toml
-{ kind = "tabs", titles = ["Library", "Genres", "Health"], children = [
+{ kind = "tabs", titles = ["Library", "Genres", "Queue", "Health"], children = [
     { kind = "widget", widget = "library-tree", settings = { levels = ["{albumartist}", "{album}"] } },
     { kind = "widget", widget = "filter", settings = { key = "{genre}" } },
+    { kind = "widget", widget = "queue" },
     { kind = "widget", widget = "health" },
 ] }
 ```
@@ -96,7 +109,7 @@ context = "global"
 ```
 
 - **`key`** is the modifiers, then the key, joined by `-`: `shift-down`, `secondary-t`, `space`. The modifiers are `ctrl`, `alt`, `shift`, `fn`, `cmd`, `super`, `win` and `secondary`, which is cmd on macOS and ctrl elsewhere. Several strokes in a row are separated by spaces.
-- **`context`** says where the binding applies: `global` is anywhere but a text box or a dialog, so a space is typed in the search box, leaves playback alone under a dialog, and pauses everywhere else; `playlist` is while the playlist view has focus; `text` is while a text box has focus.
+- **`context`** says where the binding applies: `global` is anywhere but a text box or a dialog, so a space is typed in the search box, leaves playback alone under a dialog, and pauses everywhere else; `playlist` is while the playlist view or the queue has focus; `text` is while a text box has focus.
 - **A key may be bound once in each context,** and the same key may do different things in different contexts.
 
 ### Actions and their default keys
