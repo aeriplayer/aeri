@@ -5,11 +5,12 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use aeri_core::{PlaybackState, Source, Track};
 use aeri_layout::{DEFAULT_LAYOUT, Keymap};
-use aeri_player::{FakeSink, Player};
+use aeri_player::{FakeSink, Player, RemoteCommand, send_command};
 use aeri_script::Format;
 use gpui_kit::{
     AppContext as _, Bounds, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions,
@@ -22,13 +23,15 @@ use crate::load::load;
 use crate::models::{Models, fed};
 use crate::shell::{Extent, Shell};
 use crate::startup::Ready;
-use crate::testing::{rig, seed};
+use crate::testing::{PAUSED_AT, pause_part_way, rig, seed, stored_position};
 use crate::widgets::REGISTRY;
 use crate::widgets::text::current_track_text;
 use crate::{open_failure, open_shell, options, pixels, show_layout};
 
 fn player(directory: &tempfile::TempDir) -> Player {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+    // Nothing is taken from it, so what plays stays where a test leaves it.
+    sink.observer().hold();
     Player::with_fake_sink(sink, 7, &directory.path().join("library.db")).expect("the player opens")
 }
 
@@ -193,6 +196,87 @@ fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: 
     cx.run_until_parked();
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
+
+/// The window aeri-gui opens over `player`, which is paused part way into the track `sine`.
+fn open_paused(player: Player, directory: &tempfile::TempDir, cx: &TestAppContext) {
+    // The player's threads wake the models.
+    cx.executor().allow_parking();
+    cx.update(gpui_kit::init);
+    pause_part_way(&player);
+    let ready = Ready {
+        loaded: load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads"),
+        keymap: Keymap::parse("", &crate::actions::ids(), &crate::keys::CONTEXTS)
+            .expect("the keymap parses"),
+        keys_path: directory.path().join("keys.toml"),
+        player,
+    };
+    cx.update(|cx| open_shell(ready, cx));
+}
+
+/// Waits for the player's threads to bring the window to the title `wanted`.
+fn title_becomes(wanted: &str, cx: &TestAppContext) {
+    let started = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let title = title_of_the_window(cx);
+        if title.as_deref() == Some(wanted) {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{title:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+fn a_command_sent_to_the_socket_changes_what_the_window_shows(cx: &TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    open_paused(player(&directory), &directory, cx);
+    title_becomes("sine — aeri", cx);
+
+    send_command(&directory.path().join("library.db"), RemoteCommand::Stop).expect("it is done");
+
+    title_becomes("aeri", cx);
+}
+
+#[gpui_kit::test]
+fn quitting_while_commands_arrive_removes_the_socket_and_stores_the_position(cx: &TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    open_paused(player(&directory), &directory, cx);
+    let database = directory.path().join("library.db");
+    let (answered, first_answer) = mpsc::channel();
+    let sender = std::thread::Builder::new().name("test-sender".into());
+    let sender = sender.spawn(move || {
+        let started = Instant::now();
+        // Pausing what is paused moves nothing. It asks until nothing listens.
+        while send_command(&database, RemoteCommand::Pause).is_ok()
+            && started.elapsed() < Duration::from_secs(10)
+        {
+            answered.send(()).expect("the test is there to be told");
+        }
+    });
+    let sender = sender.expect("the thread starts");
+    first_answer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a command is answered");
+
+    cx.quit();
+
+    sender.join().expect("the sender did not panic");
+    assert!(!directory.path().join("library.db.sock").exists());
+    assert_eq!(stored_position(directory.path()), Some(PAUSED_AT));
+}
+
+#[gpui_kit::test]
+fn the_window_opens_when_the_socket_cannot_be_made(cx: &TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let in_the_way = directory.path().join("library.db.sock");
+    fs_err::create_dir(&in_the_way).expect("made");
+
+    open_paused(player(&directory), &directory, cx);
+
+    title_becomes("sine — aeri", cx);
+    assert!(in_the_way.is_dir(), "what was there is left alone");
 }
 
 /// The title of the one window open.

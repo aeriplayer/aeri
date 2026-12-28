@@ -36,7 +36,7 @@ pub(crate) struct Cli {
 pub(crate) enum Control {
     /// Pause the running aeri. Does nothing when it is already paused.
     ///
-    /// The running aeri is `aeri play` on the same `--database`.
+    /// The running aeri is `aeri-gui`, or `aeri play` on the same `--database`.
     Pause,
 
     /// Pause the running aeri, or resume it when paused.
