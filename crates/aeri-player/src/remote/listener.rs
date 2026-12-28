@@ -114,16 +114,12 @@ impl Drop for Listener {
 fn bind(socket: &Path) -> io::Result<UnixListener> {
     // What is bound below has a shorter path, so this one is checked for length here.
     SocketAddr::from_pathname(socket)?;
-    match fs_err::symlink_metadata(socket) {
-        Ok(found) if !found.file_type().is_socket() => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "something that is not a socket is there",
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    // What cannot be looked at here fails below, which says why.
+    if fs_err::symlink_metadata(socket).is_ok_and(|found| !found.file_type().is_socket()) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "something that is not a socket is there",
+        ));
     }
     let directory = socket
         .parent()
