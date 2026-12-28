@@ -1,7 +1,7 @@
 //! Playback domain types shared across aeri: the shape of a PCM stream, the track being
 //! played, the state the engine publishes, the gain applied on the way out, the stamp of a
-//! file as it was read, the changes planned to files, the jobs that are running, and
-//! the guard that keeps a panic on one file to that file.
+//! file as it was read, the changes planned to files, the jobs that are running,
+//! the guard that keeps a panic on one file to that file, and text made safe for a terminal.
 //!
 //! This crate depends on no other workspace crate. Tags are an open, multi-value map; playlists and the queue live in `aeri-player`.
 
