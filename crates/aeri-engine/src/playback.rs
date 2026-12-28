@@ -319,7 +319,10 @@ impl Playback {
             return;
         }
         let deadline = Instant::now() + CLOSE_WITHIN;
-        while !self.sink.is_drained() && Instant::now() < deadline && self.sink.write(&[]).is_ok() {
+        while !self.sink.is_drained()
+            && deadline.checked_duration_since(Instant::now()).is_some()
+            && self.sink.write(&[]).is_ok()
+        {
             thread::sleep(BACKOFF);
         }
     }

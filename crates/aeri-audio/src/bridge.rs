@@ -267,14 +267,13 @@ impl<R: RingReader> Renderer<R> {
             self.level = None;
         }
 
-        let wanted = out.len() - out.len() % self.channels;
         let mut filled = 0;
-        if self.read_pos < flush_at {
-            let stale = usize::try_from(flush_at - self.read_pos).unwrap_or(usize::MAX);
+        if let Some(stale) = NonZeroU64::new(flush_at.saturating_sub(self.read_pos)) {
+            let stale = usize::try_from(stale.get()).unwrap_or(usize::MAX);
             let mut stale = stale.min(available);
             if let Some(level) = self.level {
                 let left = level.min(self.frames_in(stale));
-                let take = (left as usize * self.channels).min(wanted);
+                let take = left as usize * self.channels;
                 filled = self.pop_faded(out, take, Some(left));
                 available = available.saturating_sub(filled);
                 stale = stale.saturating_sub(filled);
@@ -300,8 +299,7 @@ impl<R: RingReader> Renderer<R> {
             } else {
                 (available, None)
             };
-            let take = most.min(wanted - filled);
-            filled += self.pop_faded(rest, take, fade_out);
+            filled += self.pop_faded(rest, most, fade_out);
         }
         out.get_mut(filled..).unwrap_or_default().fill(0.0);
 
@@ -707,6 +705,21 @@ mod tests {
         assert_eq!(writer.frames_played(), 2);
         assert!(writer.is_drained());
         assert_eq!(writer.take_underruns(), None);
+    }
+
+    #[test]
+    fn a_flush_fade_counts_frames_not_samples() {
+        let (mut writer, mut renderer) = bridge(rtrb::RingBuffer::new(32), 2, 4);
+        writer.write(&[1.0, -1.0].repeat(8));
+        assert_eq!(rendered(&mut renderer), [1.0, -1.0]);
+
+        writer.flush();
+
+        assert_eq!(
+            rendered(&mut renderer),
+            [0.75, -0.75, 0.5, -0.5, 0.25, -0.25, 0.0, -0.0, 0.0]
+        );
+        assert!(writer.is_drained());
     }
 
     #[test]
