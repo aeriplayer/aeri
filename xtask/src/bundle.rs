@@ -31,7 +31,7 @@ pub(crate) fn run_task(args: &[String]) -> Result<()> {
         "`bundle` builds only the macOS application so far; run it on macOS"
     );
     // Before the build, which takes minutes in the release profile.
-    check_actool(actool_version()?.as_deref())?;
+    check_actool(&actool_version()?)?;
     let binary = build(profile)?;
 
     let root = workspace_root()?;
@@ -67,27 +67,30 @@ fn actool() -> Command {
     command
 }
 
-/// What `actool --version` prints, or nothing when there is no `actool` to run.
-fn actool_version() -> Result<Option<String>> {
+/// What `actool --version` prints, or, when it does not run, what `xcrun` said about it.
+fn actool_version() -> Result<Result<String, String>> {
     let output = actool()
         .arg("--version")
         .output()
         .context("failed to start `xcrun`")?;
-    Ok(output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+    Ok(if output.status.success() {
+        Ok(text(&output.stdout))
+    } else {
+        Err(text(&output.stderr))
+    })
 }
 
 /// Fails, saying what to install, unless `version` is that of an `actool` new enough for the
 /// icon. `version` is the property list `actool --version` prints.
-fn check_actool(version: Option<&str>) -> Result<()> {
+fn check_actool(version: &Result<String, String>) -> Result<()> {
     let install = format!(
         "install Xcode {OLDEST_ACTOOL} or later, then select it with \
          `sudo xcode-select --switch /Applications/Xcode.app`"
     );
-    let Some(text) = version else {
-        bail!("`actool`, which compiles aeri's icon, was not found: {install}");
+    let text = match version {
+        Ok(text) => text,
+        Err(said) => bail!("`actool`, which compiles aeri's icon, did not run: {install}\n{said}"),
     };
     let number = text
         .split_once("<key>short-bundle-version</key>")
@@ -173,7 +176,7 @@ fn assemble(root: &Path, binary: &Path, app: &Path) -> Result<()> {
 /// Compiles `icon` into `resources`: the asset catalog, and the `.icns` that macOS 15 uses.
 fn compile_icon(icon: &Path, resources: &Path) -> Result<()> {
     let scratch = tempfile::tempdir().context("could not create a temporary directory")?;
-    run(actool()
+    let output = actool()
         .arg(icon)
         .arg("--compile")
         .arg(resources)
@@ -185,12 +188,27 @@ fn compile_icon(icon: &Path, resources: &Path) -> Result<()> {
         ])
         .arg("--output-partial-info-plist")
         .arg(scratch.path().join("partial.plist"))
-        .args(["--errors", "--warnings"])
-        .stdout(Stdio::null()))?;
+        .args([
+            "--errors",
+            "--warnings",
+            "--output-format",
+            "human-readable-text",
+        ])
+        .output()
+        .context("failed to start `xcrun`")?;
+    // `actool` writes what went wrong to its standard output.
+    let said = [output.stdout, output.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    ensure!(
+        output.status.success(),
+        "`actool` could not compile {}: {}\n{said}",
+        icon.display(),
+        output.status
+    );
     for name in ["Assets.car", "aeri.icns"] {
         ensure!(
             resources.join(name).is_file(),
-            "`actool` compiled no {name} from {}",
+            "`actool` compiled no {name} from {}\n{said}",
             icon.display()
         );
     }
@@ -219,8 +237,10 @@ mod tests {
         )
     }
 
-    fn refusal(version: Option<&str>) -> String {
-        check_actool(version).unwrap_err().to_string()
+    fn refusal(version: Result<&str, &str>) -> String {
+        check_actool(&version.map(String::from).map_err(String::from))
+            .unwrap_err()
+            .to_string()
     }
 
     #[test]
@@ -233,14 +253,16 @@ mod tests {
 
     #[test]
     fn an_actool_from_xcode_26_or_later_is_accepted() {
-        check_actool(Some(&printed("26.0"))).unwrap();
-        check_actool(Some(&printed("27.3"))).unwrap();
+        check_actool(&Ok(printed("26.0"))).unwrap();
+        check_actool(&Ok(printed("27.3"))).unwrap();
     }
 
     #[test]
     fn a_missing_or_old_actool_says_what_to_install() {
-        assert!(refusal(None).contains("install Xcode 26 or later"));
-        let old = refusal(Some(&printed("16.4")));
+        let missing = refusal(Err("unable to find utility \"actool\""));
+        assert!(missing.contains("install Xcode 26 or later"), "{missing}");
+        assert!(missing.contains("unable to find utility"), "{missing}");
+        let old = refusal(Ok(&printed("16.4")));
         assert!(
             old.contains("16.4") && old.contains("install Xcode 26 or later"),
             "{old}"
@@ -249,8 +271,8 @@ mod tests {
 
     #[test]
     fn unreadable_actool_output_is_an_error() {
-        assert!(refusal(Some("<dict/>")).contains("could not read"));
-        assert!(refusal(Some(&printed("beta"))).contains("beta"));
+        assert!(refusal(Ok("<dict/>")).contains("could not read"));
+        assert!(refusal(Ok(&printed("beta"))).contains("beta"));
     }
 
     #[test]
