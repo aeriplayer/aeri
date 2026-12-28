@@ -2,11 +2,16 @@
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::fmt::Debug;
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use aeri_core::{Channels, Codec, ReplayGain, SampleRate, Source, StreamSpec};
     use aeri_decode::{DecodeError, Decoder};
+    use tracing::field::{Field, Visit};
+    use tracing::span;
 
     const FRAMES: u64 = 44_100;
     /// One MPEG-1 Layer III frame: how far a seek may land from its target.
@@ -195,5 +200,106 @@ mod tests {
         let result = aeri_decode::open(&source);
 
         assert!(result.is_err(), "the tag is damaged");
+    }
+
+    /// A warning's message and the file it names.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+    struct Warning {
+        message: String,
+        path: Option<String>,
+    }
+
+    impl Visit for Warning {
+        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+            match field.name() {
+                "message" => self.message = format!("{value:?}"),
+                "path" => self.path = Some(format!("{value:?}")),
+                _ => {}
+            }
+        }
+    }
+
+    /// Keeps the distinct warnings logged while it is the thread's subscriber.
+    struct Warnings(Arc<Mutex<BTreeSet<Warning>>>);
+
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::WARN
+        }
+
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut warning = Warning::default();
+            event.record(&mut warning);
+            self.0.lock().expect("no test panics here").insert(warning);
+        }
+
+        fn enter(&self, _: &span::Id) {}
+
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    fn warnings_while(work: impl FnOnce()) -> BTreeSet<Warning> {
+        let warnings = Arc::default();
+        tracing::subscriber::with_default(Warnings(Arc::clone(&warnings)), work);
+        let mut warnings = warnings.lock().expect("no test panics here");
+        std::mem::take(&mut *warnings)
+    }
+
+    /// The one warning that decoding the fixture `name` from `start` should give.
+    #[track_caller]
+    fn assert_warns_of(name: &str, start: Duration, message: &str) {
+        let source = fixture(name);
+        let Source::File(path) = &source else {
+            panic!("fixtures are files");
+        };
+        let expected = Warning {
+            message: message.to_owned(),
+            path: Some(path.display().to_string()),
+        };
+
+        let warnings = warnings_while(|| {
+            let mut decoder = aeri_decode::open(&source).expect("the header is intact");
+            if !start.is_zero() {
+                decoder.seek(start).expect("fixtures are seekable");
+            }
+            drain(decoder.as_mut());
+        });
+
+        assert_eq!(warnings, BTreeSet::from([expected]));
+    }
+
+    #[test]
+    fn the_warning_of_a_corrupt_packet_names_its_file() {
+        assert_warns_of(
+            "damaged/changes-rate.mp3",
+            Duration::ZERO,
+            "skipping a corrupt packet",
+        );
+    }
+
+    #[test]
+    fn the_warning_of_an_unreadable_packet_names_its_file() {
+        assert_warns_of(
+            "damaged/overrun.flac",
+            Duration::ZERO,
+            "skipping an unreadable packet",
+        );
+    }
+
+    #[test]
+    fn the_warning_of_a_packet_of_another_format_names_its_file() {
+        assert_warns_of(
+            "damaged/changes-rate.mp3",
+            Duration::from_millis(500),
+            "skipping a packet whose format differs from the track's",
+        );
     }
 }

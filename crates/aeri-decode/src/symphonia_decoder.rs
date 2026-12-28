@@ -1,7 +1,7 @@
 //! [`Decoder`] over symphonia.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aeri_core::{Channels, ReplayGain, SampleRate, StreamSpec, parse_gain, parse_peak};
@@ -13,11 +13,14 @@ use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Tr
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTag, Tag};
 use symphonia::core::units::{Time, TimeBase, Timestamp};
+use tracing::field::display;
 
 use crate::{DecodeError, Decoder};
 
 /// A FLAC or MP3 track, demuxed and decoded by symphonia.
 pub(crate) struct SymphoniaDecoder {
+    /// The file to name in warnings; `None` for bytes in memory, whose warnings name none.
+    path: Option<PathBuf>,
     reader: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
@@ -35,15 +38,19 @@ impl SymphoniaDecoder {
         if let Some(extension) = path.extension().and_then(OsStr::to_str) {
             hint.with_extension(extension);
         }
-        Self::from_media_source(Box::new(file.into_file()), &hint)
+        Self::from_media_source(Box::new(file.into_file()), &hint, Some(path.to_owned()))
     }
 
     #[cfg(fuzzing)]
     pub(crate) fn from_bytes(bytes: Vec<u8>) -> Result<Self, DecodeError> {
-        Self::from_media_source(Box::new(std::io::Cursor::new(bytes)), &Hint::new())
+        Self::from_media_source(Box::new(std::io::Cursor::new(bytes)), &Hint::new(), None)
     }
 
-    fn from_media_source(source: Box<dyn MediaSource>, hint: &Hint) -> Result<Self, DecodeError> {
+    fn from_media_source(
+        source: Box<dyn MediaSource>,
+        hint: &Hint,
+        path: Option<PathBuf>,
+    ) -> Result<Self, DecodeError> {
         let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
         let mut reader = symphonia::default::get_probe()
             .probe(
@@ -90,6 +97,7 @@ impl SymphoniaDecoder {
             });
 
         Ok(Self {
+            path,
             reader,
             decoder,
             track_id,
@@ -134,6 +142,7 @@ impl Decoder for SymphoniaDecoder {
     }
 
     fn next_block(&mut self) -> Result<Option<&[f32]>, DecodeError> {
+        let path = self.path.as_deref().map(|path| display(path.display()));
         loop {
             let Some(packet) = self.reader.next_packet().map_err(convert)? else {
                 return Ok(None);
@@ -144,7 +153,10 @@ impl Decoder for SymphoniaDecoder {
             match self.decoder.decode(&packet) {
                 Ok(audio) => {
                     if !has_spec(audio.spec(), self.spec) {
-                        tracing::warn!("skipping a packet whose format differs from the track's");
+                        tracing::warn!(
+                            path,
+                            "skipping a packet whose format differs from the track's"
+                        );
                         continue;
                     }
                     if audio.is_empty() {
@@ -154,10 +166,10 @@ impl Decoder for SymphoniaDecoder {
                     return Ok(Some(&self.block));
                 }
                 Err(SymphoniaError::DecodeError(reason)) => {
-                    tracing::warn!(reason, "skipping a corrupt packet");
+                    tracing::warn!(path, reason, "skipping a corrupt packet");
                 }
                 Err(SymphoniaError::IoError(error)) => {
-                    tracing::warn!(%error, "skipping an unreadable packet");
+                    tracing::warn!(path, %error, "skipping an unreadable packet");
                 }
                 Err(error) => return Err(convert(error)),
             }
