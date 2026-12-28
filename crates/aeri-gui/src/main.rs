@@ -12,6 +12,7 @@ mod logging;
 mod menu;
 mod models;
 mod moved;
+mod opened;
 mod playlist_files;
 mod presentation;
 mod preview;
@@ -29,7 +30,7 @@ use std::io::Write as _;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use aeri_player::{BringForward, default_log};
+use aeri_player::{BringForward, Player, default_log};
 use clap::Parser;
 use gpui_kit::{
     App, AppContext as _, Bounds, Entity, WindowBounds, WindowOptions, application, init,
@@ -42,6 +43,7 @@ use crate::failure::{Failure, FailureView};
 use crate::launch::launch;
 use crate::load::Loaded;
 use crate::models::Models;
+use crate::opened::Opened;
 use crate::presentation::{error_title, window_title};
 use crate::shell::{Extent, Shell};
 use crate::startup::{Locations, Ready, chain, prepare, start};
@@ -80,23 +82,49 @@ fn main() {
     // Before GPUI, so that a panic while it starts is in the log, and before the hand-over, which
     // can warn.
     start_log();
-    // Before any window, so that an aeri that hands over opens none.
-    let opening = Locations::resolve()
-        .and_then(|locations| Ok(start(&locations, &paths)?.map(|player| (locations, player))));
-    let opening = match opening {
-        Ok(None) => return,
-        Ok(Some(here)) => Ok(here),
-        Err(failure) => Err(failure),
+    let mut asked = Opened {
+        paths,
+        ..Opened::default()
     };
-    launch(application(), move |cx| {
+    // macOS gives the files "Open with" chose only to an application that has started, so there
+    // the start waits for GPUI. Elsewhere they are arguments, and GPUI, which needs a display,
+    // is not started by an aeri that hands over.
+    let early = if cfg!(target_os = "macos") {
+        None
+    } else {
+        match begin(&asked) {
+            Ok(None) => return,
+            begun => Some(begun),
+        }
+    };
+    let application = application();
+    // Before it runs: what "Open with" chose to start aeri arrives before `launch` calls back.
+    let mut urls = opened::receive(&application);
+    launch(application, move |cx| {
+        let begun = early.unwrap_or_else(|| {
+            asked.add_waiting(&mut urls);
+            begin(&asked)
+        });
+        let opening = match begun {
+            Ok(None) => return cx.quit(),
+            Ok(Some(here)) => Ok(here),
+            Err(failure) => Err(failure),
+        };
         init(cx);
         tokens::install(cx);
         cx.on_window_closed(settings_window::window_closed).detach();
         match opening.and_then(|(locations, player)| prepare(&locations, player, REGISTRY)) {
-            Ok(ready) => open_shell(ready, paths, cx),
+            Ok(ready) => open_shell(ready, asked, urls, cx),
             Err(failure) => open_failure(failure, cx),
         }
     });
+}
+
+/// The player and where aeri's files are, or `None` when the aeri that is already open has done
+/// all `asked` for. Before any window, so that an aeri that hands over opens none.
+fn begin(asked: &Opened) -> Result<Option<(Locations, Player)>, Failure> {
+    let locations = Locations::resolve()?;
+    Ok(start(&locations, asked)?.map(|player| (locations, player)))
 }
 
 fn options(extent: Extent, cx: &App) -> WindowOptions {
@@ -115,7 +143,7 @@ fn pixels(value: NonZeroU32) -> u16 {
     u16::try_from(value.get()).unwrap_or(u16::MAX)
 }
 
-fn open_shell(ready: Ready, paths: Vec<PathBuf>, cx: &mut App) {
+fn open_shell(ready: Ready, asked: Opened, urls: UnboundedReceiver<Vec<String>>, cx: &mut App) {
     let Ready {
         player,
         loaded,
@@ -141,9 +169,11 @@ fn open_shell(ready: Ready, paths: Vec<PathBuf>, cx: &mut App) {
         come_forward(asked, models.error.clone(), cx);
     }
     show_layout(loaded, &models, cx);
-    if !paths.is_empty() {
-        models.commands.send(Command::Open { paths }, cx);
+    if asked != Opened::default() {
+        models.commands.send(Command::Open(asked), cx);
     }
+    // What is opened while aeri runs.
+    opened::follow(urls, models.commands.clone(), bring_forward, cx);
 }
 
 /// Brings the window forward each time `asked` says so, and puts in `error` what it says could
@@ -158,19 +188,24 @@ fn come_forward(mut asked: UnboundedReceiver<BringForward>, error: Entity<LastEr
                         cx.notify();
                     });
                 }
-                cx.activate(true);
-                for window in cx.windows() {
-                    if settings_window::is_open_in(window, cx) {
-                        continue;
-                    }
-                    if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
-                        tracing::debug!(%error, "the window closed before it came forward");
-                    }
-                }
+                bring_forward(cx);
             });
         }
     })
     .detach();
+}
+
+/// Puts aeri in front of the other applications.
+fn bring_forward(cx: &mut App) {
+    cx.activate(true);
+    for window in cx.windows() {
+        if settings_window::is_open_in(window, cx) {
+            continue;
+        }
+        if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
+            tracing::debug!(%error, "the window closed before it came forward");
+        }
+    }
 }
 
 /// Opens the window that draws `loaded` over `models`.

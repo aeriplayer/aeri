@@ -13,14 +13,17 @@ use aeri_layout::{DEFAULT_LAYOUT, Keymap};
 use aeri_player::{BringForward, FakeSink, Player, PlayerConfig, RemoteCommand, send_command};
 use aeri_script::Format;
 use gpui_kit::{
-    AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, Point, TestAppContext,
+    App, AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, Point, TestAppContext,
     VisualTestContext, WindowBounds, WindowOptions, px, size,
 };
+use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
+use url::Url;
 
 use crate::failure::Failure;
 use crate::load::load;
 use crate::models::{Models, fed};
+use crate::opened::Opened;
 use crate::shell::{Extent, Shell};
 use crate::startup::Ready;
 use crate::testing::{PAUSED_AT, pause_part_way, rig, seed, stored_position};
@@ -194,7 +197,7 @@ fn the_files_aeri_was_started_with_are_played(cx: &TestAppContext) {
         keys_path: directory.path().join("keys.toml"),
     };
 
-    cx.update(|cx| open_shell(ready, vec![file], cx));
+    cx.update(|cx| open_with(ready, vec![file], cx));
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while state.borrow().current.is_none() {
@@ -202,6 +205,51 @@ fn the_files_aeri_was_started_with_are_played(cx: &TestAppContext) {
         assert!(Instant::now() < deadline, "nothing started");
         std::thread::yield_now();
     }
+}
+
+/// Opens the shell as a start that was asked for `paths` does.
+fn open_with(ready: Ready, paths: Vec<PathBuf>, cx: &mut App) {
+    let (_, urls) = unbounded_channel();
+    let asked = Opened {
+        paths,
+        ..Opened::default()
+    };
+    open_shell(ready, asked, urls, cx);
+}
+
+#[gpui_kit::test]
+fn a_file_the_system_opens_while_aeri_runs_is_played_in_front(cx: &TestAppContext) {
+    // The answers come from the player's threads, which the test scheduler does not run.
+    cx.executor().allow_parking();
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().expect("a directory");
+    let player = player(&directory);
+    let state = player.subscribe();
+    let file = directory.path().join("sine.flac");
+    fs_err::write(&file, b"").expect("written");
+    let ready = Ready {
+        loaded: load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads"),
+        keymap: Keymap::parse("", &crate::actions::ids(), &crate::keys::CONTEXTS)
+            .expect("the keymap parses"),
+        keys_path: directory.path().join("keys.toml"),
+        player,
+    };
+    let (open, urls) = unbounded_channel();
+    cx.update(|cx| open_shell(ready, Opened::default(), urls, cx));
+    cx.run_until_parked();
+    let window = cx.update(|cx| cx.windows()[0]);
+    VisualTestContext::from_window(window, cx).deactivate_window();
+
+    let url = Url::from_file_path(&file).expect("an absolute path");
+    open.send(vec![url.into()]).expect("aeri is listening");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while state.borrow().current.is_none() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "nothing started");
+        std::thread::yield_now();
+    }
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(window));
 }
 
 #[gpui_kit::test]
@@ -212,7 +260,7 @@ fn asked_to_come_forward_the_window_is_activated_and_says_what_it_is_told(cx: &T
     VisualTestContext::from_window(window, cx).deactivate_window();
     assert_eq!(cx.update(|cx| cx.active_window()), None);
     let error = cx.update(|cx| cx.new(|_| None));
-    let (ask, asked) = tokio::sync::mpsc::unbounded_channel();
+    let (ask, asked) = unbounded_channel();
     cx.update(|cx| come_forward(asked, error.clone(), cx));
 
     ask.send(BringForward {
@@ -253,7 +301,7 @@ fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: 
         keys_path: directory.path().join("keys.toml"),
     };
 
-    cx.update(|cx| open_shell(ready, Vec::new(), cx));
+    cx.update(|cx| open_with(ready, Vec::new(), cx));
     cx.run_until_parked();
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
@@ -285,7 +333,7 @@ fn a_window_that_cannot_open_is_shown_as_a_failure_and_the_player_is_let_go() {
         player,
     };
 
-    cx.update(|cx| open_shell(ready, Vec::new(), cx));
+    cx.update(|cx| open_with(ready, Vec::new(), cx));
     cx.run_until_parked();
 
     // The main window was refused, so the one that is open shows the failure.
@@ -311,7 +359,7 @@ fn open_paused(player: Player, directory: &tempfile::TempDir, cx: &TestAppContex
         keys_path: directory.path().join("keys.toml"),
         player,
     };
-    cx.update(|cx| open_shell(ready, Vec::new(), cx));
+    cx.update(|cx| open_with(ready, Vec::new(), cx));
 }
 
 /// Waits for the player's threads to bring the window to the title `wanted`.

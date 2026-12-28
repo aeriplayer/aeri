@@ -12,6 +12,7 @@ use aeri_script::Fallbacks;
 
 use crate::failure::Failure;
 use crate::load::{LoadError, Loaded, load};
+use crate::opened::Opened;
 use crate::widget::WidgetEntry;
 
 const LAYOUT_FILE: &str = "layout.toml";
@@ -47,23 +48,23 @@ pub(crate) struct Ready {
     pub(crate) keys_path: PathBuf,
 }
 
-/// Opens the player, or has the aeri that is already running open `paths` and bring its window
+/// Opens the player, or has the aeri that is already running open `opened` and bring its window
 /// forward. `None` when that one has done it all, and why not when something is to be shown.
 /// Blocks.
-pub(crate) fn start(locations: &Locations, paths: &[PathBuf]) -> Result<Option<Player>, Failure> {
+pub(crate) fn start(locations: &Locations, opened: &Opened) -> Result<Option<Player>, Failure> {
     let database =
         prepare_database(locations.database.clone()).map_err(|error| location_failure(&error))?;
     let config = PlayerConfig::new(database.clone(), locations.settings.clone());
     let reached = open_or_hand_over(
         || Player::open(config.clone()),
-        || hand_over(&database, paths),
+        || hand_over(&database, opened),
     );
     match reached {
         Ok(Reached::Here(player)) => Ok(Some(player)),
         Ok(Reached::There((Front::Brought, _))) => Ok(None),
         // The running one is in a terminal: with files it was given them, and they are done.
         Ok(Reached::There((Front::NoWindow, problems))) => {
-            if paths.is_empty() {
+            if *opened == Opened::default() {
                 Err(player_failure(&PlayerError::InUse { database }, locations))
             } else if problems.is_empty() {
                 Ok(None)
@@ -83,16 +84,16 @@ pub(crate) fn start(locations: &Locations, paths: &[PathBuf]) -> Result<Option<P
     }
 }
 
-/// Has the running aeri open `paths` and bring its window forward, and returns whether it has
+/// Has the running aeri open `opened` and bring its window forward, and returns whether it has
 /// one and what could not be opened.
-fn hand_over(database: &Path, paths: &[PathBuf]) -> Result<(Front, Vec<String>), RemoteError> {
-    let mut problems = Vec::new();
+fn hand_over(database: &Path, opened: &Opened) -> Result<(Front, Vec<String>), RemoteError> {
+    let mut problems = opened.left_out.clone();
     // With no paths it would resume, which is not asked for.
-    if !paths.is_empty() {
-        let opened = remote_play(
+    if !opened.paths.is_empty() {
+        let played = remote_play(
             database,
             &RemotePlay {
-                paths: paths.to_vec(),
+                paths: opened.paths.clone(),
                 order: None,
                 volume: None,
                 replay_gain: None,
@@ -101,8 +102,8 @@ fn hand_over(database: &Path, paths: &[PathBuf]) -> Result<(Front, Vec<String>),
                 escape_values: false,
             },
         )?;
-        problems = opened.left_out;
-        problems.extend(opened.outcome.err());
+        problems.extend(played.left_out);
+        problems.extend(played.outcome.err());
     }
     let front = remote_bring_forward(database, &problems)?;
     Ok((front, problems))
