@@ -14,10 +14,10 @@ use gpui_kit::component::setting::{
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Axis, Bounds, Context, Entity, FocusHandle, Global,
+    AnyWindowHandle, App, AppContext as _, Axis, Context, Entity, FocusHandle, Global,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, WeakEntity, Window, WindowBounds, WindowId,
-    WindowOptions, div, open_window, px, size,
+    SharedString, Styled as _, Subscription, WeakEntity, Window, WindowId, div, open_window, px,
+    size,
 };
 use tokio::sync::watch;
 
@@ -108,14 +108,7 @@ fn open(models: &Models, cx: &mut App) {
     let Some(receiver) = models.commands.settings() else {
         return;
     };
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(WIDTH), px(HEIGHT)),
-            cx,
-        ))),
-        ..WindowOptions::default()
-    };
+    let options = crate::window_options(size(px(WIDTH), px(HEIGHT)), cx);
     cx.set_global(SettingsWindow::Opening);
     let models = models.clone();
     let opening = open_window(options, cx, move |window, cx| {

@@ -18,7 +18,7 @@ tasks:
                  (all of them, or only the names given: `install-tools cargo-nextest`)
   check-deps     every external dependency turns default features off
   notices        write THIRD-PARTY-NOTICES.md with cargo-about (`--check`: fail when stale)
-  bundle         build target/bundle/aeri.app, on macOS (`--profile <name>`, default release)
+  bundle         build the application into target/bundle (`--profile <name>`, default release)
   coverage       tests once, then the coverage floors (cargo llvm-cov)
   mutants        mutation-test the lines changed since $MUTANTS_BASE (default origin/main)
   miri           aeri-audio's tests under Miri (needs a nightly with miri)

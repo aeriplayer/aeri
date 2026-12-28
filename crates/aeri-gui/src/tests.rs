@@ -29,13 +29,26 @@ use crate::startup::Ready;
 use crate::testing::{PAUSED_AT, pause_part_way, rig, seed, stored_position};
 use crate::widgets::REGISTRY;
 use crate::widgets::text::current_track_text;
-use crate::{come_forward, open_failure, open_shell, options, pixels, show_layout};
+use crate::{FAILURE_EXTENT, come_forward, open_failure, open_shell, options, pixels, show_layout};
 
 fn player(directory: &tempfile::TempDir) -> Player {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
     // Nothing is taken from it, so what plays stays where a test leaves it.
     sink.observer().hold();
     Player::with_fake_sink(sink, 7, &directory.path().join("library.db")).expect("the player opens")
+}
+
+#[gpui_kit::test]
+fn the_main_and_the_failure_window_take_the_app_id(cx: &TestAppContext) {
+    let main = Extent {
+        width: 1400,
+        height: 900,
+    };
+    for extent in [main, FAILURE_EXTENT] {
+        let options = cx.update(|cx| options(extent, cx));
+
+        assert_eq!(options.app_id.as_deref(), Some(crate::APP_ID));
+    }
 }
 
 #[gpui_kit::test]

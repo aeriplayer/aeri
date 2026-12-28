@@ -1,6 +1,6 @@
-//! The application bundle (`cargo xtask bundle`): `target/bundle/aeri.app`, assembled from the
-//! files in `crates/aeri-gui/bundle/macos/`, signed ad hoc, which is enough for the machine that
-//! built it.
+//! The application (`cargo xtask bundle`), assembled in `target/bundle/` from the files in
+//! `crates/aeri-gui/bundle/`. On macOS it is `aeri.app`, signed ad hoc, which is enough for the
+//! machine that built it. On Linux it is a `bin` and `share` tree to copy into `~/.local`.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,17 @@ use cargo_metadata::{Message, MetadataCommand};
 
 use crate::{cargo, run, workspace_root};
 
-/// The files the bundle is assembled from, under the repository root.
+/// The files the macOS bundle is assembled from, under the repository root.
 const SOURCES: &str = "crates/aeri-gui/bundle/macos";
+
+/// Where the desktop entry is, under the repository root.
+const LINUX_SOURCES: &str = "crates/aeri-gui/bundle/linux";
+
+/// The round logo, which is the icon on Linux.
+const LOGO: &str = "docs/assets/logo-v1.svg";
+
+/// `APP_ID` in `aeri-gui`, after which Linux names the desktop entry and its icon.
+const ID: &str = "io.github.aeriplayer.aeri";
 
 /// Shipped inside the bundle, from the repository root.
 const NOTICES: [&str; 3] = ["LICENSE-APACHE", "LICENSE-MIT", "THIRD-PARTY-NOTICES.md"];
@@ -26,25 +35,72 @@ const ACTOOL_DEVELOPER_DIR: &str = "AERI_ACTOOL_DEVELOPER_DIR";
 /// Builds `aeri-gui` in the profile `args` names and assembles the application around it.
 pub(crate) fn run_task(args: &[String]) -> Result<()> {
     let profile = profile(args)?;
-    ensure!(
-        cfg!(target_os = "macos"),
-        "`bundle` builds only the macOS application so far; run it on macOS"
-    );
-    // Before the build, which takes minutes in the release profile.
-    check_actool(&actool_version()?)?;
-    let binary = build(profile)?;
+    let built = match std::env::consts::OS {
+        "macos" => macos(profile)?,
+        "linux" => linux(profile)?,
+        other => bail!("`bundle` builds for macOS and Linux, not for {other}"),
+    };
+    writeln!(std::io::stdout(), "built {}", built.display())?;
+    Ok(())
+}
 
-    let root = workspace_root()?;
+/// `target/bundle`, where the application is put.
+fn bundle_directory() -> Result<PathBuf> {
     let target = MetadataCommand::new()
-        .current_dir(root)
+        .current_dir(workspace_root()?)
         .no_deps()
         .exec()
         .context("could not find the target directory")?
         .target_directory;
-    let app = target.as_std_path().join("bundle/aeri.app");
-    assemble(root, &binary, &app)?;
+    Ok(target.into_std_path_buf().join("bundle"))
+}
+
+/// Builds and signs `aeri.app`, and returns where it is.
+fn macos(profile: &str) -> Result<PathBuf> {
+    // Before the build, which takes minutes in the release profile.
+    check_actool(&actool_version()?)?;
+    let binary = build(profile)?;
+    let app = bundle_directory()?.join("aeri.app");
+    assemble(workspace_root()?, &binary, &app)?;
     sign(&app)?;
-    writeln!(std::io::stdout(), "built {}", app.display())?;
+    Ok(app)
+}
+
+/// Builds the Linux tree, and returns where it is.
+fn linux(profile: &str) -> Result<PathBuf> {
+    let binary = build(profile)?;
+    let bundle = bundle_directory()?;
+    assemble_linux(workspace_root()?, &binary, &bundle)?;
+    Ok(bundle)
+}
+
+/// Lays out `bin` and `share` in `bundle` afresh: the binary, the desktop entry and the icon,
+/// where they are under `~/.local` or `/usr`.
+fn assemble_linux(root: &Path, binary: &Path, bundle: &Path) -> Result<()> {
+    for tree in ["bin", "share"] {
+        let tree = bundle.join(tree);
+        if tree.exists() {
+            fs_err::remove_dir_all(tree)?;
+        }
+    }
+    let entry = format!("{ID}.desktop");
+    for (from, to) in [
+        (binary.to_owned(), "bin/aeri-gui".to_owned()),
+        (
+            root.join(LINUX_SOURCES).join(&entry),
+            format!("share/applications/{entry}"),
+        ),
+        (
+            root.join(LOGO),
+            format!("share/icons/hicolor/scalable/apps/{ID}.svg"),
+        ),
+    ] {
+        let to = bundle.join(to);
+        if let Some(directory) = to.parent() {
+            fs_err::create_dir_all(directory)?;
+        }
+        fs_err::copy(from, to)?;
+    }
     Ok(())
 }
 
@@ -273,6 +329,36 @@ mod tests {
     fn unreadable_actool_output_is_an_error() {
         assert!(refusal(Ok("<dict/>")).contains("could not read"));
         assert!(refusal(Ok(&printed("beta"))).contains("beta"));
+    }
+
+    #[test]
+    fn the_linux_tree_is_the_binary_the_desktop_entry_and_the_round_logo() {
+        let root = workspace_root().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let binary = scratch.path().join("built");
+        fs_err::write(&binary, "the binary").unwrap();
+        let bundle = scratch.path().join("bundle");
+        // What an earlier build left is not kept.
+        fs_err::create_dir_all(bundle.join("share")).unwrap();
+        fs_err::write(bundle.join("share/stale"), "").unwrap();
+
+        assemble_linux(root, &binary, &bundle).unwrap();
+
+        let read = |path: &Path| fs_err::read_to_string(path).unwrap();
+        for (made, from) in [
+            ("bin/aeri-gui", binary),
+            (
+                "share/applications/io.github.aeriplayer.aeri.desktop",
+                root.join("crates/aeri-gui/bundle/linux/io.github.aeriplayer.aeri.desktop"),
+            ),
+            (
+                "share/icons/hicolor/scalable/apps/io.github.aeriplayer.aeri.svg",
+                root.join("docs/assets/logo-v1.svg"),
+            ),
+        ] {
+            assert_eq!(read(&bundle.join(made)), read(&from), "{made}");
+        }
+        assert!(!bundle.join("share/stale").exists());
     }
 
     #[test]

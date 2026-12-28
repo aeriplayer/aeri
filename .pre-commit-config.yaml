@@ -219,7 +219,8 @@ repos:
         groups: [target]
         priority: targets
 
-      # macOS only. The task lints the property list and checks the signature itself.
+      # macOS and Linux. On macOS the task lints the property list and checks the signature itself;
+      # CI checks the Linux desktop entry.
       - id: bundle
         name: application bundle (cargo xtask bundle)
         language: system
