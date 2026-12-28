@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use aeri_audio::OutputSink;
 use aeri_core::{PlaybackState, ReplayGainMode, SampleRate, StreamSpec, Track, Transport, Volume};
 use aeri_decode::Decoder;
-use aeri_dsp::{Chain, Control, DEFAULT_CHAIN, Registry, TrackStart};
+use aeri_dsp::{Chain, Control, MIX_CHAIN, Registry, TRACK_CHAIN, TrackStart};
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -90,7 +90,10 @@ pub(crate) struct Playback {
     state: watch::Sender<PlaybackState>,
     events: Emit,
     open: Opener,
-    chain: Chain,
+    /// What runs once over everything heard, after each track's own chain.
+    mix: Chain,
+    /// Kept here because every new track's chain is told it.
+    replay_gain_mode: ReplayGainMode,
     /// The stream spec the sink is open for, and the spec it negotiated.
     opened: Option<(StreamSpec, StreamSpec)>,
     /// The track taken when the current one ends, already opened.
@@ -103,6 +106,8 @@ pub(crate) struct Playback {
 struct Active {
     track: Arc<Track>,
     decoder: Box<dyn Decoder>,
+    /// What `decoder`'s audio runs through on its own, before the mix.
+    chain: Chain,
     /// Where `track` starts in the sink's frame count.
     start: Segment,
     /// The tracks before `track`, oldest first, after gapless changes, each until the sink
@@ -194,6 +199,7 @@ impl Active {
     fn new(
         track: Arc<Track>,
         decoder: Box<dyn Decoder>,
+        chain: Chain,
         position: Duration,
         announce: bool,
     ) -> Self {
@@ -206,6 +212,7 @@ impl Active {
         Self {
             track,
             decoder,
+            chain,
             start: Segment::new(0, position, rate),
             previous: VecDeque::new(),
             announce,
@@ -261,9 +268,6 @@ impl Playback {
         events: Emit,
         open: Opener,
     ) -> Self {
-        let chain = Registry::builtin()
-            .build(DEFAULT_CHAIN)
-            .expect("the default chain names only built-in nodes");
         Self {
             sink,
             fade,
@@ -271,7 +275,8 @@ impl Playback {
             state,
             events,
             open,
-            chain,
+            mix: built_in(MIX_CHAIN),
+            replay_gain_mode: ReplayGainMode::default(),
             opened: None,
             next: None,
             active: None,
@@ -349,10 +354,11 @@ impl Playback {
         true
     }
 
-    /// Discards what the output holds and what the chain remembers.
+    /// Discards what the output holds and what the mix chain remembers. A track's own chain
+    /// goes with the track, or is reset by the seek that keeps it.
     fn flush(&mut self) {
         self.sink.flush();
-        self.chain.reset();
+        self.mix.reset();
     }
 
     fn handle(&mut self, command: Command) {
@@ -380,11 +386,14 @@ impl Playback {
             }
             Command::Seek { to, reply } => (reply, self.seek(to)),
             Command::SetVolume { volume, reply } => {
-                self.chain.control(&Control::Volume(volume));
+                self.mix.control(&Control::Volume(volume));
                 (reply, Ok(()))
             }
             Command::SetReplayGain { mode, reply } => {
-                self.chain.control(&Control::ReplayGain(mode));
+                self.replay_gain_mode = mode;
+                if let Some(active) = &mut self.active {
+                    active.chain.control(&Control::ReplayGain(mode));
+                }
                 (reply, Ok(()))
             }
         };
@@ -462,11 +471,12 @@ impl Playback {
             }
             self.opened = Some((spec, negotiated));
         }
-        self.chain.reset();
-        self.chain
-            .start_track(&TrackStart::new(spec, decoder.replay_gain()));
+        let start = TrackStart::new(spec, decoder.replay_gain());
+        self.mix.reset();
+        self.mix.start_track(&start);
         self.sink.set_paused(false);
-        let mut active = Active::new(track, decoder, from, announce);
+        let chain = track_chain(self.replay_gain_mode, &start);
+        let mut active = Active::new(track, decoder, chain, from, announce);
         if !from.is_zero() {
             active.fade_in = FadeIn::new(self.fade, spec.sample_rate);
         }
@@ -497,7 +507,8 @@ impl Playback {
             let_go(&mut self.events, track, segment, played);
         }
         self.sink.flush();
-        self.chain.reset();
+        active.chain.reset();
+        self.mix.reset();
         active.start.hear(played);
         active.start = Segment {
             heard: active.start.heard_by(played),
@@ -534,7 +545,8 @@ impl Playback {
                     active.block.extend_from_slice(block);
                     active.offset = 0;
                     let channels = active.decoder.spec().channels;
-                    self.chain.process(&mut active.block, channels);
+                    active.chain.process(&mut active.block, channels);
+                    self.mix.process(&mut active.block, channels);
                     if let Some(fade_in) = &mut active.fade_in {
                         fade_in.apply(&mut active.block, usize::from(channels.get()));
                     }
@@ -616,8 +628,9 @@ impl Playback {
             return;
         };
         if decoder.spec() == active.decoder.spec() {
-            self.chain
-                .start_track(&TrackStart::new(decoder.spec(), decoder.replay_gain()));
+            let next_start = TrackStart::new(decoder.spec(), decoder.replay_gain());
+            active.chain = track_chain(self.replay_gain_mode, &next_start);
+            self.mix.start_track(&next_start);
             let start = Segment::new(active.written, Duration::ZERO, decoder.spec().sample_rate);
             active
                 .announce
@@ -770,6 +783,21 @@ impl Playback {
     }
 }
 
+/// A chain of this crate's nodes, named by `ids`.
+fn built_in(ids: &[&str]) -> Chain {
+    Registry::builtin()
+        .build(ids)
+        .expect("the default chains name only built-in nodes")
+}
+
+/// A new track's own chain, set to `mode` before it starts, so that nothing ramps.
+fn track_chain(mode: ReplayGainMode, start: &TrackStart) -> Chain {
+    let mut chain = built_in(TRACK_CHAIN);
+    chain.control(&Control::ReplayGain(mode));
+    chain.start_track(start);
+    chain
+}
+
 /// How long after a pause the output is still watched, its fade lasting `fade`.
 fn watched_for(fade: Duration) -> Duration {
     fade + AFTER_FADE
@@ -861,7 +889,13 @@ mod tests {
         let fixture = || Arc::new(Track::new(Source::File("sine.flac".into())));
         let (first, second) = (fixture(), fixture());
         let decoder = (playback.open)(&second.source).expect("the fixture opens");
-        let mut active = Active::new(Arc::clone(&second), decoder, Duration::ZERO, false);
+        let mut active = Active::new(
+            Arc::clone(&second),
+            decoder,
+            Chain::new(),
+            Duration::ZERO,
+            false,
+        );
         active
             .previous
             .push_back((Arc::clone(&first), active.start));

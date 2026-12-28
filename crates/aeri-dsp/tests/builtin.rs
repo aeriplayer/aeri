@@ -3,7 +3,9 @@
 #[cfg(test)]
 mod tests {
     use aeri_core::{Channels, ReplayGain, ReplayGainMode, SampleRate, StreamSpec, Volume};
-    use aeri_dsp::{Chain, Control, DEFAULT_CHAIN, REPLAYGAIN, Registry, TrackStart, VOLUME};
+    use aeri_dsp::{
+        Chain, Control, MIX_CHAIN, REPLAYGAIN, Registry, TRACK_CHAIN, TrackStart, VOLUME,
+    };
     use proptest::prelude::*;
 
     /// Runs `f`, and panics if it allocated, reallocated, or freed on this thread.
@@ -18,6 +20,9 @@ mod tests {
 
     #[global_allocator]
     static ALLOCATOR: nice_assert_no_alloc::AllocDisabler = nice_assert_no_alloc::AllocDisabler;
+
+    /// Both parts as one chain: the order in which a track that plays alone meets the nodes.
+    const BOTH: &[&str] = &[REPLAYGAIN, VOLUME];
 
     fn channels(count: u16) -> Channels {
         Channels::new(count).expect("test channel counts are non-zero")
@@ -63,21 +68,22 @@ mod tests {
     }
 
     #[test]
-    fn the_default_chain_is_replaygain_then_volume() {
-        assert_eq!(DEFAULT_CHAIN, [REPLAYGAIN, VOLUME]);
-        assert!(Registry::builtin().build(DEFAULT_CHAIN).is_ok());
+    fn replaygain_is_each_tracks_and_volume_is_the_mixs() {
+        assert_eq!(TRACK_CHAIN, [REPLAYGAIN]);
+        assert_eq!(MIX_CHAIN, [VOLUME]);
+        assert_eq!([TRACK_CHAIN, MIX_CHAIN].concat(), BOTH);
     }
 
     #[test]
     fn unity_volume_and_no_replaygain_leave_every_sample_untouched() {
-        let mut chain = chain(DEFAULT_CHAIN, 2, ReplayGain::default());
+        let mut chain = chain(BOTH, 2, ReplayGain::default());
         let block = [0.25, -0.5, f32::MIN_POSITIVE, -0.0, 1.0, f32::NAN];
         assert_eq!(bits(&run(&mut chain, 2, &block)), bits(&block));
     }
 
     #[test]
     fn replaygain_off_ignores_the_tags() {
-        let mut chain = chain(DEFAULT_CHAIN, 1, tagged(-6.0));
+        let mut chain = chain(BOTH, 1, tagged(-6.0));
         chain.control(&Control::ReplayGain(ReplayGainMode::Off));
         chain.start_track(&track(1, tagged(-6.0)));
         assert_eq!(run(&mut chain, 1, &[0.5, 0.5]), [0.5, 0.5]);
@@ -189,7 +195,7 @@ mod tests {
 
     #[test]
     fn each_node_ignores_the_other_nodes_controls() {
-        let mut chain = chain(DEFAULT_CHAIN, 1, ReplayGain::default());
+        let mut chain = chain(BOTH, 1, ReplayGain::default());
         chain.control(&Control::ReplayGain(ReplayGainMode::Track));
         assert_eq!(run(&mut chain, 1, &[0.5]), [0.5]);
         chain.control(&Control::Volume(Volume::UNITY));
@@ -207,7 +213,7 @@ mod tests {
 
     #[test]
     fn process_allocates_nothing_in_any_state() {
-        let mut chain = chain(DEFAULT_CHAIN, 2, tagged(-6.0));
+        let mut chain = chain(BOTH, 2, tagged(-6.0));
         let mut block = vec![0.5_f32; 2048];
         assert_no_alloc(|| chain.process(&mut block, channels(2)));
         chain.control(&volume(-10.0));

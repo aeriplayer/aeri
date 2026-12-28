@@ -16,5 +16,5 @@ mod registry;
 pub use chain::{BLOCK_FRAMES, Chain};
 pub use error::DspError;
 pub use node::{Control, DspNode, TrackStart};
-pub use nodes::{DEFAULT_CHAIN, REPLAYGAIN, VOLUME};
+pub use nodes::{MIX_CHAIN, REPLAYGAIN, TRACK_CHAIN, VOLUME};
 pub use registry::{NodeConstructor, Registry};
