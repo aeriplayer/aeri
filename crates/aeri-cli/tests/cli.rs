@@ -30,6 +30,43 @@ mod tests {
         assert!(String::from_utf8_lossy(&output.stdout).contains("play"));
     }
 
+    const REMOTE: [&str; 5] = ["pause", "toggle", "stop", "next", "previous"];
+
+    #[test]
+    fn help_lists_the_commands_for_a_running_aeri() {
+        let output = aeri(&["--help"]);
+        let help = String::from_utf8_lossy(&output.stdout);
+
+        for command in REMOTE {
+            assert!(
+                help.lines()
+                    .any(|line| line.trim_start().starts_with(command)),
+                "{command} is not in {help}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_aeri_running_each_command_fails_and_says_what_to_start() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+
+        for name in REMOTE {
+            let output = command(&[name, "--database"])
+                .arg(&database)
+                .output()
+                .expect("the aeri binary starts");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            assert!(!output.status.success(), "{name} exited successfully");
+            assert!(
+                stderr.contains("start `aeri-gui` or `aeri play`"),
+                "{name}: {stderr:?}"
+            );
+        }
+        assert!(!database.exists(), "a library was made");
+    }
+
     #[test]
     fn playing_a_missing_file_fails_and_names_it() {
         let output = aeri(&["play", "no-such-file.flac"]);

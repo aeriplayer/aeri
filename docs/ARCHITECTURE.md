@@ -14,7 +14,7 @@ aeri-decode     Decoder over symphonia: FLAC and MP3
 aeri-dsp        DspNode, the chain, the registry
 aeri-engine     the engine actor: decode, DSP, sink; a current track and a next slot
 aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot, tag writes, file moves and copies, the check of the files
-aeri-player     the Player handle: playlists, queue, order, settings, tag edits, rename, move and copy plans, and checks; owns engine and library
+aeri-player     the Player handle: playlists, queue, order, settings, tag edits, rename, move and copy plans, checks, and the socket other aeri commands use; owns engine and library
 aeri-gui        the aeri-gui binary: GPUI views drawn from the layout
 aeri-cli        the aeri binary
 xtask           repository checks that hooks and CI run
@@ -29,6 +29,7 @@ A solid arrow is a request, which may wait for its reply; a dotted one is sent w
 ```mermaid
 flowchart TD
     frontend["frontend executor<br/>GPUI's, or the CLI's"]
+    listener["listener threads, while a frontend listens<br/>one accepts, one for each connection"]
     player["player thread<br/>playlists, queue, order; chooses the next track"]
     search["search thread<br/>runs autoplaylist queries"]
     paths["path reader, one per read<br/>files, folders, M3U"]
@@ -37,6 +38,7 @@ flowchart TD
     library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · health · daily copy"]
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
     frontend -->|"commands: mpsc + oneshot reply"| player
+    listener -->|"commands, as a frontend's"| player
     frontend -->|"scans, track lookups, checks of the files, checks and writes of a change set: oneshot reply"| library
     player -->|"commands: mpsc + oneshot reply"| engine
     player -->|"writes, session restore"| library
@@ -56,7 +58,7 @@ There is no application-wide async runtime. The actors are named threads whose h
 
 Each holds everywhere. Changing one is the owner's decision, made in the pull request that changes it.
 
-1. **One process.** No daemon, no network API, no streaming to other devices, no mobile client. Windows, Intel macOS, ARM Linux, PulseAudio, ALSA and JACK are out of scope. *A desktop player is the product; each of those is a second product.*
+1. **One process.** No daemon, no network API, no streaming to other devices, no mobile client. A socket that only the user's own account can reach, open while aeri runs, is not a network API. Windows, Intel macOS, ARM Linux, PulseAudio, ALSA and JACK are out of scope. *A desktop player is the product; each of those is a second product.*
 2. **aeri changes nothing it was not told to.** Scanning, indexing and playing never write to the user's files. Every write is an explicit action that previews its change set and can be a dry run, and a default may suggest a change, never make one. What aeri derives (normalized names, folded keys) lives in its own database. *A library is years of someone's curation.*
 3. **The audio callback is real-time.** No allocation or deallocation; no lock, channel, or `OnceLock` initialization; no I/O or syscall beyond the audio API's; no logging; nothing that can panic, such as indexing, `unwrap` or overflowing arithmetic. Its inputs are the ring's consumer and the bridge's atomics (`aeri-audio`'s `bridge` rustdoc). No tool fully guards this: the allocation guard catches only the paths a test reaches. The target is zero underruns, not low latency: buffer generously. *A glitch is the one failure a listener always hears.*
 4. **State has one owner.** Long-lived mutable state belongs to one thread, reached by commands on a channel with a reply, published on a `watch` channel, with must-not-miss events on a channel of their own. A thread waits only on threads below it in the threads graph; whatever goes up, an event or a search result, is sent without waiting on an unbounded channel. Across crates the crate graph and the `UnboundedSender` that `Engine::new` and `Library::open` take enforce this; an event that carries a reply channel, or a wait between threads of one crate, is caught only in review. Shared data is immutable behind `Arc`. One exception, the flag behind `aeri_core::Stopper`: an atomic shared between threads that only goes from unset to set, guards no other data, and that no thread waits on. *No locks to order, no cycle of waits to deadlock, and a slow reader can never stall a writer.*

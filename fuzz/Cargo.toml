@@ -65,3 +65,10 @@ path  = "fuzz_targets/tag_write.rs"
 test  = false
 doc   = false
 bench = false
+
+[[bin]]
+name  = "request"
+path  = "fuzz_targets/request.rs"
+test  = false
+doc   = false
+bench = false

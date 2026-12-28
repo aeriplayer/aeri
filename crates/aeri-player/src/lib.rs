@@ -12,6 +12,9 @@
 //! [`ReplayGainPlan`], and the [`ReplayGainReport`] that
 //! [`Player::measure_replay_gain`] answers it with.
 //!
+//! A [`Listener`] does for another `aeri` command, sent with [`send_command`], what a frontend
+//! would ask of the [`Player`].
+//!
 //! The player also owns the library and keeps its playlists, queue and state in it
 //!.
 //!
@@ -38,6 +41,7 @@ mod persist;
 mod player;
 mod playlist;
 mod plays;
+mod remote;
 mod replay_gain;
 mod restore;
 mod searcher;
@@ -72,6 +76,9 @@ pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};
 pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, is_playlist, read_paths};
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
+pub use remote::{
+    BadRequest, ListenError, Listener, RemoteCommand, RemoteError, read_request, send_command,
+};
 pub use replay_gain::{
     Album, AlbumBy, ReplayGainOptions, ReplayGainPlan, ReplayGainReport, Unmeasured,
     UnmeasuredError,

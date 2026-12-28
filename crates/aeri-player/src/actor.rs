@@ -968,6 +968,11 @@ impl Actor {
                 let result = self.begin(Position { playlist, entry }.into(), true);
                 self.answer(reply, result);
             }
+            Command::Pause(reply) => {
+                let result = self.pause();
+                self.answer(reply, result);
+                self.save_position(None);
+            }
             Command::TogglePause(reply) => {
                 let result = self.toggle_pause();
                 self.answer(reply, result);
@@ -1043,6 +1048,13 @@ impl Actor {
             playlist: list.id(),
             entry: list.entries().first()?.id,
         })
+    }
+
+    fn pause(&self) -> Result<(), PlayerError> {
+        match self.transport() {
+            Some(Transport::Playing) => block_on(self.engine.pause()).map_err(Into::into),
+            _ => Ok(()),
+        }
     }
 
     fn toggle_pause(&mut self) -> Result<(), PlayerError> {

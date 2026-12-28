@@ -61,6 +61,7 @@ pub(crate) enum Command {
         entry: EntryId,
         reply: Reply<()>,
     },
+    Pause(Reply<()>),
     TogglePause(Reply<()>),
     Stop(Reply<()>),
     /// Answered once every message sent before it has been handled.

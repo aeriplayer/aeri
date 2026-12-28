@@ -771,6 +771,27 @@ mod tests {
         rig.player.stop().await.expect("stop is answered");
     }
 
+    #[tokio::test]
+    async fn pause_only_pauses() {
+        let mut rig = rig(vec![good("a")]).await;
+
+        rig.player.pause().await.expect("answered when stopped");
+        assert!(rig.state.borrow().current.is_none(), "it started playing");
+
+        rig.player.play().await.expect("the fixture plays");
+        rig.observer.allow(5_000);
+        until_playback(&mut rig.playback, "playing", |s| {
+            transport(s) == Some(Transport::Playing)
+        })
+        .await;
+        rig.player.pause().await.expect("pause is answered");
+        rig.player
+            .pause()
+            .await
+            .expect("a second pause is answered");
+        assert_eq!(transport(&rig.playback.borrow()), Some(Transport::Paused));
+    }
+
     // ---- the output device goes away ----
 
     /// Lets `frames` of the current track play, and waits until the player shows that much.

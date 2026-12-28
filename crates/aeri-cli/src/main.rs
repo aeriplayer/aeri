@@ -14,7 +14,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
-use aeri_player::{FileAction, Player, PlayerConfig, PlayerError, PlaylistId, ReplayGainOptions};
+use aeri_player::{
+    FileAction, Listener, Player, PlayerConfig, PlayerError, PlaylistId, RemoteCommand,
+    ReplayGainOptions,
+};
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
 use crossterm::event::KeyEvent;
@@ -135,6 +138,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Scan { directory } => {
             commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
         }
+        Command::Control(control) => remote(cli.database, control.into()),
         Command::Restore { copy } => commands::restore(&database_or_default(cli.database)?, copy),
         Command::Reconnect { named, write } => {
             reconnect(&open(cli.database, cli.config.clone())?, named, write).await
@@ -199,6 +203,25 @@ fn open(database: Option<PathBuf>, config: Option<PathBuf>) -> Result<Player> {
     })
 }
 
+/// Tells the aeri running on the database at `database` to do `command`.
+fn remote(database: Option<PathBuf>, command: RemoteCommand) -> Result<()> {
+    Ok(aeri_player::send_command(
+        &database_or_default(database)?,
+        command,
+    )?)
+}
+
+/// Lets other `aeri` commands control `player` for as long as the result is held. Where that
+/// cannot be done, playback does without it.
+fn listen(player: &Player) -> Option<Listener> {
+    Listener::start(player.clone())
+        .map_err(|error| {
+            let error = anyhow::Error::new(error);
+            tracing::warn!("other aeri commands cannot control this one: {error:#}");
+        })
+        .ok()
+}
+
 /// The database named on the command line, or the one at its default place.
 fn database_or_default(database: Option<PathBuf>) -> Result<PathBuf> {
     match database {
@@ -249,6 +272,7 @@ async fn play(
     let mut playback = player.playback();
     let mut roster = player.subscribe();
     start(player, files, flags).await?;
+    let _listener = listen(player);
 
     // Keys only when a person is typing: with input piped in there is no keyboard to read.
     let (keys, mut pressed) = if io::stdin().is_terminal() {
@@ -397,6 +421,7 @@ mod tests {
     use std::time::Duration;
 
     use aeri_core::{Source, Transport};
+    use aeri_player::{RemoteError, send_command};
 
     use super::*;
 
@@ -544,6 +569,39 @@ mod tests {
         assert!(Arc::ptr_eq(next, &second));
         assert!(newly_started(Some(&first), &PlaybackState::Stopped).is_none());
         assert!(newly_started(None, &PlaybackState::Stopped).is_none());
+    }
+
+    #[tokio::test]
+    async fn playing_can_be_stopped_from_outside() {
+        let (player, directory) = fake_player();
+        let database = directory.path().join("library.db");
+        let stopper = std::thread::Builder::new()
+            .name("test-sender".into())
+            .spawn(move || {
+                // Refused until `play` has started and listens.
+                while let Err(error) = send_command(&database, RemoteCommand::Stop) {
+                    assert!(matches!(error, RemoteError::NotRunning(_)), "{error}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+            .expect("the thread starts");
+        let flags = Flags {
+            order: None,
+            volume: None,
+            replaygain: None,
+        };
+        let format =
+            script::format(script::DEFAULT_FORMAT, &player.fallbacks()).expect("it parses");
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            play(&player, vec![PathBuf::from("sine.flac")], flags, &format),
+        )
+        .await
+        .expect("the stop ends it")
+        .expect("it plays");
+
+        stopper.join().expect("the sender did not panic");
     }
 
     #[tokio::test]
