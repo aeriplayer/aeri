@@ -73,7 +73,9 @@ pub use error::{PlayerError, SequenceError};
 pub use file_plan::{FileAction, FilePlan, PlaceError, Unplaced};
 pub use health::{AlbumField, Finding, FindingKind, HealthReport, tag_findings};
 pub use ids::{EntryId, Item, PlaylistId, Position, QueueId, Queued, Upcoming};
-pub use locations::{LocationError, default_database, default_settings, prepare_database};
+pub use locations::{
+    LocationError, default_database, default_log, default_settings, prepare_database,
+};
 pub use m3u::{M3u, M3uExport, SkipReason, SkippedLine, parse_m3u, write_m3u};
 pub use paths::{
     LeftOut, OpenPathsError, Opening, PathKind, PathRead, ReadPathsError, files_to_open,
