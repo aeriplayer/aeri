@@ -31,7 +31,7 @@ use crate::lock::beside;
 use crate::paths::{OpenPathsError, Opening, files_to_open};
 use crate::player::Player;
 use crate::state::place;
-use crate::volume::{VOLUME_STEP_DB, step_volume};
+use crate::volume::VOLUME_STEP_DB;
 
 /// How long a sender has to say what it wants, and to take the answer.
 const SENDER_PATIENCE: Duration = Duration::from_secs(10);
@@ -413,15 +413,9 @@ async fn carry_out(command: RemoteCommand, player: &Player) -> Result<(), Player
         RemoteCommand::Next => player.next().await,
         RemoteCommand::Previous => player.previous().await,
         RemoteCommand::Seek(seek) => player.seek(seek).await,
-        RemoteCommand::Volume(change) => {
-            let current = player.subscribe().borrow().volume;
-            let volume = match change {
-                VolumeChange::To(volume) => volume,
-                VolumeChange::Up => step_volume(current, VOLUME_STEP_DB),
-                VolumeChange::Down => step_volume(current, -VOLUME_STEP_DB),
-            };
-            player.set_volume(volume).await
-        }
+        RemoteCommand::Volume(VolumeChange::To(volume)) => player.set_volume(volume).await,
+        RemoteCommand::Volume(VolumeChange::Up) => player.step_volume(VOLUME_STEP_DB).await,
+        RemoteCommand::Volume(VolumeChange::Down) => player.step_volume(-VOLUME_STEP_DB).await,
         RemoteCommand::Order(order) => player.set_order(order).await,
     }
 }

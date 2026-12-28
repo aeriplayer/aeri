@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use aeri_core::{PlaybackState, Source, Track};
 use aeri_layout::{DEFAULT_LAYOUT, Keymap};
-use aeri_player::{FakeSink, Player, RemoteCommand, send_command};
+use aeri_player::{FakeSink, Player, PlayerConfig, RemoteCommand, send_command};
 use aeri_script::Format;
 use gpui_kit::{
-    AppContext as _, Bounds, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions,
-    px, size,
+    AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, Point, TestAppContext,
+    VisualTestContext, WindowBounds, WindowOptions, px, size,
 };
 use tokio::sync::watch;
 
@@ -196,6 +196,45 @@ fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: 
     cx.run_until_parked();
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
+
+#[test]
+fn a_window_that_cannot_open_is_shown_as_a_failure_and_the_player_is_let_go() {
+    // The first window asked for, the main one, cannot open; the next one can.
+    let refused = std::cell::Cell::new(false);
+    let mut cx =
+        HeadlessAppContext::with_platform(Arc::new(NoopTextSystem), Arc::new(()), move || {
+            if refused.replace(true) {
+                Ok(None)
+            } else {
+                Err(std::io::Error::other("no window for you").into())
+            }
+        });
+    // The player's threads wake the models.
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().expect("a directory");
+    let database = directory.path().join("library.db");
+    let player = player(&directory);
+    let ready = Ready {
+        loaded: load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads"),
+        keymap: Keymap::parse("", &crate::actions::ids(), &crate::keys::CONTEXTS)
+            .expect("the keymap parses"),
+        keys_path: directory.path().join("keys.toml"),
+        player,
+    };
+
+    cx.update(|cx| open_shell(ready, cx));
+    cx.run_until_parked();
+
+    // The main window was refused, so the one that is open shows the failure.
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    assert!(!directory.path().join("library.db.sock").exists());
+    Player::open(PlayerConfig::new(
+        database,
+        directory.path().join("settings.toml"),
+    ))
+    .expect("another player opens the database");
 }
 
 /// The window aeri-gui opens over `player`, which is paused part way into the track `sine`.

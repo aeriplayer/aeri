@@ -41,7 +41,8 @@ pub enum RemoteCommand {
     Previous,
     /// [`Player::seek`](crate::Player::seek).
     Seek(Seek),
-    /// [`Player::set_volume`](crate::Player::set_volume).
+    /// [`Player::set_volume`](crate::Player::set_volume), or
+    /// [`Player::step_volume`](crate::Player::step_volume) for a step.
     Volume(VolumeChange),
     /// [`Player::set_order`](crate::Player::set_order).
     Order(PlaybackOrder),

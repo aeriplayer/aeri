@@ -11,7 +11,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
     use std::time::Duration;
 
     use aeri_core::{
@@ -21,8 +21,8 @@ mod tests {
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
         Item, Listener, Player, PlayerError, Reached, RemoteCommand, RemoteError, RemotePlay,
-        RemoteStatus, Seek, VolumeChange, open_or_hand_over, read_request, remote_play,
-        remote_queue, remote_reach, remote_status, send_command,
+        RemoteStatus, Seek, VOLUME_STEP_DB, VolumeChange, open_or_hand_over, read_request,
+        remote_play, remote_queue, remote_reach, remote_status, send_command,
     };
     use tokio::time::timeout;
 
@@ -178,6 +178,37 @@ mod tests {
         assert!((heard().db() + 4.0).abs() < 1e-3, "{}", heard().db());
         send(VolumeChange::To(Volume::SILENT));
         assert_eq!(heard(), Volume::SILENT);
+    }
+
+    #[tokio::test]
+    async fn steps_that_overlap_all_count() {
+        const STEPS: u8 = 8;
+        let rig = rig().await;
+        for round in 0..8 {
+            rig.send(RemoteCommand::Volume(VolumeChange::To(Volume::from_db(
+                -40.0,
+            ))))
+            .expect("volume is answered");
+
+            let start = Barrier::new(usize::from(STEPS));
+            std::thread::scope(|senders| {
+                for _ in 0..STEPS {
+                    senders.spawn(|| {
+                        let database = rig.directory.path().join("library.db");
+                        start.wait();
+                        send_command(&database, RemoteCommand::Volume(VolumeChange::Up))
+                            .expect("a step is answered");
+                    });
+                }
+            });
+
+            let heard = rig.player.subscribe().borrow().volume.db();
+            let wanted = f32::from(STEPS).mul_add(VOLUME_STEP_DB, -40.0);
+            assert!(
+                (heard - wanted).abs() < 1e-3,
+                "round {round}: {heard} dB after {STEPS} steps from -40 dB"
+            );
+        }
     }
 
     #[tokio::test]
