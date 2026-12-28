@@ -14,7 +14,7 @@ aeri-decode     Decoder over symphonia: FLAC and MP3
 aeri-dsp        DspNode, the chain, the registry
 aeri-engine     the engine actor: decode, DSP, sink; a current track and a next slot
 aeri-library    SQLite on one writer thread; scan, watch, the in-memory snapshot, tag writes, file moves and copies, the check of the files
-aeri-player     the Player handle: playlists, queue, order, settings, tag edits, rename, move and copy plans, checks, and the socket other aeri commands use; owns engine and library
+aeri-player     the Player handle: playlists, queue, order, the settings file, tag edits, rename, move and copy plans, checks, and the socket other aeri commands use; owns engine and library
 aeri-gui        the aeri-gui binary: GPUI views drawn from the layout
 aeri-cli        the aeri binary
 xtask           repository checks that hooks and CI run
@@ -24,7 +24,7 @@ xtask           repository checks that hooks and CI run
 
 ## Threads
 
-A solid arrow is a request, which may wait for its reply; a dotted one is sent without waiting: onto the player's one inbox, or to the frontend's window. Waits therefore never form a cycle (invariant 4). The player, the engine and the library also publish their state on `watch` channels that any thread above them reads.
+A solid arrow is a request, which may wait for its reply; a dotted one is sent without waiting: onto the player's one inbox, or to the frontend's window. Waits therefore never form a cycle (invariant 4). The player, the engine, the library and the settings thread also publish their state on `watch` channels that any thread above them reads.
 
 ```mermaid
 flowchart TD
@@ -32,12 +32,14 @@ flowchart TD
     listener["listener threads, while a frontend listens<br/>one accepts, one holds the Player, one for each connection"]
     player["player thread<br/>playlists, queue, order; chooses the next track"]
     search["search thread<br/>runs autoplaylist queries"]
+    settings["settings thread<br/>the one owner of config.toml"]
     paths["path reader, one per read<br/>files, folders, M3U"]
     analysis["analysis threads, while a scan runs<br/>decode → loudness, half the cores"]
     engine["engine thread<br/>decode → DSP → sink.write"]
     library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · health · daily copy"]
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
     frontend -->|"commands: mpsc + oneshot reply"| player
+    frontend -->|"setting changes and reloads: oneshot reply"| settings
     listener -->|"commands, as a frontend's"| player
     listener -.->|"come forward"| frontend
     frontend -->|"scans, track lookups, checks of the files, checks and writes of a change set: oneshot reply"| library

@@ -104,6 +104,15 @@ pub enum PlayerError {
     #[error("the settings file cannot be used")]
     Settings(#[from] crate::settings::SettingsError),
 
+    /// A change to the settings was not written. The file is as it was.
+    #[error("the setting was not changed")]
+    SettingsNotSaved(#[from] crate::config_file::ConfigEditError<crate::settings::SettingsError>),
+
+    /// The settings file has a problem, so nothing in it can be changed until it is fixed and
+    /// [reloaded](crate::Player::reload_settings).
+    #[error("fix the settings file, then reload it")]
+    SettingsProblem(#[source] std::sync::Arc<crate::settings::SettingsError>),
+
     /// The track could not be opened or decoded, and nothing after it could be tried.
     #[error("cannot play {track}")]
     CannotPlay {
