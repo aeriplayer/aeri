@@ -158,6 +158,8 @@ struct Outgoing {
     chain: Chain,
     store: VecDeque<f32>,
     fade: Crossfade,
+    /// Room for the other track's side of each block mixed.
+    incoming: Vec<f32>,
 }
 
 /// A track decoding has moved on from while the output has not played the last of it.
@@ -381,6 +383,7 @@ impl Active {
             chain: finished.chain,
             store: finished.store,
             fade,
+            incoming: Vec::new(),
         });
         let start = Segment::new(
             self.written,
@@ -691,43 +694,34 @@ impl Playback {
     /// Makes the next block to write. `false` when there is none yet: the step was spent
     /// reading ahead, or on moving on from a track that has run out.
     fn produce(&mut self) -> bool {
-        let crossfade = self.crossfade;
-        let Some(active) = &mut self.active else {
+        let Some(active) = &self.active else {
             return false;
         };
         let spec = active.deck.decoder.spec();
+        let hold = frames_in(self.crossfade, spec.sample_rate);
+        self.read(hold, READ_PER_CHUNK);
+        let Some(active) = &mut self.active else {
+            return false;
+        };
         let channels = active.deck.channels();
-        let hold = frames_in(crossfade, spec.sample_rate);
-        let target = read_ahead(hold);
-        if let Err(error) = active.deck.fill(target, READ_PER_CHUNK) {
-            tracing::error!(
-                file = %active.track.source,
-                reason = %chain(&error),
-                "decoding failed; skipping the rest of the track"
-            );
-            (self.events)(EngineEvent::Failed(Arc::clone(&active.track)));
-        }
 
-        let mut block = mem::take(&mut active.block);
         if let Some(outgoing) = &mut active.outgoing {
             let frames = usize::try_from(outgoing.fade.left()).unwrap_or(usize::MAX);
             let frames = frames.min(CHUNK);
             // The track fading in has to keep up with the one fading out.
             if active.deck.stored() < frames && !active.deck.done {
-                active.block = block;
-                active.offset = active.block.len();
                 return false;
             }
-            take(&mut outgoing.store, frames, channels, &mut block);
-            outgoing.chain.process(&mut block, spec.channels);
-            let mut incoming = Vec::new();
-            take(&mut active.deck.store, frames, channels, &mut incoming);
-            active.deck.chain.process(&mut incoming, spec.channels);
-            if incoming.len() < block.len() && active.start.silent_from.is_none() {
+            take(&mut outgoing.store, frames, channels, &mut active.block);
+            outgoing.chain.process(&mut active.block, spec.channels);
+            let incoming = &mut outgoing.incoming;
+            take(&mut active.deck.store, frames, channels, incoming);
+            active.deck.chain.process(incoming, spec.channels);
+            if incoming.len() < active.block.len() && active.start.silent_from.is_none() {
                 active.start.silent_from =
                     Some(active.written + (incoming.len() / channels) as u64);
             }
-            outgoing.fade.mix(&mut block, &incoming, channels);
+            outgoing.fade.mix(&mut active.block, incoming, channels);
             if outgoing.fade.left() == 0 {
                 active.outgoing = None;
             }
@@ -735,53 +729,46 @@ impl Playback {
             let mut frames = active.deck.stored().min(CHUNK);
             if active.deck.done {
                 // What is left goes out alone, up to where the next track comes in.
-                let overlap = self.overlap(hold);
-                let Some(active) = &mut self.active else {
-                    return false;
-                };
+                let next = active.deferred.as_ref().or(self.next.as_ref());
+                let next = next.map(|(_, decoder)| decoder.as_ref());
+                let overlap = overlap(active.deck.decoder.as_ref(), next, hold);
                 let alone = active.deck.stored().saturating_sub(overlap);
                 if alone == 0 {
-                    active.block = block;
-                    active.offset = active.block.len();
                     self.end_of_track();
                     return false;
                 }
                 frames = frames.min(alone);
             }
-            let Some(active) = &mut self.active else {
-                return false;
-            };
-            take(&mut active.deck.store, frames, channels, &mut block);
-            active.deck.chain.process(&mut block, spec.channels);
+            take(&mut active.deck.store, frames, channels, &mut active.block);
+            active.deck.chain.process(&mut active.block, spec.channels);
         }
 
-        let Some(active) = &mut self.active else {
-            return false;
-        };
-        self.mix.process(&mut block, spec.channels);
+        self.mix.process(&mut active.block, spec.channels);
         if let Some(fade_in) = &mut active.fade_in {
-            fade_in.apply(&mut block, channels);
+            fade_in.apply(&mut active.block, channels);
         }
-        active.block = block;
         active.offset = 0;
         !active.block.is_empty()
     }
 
-    /// How many frames of the current track are to be heard with the next one, `hold` being
-    /// the longest crossfade: no more than half of the next when its length is known, and
-    /// none when there is no next or its format differs.
-    fn overlap(&self, hold: usize) -> usize {
-        let Some(active) = &self.active else {
-            return 0;
+    /// Decodes towards what a crossfade of `hold` frames needs, `most` frames at a time.
+    /// Whether anything was read or found out.
+    fn read(&mut self, hold: usize, most: usize) -> bool {
+        let Some(active) = &mut self.active else {
+            return false;
         };
-        let next = active.deferred.as_ref().or(self.next.as_ref());
-        let spec = active.deck.decoder.spec();
-        next.filter(|(_, decoder)| decoder.spec() == spec)
-            .map_or(0, |(_, decoder)| {
-                decoder.duration().map_or(hold, |length| {
-                    hold.min(frames_in(length / 2, spec.sample_rate))
-                })
-            })
+        match active.deck.fill(read_ahead(hold), most) {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::error!(
+                    file = %active.track.source,
+                    reason = %chain(&error),
+                    "decoding failed; skipping the rest of the track"
+                );
+                (self.events)(EngineEvent::Failed(Arc::clone(&active.track)));
+                true
+            }
+        }
     }
 
     /// Offers the sink what is left of the block.
@@ -799,7 +786,7 @@ impl Playback {
         match self.sink.write(rest) {
             // A full output is time to read ahead in.
             Ok(0) => {
-                let read = hold > 0 && self.read_ahead(hold);
+                let read = hold > 0 && self.read(hold, CHUNK);
                 if !read {
                     thread::sleep(BACKOFF);
                 }
@@ -815,25 +802,6 @@ impl Playback {
                     }
                     self.output_failed(track, Some(at), &error);
                 }
-            }
-        }
-    }
-
-    /// Decodes one block towards what a crossfade of `hold` frames needs. Whether it did.
-    fn read_ahead(&mut self, hold: usize) -> bool {
-        let Some(active) = &mut self.active else {
-            return false;
-        };
-        match active.deck.fill(read_ahead(hold), CHUNK) {
-            Ok(read) => read,
-            Err(error) => {
-                tracing::error!(
-                    file = %active.track.source,
-                    reason = %chain(&error),
-                    "decoding failed; skipping the rest of the track"
-                );
-                (self.events)(EngineEvent::Failed(Arc::clone(&active.track)));
-                true
             }
         }
     }
@@ -1034,6 +1002,18 @@ fn read_ahead(hold: usize) -> usize {
     } else {
         hold.saturating_add(CHUNK)
     }
+}
+
+/// How many frames of the track `current` decodes are to be heard with `next`, `hold` being
+/// the longest crossfade: no more than half of the next track when its length is known, and
+/// none when there is no next or its format differs.
+fn overlap(current: &dyn Decoder, next: Option<&dyn Decoder>, hold: usize) -> usize {
+    let spec = current.spec();
+    next.filter(|next| next.spec() == spec).map_or(0, |next| {
+        next.duration().map_or(hold, |length| {
+            hold.min(frames_in(length / 2, spec.sample_rate))
+        })
+    })
 }
 
 /// A chain of this crate's nodes, named by `ids`.
