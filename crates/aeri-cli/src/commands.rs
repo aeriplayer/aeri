@@ -133,8 +133,9 @@ pub(crate) fn search(
     let format = script::format(format.unwrap_or(script::DEFAULT_FORMAT), &fallbacks)?;
     let snapshot = player.library().borrow().clone();
     let mut stdout = io::stdout().lock();
+    let to_terminal = stdout.is_terminal();
     for track in aeri_script::search(&query, snapshot.tracks()) {
-        writeln!(stdout, "{}", format.render(&track))?;
+        writeln!(stdout, "{}", output::rendered(&format, &track, to_terminal))?;
     }
     Ok(())
 }

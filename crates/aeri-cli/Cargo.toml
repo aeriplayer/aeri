@@ -31,6 +31,7 @@ unicode-width.workspace      = true
 
 [dev-dependencies]
 aeri-player        = { workspace = true, features = ["test-util"] }
+rustix             = { workspace = true, features = ["pty"] }
 tempfile.workspace = true
 tokio              = { workspace = true, features = ["time"] }
 

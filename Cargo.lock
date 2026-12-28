@@ -134,6 +134,7 @@ dependencies = [
  "clap",
  "crossterm",
  "fs-err",
+ "rustix",
  "tempfile",
  "tokio",
  "tracing",

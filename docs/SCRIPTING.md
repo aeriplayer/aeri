@@ -29,6 +29,7 @@ Text is literal. Anything in braces is an expression.
 - **Quote a format in single quotes,** in TOML (`format = '\[{codec}\]'`) and in the shell, so the backslashes arrive as you typed them.
 - **A field with several values** displays them joined with `", "`. `join`, `first`, `nth` and `count` choose otherwise.
 - **Spaces inside braces** do not matter. Spaces and line breaks outside them are text.
+- **A terminal gets control characters escaped.** `aeri search` and `aeri play` show one in what a `{…}` gives as `\n` or `\u{1b}`, so that a tag or a file name cannot move the cursor or split a line. A tab you type outside braces stays a tab; one inside, such as the separator of a `join`, is escaped with the rest. Piped or written to a file, everything is printed as it is.
 - **A mistake is an error, not output.** An unknown function, or the wrong number of arguments, is reported with the offending text underlined, and the format is not used.
 
 ### Fields

@@ -285,7 +285,8 @@ async fn play(
             if shown.is_some() {
                 output::finish(&mut stdout, style)?;
             }
-            output::now_playing(&mut stdout, style, &format.render(track))?;
+            let name = output::rendered(format, track, stdout.is_terminal());
+            output::now_playing(&mut stdout, style, &name)?;
             shown = Some(Arc::clone(track));
         }
         output::progress(&mut stdout, style, &current, &status)?;
