@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::block_on::block_on;
 use crate::error::{PlayerError, SequenceError};
-use crate::ids::{EntryId, Item, PlaylistId, Position};
+use crate::ids::{EntryId, Item, PlaylistId, Position, QueueId, Queued, Upcoming};
 use crate::message::{Command, Message, PlaylistCommand, Reply};
 use crate::persist::{self, Kept, Restored};
 use crate::playlist::Fill;
@@ -43,8 +43,8 @@ struct Offer {
     /// Where the order was once the item had been taken, moved back if that entry is removed.
     /// It is not yet known in the slot.
     place: Option<EntryId>,
-    /// Whether taking the item took it off the queue. It is not yet known in the slot.
-    queued: bool,
+    /// The place in the queue the item comes from.
+    queued: Option<QueueId>,
     track: Arc<Track>,
 }
 
@@ -68,7 +68,7 @@ enum Toward {
 
 impl Toward {
     /// What a skip this way goes to.
-    fn pick(self, sequence: &Sequence) -> Option<Item> {
+    fn pick(self, sequence: &Sequence) -> Option<Upcoming> {
         match self {
             Self::Next => sequence.peek_skip_next(),
             Self::Previous => sequence.peek_previous(),
@@ -96,7 +96,7 @@ pub(crate) struct Actor {
     /// Offered to the engine's slot, with no report yet of what became of them.
     offers: VecDeque<Offer>,
     /// What the engine's slot holds, as far as this thread knows.
-    in_slot: Option<Item>,
+    in_slot: Option<Upcoming>,
     /// What the order has moved past since the track heard, and nobody has heard: taken from
     /// the slot by the engine, or passed over because it could not be opened. First first.
     ahead: VecDeque<Offer>,
@@ -111,7 +111,7 @@ pub(crate) struct Actor {
     /// Where `play` starts, after a restore or an output failure.
     resume: Option<ResumePoint>,
     /// The queue as the library has it.
-    stored_queue: Vec<Item>,
+    stored_queue: Vec<Queued>,
     /// The rest of the state as the library has it, apart from how far into the track.
     stored: Option<Kept>,
     /// Runs the queries of autoplaylists, off this thread.
@@ -313,11 +313,16 @@ impl Actor {
 
     /// The queued items ahead of the track heard, first to play first. An entry removed since
     /// is not one.
-    fn unheard(&self) -> impl DoubleEndedIterator<Item = Item> + '_ {
+    fn unheard(&self) -> impl DoubleEndedIterator<Item = Queued> + '_ {
         self.ahead
             .iter()
-            .filter(|offer| offer.queued && self.track_at(&offer.item).is_some())
-            .map(|offer| offer.item.clone())
+            .filter(|offer| self.track_at(&offer.item).is_some())
+            .filter_map(|offer| {
+                Some(Queued {
+                    id: offer.queued?,
+                    item: offer.item.clone(),
+                })
+            })
     }
 
     /// Where the order is for what is being heard. What is ahead of it does not yet count.
@@ -346,7 +351,7 @@ impl Actor {
             }
         }
         // What is only decoded has left the queue, but has not been heard.
-        let queue: Vec<Item> = self.unheard().chain(self.sequence.queue()).collect();
+        let queue: Vec<Queued> = self.unheard().chain(self.sequence.queue()).collect();
         if queue != self.stored_queue {
             self.send(persist::queue(&queue));
             self.stored_queue = queue;
@@ -607,9 +612,9 @@ impl Actor {
         self.moves = moves;
         // The slot may hold a track by its old path, which can no longer be opened. A dropped
         // entry there needs nothing: the refill takes it out.
-        let stale = self.in_slot.as_ref().is_some_and(|item| {
-            self.track_at(item).is_some_and(|track| {
-                let offered = self.offers.iter().rev().find(|o| o.item == *item);
+        let stale = self.in_slot.as_ref().is_some_and(|next| {
+            self.track_at(&next.item).is_some_and(|track| {
+                let offered = self.offers.iter().rev().find(|o| o.item == next.item);
                 offered.is_some_and(|offer| offer.track.source != track.source)
             })
         });
@@ -644,7 +649,7 @@ impl Actor {
             .chain(&mut self.offers);
         for item in resume
             .into_iter()
-            .chain(&mut self.in_slot)
+            .chain(self.in_slot.as_mut().map(|next| &mut next.item))
             .chain(offered.map(|offer| &mut offer.item))
         {
             changed |= item.retrack(&newer);
@@ -836,7 +841,7 @@ impl Actor {
     fn unheard_entries(&self) -> Vec<Position> {
         self.ahead
             .iter()
-            .filter(|offer| !offer.queued)
+            .filter(|offer| offer.queued.is_none())
             .filter_map(|offer| offer.item.entry())
             .collect()
     }
@@ -960,7 +965,7 @@ impl Actor {
                 entry,
                 reply,
             } => {
-                let result = self.begin(Item::Entry(Position { playlist, entry }), true);
+                let result = self.begin(Position { playlist, entry }.into(), true);
                 self.answer(reply, result);
             }
             Command::TogglePause(reply) => {
@@ -1016,12 +1021,16 @@ impl Actor {
             None => {
                 self.prune_resume();
                 if let Some(resume) = self.resume.clone() {
-                    return self.begin_at(resume.item, First::Resume, resume.at, Toward::Next);
+                    let next = Upcoming {
+                        item: resume.item,
+                        queued: None,
+                    };
+                    return self.begin_at(next, First::Resume, resume.at, Toward::Next);
                 }
                 let first = self
                     .sequence
                     .peek_skip_next()
-                    .or_else(|| self.first_of_active().map(Item::Entry))
+                    .or_else(|| self.first_of_active().map(Upcoming::from))
                     .ok_or(PlayerError::NothingToPlay)?;
                 self.begin(first, false)
             }
@@ -1093,7 +1102,7 @@ impl Actor {
 
     /// Starts `start` now. A track that cannot be opened is skipped for the next one the
     /// order names, until as many have failed in a row as the playlist has entries.
-    fn begin(&mut self, start: Item, jump: bool) -> Result<(), PlayerError> {
+    fn begin(&mut self, start: Upcoming, jump: bool) -> Result<(), PlayerError> {
         let first = if jump { First::Jump } else { First::Take };
         self.begin_at(start, first, Duration::ZERO, Toward::Next)
     }
@@ -1103,7 +1112,7 @@ impl Actor {
     /// being heard, and stay as they are if the engine plays on.
     fn begin_at(
         &mut self,
-        start: Item,
+        start: Upcoming,
         first: First,
         at: Duration,
         toward: Toward,
@@ -1127,19 +1136,20 @@ impl Actor {
 
     fn start(
         &mut self,
-        start: Item,
+        start: Upcoming,
         first: First,
         at: Duration,
         toward: Toward,
     ) -> Result<(), PlayerError> {
-        let mut item = start;
+        let mut next = start;
         let mut first = Some(first);
         loop {
             let how = first.take();
+            let item = next.item.clone();
             match how {
                 Some(First::Jump) => self.sequence.jump_to(item.clone())?,
                 Some(First::Resume) => self.sequence.resume(item.clone())?,
-                Some(First::Take) | None => self.sequence.take(item.clone()),
+                Some(First::Take) | None => self.sequence.take(next.clone()),
             }
             let from = if how.is_some() { at } else { Duration::ZERO };
             let Some(track) = self.track_at(&item) else {
@@ -1152,7 +1162,7 @@ impl Actor {
             let offer = Offer {
                 item: item.clone(),
                 place: self.sequence.cursor(),
-                queued: false,
+                queued: next.queued,
                 track: fresh(&track),
             };
             let started = if from.is_zero() {
@@ -1176,15 +1186,15 @@ impl Actor {
                         "skipping a track that cannot be played"
                     );
                     // Going back, coming round to the track heard would only start it again.
-                    let next = toward.pick(&self.sequence).filter(|next| {
+                    let after = toward.pick(&self.sequence).filter(|after| {
                         matches!(toward, Toward::Next)
                             || self
                                 .playing
                                 .as_ref()
-                                .is_none_or(|heard| heard.item != *next)
+                                .is_none_or(|heard| heard.item != after.item)
                     });
-                    match next {
-                        Some(next) if self.may_try_another() => item = next,
+                    match after {
+                        Some(after) if self.may_try_another() => next = after,
                         _ => {
                             self.failures = 0;
                             return Err(PlayerError::CannotPlay {
@@ -1232,12 +1242,12 @@ impl Actor {
         }
         let result = match &wanted {
             None => block_on(self.engine.set_next(None)).map(|()| None),
-            Some(item) => match self.track_at(item) {
+            Some(next) => match self.track_at(&next.item) {
                 Some(track) => {
                     let offer = Offer {
-                        item: item.clone(),
+                        item: next.item.clone(),
                         place: None,
-                        queued: false,
+                        queued: next.queued,
                         track: fresh(&track),
                     };
                     let handed = Arc::clone(&offer.track);
@@ -1311,8 +1321,10 @@ impl Actor {
 
     /// Moves the order past `offer`, which nobody has heard yet.
     fn move_past(&mut self, mut offer: Offer) {
-        offer.queued = self.sequence.queue().next().as_ref() == Some(&offer.item);
-        self.sequence.take(offer.item.clone());
+        self.sequence.take(Upcoming {
+            item: offer.item.clone(),
+            queued: offer.queued,
+        });
         offer.place = self.sequence.cursor();
         self.ahead.push_back(offer);
     }

@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(world.entries(auto), [(auto_ids[0], new.clone())]);
         assert_eq!(world.state().queue.len(), 1);
         assert_eq!(
-            world.state().queue[0].entry().expect("an entry").entry,
+            world.state().queue[0].item.entry().expect("an entry").entry,
             ids[1]
         );
         assert_eq!(
@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(world.entries(list), moved);
         assert_eq!(world.entries(auto), [(auto_ids[0], new)]);
         assert_eq!(
-            world.state().queue[0].entry().expect("an entry").entry,
+            world.state().queue[0].item.entry().expect("an entry").entry,
             ids[1]
         );
         assert_eq!(
@@ -215,7 +215,10 @@ mod tests {
 
         let queued = |world: &World| {
             let state = world.state();
-            let track = state.queue.first().and_then(|item| state.track(item));
+            let track = state
+                .queue
+                .first()
+                .and_then(|place| state.track(&place.item));
             track.map(|track| track.source.clone())
         };
         assert_eq!(queued(&world), Some(Source::File(new.clone())));
@@ -247,7 +250,10 @@ mod tests {
 
         world
             .until("the queued file's new tags", |state| {
-                let track = state.queue.first().and_then(|item| state.track(item));
+                let track = state
+                    .queue
+                    .first()
+                    .and_then(|place| state.track(&place.item));
                 track.is_some_and(|track| track.tags.iter().next().is_some())
             })
             .await;
@@ -283,7 +289,7 @@ mod tests {
         assert_eq!(moved.expect("accepts"), asked);
         assert_eq!(world.entries(list), [(ids[0], new)]);
         assert_eq!(
-            world.state().queue[0].entry().expect("an entry").entry,
+            world.state().queue[0].item.entry().expect("an entry").entry,
             ids[0]
         );
     }
@@ -371,7 +377,7 @@ mod tests {
             state
                 .queue
                 .iter()
-                .filter_map(|at| Some(at.entry()?.entry))
+                .filter_map(|at| Some(at.item.entry()?.entry))
                 .collect::<Vec<_>>(),
             [older]
         );
@@ -382,7 +388,7 @@ mod tests {
                 .state()
                 .queue
                 .iter()
-                .filter_map(|at| Some(at.entry()?.entry))
+                .filter_map(|at| Some(at.item.entry()?.entry))
                 .collect::<Vec<_>>(),
             [older]
         );
@@ -591,7 +597,7 @@ mod tests {
         assert_eq!(world.entries(auto), [(in_auto, new)]);
         assert_eq!(world.state().queue.len(), 1);
         assert_eq!(
-            world.state().queue[0].entry().expect("an entry").entry,
+            world.state().queue[0].item.entry().expect("an entry").entry,
             in_auto
         );
         assert_eq!(
