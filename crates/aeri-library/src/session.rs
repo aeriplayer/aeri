@@ -183,8 +183,9 @@ fn identifier(id: i64) -> rusqlite::Result<u64> {
     })
 }
 
-/// Writes `edit` in one transaction. A play is then published.
-pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
+/// Writes `edit` in one transaction. For a play, returns the row of its track, which the caller
+/// passes to [`Store::played`] to show it. An error means that nothing was written.
+pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<Option<i64>> {
     let mut played = None;
     let transaction = store.connection.transaction()?;
     match edit {
@@ -272,10 +273,7 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<()> {
         }
     }
     transaction.commit()?;
-    if let Some(track) = played {
-        store.played(track)?;
-    }
-    Ok(())
+    Ok(played)
 }
 
 fn insert(

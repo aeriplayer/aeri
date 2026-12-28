@@ -691,9 +691,7 @@ fn write(mut store: Store, mut writer: Writer) {
                 }
             }
             Job::Edit(edit) => {
-                if let Err(source) = session::apply(&mut store, &edit) {
-                    tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
-                }
+                store_edit(&mut store, &edit);
                 if store.published() != published {
                     (writer.notify)(LibraryEvent::Changed);
                 }
@@ -737,6 +735,22 @@ fn write(mut store: Store, mut writer: Writer) {
     let Writer { queue, watcher, .. } = writer;
     drop(queue);
     drop(watcher);
+}
+
+/// Stores a change to what the player keeps, and shows a play. A failure is logged: nobody waits
+/// for an answer.
+fn store_edit(store: &mut Store, edit: &Edit) {
+    match session::apply(store, edit) {
+        Err(source) => {
+            tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
+        }
+        Ok(Some(track)) => {
+            if let Err(source) = store.played(track) {
+                tracing::warn!(error = %store.error(source), ?edit, "a play is stored but not shown yet; its count shows at the next change");
+            }
+        }
+        Ok(None) => {}
+    }
 }
 
 /// Loads what the player keeps across restarts, and sends it.

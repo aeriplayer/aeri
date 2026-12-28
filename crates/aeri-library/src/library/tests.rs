@@ -1,7 +1,6 @@
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
@@ -13,8 +12,19 @@ use super::*;
 use crate::schema;
 use crate::testing::{fixture, on_read_under, silent};
 
-/// Counts the warnings logged while it is the thread's subscriber.
-struct Warnings(Arc<AtomicUsize>);
+/// Keeps the message of each warning logged while it is the thread's subscriber.
+struct Warnings(Arc<Mutex<Vec<String>>>);
+
+/// Takes the message out of an event.
+struct Message(String);
+
+impl tracing::field::Visit for Message {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
 
 impl tracing::Subscriber for Warnings {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -31,7 +41,9 @@ impl tracing::Subscriber for Warnings {
 
     fn event(&self, event: &tracing::Event<'_>) {
         if *event.metadata().level() == tracing::Level::WARN {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0.lock().expect("no test panics here").push(message.0);
         }
     }
 
@@ -40,10 +52,11 @@ impl tracing::Subscriber for Warnings {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-fn warnings_while(work: impl FnOnce()) -> usize {
-    let count = Arc::new(AtomicUsize::new(0));
-    tracing::subscriber::with_default(Warnings(Arc::clone(&count)), work);
-    count.load(Ordering::Relaxed)
+fn warnings_while(work: impl FnOnce()) -> Vec<String> {
+    let warnings = Arc::default();
+    tracing::subscriber::with_default(Warnings(Arc::clone(&warnings)), work);
+    let mut warnings = warnings.lock().expect("no test panics here");
+    std::mem::take(&mut *warnings)
 }
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -531,7 +544,7 @@ fn a_database_that_can_use_the_journal_logs_nothing() {
         schema::connect(&tree.database()).expect("the database opens");
     });
 
-    assert_eq!(warnings, 0);
+    assert_eq!(warnings.len(), 0);
 }
 
 #[test]
@@ -542,7 +555,7 @@ fn a_database_that_cannot_use_the_journal_logs_one_warning() {
         schema::configure(&connection).expect("the settings apply");
     });
 
-    assert_eq!(warnings, 1);
+    assert_eq!(warnings.len(), 1);
 }
 
 #[tokio::test]
@@ -570,4 +583,63 @@ async fn a_snapshot_has_the_folders_the_library_was_given_and_keeps_them() {
 
     let library = Library::open(&tree.database(), silent()).expect("opens");
     assert_eq!(library.snapshot().borrow().folders(), [canonical]);
+}
+
+/// A store with one track, at `/music/a.flac`, and a play of it to store.
+fn store_and_play(tree: &Tree) -> (Store, watch::Receiver<Arc<Snapshot>>, Edit) {
+    let connection = schema::connect(&tree.database()).expect("the database opens");
+    connection
+        .execute(
+            "INSERT INTO track (id, path, size, mtime_ns) VALUES (1, ?1, 1, 1)",
+            [b"/music/a.flac"],
+        )
+        .expect("the track is inserted");
+    let (store, snapshots) = Store::open(connection).expect("the store opens");
+    let play = Edit::AddPlay {
+        path: "/music/a.flac".into(),
+        began: std::time::UNIX_EPOCH,
+    };
+    (store, snapshots, play)
+}
+
+fn rename_table(store: &Store, from: &str, to: &str) {
+    store
+        .connection
+        .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+        .expect("the table is renamed");
+}
+
+#[test]
+fn a_play_that_is_stored_but_not_shown_is_logged_as_stored_and_shows_at_the_next_change() {
+    let tree = Tree::new();
+    let (mut store, snapshots, play) = store_and_play(&tree);
+    // A rebuild of the catalog reads this table, and storing a play does not.
+    store.distrust();
+    rename_table(&store, "tag", "hidden");
+
+    let warnings = warnings_while(|| store_edit(&mut store, &play));
+
+    assert_eq!(
+        warnings,
+        ["a play is stored but not shown yet; its count shows at the next change"]
+    );
+    rename_table(&store, "hidden", "tag");
+    store.publish().expect("publishes");
+    let track = Arc::clone(&snapshots.borrow().tracks()[0]);
+    let plays = track.plays.as_ref().expect("it was played");
+    assert_eq!(plays.count.get(), 1);
+}
+
+#[test]
+fn a_play_that_is_not_stored_is_logged_as_not_written() {
+    let tree = Tree::new();
+    let (mut store, _snapshots, play) = store_and_play(&tree);
+    rename_table(&store, "track", "hidden");
+
+    let warnings = warnings_while(|| store_edit(&mut store, &play));
+
+    assert_eq!(
+        warnings,
+        ["a change to the stored player state was not written"]
+    );
 }
