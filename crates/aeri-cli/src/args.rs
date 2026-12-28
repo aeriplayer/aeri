@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_core::{FieldName, ReplayGainMode};
-use aeri_player::{PlaybackOrder, TagEdits};
+use aeri_player::{PlaybackOrder, RemoteCommand, TagEdits};
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -31,6 +31,39 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
+/// What one `aeri` asks of another that is running.
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub(crate) enum Control {
+    /// Pause the running aeri. Does nothing when it is already paused.
+    ///
+    /// The running aeri is `aeri play` on the same `--database`.
+    Pause,
+
+    /// Pause the running aeri, or resume it when paused.
+    Toggle,
+
+    /// Stop the running aeri. `aeri play` then exits.
+    Stop,
+
+    /// Skip the running aeri to the next track.
+    Next,
+
+    /// Take the running aeri to the track before.
+    Previous,
+}
+
+impl From<Control> for RemoteCommand {
+    fn from(control: Control) -> Self {
+        match control {
+            Control::Pause => Self::Pause,
+            Control::Toggle => Self::Toggle,
+            Control::Stop => Self::Stop,
+            Control::Next => Self::Next,
+            Control::Previous => Self::Previous,
+        }
+    }
+}
+
 /// The track `reconnect` is told of, and its file.
 // `required = false` lets both be left out; `requires` still refuses one without the other.
 #[derive(Debug, Args)]
@@ -52,6 +85,8 @@ pub(crate) enum Command {
     /// Keys, in a terminal: space pauses or resumes; n and p skip to the next and previous track;
     /// left and right seek 5 seconds; down and up change the volume by 2 dB; o cycles the order;
     /// s stops after the current track, or cancels that; q quits.
+    ///
+    /// `aeri pause`, `toggle`, `stop`, `next` and `previous` in another terminal control it.
     Play {
         /// Files to play, directories to search for them, and `.m3u` or `.m3u8` playlists.
         #[arg(value_name = "PATH")]
@@ -73,6 +108,9 @@ pub(crate) enum Command {
         #[arg(long, value_name = "FORMAT")]
         format: Option<String>,
     },
+
+    #[command(flatten)]
+    Control(Control),
 
     /// Print the tracks of the library that a query matches, one to a line.
     Search {

@@ -1,6 +1,5 @@
 //! One player per database.
 
-use std::ffi::OsString;
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 
@@ -9,13 +8,14 @@ use crate::error::PlayerError;
 /// An exclusive lock on `<database>.lock`, held until it is dropped.
 #[derive(Debug)]
 pub(crate) struct DatabaseLock {
+    database: PathBuf,
     _held: fs_err::File,
 }
 
 impl DatabaseLock {
     /// Takes the lock for `database`, creating the lock file if it is missing.
     pub(crate) fn acquire(database: &Path) -> Result<Self, PlayerError> {
-        let path = path_for(database);
+        let path = beside(database, ".lock");
         let lock_error = |source| PlayerError::Lock {
             path: path.clone(),
             source,
@@ -27,7 +27,10 @@ impl DatabaseLock {
             .open(&path)
             .map_err(lock_error)?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _held: file }),
+            Ok(()) => Ok(Self {
+                database: database.to_owned(),
+                _held: file,
+            }),
             Err(TryLockError::WouldBlock) => Err(PlayerError::InUse {
                 database: database.to_owned(),
             }),
@@ -36,10 +39,18 @@ impl DatabaseLock {
     }
 }
 
-/// The lock file for `database`: its file name with `.lock` appended, in the same directory.
-fn path_for(database: &Path) -> PathBuf {
+impl DatabaseLock {
+    /// The database this lock is for.
+    pub(crate) fn database(&self) -> &Path {
+        &self.database
+    }
+}
+
+/// A file that goes with `database`: its file name with `suffix` appended, in the same
+/// directory.
+pub(crate) fn beside(database: &Path, suffix: &str) -> PathBuf {
     let mut name = database.as_os_str().to_owned();
-    name.push(OsString::from(".lock"));
+    name.push(suffix);
     PathBuf::from(name)
 }
 
@@ -48,11 +59,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_lock_file_sits_beside_the_database_and_keeps_its_whole_name() {
+    fn a_file_beside_the_database_keeps_its_whole_name() {
         assert_eq!(
-            path_for(Path::new("/data/aeri/library.db")),
+            beside(Path::new("/data/aeri/library.db"), ".lock"),
             Path::new("/data/aeri/library.db.lock")
         );
-        assert_eq!(path_for(Path::new("library")), Path::new("library.lock"));
+        assert_eq!(
+            beside(Path::new("library"), ".sock"),
+            Path::new("library.sock")
+        );
     }
 }

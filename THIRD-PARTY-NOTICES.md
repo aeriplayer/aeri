@@ -8,8 +8,8 @@ The `symphonia` crates are version 0.6.1 with one fix of ours. The source they a
 
 ## Licenses
 
-- Apache License 2.0 (97)
-- MIT License (32)
+- Apache License 2.0 (99)
+- MIT License (33)
 - Unicode License v3 (21)
 - Mozilla Public License 2.0 (6)
 - ISC License (2)
@@ -1867,6 +1867,7 @@ Used by:
 - [dasp_frame 0.11.0](https://github.com/rustaudio/dasp.git)
 - [dasp_sample 0.11.0](https://github.com/rustaudio/sample.git)
 - [document-features 0.2.12](https://github.com/slint-ui/document-features)
+- [itoa 1.0.18](https://github.com/dtolnay/itoa)
 - [libc 0.2.191](https://github.com/rust-lang/libc)
 - [litrs 1.0.1](https://github.com/LukasKalbertodt/litrs)
 - [lofty 0.26.0](https://github.com/Serial-ATA/lofty-rs)
@@ -1885,6 +1886,7 @@ Used by:
 - [serde 1.0.230](https://github.com/serde-rs/serde)
 - [serde_core 1.0.230](https://github.com/serde-rs/serde)
 - [serde_derive 1.0.230](https://github.com/serde-rs/serde)
+- [serde_json 1.0.157](https://github.com/serde-rs/json)
 - [syn 3.0.10](https://github.com/dtolnay/syn)
 - [thiserror-impl 2.0.21](https://github.com/dtolnay/thiserror)
 - [thiserror 2.0.21](https://github.com/dtolnay/thiserror)
@@ -2453,6 +2455,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+```
+
+## MIT License
+
+Used by:
+
+- [zmij 1.0.23](https://github.com/dtolnay/zmij)
+
+```text
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ```
 

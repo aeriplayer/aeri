@@ -47,7 +47,7 @@ pub struct Player {
     /// writes.
     library: Library,
     /// After the library, so the lock outlives its writer.
-    _lock: Arc<DatabaseLock>,
+    lock: Arc<DatabaseLock>,
 }
 
 mod files;
@@ -240,8 +240,13 @@ impl Player {
             settings: Arc::new(settings),
             analyzer,
             library,
-            _lock: Arc::new(lock),
+            lock: Arc::new(lock),
         })
+    }
+
+    /// The database this player holds the lock of.
+    pub(crate) fn database(&self) -> &Path {
+        self.lock.database()
     }
 
     async fn request<T, C: Into<Command>>(
@@ -758,6 +763,15 @@ impl Player {
             reply,
         })
         .await
+    }
+
+    /// Pauses when playing. Does nothing when paused or stopped.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Engine`] if the engine fails to pause.
+    pub async fn pause(&self) -> Result<(), PlayerError> {
+        self.request(Command::Pause).await
     }
 
     /// Pauses when playing and resumes when paused. The player decides, so two frontends
