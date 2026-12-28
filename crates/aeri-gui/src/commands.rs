@@ -15,9 +15,9 @@ use std::task::{Context as Polling, Poll, Waker};
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
     ApplyReport, BringForward, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, FileAction,
-    FilePlan, HealthReport, Imported, Listener, Opening, PlaybackOrder, Player, PlayerError,
-    PlaylistId, QueueId, ReplayGainPlan, ReplayGainReport, Seek, SettingsChange, SettingsState,
-    Snapshot,
+    FilePlan, HealthReport, Imported, Listener, OpenTurn, Opening, PlaybackOrder, Player,
+    PlayerError, PlaylistId, QueueId, ReplayGainPlan, ReplayGainReport, Seek, SettingsChange,
+    SettingsState, Snapshot,
 };
 use aeri_script::{Format, Query, SortKey};
 use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
@@ -305,25 +305,28 @@ impl Commands {
                 let (error, made) = (error.clone(), made.clone());
                 let mut app = cx.to_async();
                 sending
-                    .lend(cx, |player| async move {
-                        let outcome = carry_out(&player, command).await;
-                        let message = match outcome {
-                            Ok(playlist) => {
-                                if playlist.is_some() {
-                                    made.update(&mut app, |made, cx| {
-                                        *made = playlist;
-                                        cx.notify();
-                                    });
+                    .lend(cx, |player| {
+                        let carried = carry_out(&player, command);
+                        async move {
+                            let outcome = carried.await;
+                            let message = match outcome {
+                                Ok(playlist) => {
+                                    if playlist.is_some() {
+                                        made.update(&mut app, |made, cx| {
+                                            *made = playlist;
+                                            cx.notify();
+                                        });
+                                    }
+                                    None
                                 }
-                                None
-                            }
-                            Err(error) => Some(chain(&error).into()),
-                        };
-                        error.update(&mut app, |error, cx| {
-                            *error = message;
-                            cx.notify();
-                        });
-                        Some(())
+                                Err(error) => Some(chain(&error).into()),
+                            };
+                            error.update(&mut app, |error, cx| {
+                                *error = message;
+                                cx.notify();
+                            });
+                            Some(())
+                        }
                     })
                     .detach();
             }),
@@ -753,7 +756,17 @@ pub(crate) enum Failed {
 }
 
 /// Carries `command` out, and returns the playlist it made for the user to name, if any.
-pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made, Failed> {
+pub(crate) fn carry_out(
+    player: &Player,
+    command: Command,
+) -> impl Future<Output = Result<Made, Failed>> + use<> {
+    // Taken in the call, not once the future runs, so that opens are done in the order sent.
+    let turn = player.open_turn();
+    let player = player.clone();
+    async move { carry(&player, turn, command).await }
+}
+
+async fn carry(player: &Player, turn: OpenTurn, command: Command) -> Result<Made, Failed> {
     let done = match command {
         Command::CreatePlaylist { name } => {
             return Ok(Some(player.create_playlist(name).await?));
@@ -806,7 +819,7 @@ pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made,
             if !paths.is_empty() {
                 let Opening {
                     left_out, outcome, ..
-                } = player.play_paths(paths).await;
+                } = player.play_paths(turn, paths).await;
                 problems.extend(left_out.iter().map(|left_out| chain(left_out)));
                 if let Err(error) = outcome {
                     problems.push(chain(&error));

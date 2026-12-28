@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId, QueueId};
+use crate::player::Modes;
 use crate::searcher::Found;
 use crate::state::Seek;
 
@@ -54,6 +55,15 @@ impl From<LibraryEvent> for Message {
     }
 }
 
+/// Sets `modes`, makes `tracks` all there is in the playlist called `play`, and starts the first.
+/// Does nothing when an open with a later `turn` has been done.
+#[derive(Debug)]
+pub(crate) struct Open {
+    pub(crate) turn: u64,
+    pub(crate) modes: Modes,
+    pub(crate) tracks: Vec<Arc<Track>>,
+}
+
 #[derive(Debug)]
 pub(crate) enum Command {
     /// Changes to the playlists and their entries.
@@ -62,11 +72,9 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         reply: Reply<()>,
     },
-    /// Makes `tracks` all there is in the playlist called `play`, and starts the first.
-    Open {
-        tracks: Vec<Arc<Track>>,
-        reply: Reply<()>,
-    },
+    /// Numbers an open: each is given a higher number than all before it.
+    TakeTurn(oneshot::Sender<u64>),
+    Open(Open, Reply<()>),
     Play(Reply<()>),
     PlayEntry {
         playlist: PlaylistId,

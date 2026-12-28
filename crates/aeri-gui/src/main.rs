@@ -173,13 +173,14 @@ fn open_shell(ready: Ready, asked: Opened, urls: UnboundedReceiver<Vec<String>>,
     settings_window::install(&models, cx);
     menu::install(App::quit, cx);
     models.commands.release_on_quit(cx);
+    // Before listening, so that what another aeri opens comes after it.
+    if asked != Opened::default() {
+        models.commands.send(Command::Open(asked), cx);
+    }
     if let Some(asked) = models.commands.listen() {
         come_forward(asked, models.error.clone(), cx);
     }
     show_layout(loaded, &models, cx);
-    if asked != Opened::default() {
-        models.commands.send(Command::Open(asked), cx);
-    }
     // What is opened while aeri runs.
     opened::follow(urls, models.commands.clone(), bring_forward, cx);
 }

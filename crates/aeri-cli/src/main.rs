@@ -15,8 +15,9 @@ use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
 use aeri_player::{
-    FileAction, HandOverError, Listener, OpenPathsError, Opening, Player, PlayerConfig,
-    PlayerError, Reached, RemoteCommand, RemoteError, RemoteOpened, RemotePlay, ReplayGainOptions,
+    FileAction, HandOverError, Listener, Modes, OpenPathsError, OpenTurn, Opening, Player,
+    PlayerConfig, PlayerError, Reached, RemoteCommand, RemoteError, RemoteOpened, RemotePlay,
+    ReplayGainOptions,
 };
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
@@ -399,9 +400,11 @@ async fn play(
 ) -> Result<()> {
     let mut playback = player.playback();
     let mut roster = player.subscribe();
+    // Before listening, so that what another aeri opens comes after these files.
+    let turn = player.open_turn();
     // Listening first, so that another aeri is answered while the files are opened.
     let _listener = listen(player);
-    start(player, files, flags).await?;
+    start(player, turn, files, flags).await?;
 
     // Keys only when a person is typing: with input piped in there is no keyboard to read.
     let (keys, mut pressed) = if io::stdin().is_terminal() {
@@ -484,22 +487,19 @@ async fn play(
 
 /// Applies the flags given and starts playing: the files, from a playlist of their own, or with
 /// none where the last session left off.
-async fn start(player: &Player, files: Vec<PathBuf>, flags: Flags) -> Result<()> {
+async fn start(player: &Player, turn: OpenTurn, files: Vec<PathBuf>, flags: Flags) -> Result<()> {
     let Flags {
         order,
         volume,
         replaygain,
     } = flags;
-    if let Some(order) = order {
-        player.set_order(order.into()).await?;
-    }
-    if let Some(db) = volume {
-        player.set_volume(Volume::from_db(db)).await?;
-    }
-    if let Some(gain) = replaygain {
-        player.set_replay_gain(gain.into()).await?;
-    }
+    let modes = Modes {
+        order: order.map(Into::into),
+        volume: volume.map(Volume::from_db),
+        replay_gain: replaygain.map(Into::into),
+    };
     if files.is_empty() {
+        player.set_modes(modes).await?;
         return match player.play().await {
             Err(error @ PlayerError::NothingToPlay) => {
                 Err(error).context("nothing to play: give some files, or scan a directory first")
@@ -507,7 +507,7 @@ async fn start(player: &Player, files: Vec<PathBuf>, flags: Flags) -> Result<()>
             result => Ok(result?),
         };
     }
-    match player.play_files(files).await {
+    match player.play_files(turn, files, modes).await {
         Err(error @ (PlayerError::CannotPlay { .. } | PlayerError::Engine(_))) => {
             Err(error).context("nothing could be played")
         }
@@ -567,7 +567,7 @@ mod tests {
             volume: None,
             replaygain: None,
         };
-        let error = start(player, Vec::new(), flags)
+        let error = start(player, player.open_turn(), Vec::new(), flags)
             .await
             .expect_err("it cannot start");
         format!("{error:?}")

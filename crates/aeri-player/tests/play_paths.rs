@@ -5,8 +5,9 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
 
+    use aeri_core::{PlaybackOrder, ReplayGainMode, Volume};
     use aeri_engine::FakeSink;
-    use aeri_player::{OpenPathsError, Player, PlayerError};
+    use aeri_player::{Modes, OpenPathsError, Player, PlayerError};
 
     fn open(directory: &Path) -> Player {
         let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
@@ -74,12 +75,14 @@ mod tests {
             .await
             .expect("runs");
 
-        let opening = player.play_paths(vec![first.clone()]).await;
+        let opening = player
+            .play_paths(player.open_turn(), vec![first.clone()])
+            .await;
         opening.outcome.expect("it plays");
         assert_eq!(heard(&player), Some(first));
 
         let opening = player
-            .play_paths(vec![directory.path().join("album")])
+            .play_paths(player.open_turn(), vec![directory.path().join("album")])
             .await;
 
         opening.outcome.expect("it plays");
@@ -98,8 +101,8 @@ mod tests {
         let player = open(directory.path());
 
         let (one, two) = tokio::join!(
-            player.play_paths(vec![first]),
-            player.play_paths(vec![second]),
+            player.play_paths(player.open_turn(), vec![first]),
+            player.play_paths(player.open_turn(), vec![second]),
         );
 
         one.outcome.expect("it plays");
@@ -115,13 +118,16 @@ mod tests {
         let first = put(directory.path(), "first.flac");
         let player = open(directory.path());
         player
-            .play_paths(vec![first.clone()])
+            .play_paths(player.open_turn(), vec![first.clone()])
             .await
             .outcome
             .expect("it plays");
 
         let opening = player
-            .play_paths(vec![directory.path().join("missing.flac")])
+            .play_paths(
+                player.open_turn(),
+                vec![directory.path().join("missing.flac")],
+            )
             .await;
 
         let refused = opening.outcome.expect_err("it is not there");
@@ -135,13 +141,13 @@ mod tests {
         let first = put(directory.path(), "first.flac");
         let player = open(directory.path());
         player
-            .play_paths(vec![first])
+            .play_paths(player.open_turn(), vec![first])
             .await
             .outcome
             .expect("it plays");
 
         let refused = player
-            .play_paths(Vec::new())
+            .play_paths(player.open_turn(), Vec::new())
             .await
             .outcome
             .expect_err("nothing was named");
@@ -161,7 +167,7 @@ mod tests {
         fs_err::write(&list, "http://example.com/stream\nfirst.flac\n").expect("written");
         let player = open(directory.path());
 
-        let opening = player.play_paths(vec![list]).await;
+        let opening = player.play_paths(player.open_turn(), vec![list]).await;
 
         opening.outcome.expect("it plays");
         assert_eq!(opening.left_out.len(), 1, "{:?}", opening.left_out);
@@ -175,7 +181,7 @@ mod tests {
         let player = open(directory.path());
 
         let refused = player
-            .play_paths(vec![directory.path().join("empty")])
+            .play_paths(player.open_turn(), vec![directory.path().join("empty")])
             .await
             .outcome
             .expect_err("it is empty");
@@ -184,6 +190,29 @@ mod tests {
             refused.to_string().starts_with("no playable files in "),
             "{refused}"
         );
+        assert_eq!(playlists(&player), []);
+    }
+
+    /// As `aeri play` with flags and no files.
+    #[tokio::test]
+    async fn modes_are_set_with_nothing_opened() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let player = open(directory.path());
+        let modes = Modes {
+            order: Some(PlaybackOrder::Shuffle),
+            volume: Some(Volume::from_db(-20.0)),
+            replay_gain: Some(ReplayGainMode::Album),
+        };
+
+        player.set_modes(modes).await.expect("they are set");
+
+        let state = player.subscribe().borrow().clone();
+        let set = Modes {
+            order: Some(state.order),
+            volume: Some(state.volume),
+            replay_gain: Some(state.replay_gain),
+        };
+        assert_eq!(set, modes);
         assert_eq!(playlists(&player), []);
     }
 }

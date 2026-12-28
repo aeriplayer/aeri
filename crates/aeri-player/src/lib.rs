@@ -83,7 +83,7 @@ pub use paths::{
     LeftOut, OpenPathsError, Opening, PathKind, PathRead, ReadPathsError, files_to_open,
     is_playlist, read_paths,
 };
-pub use player::{Exported, Imported, Player, PlayerConfig};
+pub use player::{Exported, Imported, Modes, OpenTurn, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
 pub use remote::{
     BadRequest, BringForward, Front, HandOverError, Heard, ListenError, Listener, Reached,
