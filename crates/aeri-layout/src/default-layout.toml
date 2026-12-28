@@ -16,6 +16,7 @@ children = [
         { kind = "tabs", titles = [
             "Library",
             "Genres",
+            "Queue",
             "Health",
         ], children = [
             { kind = "widget", widget = "library-tree", settings = { levels = [
@@ -23,6 +24,7 @@ children = [
                 "{album}",
             ] } },
             { kind = "widget", widget = "filter", settings = { key = "{genre}" } },
+            { kind = "widget", widget = "queue" },
             { kind = "widget", widget = "health" },
         ] },
         { kind = "widget", widget = "search" },

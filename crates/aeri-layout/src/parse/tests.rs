@@ -6,10 +6,11 @@ use super::*;
 use crate::DEFAULT_LAYOUT;
 
 /// Every id the default layout names, which the GUI's registry must also have.
-const DEFAULT_IDS: [&str; 11] = [
+const DEFAULT_IDS: [&str; 12] = [
     "library-tree",
     "filter",
     "health",
+    "queue",
     "search",
     "playlist-tabs",
     "playlist",
