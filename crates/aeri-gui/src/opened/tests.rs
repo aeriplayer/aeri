@@ -157,6 +157,8 @@ fn the_desktop_entry_offers_aeri_for_every_codec_and_for_m3u_under_the_app_id() 
         assert!(types.contains(&mime_type), "{mime_type}");
     }
     assert_eq!(entry_value(&entry, "Icon"), Some(crate::APP_ID));
+    // The window class, by which X11 desktops match a window to its entry.
+    assert_eq!(entry_value(&entry, "StartupWMClass"), Some(crate::APP_ID));
     // The chosen files, as paths, which is what `aeri-gui` takes.
     assert_eq!(entry_value(&entry, "Exec"), Some("aeri-gui %F"));
 }

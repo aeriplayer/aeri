@@ -7,4 +7,5 @@ Exec=aeri-gui %F
 Icon=io.github.aeriplayer.aeri
 Terminal=false
 Categories=AudioVideo;Audio;Player;
+StartupWMClass=io.github.aeriplayer.aeri
 MimeType=audio/flac;audio/mpeg;audio/x-mpegurl;application/vnd.apple.mpegurl;
