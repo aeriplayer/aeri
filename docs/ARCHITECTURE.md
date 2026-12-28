@@ -53,6 +53,7 @@ flowchart TD
     library -.->|events| player
     analysis -.->|events| player
     search -.->|results| player
+    settings -.->|fades| player
 ```
 
 There is no application-wide async runtime. The actors are named threads whose handles expose `async` methods any executor can await; `tokio::sync` channels are used as runtime-free primitives. How the library's threads wait on each other is the library's own design, in its rustdoc.

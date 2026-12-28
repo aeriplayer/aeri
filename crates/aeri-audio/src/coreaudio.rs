@@ -11,7 +11,6 @@
 //! so a full ring alone would look like back-pressure for ever.
 
 use std::fmt;
-use std::time::Duration;
 
 use aeri_core::StreamSpec;
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
@@ -22,7 +21,7 @@ use coreaudio::audio_unit::macos_helpers::{
 use coreaudio::audio_unit::render_callback::{Args, data};
 use coreaudio::audio_unit::{AudioUnit, Element, SampleFormat, Scope, StreamFormat};
 
-use crate::bridge::{Writer, device_bridge};
+use crate::bridge::{FadeLength, Writer, device_bridge};
 use crate::{OutputSink, SinkError};
 
 /// Plays through the system's default output device.
@@ -34,14 +33,14 @@ use crate::{OutputSink, SinkError};
 pub struct CoreAudioSink {
     stream: Option<Stream>,
     /// How long a pause or a flush takes to fade out, and a resume to fade in.
-    fade: Duration,
+    fade: FadeLength,
 }
 
 impl CoreAudioSink {
     /// A sink with no output open; [`configure`](OutputSink::configure) opens it. Pausing,
     /// resuming and flushing fade over `fade`; zero cuts.
     #[must_use]
-    pub fn new(fade: Duration) -> Self {
+    pub fn new(fade: FadeLength) -> Self {
         Self { stream: None, fade }
     }
 
@@ -115,7 +114,7 @@ impl OutputSink for CoreAudioSink {
         )
         .map_err(refused)?;
 
-        let (writer, mut renderer) = device_bridge(requested, self.fade);
+        let (writer, mut renderer) = device_bridge(requested, self.fade.clone());
         unit.set_render_callback(move |args: Args<data::Interleaved<f32>>| {
             renderer.render(args.data.buffer);
             Ok(())
@@ -217,6 +216,7 @@ fn report_kept_rate(device: u32, rate: u32, error: coreaudio::Error) {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     use aeri_core::{Channels, SampleRate};
 
@@ -251,7 +251,8 @@ mod tests {
             sample_rate: SampleRate::new(48_000).expect("non-zero"),
             channels: Channels::new(2).expect("non-zero"),
         };
-        let (writer, renderer) = device_bridge(spec, fade);
+        let fade = FadeLength::new(fade);
+        let (writer, renderer) = device_bridge(spec, fade.clone());
         let alive = Arc::new(AtomicBool::new(true));
         let stream = Stream {
             writer,

@@ -23,7 +23,7 @@ use pipewire as pw;
 use pw::spa;
 use pw::stream::{StreamFlags, StreamState};
 
-use crate::bridge::{Renderer, RingReader, Writer, device_bridge};
+use crate::bridge::{FadeLength, Renderer, RingReader, Writer, device_bridge};
 use crate::{OutputSink, SinkError};
 
 /// How long [`configure`](OutputSink::configure) waits for the stream to start.
@@ -46,14 +46,14 @@ const FLAGS: StreamFlags = StreamFlags::AUTOCONNECT
 pub struct PipeWireSink {
     stream: Option<Stream>,
     /// How long a pause or a flush takes to fade out, and a resume to fade in.
-    fade: Duration,
+    fade: FadeLength,
 }
 
 impl PipeWireSink {
     /// A sink with no output open; [`configure`](OutputSink::configure) opens it. Pausing,
     /// resuming and flushing fade over `fade`; zero cuts.
     #[must_use]
-    pub fn new(fade: Duration) -> Self {
+    pub fn new(fade: FadeLength) -> Self {
         Self { stream: None, fade }
     }
 
@@ -125,7 +125,7 @@ impl OutputSink for PipeWireSink {
             source,
         };
         let format = format_pod(requested).map_err(refused)?;
-        let (writer, renderer) = device_bridge(requested, self.fade);
+        let (writer, renderer) = device_bridge(requested, self.fade.clone());
         let (events, events_rx) = mpsc::channel();
         let (stop, stop_rx) = pw::channel::channel();
         let thread = thread::Builder::new()
@@ -429,7 +429,7 @@ mod tests {
         mpsc::Sender<Event>,
         Renderer<rtrb::Consumer<f32>>,
     ) {
-        let (writer, renderer) = device_bridge(spec(2), Duration::ZERO);
+        let (writer, renderer) = device_bridge(spec(2), FadeLength::new(Duration::ZERO));
         let (events, events_rx) = mpsc::channel();
         let (stop, _) = pw::channel::channel();
         let stream = Stream {
@@ -442,7 +442,7 @@ mod tests {
         (
             PipeWireSink {
                 stream: Some(stream),
-                fade: Duration::ZERO,
+                fade: FadeLength::new(Duration::ZERO),
             },
             events,
             renderer,
@@ -458,7 +458,12 @@ mod tests {
 
     /// `frames` stereo frames of distinct samples, already in the ring.
     fn stereo_ring(frames: u16) -> Renderer<rtrb::Consumer<f32>> {
-        let (mut writer, renderer) = bridge(rtrb::RingBuffer::new(64), 2, 0);
+        let (mut writer, renderer) = bridge(
+            rtrb::RingBuffer::new(64),
+            2,
+            spec(2).sample_rate,
+            FadeLength::new(Duration::ZERO),
+        );
         let samples: Vec<f32> = (1..=frames * 2).map(f32::from).collect();
         assert_eq!(writer.write(&samples), usize::from(frames));
         renderer
@@ -531,7 +536,7 @@ mod tests {
 
     #[test]
     fn an_unconfigured_sink_refuses_writes_and_has_nothing_to_play() {
-        let mut sink = PipeWireSink::new(Duration::ZERO);
+        let mut sink = PipeWireSink::new(FadeLength::new(Duration::ZERO));
 
         assert!(matches!(
             sink.write(&[0.0; 2]),
@@ -587,7 +592,8 @@ mod tests {
     fn a_lost_device_plays_nothing_more_even_with_fades_on() {
         for noticed_by_a_flush in [false, true] {
             let (mut sink, events, _) = streaming_sink();
-            let (writer, mut renderer) = device_bridge(spec(2), Duration::from_millis(100));
+            let (writer, mut renderer) =
+                device_bridge(spec(2), FadeLength::new(Duration::from_millis(100)));
             sink.stream.as_mut().expect("streaming").writer = writer;
             assert_eq!(sink.write(&[1.0; 8]).expect("streaming"), 4);
             renderer.render(&mut [0.0; 2]);
@@ -618,7 +624,7 @@ mod tests {
 
     #[test]
     fn the_ring_holds_a_fifth_of_a_second() {
-        let (mut writer, _renderer) = device_bridge(spec(2), Duration::ZERO);
+        let (mut writer, _renderer) = device_bridge(spec(2), FadeLength::new(Duration::ZERO));
 
         assert_eq!(writer.write(&vec![0.0; 2 * 10_000]), 9_600);
     }
@@ -694,7 +700,7 @@ mod tests {
             "the loop runs until it is stopped"
         );
 
-        let (writer, _renderer) = device_bridge(spec(2), Duration::ZERO);
+        let (writer, _renderer) = device_bridge(spec(2), FadeLength::new(Duration::ZERO));
         let (_events, events_rx) = mpsc::channel();
         drop(Stream {
             writer,

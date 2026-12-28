@@ -53,6 +53,18 @@ pub struct Settings {
     pub fallbacks: BTreeMap<String, Vec<String>>,
 }
 
+impl Settings {
+    /// How long pause, resume, stop, seek and skip take to fade.
+    pub(crate) fn fade(&self) -> Duration {
+        Duration::from_millis(self.fade_ms.into())
+    }
+
+    /// How long a track that ends by itself overlaps the next; zero is gapless.
+    pub(crate) fn crossfade(&self) -> Duration {
+        Duration::from_secs(self.crossfade_seconds.into())
+    }
+}
+
 /// The settings as a player has them now: see [`Player::settings`](crate::Player::settings).
 #[derive(Debug, Clone)]
 pub struct SettingsState {
@@ -115,18 +127,6 @@ pub(crate) struct Parsed {
     pub(crate) files: Format,
     /// The same settings, as written.
     pub(crate) values: Settings,
-}
-
-impl Parsed {
-    /// How long pause, resume, stop, seek and skip take to fade.
-    pub(crate) fn fade(&self) -> Duration {
-        Duration::from_millis(self.values.fade_ms.into())
-    }
-
-    /// How long a track that ends by itself overlaps the next; zero is gapless.
-    pub(crate) fn crossfade(&self) -> Duration {
-        Duration::from_secs(self.values.crossfade_seconds.into())
-    }
 }
 
 /// A settings file that has been read: the file, to change it, and what it says.
