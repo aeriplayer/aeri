@@ -12,7 +12,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AppContext as _, Entity, Focusable as _, KeyBinding, Modifiers, MouseButton, Pixels, Point,
-    TestAppContext, VisualTestContext, WindowOptions, open_window, point, px,
+    TestAppContext, VisualTestContext, WindowOptions, point, px,
 };
 
 use super::{TagEditor, one_line, title};
@@ -101,12 +101,9 @@ fn window_over(app: &TestAppContext, rig: Rig) -> (Rig, &mut VisualTestContext) 
         cx.observe_new::<TagEditor>(|_, _, cx| EDITOR.set(Some(cx.entity())))
             .detach();
     });
-    let (window, _) = app.update(|cx| {
-        open_window(WindowOptions::default(), cx, |window, cx| {
-            let view = cx.new(|cx| PlaylistView::new(settings, &models, window, cx));
-            cx.new(|cx| Rooted::new(view.into(), window, cx))
-        })
-        .expect("the window opens")
+    let window = crate::testing::opened(app, WindowOptions::default(), move |window, cx| {
+        let view = cx.new(|cx| PlaylistView::new(settings, &models, window, cx));
+        cx.new(|cx| Rooted::new(view.into(), window, cx))
     });
     let cx = VisualTestContext::from_window(window, app).into_mut();
     redraw(cx);

@@ -13,7 +13,7 @@ use aeri_player::{FakeSink, Player};
 use aeri_script::Format;
 use gpui_kit::{
     AppContext as _, Bounds, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions,
-    open_window, px, size,
+    px, size,
 };
 use tokio::sync::watch;
 
@@ -34,39 +34,38 @@ fn player(directory: &tempfile::TempDir) -> Player {
 
 #[gpui_kit::test]
 fn the_default_layout_builds_and_draws_in_a_window(cx: &mut TestAppContext) {
+    // The player's threads wake the models while the window opens.
+    cx.executor().allow_parking();
     cx.update(gpui_kit::init);
     let directory = tempfile::tempdir().expect("a directory");
     let player = player(&directory);
     let loaded = load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads");
-    let (window, commands) = cx.update(|cx| {
-        let models = Models::new(player, cx);
-        let (window, _) = open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1400.0), px(900.0)),
-                })),
-                ..WindowOptions::default()
-            },
-            cx,
-            |window, cx| {
-                let root = loaded.root.build(&models, window, cx);
-                cx.new(|cx| {
-                    Shell::new(
-                        root,
-                        Extent {
-                            width: 1400,
-                            height: 900,
-                        },
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .expect("the window opens");
-        (window, models.commands)
-    });
+    let models = cx.update(|cx| Models::new(player, cx));
+    let commands = models.commands.clone();
+    let window = crate::testing::opened(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1400.0), px(900.0)),
+            })),
+            ..WindowOptions::default()
+        },
+        move |window, cx| {
+            let root = loaded.root.build(&models, window, cx);
+            cx.new(|cx| {
+                Shell::new(
+                    root,
+                    Extent {
+                        width: 1400,
+                        height: 900,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
 
     cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
         .expect("the window draws");
@@ -166,6 +165,7 @@ fn a_failure_is_shown_in_a_window_titled_after_it(cx: &TestAppContext) {
     cx.update(gpui_kit::init);
 
     cx.update(|cx| open_failure(Failure::new("headline", "detail"), cx));
+    cx.run_until_parked();
 
     assert_eq!(title_of_the_window(cx).as_deref(), Some("aeri: headline"));
 }
@@ -190,6 +190,7 @@ fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: 
     };
 
     cx.update(|cx| open_shell(ready, cx));
+    cx.run_until_parked();
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 }
@@ -209,6 +210,7 @@ fn the_window_has_its_title_as_soon_as_it_opens(cx: &TestAppContext) {
     let loaded = load(DEFAULT_LAYOUT, REGISTRY, &models.fallbacks).expect("the layout loads");
 
     cx.update(|cx| show_layout(loaded, &models, cx));
+    cx.run_until_parked();
 
     assert_eq!(title_of_the_window(cx).as_deref(), Some("aeri"));
 }

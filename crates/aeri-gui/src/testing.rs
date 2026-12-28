@@ -25,9 +25,10 @@ use crate::moved::{Moved, Sources};
 use crate::tokens;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, AppContext as _, Empty, Entity, ExternalPaths, FileDropEvent, InputEvent as _,
-    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, TestAppContext, VisualTestContext, Window, WindowOptions, open_window,
+    AnyWindowHandle, App, AppContext as _, Empty, Entity, ExternalPaths, FileDropEvent,
+    InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowOptions,
+    open_window,
 };
 
 /// The format a widget test's settings give moved files.
@@ -281,6 +282,12 @@ pub(crate) fn tap(cx: &mut VisualTestContext, key: &'static str) {
 }
 
 /// Draws the window, which is when the view catches up with the models.
+/// Lets a dialog that was just opened slide to where it stays, so that what is found in it stays put.
+pub(crate) fn settle(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_secs(1));
+    redraw(cx);
+}
+
 pub(crate) fn redraw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -570,15 +577,26 @@ pub(crate) fn bind_default_keys(app: &TestAppContext) {
     app.update(|cx| crate::keys::bind(&keymap, cx).expect("the default keys are spelled right"));
 }
 
+/// The window drawing what `build` returns, once it is open.
+pub(crate) fn opened<V: Render>(
+    app: &TestAppContext,
+    options: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> AnyWindowHandle {
+    let opening = app.update(|cx| open_window(options, cx, build));
+    let (window, _) = app
+        .foreground_executor()
+        .block_test(opening)
+        .expect("the window opens");
+    window
+}
+
 /// A window holding nothing but what dialogs are opened over, with the default keys bound.
 pub(crate) fn window_showing_nothing(app: &TestAppContext) -> &mut VisualTestContext {
     bind_default_keys(app);
-    let (window, _) = app.update(|cx| {
-        open_window(WindowOptions::default(), cx, |window, cx| {
-            let view = cx.new(|_| Empty);
-            cx.new(|cx| Rooted::new(view.into(), window, cx))
-        })
-        .expect("the window opens")
+    let window = opened(app, WindowOptions::default(), |window, cx| {
+        let view = cx.new(|_| Empty);
+        cx.new(|cx| Rooted::new(view.into(), window, cx))
     });
     let cx = VisualTestContext::from_window(window, app).into_mut();
     redraw(cx);
@@ -631,7 +649,7 @@ impl Rooted {
     }
 }
 
-impl gpui_kit::Render for Rooted {
+impl Render for Rooted {
     fn render(
         &mut self,
         _: &mut Window,

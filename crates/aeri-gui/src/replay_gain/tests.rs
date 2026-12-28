@@ -9,9 +9,7 @@ use aeri_player::{FakeDecoder, Opened, open_file};
 use aeri_script::{Fallbacks, Format};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{
-    AppContext as _, TestAppContext, VisualTestContext, WindowOptions, open_window, point, px,
-};
+use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, WindowOptions, point, px};
 
 use crate::models::Models;
 use crate::testing::{
@@ -63,12 +61,9 @@ fn the_key_in_the_playlist_view_asks_about_the_tracks_selected(app: &TestAppCont
         .expect("TOML");
     let settings = PlaylistView::settings(&table, &Fallbacks::default()).expect("they read");
     let models = rig.models;
-    let (window, _) = app.update(|cx| {
-        open_window(WindowOptions::default(), cx, |window, cx| {
-            let view = cx.new(|cx| PlaylistView::new(settings, &models, window, cx));
-            cx.new(|cx| Rooted::new(view.into(), window, cx))
-        })
-        .expect("the window opens")
+    let window = crate::testing::opened(app, WindowOptions::default(), move |window, cx| {
+        let view = cx.new(|cx| PlaylistView::new(settings, &models, window, cx));
+        cx.new(|cx| Rooted::new(view.into(), window, cx))
     });
     let cx = VisualTestContext::from_window(window, app).into_mut();
     redraw(cx);
@@ -117,13 +112,10 @@ fn bench<'a>(app: &'a TestAppContext, library: Library, names: &[&str]) -> Bench
     } = library;
     let models = app.update(|cx| Models::new(player, cx));
     let held = models.clone();
-    let (window, _) = app.update(|cx| {
-        open_window(WindowOptions::default(), cx, |window, cx| {
-            let format = Format::parse("{codec}", &Fallbacks::default()).expect("a format");
-            let status = cx.new(|cx| Status::new(format, &held, window, cx));
-            cx.new(|cx| Rooted::new(status.into(), window, cx))
-        })
-        .expect("the window opens")
+    let window = crate::testing::opened(app, WindowOptions::default(), move |window, cx| {
+        let format = Format::parse("{codec}", &Fallbacks::default()).expect("a format");
+        let status = cx.new(|cx| Status::new(format, &held, window, cx));
+        cx.new(|cx| Rooted::new(status.into(), window, cx))
     });
     let cx = VisualTestContext::from_window(window, app).into_mut();
     redraw(cx);

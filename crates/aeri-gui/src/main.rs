@@ -104,9 +104,10 @@ fn show_layout(loaded: Loaded, models: &Models, cx: &mut App) {
         width: pixels(loaded.window.width),
         height: pixels(loaded.window.height),
     };
-    let opened = open_window(options(extent, cx), cx, |window, cx| {
+    let models = models.clone();
+    let opening = open_window(options(extent, cx), cx, move |window, cx| {
         tokens::follow_the_system(window).detach();
-        let root = loaded.root.build(models, window, cx);
+        let root = loaded.root.build(&models, window, cx);
         cx.new(|cx| {
             let title = loaded.title;
             let (playback, error) = (models.playback.clone(), models.error.clone());
@@ -131,20 +132,22 @@ fn show_layout(loaded: Loaded, models: &Models, cx: &mut App) {
             Shell::new(root, extent, window, cx)
         })
     });
-    if let Err(error) = opened {
-        open_failure(
-            Failure::new("aeri cannot open its window", format!("{error:#}")),
-            cx,
-        );
-    }
+    cx.spawn(async move |cx| {
+        if let Err(error) = opening.await {
+            let failure = Failure::new("aeri cannot open its window", format!("{error:#}"));
+            cx.update(|cx| open_failure(failure, cx));
+        }
+    })
+    .detach();
 }
 
 fn open_failure(failure: Failure, cx: &mut App) {
-    let _ = open_window(options(FAILURE_EXTENT, cx), cx, |window, cx| {
+    open_window(options(FAILURE_EXTENT, cx), cx, |window, cx| {
         tokens::follow_the_system(window).detach();
         window.set_window_title(&error_title(&failure.headline));
         cx.new(|_| FailureView(failure))
-    });
+    })
+    .detach();
 }
 
 #[cfg(test)]

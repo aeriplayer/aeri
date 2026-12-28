@@ -16,10 +16,7 @@ unsound      = "all"
 # vulnerabilities.
 ignore = [
     { id = "RUSTSEC-2026-0724", reason = "a real vulnerability, not an unmaintained notice: covers zbus 5 only (zbus 6 is fixed), and goes once gpui-kit no longer brings in zbus 5" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; reached through gpui-kit only" },
-    { id = "RUSTSEC-2024-0384", reason = "instant is unmaintained; reached through gpui-kit only" },
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable; reached through gpui-kit and lofty's macros" },
-    { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained; reached through gpui-kit only" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; reached through gpui-kit only" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained, folded into zbus 6; reached through gpui-kit only" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained, folded into zbus 6; reached through gpui-kit only" },
@@ -68,7 +65,7 @@ exceptions = [
     { crate = "symphonia-metadata", allow = [
         "MPL-2.0",
     ] },
-    # MPL-2.0 for two crates of the GPUI set. `cbindgen` is a build tool of `gpui-pre-apple`
+    # MPL-2.0 for two crates of the GPUI set. `cbindgen` is a build tool of `gpui_platform_apple`
     # and is never linked; `option-ext` is a small linked crate. aeri modifies neither.
     { crate = "cbindgen", allow = [
         "MPL-2.0",
@@ -111,6 +108,21 @@ deny = [
     ] },
     # Only `aeri-gui` names GPUI, and only through `gpui-kit`; the rest of the set may be
     # named by `gpui-kit` and by each other.
+    { crate = "gpui", wrappers = [
+        "gpui-base",
+        "gpui-component",
+        "gpui-kit",
+        "gpui-kit-assets",
+        "gpui_platform",
+        "gpui_platform_apple",
+        "gpui_platform_ios",
+        "gpui_platform_linux",
+        "gpui_platform_macos",
+        "gpui_platform_web",
+        "gpui_platform_windows",
+        "gpui_renderer_d3d11",
+        "gpui_renderer_wgpu",
+    ] },
     { crate = "gpui-base", wrappers = [
         "gpui-component",
         "gpui-kit",
@@ -125,6 +137,8 @@ deny = [
         "gpui-base",
         "gpui-component",
         "gpui-fast-apple",
+        "gpui-fast-d3d11",
+        "gpui-fast-ios",
         "gpui-fast-linux",
         "gpui-fast-macos",
         "gpui-fast-platform",
@@ -134,7 +148,14 @@ deny = [
         "gpui-kit",
     ] },
     { crate = "gpui-fast-apple", wrappers = [
+        "gpui-fast-ios",
         "gpui-fast-macos",
+    ] },
+    { crate = "gpui-fast-d3d11", wrappers = [
+        "gpui-fast-windows",
+    ] },
+    { crate = "gpui-fast-ios", wrappers = [
+        "gpui-fast-platform",
     ] },
     { crate = "gpui-fast-linux", wrappers = [
         "gpui-fast-platform",
@@ -172,127 +193,97 @@ deny = [
         "gpui-component",
         "gpui-kit",
     ] },
-    { crate = "gpui-pre", wrappers = [
-        "gpui-base",
-        "gpui-component",
-        "gpui-kit",
-        "gpui-kit-assets",
-        "gpui-pre-apple",
-        "gpui-pre-ios",
-        "gpui-pre-linux",
-        "gpui-pre-macos",
-        "gpui-pre-platform",
-        "gpui-pre-web",
-        "gpui-pre-wgpu",
-        "gpui-pre-windows",
-    ] },
-    { crate = "gpui-pre-apple", wrappers = [
-        "gpui-pre-ios",
-        "gpui-pre-macos",
-    ] },
-    { crate = "gpui-pre-bench-metrics", wrappers = [
-        "gpui-fast",
-        "gpui-pre",
-    ] },
-    { crate = "gpui-pre-collections", wrappers = [
-        "gpui-fast",
-        "gpui-fast-apple",
-        "gpui-fast-linux",
-        "gpui-fast-macos",
-        "gpui-fast-wgpu",
-        "gpui-fast-windows",
-        "gpui-pre",
-        "gpui-pre-apple",
-        "gpui-pre-linux",
-        "gpui-pre-macos",
-        "gpui-pre-wgpu",
-        "gpui-pre-windows",
-    ] },
-    { crate = "gpui-pre-derive-refineable", wrappers = [
-        "gpui-pre-refineable",
-    ] },
-    { crate = "gpui-pre-http-client", wrappers = [
-        "gpui-fast",
-        "gpui-fast-linux",
-        "gpui-fast-web",
-        "gpui-pre",
-        "gpui-pre-linux",
-        "gpui-pre-web",
-    ] },
-    { crate = "gpui-pre-ios", wrappers = [
-        "gpui-fast-platform",
-        "gpui-pre-platform",
-    ] },
-    { crate = "gpui-pre-linux", wrappers = [
-        "gpui-pre-platform",
-    ] },
-    { crate = "gpui-pre-macos", wrappers = [
-        "gpui-pre-platform",
+    { crate = "gpui-macros", wrappers = [
+        "gpui",
     ] },
     { crate = "gpui-pre-macros", wrappers = [
         "gpui-base",
         "gpui-component",
         "gpui-kit",
-        "gpui-pre",
     ] },
-    { crate = "gpui-pre-platform", wrappers = [
+    { crate = "gpui_bench_metrics", wrappers = [
+        "gpui",
+        "gpui-fast",
+    ] },
+    { crate = "gpui_derive_refineable", wrappers = [
+        "gpui_refineable",
+    ] },
+    { crate = "gpui_http_client", wrappers = [
+        "gpui",
+        "gpui-fast",
+        "gpui-fast-linux",
+        "gpui-fast-web",
+        "gpui_platform_linux",
+        "gpui_platform_web",
+    ] },
+    { crate = "gpui_platform", wrappers = [
         "gpui-kit",
     ] },
-    { crate = "gpui-pre-refineable", wrappers = [
+    { crate = "gpui_platform_apple", wrappers = [
+        "gpui_platform_ios",
+        "gpui_platform_macos",
+    ] },
+    { crate = "gpui_platform_ios", wrappers = [
+        "gpui_platform",
+    ] },
+    { crate = "gpui_platform_linux", wrappers = [
+        "gpui_platform",
+    ] },
+    { crate = "gpui_platform_macos", wrappers = [
+        "gpui_platform",
+    ] },
+    { crate = "gpui_platform_web", wrappers = [
+        "gpui-kit",
+        "gpui_platform",
+    ] },
+    { crate = "gpui_platform_windows", wrappers = [
+        "gpui_platform",
+    ] },
+    { crate = "gpui_refineable", wrappers = [
+        "gpui",
         "gpui-fast",
-        "gpui-pre",
     ] },
-    { crate = "gpui-pre-reqwest", wrappers = [
-        "gpui-kit-assets",
+    { crate = "gpui_renderer_d3d11", wrappers = [
+        "gpui_platform_windows",
     ] },
-    { crate = "gpui-pre-scheduler", wrappers = [
-        "gpui-pre",
-        "gpui-pre-macos",
-        "gpui-pre-web",
-        "gpui-pre-windows",
+    { crate = "gpui_renderer_wgpu", wrappers = [
+        "gpui_platform",
+        "gpui_platform_linux",
+        "gpui_platform_web",
     ] },
-    { crate = "gpui-pre-shared-string", wrappers = [
+    { crate = "gpui_scheduler", wrappers = [
+        "gpui",
+        "gpui_platform_macos",
+        "gpui_platform_web",
+        "gpui_platform_windows",
+    ] },
+    { crate = "gpui_shared_string", wrappers = [
+        "gpui",
         "gpui-fast",
-        "gpui-pre",
     ] },
-    { crate = "gpui-pre-sum-tree", wrappers = [
+    { crate = "gpui_sum_tree", wrappers = [
+        "gpui",
         "gpui-base",
         "gpui-component",
         "gpui-fast",
-        "gpui-pre",
     ] },
-    { crate = "gpui-pre-util", wrappers = [
+    { crate = "gpui_util", wrappers = [
+        "gpui",
         "gpui-fast",
         "gpui-fast-apple",
+        "gpui-fast-d3d11",
         "gpui-fast-linux",
         "gpui-fast-macos",
+        "gpui-fast-web",
         "gpui-fast-wgpu",
         "gpui-fast-windows",
-        "gpui-pre",
-        "gpui-pre-apple",
-        "gpui-pre-collections",
-        "gpui-pre-linux",
-        "gpui-pre-macos",
-        "gpui-pre-wgpu",
-        "gpui-pre-windows",
-    ] },
-    { crate = "gpui-pre-web", wrappers = [
-        "gpui-kit",
-        "gpui-pre-platform",
-    ] },
-    { crate = "gpui-pre-wgpu", wrappers = [
-        "gpui-pre-linux",
-        "gpui-pre-platform",
-        "gpui-pre-web",
-    ] },
-    { crate = "gpui-pre-windows", wrappers = [
-        "gpui-pre-platform",
-    ] },
-    { crate = "gpui-pre-ztracing", wrappers = [
-        "gpui-pre-sum-tree",
-    ] },
-    { crate = "gpui-pre-ztracing-macro", wrappers = [
-        "gpui-pre-ztracing",
+        "gpui_platform_apple",
+        "gpui_platform_linux",
+        "gpui_platform_macos",
+        "gpui_platform_web",
+        "gpui_platform_windows",
+        "gpui_renderer_d3d11",
+        "gpui_renderer_wgpu",
     ] },
 ]
 

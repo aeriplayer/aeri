@@ -1033,6 +1033,7 @@ fn resting_the_pointer_on_a_field_shows_both_values_whole(app: &TestAppContext) 
         &[("COMMENT", &after)],
     )]);
     let (_calls, cx) = harness(app, one, Answers::default());
+    crate::testing::settle(cx);
 
     let row = cx.update(|window, cx| {
         window.render_frame(cx);
