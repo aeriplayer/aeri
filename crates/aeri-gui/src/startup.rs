@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 
 use aeri_layout::{DEFAULT_KEYS, DEFAULT_LAYOUT, Keymap};
 use aeri_player::{
-    ConfigFile, LocationError, Player, PlayerConfig, PlayerError, default_database,
-    default_settings, prepare_database,
+    ConfigFile, Front, HandOverError, LocationError, Player, PlayerConfig, PlayerError, Reached,
+    RemoteError, RemotePlay, default_database, default_settings, open_or_hand_over,
+    prepare_database, remote_bring_forward, remote_play,
 };
 use aeri_script::Fallbacks;
 
@@ -46,12 +47,73 @@ pub(crate) struct Ready {
     pub(crate) keys_path: PathBuf,
 }
 
-/// Opens the player and reads the layout, or says why not.
-pub(crate) fn prepare(locations: &Locations, registry: &[WidgetEntry]) -> Result<Ready, Failure> {
+/// Opens the player, or has the aeri that is already running open `paths` and bring its window
+/// forward. `None` when that one has done it all, and why not when something is to be shown.
+/// Blocks.
+pub(crate) fn start(locations: &Locations, paths: &[PathBuf]) -> Result<Option<Player>, Failure> {
     let database =
         prepare_database(locations.database.clone()).map_err(|error| location_failure(&error))?;
-    let player = Player::open(PlayerConfig::new(database, locations.settings.clone()))
-        .map_err(|error| player_failure(&error, locations))?;
+    let config = PlayerConfig::new(database.clone(), locations.settings.clone());
+    let reached = open_or_hand_over(
+        || Player::open(config.clone()),
+        || hand_over(&database, paths),
+    );
+    match reached {
+        Ok(Reached::Here(player)) => Ok(Some(player)),
+        Ok(Reached::There((Front::Brought, _))) => Ok(None),
+        // The running one is in a terminal: with files it was given them, and they are done.
+        Ok(Reached::There((Front::NoWindow, problems))) => {
+            if paths.is_empty() {
+                Err(player_failure(&PlayerError::InUse { database }, locations))
+            } else if problems.is_empty() {
+                Ok(None)
+            } else {
+                Err(Failure::new(
+                    "aeri could not open everything",
+                    problems.join("\n"),
+                ))
+            }
+        }
+        Err(HandOverError::Open(error)) => Err(player_failure(&error, locations)),
+        Err(error @ HandOverError::Busy) => Err(Failure::new("aeri is busy", error.to_string())),
+        Err(error) => Err(Failure::new(
+            "aeri cannot reach the one that is open",
+            chain(&error),
+        )),
+    }
+}
+
+/// Has the running aeri open `paths` and bring its window forward, and returns whether it has
+/// one and what could not be opened.
+fn hand_over(database: &Path, paths: &[PathBuf]) -> Result<(Front, Vec<String>), RemoteError> {
+    let mut problems = Vec::new();
+    // With no paths it would resume, which is not asked for.
+    if !paths.is_empty() {
+        let opened = remote_play(
+            database,
+            &RemotePlay {
+                paths: paths.to_vec(),
+                order: None,
+                volume: None,
+                replay_gain: None,
+                // The track that starts is not used, and a request has to name one.
+                format: "{title}".to_owned(),
+                escape_values: false,
+            },
+        )?;
+        problems = opened.left_out;
+        problems.extend(opened.outcome.err());
+    }
+    let front = remote_bring_forward(database, &problems)?;
+    Ok((front, problems))
+}
+
+/// Reads the layout and the keys for `player`, or says why not.
+pub(crate) fn prepare(
+    locations: &Locations,
+    player: Player,
+    registry: &[WidgetEntry],
+) -> Result<Ready, Failure> {
     let loaded = read_layout(&locations.layout, registry, &player.fallbacks())?;
     let keymap = read_keymap(&locations.keys)?;
     Ok(Ready {

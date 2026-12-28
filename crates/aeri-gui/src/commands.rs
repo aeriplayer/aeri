@@ -14,12 +14,13 @@ use std::task::Poll;
 
 use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
-    ApplyReport, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, FileAction, FilePlan,
-    HealthReport, Imported, Listener, PlaybackOrder, Player, PlayerError, PlaylistId, QueueId,
-    ReplayGainPlan, ReplayGainReport, Seek, Snapshot,
+    ApplyReport, BringForward, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, FileAction,
+    FilePlan, HealthReport, Imported, Listener, Opening, PlaybackOrder, Player, PlayerError,
+    PlaylistId, QueueId, ReplayGainPlan, ReplayGainReport, Seek, Snapshot,
 };
 use aeri_script::{Format, Query, SortKey};
 use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
 
 use crate::file_drop::{self, Onto};
@@ -106,6 +107,8 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         tracks: Arc<[Arc<Track>]>,
     },
+    /// Open and play what `paths` hold, as [`Player::play_paths`] does.
+    Open { paths: Vec<PathBuf> },
     /// Add what `paths` hold, as files dropped from the file manager do.
     AddFiles { paths: Vec<PathBuf>, onto: Onto },
     /// Make an empty playlist.
@@ -622,18 +625,24 @@ impl Commands {
         (self.send)(command, cx);
     }
 
-    /// Lets other `aeri` commands control the player until it is released. Where that cannot be
-    /// done, the window does without it.
-    pub(crate) fn listen(&self) {
-        let Some(player) = self.lender.player.borrow().clone() else {
-            return;
-        };
-        match Listener::start(player) {
-            Ok(listener) => drop(self.lender.listener.replace(Some(listener))),
-            Err(error) => tracing::warn!(
-                "other aeri commands cannot control this one: {}",
-                chain(&error)
-            ),
+    /// Lets other `aeri` commands control the player until it is released, and returns where
+    /// they ask for the window to come forward. Where that cannot be done, the window does
+    /// without it.
+    pub(crate) fn listen(&self) -> Option<UnboundedReceiver<BringForward>> {
+        let player = self.lender.player.borrow().clone()?;
+        let (window, asked) = unbounded_channel();
+        match Listener::start_with_window(player, window) {
+            Ok(listener) => {
+                drop(self.lender.listener.replace(Some(listener)));
+                Some(asked)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "other aeri commands cannot control this one: {}",
+                    chain(&error)
+                );
+                None
+            }
         }
     }
 
@@ -706,7 +715,8 @@ pub(crate) enum Failed {
     /// The player refused it, or failed.
     #[error(transparent)]
     Player(#[from] PlayerError),
-    /// What a drop of files left out or could not do, each with why. The rest was done.
+    /// What opening or dropping files left out or could not do, each with why. The rest was
+    /// done.
     #[error("{}", .0.join("; "))]
     LeftOut(Vec<String>),
 }
@@ -756,6 +766,20 @@ pub(crate) async fn carry_out(player: &Player, command: Command) -> Result<Made,
                 Some(entry) => player.play_entry(playlist, *entry).await,
                 None => Ok(()),
             }
+        }
+        Command::Open { paths } => {
+            let Opening {
+                left_out, outcome, ..
+            } = player.play_paths(paths).await;
+            let mut problems: Vec<String> =
+                left_out.iter().map(|left_out| chain(left_out)).collect();
+            if let Err(error) = outcome {
+                problems.push(chain(&error));
+            }
+            if !problems.is_empty() {
+                return Err(Failed::LeftOut(problems));
+            }
+            Ok(())
         }
         Command::AddFiles { paths, onto } => {
             let problems = file_drop::add(player, paths, onto).await;

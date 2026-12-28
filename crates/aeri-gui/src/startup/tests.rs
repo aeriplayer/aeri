@@ -1,9 +1,11 @@
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use aeri_layout::DEFAULT_LAYOUT;
-use aeri_player::{ConfigEditError, LibraryError};
+use aeri_player::{BringForward, ConfigEditError, FakeSink, LibraryError, Listener};
 use aeri_script::Fallbacks;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::*;
 use crate::widgets::REGISTRY;
@@ -163,7 +165,7 @@ fn a_data_folder_that_cannot_be_made_is_a_failure_naming_it_and_the_reason() {
         keys: directory.path().join("keys.toml"),
     };
 
-    let Err(failure) = prepare(&locations, REGISTRY) else {
+    let Err(failure) = start(&locations, &[]) else {
         panic!("a file is in the way");
     };
 
@@ -178,6 +180,158 @@ fn a_data_folder_that_cannot_be_made_is_a_failure_naming_it_and_the_reason() {
         "{}",
         failure.detail
     );
+}
+
+/// An aeri that is already running, over `directory`, and listening.
+struct Running {
+    locations: Locations,
+    player: Player,
+    _listener: Listener,
+}
+
+impl Running {
+    fn start(directory: &tempfile::TempDir, window: Option<UnboundedSender<BringForward>>) -> Self {
+        let database = directory.path().join("library.db");
+        let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+        sink.observer().hold();
+        let player = Player::with_fake_sink_opening(sink, 7, &database, aeri_player::open_file)
+            .expect("the player opens");
+        let listener = window.map_or_else(
+            || Listener::start(player.clone()),
+            |window| Listener::start_with_window(player.clone(), window),
+        );
+        Self {
+            locations: Locations {
+                database,
+                settings: directory.path().join("config.toml"),
+                layout: directory.path().join("layout.toml"),
+                keys: directory.path().join("keys.toml"),
+            },
+            player,
+            _listener: listener.expect("it listens"),
+        }
+    }
+
+    /// The names of the files in the playlist called `play`.
+    fn opened(&self) -> Vec<String> {
+        let state = self.player.subscribe().borrow().clone();
+        state
+            .playlists
+            .iter()
+            .filter(|list| list.name() == "play")
+            .flat_map(|list| list.entries())
+            .filter_map(|entry| entry.track.source.file()?.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+}
+
+/// A file the player can open, as `name` in `directory`.
+fn audio(directory: &tempfile::TempDir, name: &str) -> PathBuf {
+    let from = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../aeri-library/tests/fixtures/no-tags.flac");
+    let to = directory.path().join(name);
+    fs_err::copy(from, &to).expect("the fixture is copied");
+    to
+}
+
+fn handed_over(running: &Running, paths: &[PathBuf]) {
+    match start(&running.locations, paths) {
+        Ok(None) => {}
+        Ok(Some(_)) => panic!("the database was free"),
+        Err(failure) => panic!("{}: {}", failure.headline, failure.detail),
+    }
+}
+
+fn shown(running: &Running, paths: &[PathBuf]) -> Failure {
+    match start(&running.locations, paths) {
+        Err(failure) => failure,
+        Ok(_) => panic!("nothing to show"),
+    }
+}
+
+#[test]
+fn a_second_aeri_hands_its_files_to_the_window_that_is_open() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (window, mut asked) = unbounded_channel();
+    let running = Running::start(&directory, Some(window));
+
+    handed_over(&running, &[audio(&directory, "one.flac")]);
+
+    assert_eq!(running.opened(), ["one.flac"]);
+    assert_eq!(
+        asked.try_recv(),
+        Ok(BringForward {
+            problems: Vec::new()
+        })
+    );
+}
+
+#[test]
+fn a_second_aeri_without_files_only_asks_the_window_to_come_forward() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (window, mut asked) = unbounded_channel();
+    let running = Running::start(&directory, Some(window));
+
+    handed_over(&running, &[]);
+
+    assert_eq!(running.opened(), [""; 0]);
+    assert_eq!(
+        asked.try_recv(),
+        Ok(BringForward {
+            problems: Vec::new()
+        })
+    );
+}
+
+#[test]
+fn what_could_not_be_opened_is_for_the_open_window_to_say() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (window, mut asked) = unbounded_channel();
+    let running = Running::start(&directory, Some(window));
+    let list = directory.path().join("list.m3u8");
+    audio(&directory, "one.flac");
+    fs_err::write(&list, "one.flac\nhttp://example.com/stream\n").expect("written");
+
+    handed_over(&running, &[list]);
+    handed_over(&running, &[directory.path().join("gone.flac")]);
+
+    assert_eq!(running.opened(), ["one.flac"]);
+    let left_out = asked.try_recv().expect("the first is told").problems;
+    assert!(left_out[0].contains("list.m3u8"), "{left_out:?}");
+    let failed = asked.try_recv().expect("the second is told").problems;
+    assert!(failed[0].contains("gone.flac"), "{failed:?}");
+}
+
+#[test]
+fn files_play_in_a_running_aeri_that_has_no_window() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let running = Running::start(&directory, None);
+
+    handed_over(&running, &[audio(&directory, "one.flac")]);
+
+    assert_eq!(running.opened(), ["one.flac"]);
+}
+
+#[test]
+fn with_no_window_to_say_it_in_what_could_not_be_opened_is_shown_here() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let running = Running::start(&directory, None);
+
+    let failure = shown(&running, &[directory.path().join("gone.flac")]);
+
+    assert_eq!(failure.headline, "aeri could not open everything");
+    assert!(failure.detail.contains("gone.flac"), "{}", failure.detail);
+}
+
+#[test]
+fn with_no_window_and_no_files_aeri_is_said_to_be_open_already() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let running = Running::start(&directory, None);
+
+    let failure = shown(&running, &[]);
+
+    assert_eq!(failure.headline, "aeri is already open");
 }
 
 #[test]

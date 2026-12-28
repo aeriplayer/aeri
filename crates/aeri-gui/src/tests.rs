@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use aeri_core::{PlaybackState, Source, Track};
 use aeri_layout::{DEFAULT_LAYOUT, Keymap};
-use aeri_player::{FakeSink, Player, PlayerConfig, RemoteCommand, send_command};
+use aeri_player::{BringForward, FakeSink, Player, PlayerConfig, RemoteCommand, send_command};
 use aeri_script::Format;
 use gpui_kit::{
     AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, Point, TestAppContext,
@@ -26,7 +26,7 @@ use crate::startup::Ready;
 use crate::testing::{PAUSED_AT, pause_part_way, rig, seed, stored_position};
 use crate::widgets::REGISTRY;
 use crate::widgets::text::current_track_text;
-use crate::{open_failure, open_shell, options, pixels, show_layout};
+use crate::{come_forward, open_failure, open_shell, options, pixels, show_layout};
 
 fn player(directory: &tempfile::TempDir) -> Player {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
@@ -174,6 +174,36 @@ fn a_failure_is_shown_in_a_window_titled_after_it(cx: &TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn asked_to_come_forward_the_window_is_activated_and_says_what_it_is_told(cx: &TestAppContext) {
+    let window = crate::testing::opened(cx, WindowOptions::default(), |_, cx| {
+        cx.new(|_| gpui_kit::Empty)
+    });
+    VisualTestContext::from_window(window, cx).deactivate_window();
+    assert_eq!(cx.update(|cx| cx.active_window()), None);
+    let error = cx.update(|cx| cx.new(|_| None));
+    let (ask, asked) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(|cx| come_forward(asked, error.clone(), cx));
+
+    ask.send(BringForward {
+        problems: Vec::new(),
+    })
+    .expect("it waits");
+    cx.run_until_parked();
+
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(window));
+    assert_eq!(cx.read_entity(&error, |error, _| error.clone()), None);
+
+    let problems = vec!["cannot read a".to_owned(), "cannot read b".to_owned()];
+    ask.send(BringForward { problems }).expect("it waits");
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.read_entity(&error, |error, _| error.clone()).as_deref(),
+        Some("cannot read a; cannot read b")
+    );
+}
+
+#[gpui_kit::test]
 fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: &TestAppContext) {
     cx.update(gpui_kit::init);
     let directory = tempfile::tempdir().expect("a directory");
@@ -192,7 +222,7 @@ fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: 
         keys_path: directory.path().join("keys.toml"),
     };
 
-    cx.update(|cx| open_shell(ready, cx));
+    cx.update(|cx| open_shell(ready, Vec::new(), cx));
     cx.run_until_parked();
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
@@ -224,7 +254,7 @@ fn a_window_that_cannot_open_is_shown_as_a_failure_and_the_player_is_let_go() {
         player,
     };
 
-    cx.update(|cx| open_shell(ready, cx));
+    cx.update(|cx| open_shell(ready, Vec::new(), cx));
     cx.run_until_parked();
 
     // The main window was refused, so the one that is open shows the failure.
@@ -250,7 +280,7 @@ fn open_paused(player: Player, directory: &tempfile::TempDir, cx: &TestAppContex
         keys_path: directory.path().join("keys.toml"),
         player,
     };
-    cx.update(|cx| open_shell(ready, cx));
+    cx.update(|cx| open_shell(ready, Vec::new(), cx));
 }
 
 /// Waits for the player's threads to bring the window to the title `wanted`.

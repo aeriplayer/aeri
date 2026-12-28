@@ -166,6 +166,27 @@ fn appending_adds_the_tracks_at_the_end_even_twice() {
     );
 }
 
+#[test]
+fn opened_paths_are_played_and_what_is_left_out_is_named() {
+    let library = Library::new(&[("sine.flac", "cover-embedded.flac")]);
+    let paths = vec![library.path("sine.flac")];
+    let heard = || {
+        let state = library.player.subscribe().borrow().clone();
+        let track = state.track(state.current.as_ref()?)?;
+        track.source.file().map(std::path::Path::to_path_buf)
+    };
+
+    block_on(carry_out(&library.player, Command::Open { paths })).expect("they are opened");
+
+    assert_eq!(heard(), Some(library.path("sine.flac")));
+
+    let paths = vec![library.path("gone.flac")];
+    let error = block_on(carry_out(&library.player, Command::Open { paths }))
+        .expect_err("there is no such file");
+
+    assert!(error.to_string().contains("gone.flac"), "{error}");
+}
+
 #[gpui_kit::test]
 fn a_command_that_fails_says_why(app: &TestAppContext) {
     // The answer comes from the player's threads, which the test scheduler does not run.

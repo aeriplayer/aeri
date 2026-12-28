@@ -9,7 +9,9 @@ use std::time::Duration;
 use aeri_core::{PlaybackOrder, ReplayGainMode, Volume};
 use serde::{Deserialize, Serialize};
 
-use super::{Heard, RemoteCommand, RemotePlay, RemoteRequest, RemoteStatus, VolumeChange};
+use super::{
+    BringForward, Heard, RemoteCommand, RemotePlay, RemoteRequest, RemoteStatus, VolumeChange,
+};
 use crate::state::Seek;
 
 /// A [`RemoteRequest`] as it is written.
@@ -41,6 +43,7 @@ pub(super) enum Command {
         escape_values: bool,
     },
     Queue(Vec<WirePath>),
+    Forward(Vec<String>),
 }
 
 /// A path as it is written: text where it is UTF-8, and its bytes where it is not, so that it
@@ -210,6 +213,9 @@ impl TryFrom<Command> for RemoteRequest {
             }
             Command::Queue(paths) => {
                 return Ok(Self::Queue(paths.into_iter().map(PathBuf::from).collect()));
+            }
+            Command::Forward(problems) => {
+                return Ok(Self::BringForward(BringForward { problems }));
             }
         }))
     }
