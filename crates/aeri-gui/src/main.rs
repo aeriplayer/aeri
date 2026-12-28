@@ -53,10 +53,7 @@ fn main() {
             }
         })
         .detach();
-        match Locations::resolve()
-            .map_err(|error| Failure::new("aeri cannot find its files", error.to_string()))
-            .and_then(|locations| prepare(&locations, REGISTRY))
-        {
+        match Locations::resolve().and_then(|locations| prepare(&locations, REGISTRY)) {
             Ok(ready) => open_shell(ready, cx),
             Err(failure) => open_failure(failure, cx),
         }
