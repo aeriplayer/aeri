@@ -81,9 +81,13 @@ A property is missing when it is unknown.
 **Plays.** A track counts as played once half of it, or four minutes, whichever is less, has been heard; a track of unknown length needs four minutes. Time paused and parts skipped by seeking are not heard. It is counted when the track stops being heard: at its end, on a skip or stop, when the output fails, or when aeri quits. The track playing now shows its count from before this play.
 
 - Never played is `play_count:=0`. `play_count:0` also finds 10 and 20, as `:` finds text that a value contains.
+
 - Never played has no `last_played`, so `-has:last_played` finds those too.
+
 - `last_played` is a date: `year`, `month` and `day` read it, and `last_played:2026-12` finds tracks last played in that month.
+
 - `sort:last_played` orders by when the plays happened, so turning the clocks back does not reorder them. A sort format with text around it, such as `[{last_played}]`, orders by the local time as written. A change of time zone shows after a restart.
+
 - Columns for `layout.toml`:
 
   ```toml
