@@ -151,6 +151,36 @@ fn the_layout_sits_beside_the_settings() {
 }
 
 #[test]
+fn a_data_folder_that_cannot_be_made_is_a_failure_naming_it_and_the_reason() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = directory.path().join("file");
+    fs_err::write(&file, b"").expect("a file");
+    let data = file.join("aeri");
+    let locations = Locations {
+        database: data.join("library.db"),
+        settings: directory.path().join("config.toml"),
+        layout: directory.path().join("layout.toml"),
+        keys: directory.path().join("keys.toml"),
+    };
+
+    let Err(failure) = prepare(&locations, REGISTRY) else {
+        panic!("a file is in the way");
+    };
+
+    assert_eq!(failure.headline, "aeri cannot find its files");
+    assert!(
+        failure.detail.contains(&data.display().to_string()),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        failure.detail.contains("Not a directory"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
 fn another_aeri_holding_the_database_is_said_in_plain_words_with_its_path() {
     let locations = Locations {
         database: PathBuf::from("/data/aeri/library.db"),
