@@ -108,6 +108,10 @@ pub(crate) enum Command {
         volume: Volume,
         reply: Reply<()>,
     },
+    StepVolume {
+        delta_db: f32,
+        reply: Reply<()>,
+    },
     SetReplayGain {
         mode: ReplayGainMode,
         reply: Reply<()>,

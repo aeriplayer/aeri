@@ -31,6 +31,7 @@ use crate::plays;
 use crate::searcher::{Found, Request, Searcher};
 use crate::sequence::{Dropped, Sequence, newest_of};
 use crate::state::{PlayerState, ResumePoint, Seek};
+use crate::volume::step_volume;
 
 /// The most slot offers kept while the engine has not said what became of them. One older
 /// than that could be in flight only if this thread were that many messages behind.
@@ -1060,8 +1061,11 @@ impl Actor {
                 }
             }
             Command::SetVolume { volume, reply } => {
-                self.volume = volume;
-                let result = block_on(self.engine.set_volume(volume)).map_err(Into::into);
+                let result = self.set_volume(volume);
+                self.answer(reply, result);
+            }
+            Command::StepVolume { delta_db, reply } => {
+                let result = self.set_volume(step_volume(self.volume, delta_db));
                 self.answer(reply, result);
             }
             Command::SetReplayGain { mode, reply } => {
@@ -1127,6 +1131,11 @@ impl Actor {
             Some(Transport::Paused) | None => Ok(()),
             Some(_) => block_on(self.engine.pause()).map_err(Into::into),
         }
+    }
+
+    fn set_volume(&mut self, volume: Volume) -> Result<(), PlayerError> {
+        self.volume = volume;
+        block_on(self.engine.set_volume(volume)).map_err(Into::into)
     }
 
     fn toggle_pause(&mut self) -> Result<(), PlayerError> {

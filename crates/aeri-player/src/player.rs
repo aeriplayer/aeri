@@ -972,6 +972,18 @@ impl Player {
             .await
     }
 
+    /// Raises the output volume by `delta_db` decibels, or lowers it when negative, as
+    /// [`step_volume`](crate::step_volume) does. The player decides the new volume, so steps
+    /// that overlap all count.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Engine`] if the engine has exited.
+    pub async fn step_volume(&self, delta_db: f32) -> Result<(), PlayerError> {
+        self.request(|reply| Command::StepVolume { delta_db, reply })
+            .await
+    }
+
     /// Chooses which `ReplayGain` value is applied.
     ///
     /// # Errors
