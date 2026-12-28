@@ -23,7 +23,7 @@ use aeri_script::SortKey;
 use fastrand::Rng;
 
 use crate::error::SequenceError;
-use crate::ids::{EntryId, Ids, Item, PlaylistId, Position, Queued, Upcoming};
+use crate::ids::{EntryId, Ids, Item, PlaylistId, Position, QueueId, Queued, Upcoming};
 use crate::playlist::{Entry, Fill, Playlist};
 use crate::shuffle::Shuffle;
 
@@ -1086,6 +1086,12 @@ impl Sequence {
     fn push_queued(&mut self, item: Item) {
         let id = self.ids.next_queued();
         self.queue.push_back(Queued { id, item });
+    }
+
+    /// Takes these places out of the queue. One that has gone is ignored, and the playlists and
+    /// the order stay as they are.
+    pub fn remove_queued(&mut self, places: &HashSet<QueueId>) {
+        self.queue.retain(|queued| !places.contains(&queued.id));
     }
 
     /// Gives each track queued or current on its own the one `newer` answers with for it. Says

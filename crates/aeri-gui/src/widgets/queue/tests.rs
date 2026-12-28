@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::PlaybackState;
-use aeri_player::{PlayerState, Queued, Seek};
+use aeri_player::{PlayerState, QueueId, Queued, Seek};
 use aeri_script::Fallbacks;
 use gpui_kit::{
     AppContext as _, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
@@ -180,12 +180,11 @@ fn the_menu_of_a_row_queues_it(app: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_arrows_seek_and_nothing_removes_or_plays_a_row(app: &mut TestAppContext) {
+fn the_arrows_seek(app: &mut TestAppContext) {
     let (harness, cx) = harness(app, queued(), "");
     click(cx, row(0));
 
-    cx.simulate_keystrokes("right left delete enter");
-    press(cx, row(0), Modifiers::none(), 2);
+    cx.simulate_keystrokes("right left");
 
     assert_eq!(
         harness.sent(),
@@ -194,6 +193,80 @@ fn the_arrows_seek_and_nothing_removes_or_plays_a_row(app: &mut TestAppContext) 
             Command::Seek(Seek::Back(Duration::from_secs(5))),
         ]
     );
+}
+
+/// The places of `state`'s queue.
+fn places(state: &PlayerState) -> Vec<QueueId> {
+    state.queue.iter().map(|queued| queued.id).collect()
+}
+
+#[gpui_kit::test]
+fn delete_removes_the_selected_places(app: &mut TestAppContext) {
+    let state = queued();
+    let places = places(&state);
+    let (harness, cx) = harness(app, state, "");
+    click(cx, row(2));
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    press(cx, row(0), secondary, 1);
+
+    cx.simulate_keystrokes("delete");
+
+    let places = vec![places[0], places[2]];
+    assert_eq!(harness.sent(), [Command::RemoveQueued { places }]);
+}
+
+#[gpui_kit::test]
+fn delete_with_nothing_selected_sends_nothing(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, queued(), "");
+    click(cx, row(0));
+    publish(&harness, cx, play_front);
+
+    cx.simulate_keystrokes("delete enter");
+
+    assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_row_removes_it(app: &mut TestAppContext) {
+    let state = queued();
+    let places = vec![places(&state)[2]];
+    let (harness, cx) = harness(app, state, "");
+    let at = row(2);
+
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    // The last item of the menu.
+    for key in ["up", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+    }
+
+    assert_eq!(harness.sent(), [Command::RemoveQueued { places }]);
+}
+
+#[gpui_kit::test]
+fn enter_plays_the_focused_place(app: &mut TestAppContext) {
+    let state = queued();
+    let place = places(&state)[1];
+    let (harness, cx) = harness(app, state, "");
+    click(cx, row(0));
+
+    cx.simulate_keystrokes("down enter");
+
+    assert_eq!(harness.sent(), [Command::PlayQueued { place }]);
+}
+
+#[gpui_kit::test]
+fn a_double_click_plays_the_row(app: &mut TestAppContext) {
+    let state = queued();
+    let place = places(&state)[2];
+    let (harness, cx) = harness(app, state, "");
+
+    press(cx, row(2), Modifiers::none(), 1);
+    press(cx, row(2), Modifiers::none(), 2);
+
+    assert_eq!(harness.sent(), [Command::PlayQueued { place }]);
 }
 
 #[gpui_kit::test]

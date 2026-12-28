@@ -9,7 +9,7 @@ use aeri_script::{Query, SortKey};
 use tokio::sync::oneshot;
 
 use crate::error::PlayerError;
-use crate::ids::{EntryId, PlaylistId};
+use crate::ids::{EntryId, PlaylistId, QueueId};
 use crate::searcher::Found;
 use crate::state::Seek;
 
@@ -79,6 +79,14 @@ pub(crate) enum Command {
     },
     EnqueueTracks {
         tracks: Vec<Arc<Track>>,
+        reply: Reply<()>,
+    },
+    PlayQueued {
+        place: QueueId,
+        reply: Reply<()>,
+    },
+    RemoveQueued {
+        places: Vec<QueueId>,
         reply: Reply<()>,
     },
     SetOrder {

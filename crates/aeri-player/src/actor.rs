@@ -7,7 +7,7 @@
 //! only when they differ. A track that fails is skipped; after as many failures in a row as the
 //! playlist has entries, the player stops and reports the error.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -44,8 +44,23 @@ struct Offer {
     /// It is not yet known in the slot.
     place: Option<EntryId>,
     /// The place in the queue the item comes from.
-    queued: Option<QueueId>,
+    queued: Option<Place>,
     track: Arc<Track>,
+}
+
+/// The place in the queue an offer comes from. It has left the sequence's queue once the engine
+/// takes the offer, and returns to it if playback stops before the track is heard.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    id: QueueId,
+    /// Taken out of the queue by the user, so it does not return.
+    removed: bool,
+}
+
+impl From<QueueId> for Place {
+    fn from(id: QueueId) -> Self {
+        Self { id, removed: false }
+    }
 }
 
 /// How the first track of a start relates to the order and the queue.
@@ -311,15 +326,15 @@ impl Actor {
         }
     }
 
-    /// The queued items ahead of the track heard, first to play first. An entry removed since
-    /// is not one.
+    /// The queued items ahead of the track heard, first to play first. An entry or a place
+    /// removed since is not one.
     fn unheard(&self) -> impl DoubleEndedIterator<Item = Queued> + '_ {
         self.ahead
             .iter()
             .filter(|offer| self.track_at(&offer.item).is_some())
             .filter_map(|offer| {
                 Some(Queued {
-                    id: offer.queued?,
+                    id: offer.queued.filter(|place| !place.removed)?.id,
                     item: offer.item.clone(),
                 })
             })
@@ -793,6 +808,18 @@ impl Actor {
         self.answer(reply, result.map_err(PlayerError::from));
     }
 
+    fn remove_queued(&mut self, places: Vec<QueueId>, reply: Reply<()>) {
+        let places: HashSet<QueueId> = places.into_iter().collect();
+        self.sequence.remove_queued(&places);
+        // The engine may have taken one of them already, or still take it from the slot.
+        let offers = self.offers.iter_mut().chain(&mut self.ahead);
+        for place in offers.filter_map(|offer| offer.queued.as_mut()) {
+            place.removed |= places.contains(&place.id);
+        }
+        self.refill();
+        self.answer(reply, Ok(()));
+    }
+
     fn move_before(
         &mut self,
         playlist: PlaylistId,
@@ -952,6 +979,7 @@ impl Actor {
                     Ok(())
                 });
             }
+            Command::RemoveQueued { places, reply } => self.remove_queued(places, reply),
             Command::SetOrder { order, reply } => self.edited(reply, |sequence| {
                 sequence.set_order(order);
                 Ok(())
@@ -970,6 +998,10 @@ impl Actor {
                 reply,
             } => {
                 let result = self.begin(Position { playlist, entry }.into(), true);
+                self.answer(reply, result);
+            }
+            Command::PlayQueued { place, reply } => {
+                let result = self.play_queued(place);
                 self.answer(reply, result);
             }
             Command::Pause(reply) => {
@@ -1052,6 +1084,18 @@ impl Actor {
             playlist: list.id(),
             entry: list.entries().first()?.id,
         })
+    }
+
+    /// Starts what is queued at `place`, counting from what is being heard, so that a place
+    /// taken and not yet heard can still be named. One that has gone is ignored.
+    fn play_queued(&mut self, place: QueueId) -> Result<(), PlayerError> {
+        let as_heard = self.sequence_as_heard();
+        let sequence = as_heard.as_ref().unwrap_or(&self.sequence);
+        let found = sequence.queue().find(|queued| queued.id == place);
+        let Some(queued) = found else {
+            return Ok(());
+        };
+        self.begin(queued.into(), false)
     }
 
     fn pause(&self) -> Result<(), PlayerError> {
@@ -1178,7 +1222,7 @@ impl Actor {
             let offer = Offer {
                 item: item.clone(),
                 place: self.sequence.cursor(),
-                queued: next.queued,
+                queued: next.queued.map(Place::from),
                 track: fresh(&track),
             };
             let started = if from.is_zero() {
@@ -1263,7 +1307,7 @@ impl Actor {
                     let offer = Offer {
                         item: next.item.clone(),
                         place: None,
-                        queued: next.queued,
+                        queued: next.queued.map(Place::from),
                         track: fresh(&track),
                     };
                     let handed = Arc::clone(&offer.track);
@@ -1339,7 +1383,7 @@ impl Actor {
     fn move_past(&mut self, mut offer: Offer) {
         self.sequence.take(Upcoming {
             item: offer.item.clone(),
-            queued: offer.queued,
+            queued: offer.queued.map(|place| place.id),
         });
         offer.place = self.sequence.cursor();
         self.ahead.push_back(offer);

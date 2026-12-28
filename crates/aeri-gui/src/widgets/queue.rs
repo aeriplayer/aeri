@@ -22,7 +22,8 @@ use serde::Deserialize;
 
 use super::add_to::Destination;
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows};
-use crate::actions::AddToQueue;
+use crate::actions::{Activate, AddToQueue, RemoveSelected};
+use crate::commands::Command;
 use crate::models::Models;
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
@@ -102,6 +103,27 @@ impl QueueView {
             .filter_map(|at| state.track(&self.shown.get(at)?.item))
     }
 
+    fn activate(&mut self, _: &Activate, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        if let Some(focus) = self.selection.focus() {
+            self.activate_at(focus, cx);
+        }
+    }
+
+    fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let places: Vec<_> = self
+            .selection
+            .positions()
+            .filter_map(|at| Some(self.shown.get(at)?.id))
+            .collect();
+        if !places.is_empty() {
+            self.models
+                .commands
+                .send(Command::RemoveQueued { places }, cx);
+        }
+    }
+
     /// Queues the selected tracks once more, by file: the rows can come from several playlists
     /// or none.
     fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
@@ -133,8 +155,11 @@ impl QueueView {
                     cx,
                 );
                 Some(
-                    row.context_menu(|menu, _, _| track_rows::menu_items(menu))
-                        .into_any_element(),
+                    row.context_menu(|menu, _, _| {
+                        track_rows::menu_items(menu)
+                            .menu("Remove from queue", Box::new(RemoveSelected))
+                    })
+                    .into_any_element(),
                 )
             })
             .collect()
@@ -188,6 +213,13 @@ impl TrackRows for QueueView {
     fn models(&self) -> &Models {
         &self.models
     }
+
+    fn activate_at(&self, position: usize, cx: &mut App) {
+        if let Some(queued) = self.shown.get(position) {
+            let command = Command::PlayQueued { place: queued.id };
+            self.models.commands.send(command, cx);
+        }
+    }
 }
 
 impl Render for QueueView {
@@ -220,6 +252,8 @@ impl Render for QueueView {
             .size_full()
             .flex()
             .flex_col()
+            .on_action(cx.listener(Self::activate))
+            .on_action(cx.listener(Self::remove_selected))
             .on_action(cx.listener(Self::add_to_queue))
             .child(header)
             .child(body)
