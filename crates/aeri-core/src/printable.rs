@@ -18,3 +18,15 @@ impl fmt::Display for Printable<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_characters_are_escaped_and_everything_else_is_left_as_it_is() {
+        let shown = Printable("Sigur Rós — \x1b[31m\ta\nb\u{9b}").to_string();
+
+        assert_eq!(shown, "Sigur Rós — \\u{1b}[31m\\ta\\nb\\u{9b}");
+    }
+}
