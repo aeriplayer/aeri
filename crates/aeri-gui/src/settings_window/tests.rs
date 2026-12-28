@@ -1,0 +1,544 @@
+//! The settings window over a real player and a real settings file.
+
+use std::cell::Cell;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use aeri_player::{FakeSink, Player, Settings};
+use gpui_kit::component::GlobalState;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Empty, Entity, Focusable as _, OwnedMenuItem, TestAppContext,
+    VisualTestContext, WindowOptions,
+};
+
+use super::{Key, Opened, SettingsView};
+use crate::actions::{OpenSettings, Quit};
+use crate::models::Models;
+use crate::testing::{bind_default_keys, click_id, opened, redraw};
+use crate::{menu, tokens};
+
+/// aeri's main window stood in for by an empty one, over a real player, with what the settings
+/// window needs installed as aeri installs it.
+struct Aeri<'a> {
+    app: &'a TestAppContext,
+    models: Models,
+    main: AnyWindowHandle,
+    quit: Rc<Cell<bool>>,
+    settings: PathBuf,
+    _directory: tempfile::TempDir,
+}
+
+impl<'a> Aeri<'a> {
+    fn new(app: &'a TestAppContext) -> Self {
+        Self::over(app, None)
+    }
+
+    /// With `config` in the settings file, when there is one to put there.
+    fn over(app: &'a TestAppContext, config: Option<&str>) -> Self {
+        // The player's threads answer, which the test scheduler does not run.
+        app.executor().allow_parking();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            tokens::install(cx);
+            cx.on_window_closed(super::window_closed).detach();
+        });
+        bind_default_keys(app);
+        let directory = tempfile::tempdir().expect("a directory");
+        let settings = directory.path().join("config.toml");
+        if let Some(config) = config {
+            fs_err::write(&settings, config).expect("written");
+        }
+        let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+        let player = Player::with_fake_sink_and_settings(
+            sink,
+            7,
+            &directory.path().join("library.db"),
+            &settings,
+        )
+        .expect("the player opens");
+        let quit = Rc::new(Cell::new(false));
+        let asked = Rc::clone(&quit);
+        let models = app.update(|cx| {
+            let models = Models::new(player, cx);
+            super::install(&models, cx);
+            menu::install(move |_| asked.set(true), cx);
+            models.commands.release_on_quit(cx);
+            models
+        });
+        let main = opened(app, WindowOptions::default(), |_, cx| cx.new(|_| Empty));
+        Self {
+            app,
+            models,
+            main,
+            quit,
+            settings,
+            _directory: directory,
+        }
+    }
+
+    fn file(&self) -> String {
+        fs_err::read_to_string(&self.settings).expect("it reads")
+    }
+
+    /// Runs the app until `done`, which the player's threads have a part in.
+    fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.app.run_until_parked();
+            if done() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "never: {what}");
+            std::thread::yield_now();
+        }
+    }
+
+    fn view(&self) -> Option<Entity<SettingsView>> {
+        self.app.update(|cx| match cx.try_global::<Opened>() {
+            Some(Opened::Yes(_, view)) => view.upgrade(),
+            _ => None,
+        })
+    }
+
+    /// Asks for the settings from the main window, and returns theirs once it is drawn.
+    fn open(&self) -> &'a mut VisualTestContext {
+        let mut main = VisualTestContext::from_window(self.main, self.app);
+        main.dispatch_action(OpenSettings);
+        self.settings_window()
+    }
+
+    /// The settings window, once it is open and drawn.
+    fn settings_window(&self) -> &'a mut VisualTestContext {
+        self.until("the settings open", || self.view().is_some());
+        let window = self.app.update(|cx| match cx.try_global::<Opened>() {
+            Some(Opened::Yes(window, _)) => *window,
+            _ => unreachable!("it has just been seen open"),
+        });
+        let cx = VisualTestContext::from_window(window, self.app).into_mut();
+        cx.update(|window, _| window.activate_window());
+        redraw(cx);
+        cx
+    }
+
+    /// What the box of `key` holds.
+    fn text(&self, key: Key) -> String {
+        let view = self.view().expect("the settings are open");
+        self.app.update(|cx| {
+            let input = &view.read(cx).fields[key as usize].input;
+            input.read(cx).value().to_string()
+        })
+    }
+
+    fn mistake(&self, key: Key) -> Option<String> {
+        let view = self.view().expect("the settings are open");
+        self.app.update(|cx| {
+            let mistake = view.read(cx).fields[key as usize].mistake.as_ref();
+            mistake.map(ToString::to_string)
+        })
+    }
+
+    fn notice(&self) -> Option<String> {
+        let view = self.view().expect("the settings are open");
+        self.app
+            .update(|cx| view.read(cx).notice.as_ref().map(ToString::to_string))
+    }
+
+    /// Replaces what the box of `key` holds with `text`, by typing.
+    fn type_into(&self, cx: &mut VisualTestContext, key: Key, text: &str) {
+        show(cx, key);
+        let view = self.view().expect("the settings are open");
+        cx.update(|window, cx| {
+            let input = view.read(cx).fields[key as usize].input.clone();
+            input.focus_handle(cx).focus(window, cx);
+        });
+        redraw(cx);
+        cx.simulate_keystrokes(&crate::keys::spelled("secondary-a"));
+        cx.simulate_input(text);
+        redraw(cx);
+    }
+
+    /// Waits until the file has `line`.
+    fn until_file_has(&self, line: &str) {
+        self.until(line, || self.file().contains(line));
+    }
+}
+
+/// Turns to the page `key` is on.
+fn show(cx: &mut VisualTestContext, key: Key) {
+    let page = if key == Key::FilesFormat {
+        "Files"
+    } else {
+        "Playback"
+    };
+    click_label(cx, page);
+}
+
+fn click_label(cx: &mut VisualTestContext, label: &'static str) {
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    let at = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label(label).bounds().center()
+    });
+    crate::testing::click(cx, at);
+    redraw(cx);
+}
+
+fn texts(cx: &mut VisualTestContext) -> Vec<String> {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .filter(|text| text.visible())
+            .map(|text| text.text().to_owned())
+            .collect()
+    })
+}
+
+fn shows(cx: &mut VisualTestContext, part: &str) -> bool {
+    texts(cx).iter().any(|text| text.contains(part))
+}
+
+#[gpui_kit::test]
+fn each_setting_changed_in_the_window_is_then_in_the_file(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+
+    aeri.type_into(cx, Key::Fade, "90");
+    aeri.until_file_has("fade_ms = 90");
+    aeri.type_into(cx, Key::Crossfade, "4");
+    aeri.until_file_has("crossfade_seconds = 4");
+    aeri.type_into(cx, Key::FilesFormat, "{album}/{title}");
+    cx.simulate_keystrokes("enter");
+
+    aeri.until_file_has("{album}/{title}");
+    assert_eq!(aeri.text(Key::Fade), "90");
+}
+
+#[gpui_kit::test]
+fn a_setting_that_waits_for_a_restart_says_so(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    assert!(!shows(cx, "Takes effect when aeri is started again"));
+
+    aeri.type_into(cx, Key::Fade, "90");
+    aeri.until_file_has("fade_ms = 90");
+
+    aeri.until("the note", || {
+        redraw(cx);
+        shows(cx, "Takes effect when aeri is started again")
+    });
+}
+
+#[gpui_kit::test]
+fn each_setting_can_be_put_back_to_its_default(app: &TestAppContext) {
+    let aeri = Aeri::over(
+        app,
+        Some("[files]\nformat = \"{title}\"\n[playback]\nfade_ms = 10\ncrossfade_seconds = 3\n"),
+    );
+    let cx = aeri.open();
+
+    click_id(cx, "reset-fade");
+    aeri.until_file_has("fade_ms = 120");
+    click_id(cx, "reset-crossfade");
+    aeri.until_file_has("crossfade_seconds = 0");
+    show(cx, Key::FilesFormat);
+    click_id(cx, "reset-format");
+
+    aeri.until_file_has(&Settings::default().files_format);
+}
+
+#[gpui_kit::test]
+fn a_number_out_of_range_shows_the_range_and_is_not_saved(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+
+    aeri.type_into(cx, Key::Crossfade, "1.5");
+
+    assert_eq!(
+        aeri.mistake(Key::Crossfade).as_deref(),
+        Some("A whole number from 0 to 12")
+    );
+    // Only the digit typed before the point was a number.
+    aeri.until_file_has("crossfade_seconds = 1");
+}
+
+#[gpui_kit::test]
+fn a_format_with_a_mistake_shows_it_and_is_not_saved(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    let before = aeri.file();
+
+    aeri.type_into(cx, Key::FilesFormat, "{album");
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+
+    let mistake = aeri.mistake(Key::FilesFormat).expect("a mistake");
+    assert!(shows(cx, &mistake), "{mistake}");
+    assert_eq!(aeri.file(), before);
+}
+
+#[gpui_kit::test]
+fn a_half_typed_format_is_not_saved_until_it_is_done_with(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    let before = aeri.file();
+
+    aeri.type_into(cx, Key::FilesFormat, "{title}");
+    // A change made after it has been answered, so the thread has seen what was sent before.
+    aeri.type_into(cx, Key::Fade, "90");
+    assert!(
+        !aeri.file().contains("format = \"{title}\""),
+        "not left yet"
+    );
+    assert!(before.contains("format"));
+
+    // Leaving the box, which turning to the other page did, saves it.
+    aeri.until_file_has("format = \"{title}\"");
+}
+
+#[gpui_kit::test]
+fn closing_the_window_saves_the_format_typed(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    aeri.type_into(cx, Key::FilesFormat, "{album}");
+
+    assert!(cx.simulate_close());
+
+    aeri.until_file_has("format = \"{album}\"");
+}
+
+#[gpui_kit::test]
+fn quitting_saves_the_format_typed(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    aeri.type_into(cx, Key::FilesFormat, "{album}");
+
+    // What quitting runs, before the process ends.
+    app.update(gpui_kit::App::shutdown);
+
+    assert!(aeri.file().contains("format = \"{album}\""));
+}
+
+#[gpui_kit::test]
+fn asking_twice_gives_one_window(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let mut main = VisualTestContext::from_window(aeri.main, app);
+
+    // Twice before the first is there, and once when it is.
+    main.update(|window, cx| {
+        window.dispatch_action(Box::new(OpenSettings), cx);
+        window.dispatch_action(Box::new(OpenSettings), cx);
+    });
+    let cx = aeri.settings_window();
+    cx.dispatch_action(OpenSettings);
+    app.run_until_parked();
+
+    assert_eq!(app.update(|cx| cx.windows().len()), 2);
+}
+
+#[gpui_kit::test]
+fn a_window_that_was_closed_opens_again(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    cx.update(|window, _| window.remove_window());
+    app.run_until_parked();
+    assert!(aeri.view().is_none());
+
+    aeri.open();
+
+    assert_eq!(app.update(|cx| cx.windows().len()), 2);
+}
+
+#[gpui_kit::test]
+fn closing_the_main_window_leaves_none(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    aeri.open();
+
+    app.update(|cx| {
+        aeri.main
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("it is open");
+    });
+    app.run_until_parked();
+
+    assert_eq!(app.update(|cx| cx.windows().len()), 0);
+}
+
+#[gpui_kit::test]
+fn the_keys_open_the_settings_and_quit_from_a_text_box_too(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    show(cx, Key::FilesFormat);
+    let view = aeri.view().expect("open");
+    cx.update(|window, cx| {
+        let input = view.read(cx).fields[Key::FilesFormat as usize]
+            .input
+            .clone();
+        input.focus_handle(cx).focus(window, cx);
+    });
+    redraw(cx);
+
+    cx.simulate_keystrokes(&crate::keys::spelled("secondary-q"));
+
+    assert!(aeri.quit.get());
+}
+
+#[gpui_kit::test]
+fn the_menus_hold_settings_and_quit_for_the_system_and_the_row(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let names = |menus: &[gpui_kit::OwnedMenu]| -> Vec<String> {
+        let items = menus.iter().flat_map(|menu| &menu.items);
+        items
+            .filter_map(|item| match item {
+                OwnedMenuItem::Action { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let system = app.update(|cx| cx.get_menus()).expect("set");
+    let row = app.update(|cx| GlobalState::global(cx).app_menus().to_vec());
+
+    assert_eq!(names(&system), ["Settings…", "Quit aeri"]);
+    assert_eq!(names(&row), ["Settings…", "Quit aeri"]);
+    drop(aeri);
+}
+
+#[gpui_kit::test]
+fn the_row_of_menus_opens_the_settings(app: &TestAppContext) {
+    use gpui_kit::component::menu::AppMenuBar;
+
+    let aeri = Aeri::new(app);
+    let row = opened(app, WindowOptions::default(), |_, cx| AppMenuBar::new(cx));
+    let mut cx = VisualTestContext::from_window(row, app);
+    redraw(&mut cx);
+
+    click_label(&mut cx, "aeri");
+    click_label(&mut cx, "Settings…");
+
+    aeri.settings_window();
+}
+
+#[gpui_kit::test]
+fn an_outside_edit_shows_when_the_window_regains_focus(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    cx.deactivate_window();
+    let edited = aeri.file().replace("fade_ms = 120", "fade_ms = 30");
+    fs_err::write(&aeri.settings, edited).expect("written");
+
+    cx.update(|window, _| window.activate_window());
+
+    aeri.until("the edit shows", || {
+        redraw(cx);
+        aeri.text(Key::Fade) == "30"
+    });
+}
+
+#[gpui_kit::test]
+fn a_save_onto_a_file_changed_outside_shows_the_files_values(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    // Answered after the reload made on opening, which would else take the edit in.
+    aeri.type_into(cx, Key::Fade, "8");
+    aeri.until_file_has("fade_ms = 8");
+    let edited = aeri
+        .file()
+        .replace("crossfade_seconds = 0", "crossfade_seconds = 7");
+    fs_err::write(&aeri.settings, &edited).expect("written");
+
+    aeri.type_into(cx, Key::Fade, "9");
+
+    aeri.until("the file's values show", || {
+        redraw(cx);
+        aeri.text(Key::Fade) == "8" && aeri.text(Key::Crossfade) == "7"
+    });
+    assert_eq!(aeri.file(), edited);
+    let notice = aeri.notice().expect("it says so");
+    assert!(notice.contains("changed outside aeri"), "{notice}");
+}
+
+#[gpui_kit::test]
+fn a_save_that_fails_says_why_and_puts_the_number_back(app: &TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    let directory = aeri.settings.parent().expect("a directory");
+    let allow = |mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        fs_err::set_permissions(directory, permissions).expect("set");
+    };
+    allow(0o500);
+
+    aeri.type_into(cx, Key::Fade, "9");
+
+    aeri.until("the failure shows", || {
+        redraw(cx);
+        aeri.notice().is_some() && aeri.text(Key::Fade) == "120"
+    });
+    allow(0o700);
+    let notice = aeri.notice().expect("seen");
+    assert!(notice.contains("cannot write"), "{notice}");
+    assert!(shows(cx, "Not saved"));
+}
+
+#[gpui_kit::test]
+fn a_file_that_is_not_valid_shows_the_line_and_nothing_can_be_edited(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    cx.deactivate_window();
+    let broken = "[playback]\nfade_ms = 900\n";
+    fs_err::write(&aeri.settings, broken).expect("written");
+
+    cx.update(|window, _| window.activate_window());
+
+    aeri.until("the problem shows", || {
+        redraw(cx);
+        shows(cx, "config.toml:2:")
+    });
+    assert!(shows(cx, "written anew only when aeri is next started"));
+    aeri.type_into(cx, Key::Fade, "9");
+    cx.simulate_keystrokes("enter");
+    click_id(cx, "reset-crossfade");
+    assert_eq!(aeri.text(Key::Fade), "120", "what was there before");
+    assert_eq!(aeri.file(), broken);
+}
+
+#[gpui_kit::test]
+fn a_file_that_was_deleted_says_when_it_is_written_again(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let cx = aeri.open();
+    cx.deactivate_window();
+    fs_err::remove_file(&aeri.settings).expect("removed");
+
+    cx.update(|window, _| window.activate_window());
+
+    aeri.until("the problem shows", || {
+        redraw(cx);
+        shows(cx, "cannot read the settings file")
+    });
+    assert!(shows(cx, "written anew only when aeri is next started"));
+}
+
+#[gpui_kit::test]
+fn the_keys_reach_the_settings_from_the_main_window(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let mut main = VisualTestContext::from_window(aeri.main, app);
+    main.update(|window, _| window.activate_window());
+
+    main.dispatch_action(OpenSettings);
+    aeri.settings_window();
+    main.dispatch_action(Quit);
+
+    assert!(aeri.quit.get());
+    assert_eq!(
+        aeri.models
+            .settings
+            .read_with(app, |state, _| state.saved.fade_ms),
+        120
+    );
+}

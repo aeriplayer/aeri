@@ -463,3 +463,10 @@ fn a_files_section_that_is_not_one_names_its_line() {
         assert!(shown.contains(why), "{shown}");
     }
 }
+
+#[test]
+fn the_default_settings_are_what_a_new_file_holds() {
+    let parsed = parse(Path::new("config.toml"), &default_text()).expect("valid");
+
+    assert_eq!(parsed.values, Settings::default());
+}

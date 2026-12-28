@@ -1,0 +1,534 @@
+//! The settings window: the fades, the crossfade and the file name format, each saved to
+//! `config.toml` as it is changed. There is at most one.
+
+use aeri_player::{
+    ConfigEditError, PlayerError, Settings, SettingsChange, SettingsError, SettingsState,
+};
+use aeri_script::{Fallbacks, Format};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::setting::{
+    SettingField, SettingGroup, SettingItem, SettingPage, Settings as Pages,
+};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Axis, Bounds, Context, Entity, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    SharedString, Styled as _, Subscription, WeakEntity, Window, WindowBounds, WindowId,
+    WindowOptions, div, open_window, px, size,
+};
+use tokio::sync::watch;
+
+use crate::actions::OpenSettings;
+use crate::commands::{Answer, Commands};
+use crate::models::Models;
+use crate::startup::chain;
+use crate::tokens;
+
+const WIDTH: f32 = 720.0;
+/// The width of a number's box with its button, and of what is said under them.
+const NUMBER_WIDTH: Pixels = px(180.0);
+const HEIGHT: f32 = 440.0;
+
+/// The settings window, if there is one.
+#[derive(Default)]
+enum Opened {
+    #[default]
+    No,
+    /// Asked for, and not there yet: asking again makes no second one.
+    Opening,
+    Yes(AnyWindowHandle, WeakEntity<SettingsView>),
+}
+
+impl Global for Opened {}
+
+/// Makes [`OpenSettings`] open the window over `models`, and a quit save what is being typed in
+/// it. Call before the player is set to be released on quit, which this has to come before.
+pub(crate) fn install(models: &Models, cx: &mut App) {
+    let models = models.clone();
+    cx.on_action(move |_: &OpenSettings, cx| {
+        let models = models.clone();
+        // The window that asks is borrowed while its action runs, and may be this one.
+        cx.defer(move |cx| open(&models, cx));
+    });
+    cx.on_app_quit(|cx| {
+        commit(cx);
+        std::future::ready(())
+    })
+    .detach();
+}
+
+/// Quits when the window `closed` leaves no window but the settings: they close with the main
+/// one, which closes as it did without them.
+pub(crate) fn window_closed(cx: &mut App, closed: WindowId) {
+    if let Some(Opened::Yes(window, _)) = cx.try_global::<Opened>()
+        && window.window_id() == closed
+    {
+        cx.set_global(Opened::No);
+    }
+    let windows = cx.windows();
+    if windows.iter().all(|window| is_open_in(*window, cx)) {
+        commit(cx);
+        for window in windows {
+            if let Err(error) = window.update(cx, |_, window, _| window.remove_window()) {
+                tracing::debug!(%error, "the settings window closed by itself");
+            }
+        }
+        cx.quit();
+    }
+}
+
+/// Whether `window` is the settings window.
+pub(crate) fn is_open_in(window: AnyWindowHandle, cx: &App) -> bool {
+    matches!(cx.try_global::<Opened>(), Some(Opened::Yes(held, _)) if *held == window)
+}
+
+/// Saves what is typed and not yet saved.
+fn commit(cx: &mut App) {
+    if let Some(Opened::Yes(_, view)) = cx.try_global::<Opened>()
+        && let Some(view) = view.upgrade()
+    {
+        view.update(cx, |view, cx| view.save(Key::FilesFormat, cx));
+    }
+}
+
+/// Brings the settings window forward, opening it first when there is none.
+fn open(models: &Models, cx: &mut App) {
+    match cx.default_global::<Opened>() {
+        Opened::Opening => return,
+        &mut Opened::Yes(window, _) => {
+            if window
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+            {
+                return;
+            }
+        }
+        Opened::No => {}
+    }
+    let Some(receiver) = models.commands.settings() else {
+        return;
+    };
+    cx.set_global(Opened::Opening);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(WIDTH), px(HEIGHT)),
+            cx,
+        ))),
+        ..WindowOptions::default()
+    };
+    let models = models.clone();
+    let opening = open_window(options, cx, move |window, cx| {
+        tokens::follow_the_system(window).detach();
+        window.set_window_title("aeri settings");
+        cx.new(|cx| SettingsView::new(&models, receiver, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok((window, view)) => cx.set_global(Opened::Yes(window, view.downgrade())),
+            Err(error) => {
+                tracing::error!("the settings window cannot open: {error:#}");
+                cx.set_global(Opened::No);
+            }
+        });
+    })
+    .detach();
+}
+
+/// A setting the window changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    Fade,
+    Crossfade,
+    FilesFormat,
+}
+
+impl Key {
+    const ALL: [Self; 3] = [Self::Fade, Self::Crossfade, Self::FilesFormat];
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Fade => "Fade length",
+            Self::Crossfade => "Crossfade",
+            Self::FilesFormat => "Format for file names",
+        }
+    }
+
+    const fn about(self) -> &'static str {
+        match self {
+            Self::Fade => {
+                "How long pause, resume, stop, seek and skip take to fade, in milliseconds. \
+                 0 cuts."
+            }
+            Self::Crossfade => {
+                "How long a track that ends by itself overlaps the next, in seconds. 0 is \
+                 gapless."
+            }
+            Self::FilesFormat => {
+                "Where renamed, moved and copied files go. A / makes a folder. Saved on Enter."
+            }
+        }
+    }
+
+    /// The id of the button that puts it back.
+    const fn reset_id(self) -> &'static str {
+        match self {
+            Self::Fade => "reset-fade",
+            Self::Crossfade => "reset-crossfade",
+            Self::FilesFormat => "reset-format",
+        }
+    }
+
+    /// The largest number it takes, for one that is a number. A number is saved as it changes,
+    /// text when the user is done with it.
+    fn longest(self) -> Option<u16> {
+        match self {
+            Self::Fade => Some(Settings::LONGEST_FADE_MS),
+            Self::Crossfade => Some(Settings::LONGEST_CROSSFADE_SECONDS.into()),
+            Self::FilesFormat => None,
+        }
+    }
+
+    /// What `settings` hold for it, as its box shows it.
+    fn text(self, settings: &Settings) -> String {
+        match self {
+            Self::Fade => settings.fade_ms.to_string(),
+            Self::Crossfade => settings.crossfade_seconds.to_string(),
+            Self::FilesFormat => settings.files_format.clone(),
+        }
+    }
+
+    /// The change that `text` asks for, or what is wrong with it.
+    fn change(self, text: &str, fallbacks: &Fallbacks) -> Result<SettingsChange, SharedString> {
+        let wrong = || {
+            let longest = self.longest().unwrap_or_default();
+            SharedString::from(format!("A whole number from 0 to {longest}"))
+        };
+        let number = || {
+            text.parse::<u16>()
+                .ok()
+                .filter(|number| Some(*number) <= self.longest())
+                .ok_or_else(wrong)
+        };
+        match self {
+            Self::Fade => number().map(SettingsChange::FadeMs),
+            Self::Crossfade => number()
+                .and_then(|seconds| u8::try_from(seconds).map_err(|_| wrong()))
+                .map(SettingsChange::CrossfadeSeconds),
+            Self::FilesFormat => Format::parse(text, fallbacks)
+                .map(|_| SettingsChange::FilesFormat(text.to_owned()))
+                .map_err(|error| error.to_string().into()),
+        }
+    }
+}
+
+/// The box of one setting.
+struct Field {
+    input: Entity<InputState>,
+    /// What the file is taken to hold. When it holds another thing, it was changed elsewhere,
+    /// and the box follows. `None` makes the box follow whatever it holds.
+    seen: Option<String>,
+    /// The saves not yet answered, while which the box is left alone.
+    saving: u32,
+    /// Why what is in the box cannot be saved.
+    mistake: Option<SharedString>,
+    _events: Subscription,
+}
+
+/// What the window draws.
+pub(crate) struct SettingsView {
+    commands: Commands,
+    /// The settings as they are now, which the model that redraws the window may lag behind.
+    receiver: watch::Receiver<SettingsState>,
+    fallbacks: Fallbacks,
+    /// One per [`Key`], in the order of [`Key::ALL`].
+    fields: [Field; 3],
+    /// Why the last save failed, until one succeeds.
+    notice: Option<SharedString>,
+    focus: FocusHandle,
+    _observed: [Subscription; 2],
+}
+
+impl SettingsView {
+    fn new(
+        models: &Models,
+        receiver: watch::Receiver<SettingsState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let fields = Key::ALL.map(|key| Self::field(key, window, cx));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let observed = [
+            cx.observe(&models.settings, |_, _, cx| cx.notify()),
+            // The file may have been changed while the window was away.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.reload(cx);
+                }
+            }),
+        ];
+        // Closing the window saves what was typed, as leaving the box does.
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |view, cx| view.save(Key::FilesFormat, cx));
+            }
+            true
+        });
+        let this = Self {
+            commands: models.commands.clone(),
+            receiver,
+            fallbacks: models.fallbacks.clone(),
+            fields,
+            notice: None,
+            focus,
+            _observed: observed,
+        };
+        this.reload(cx);
+        this
+    }
+
+    fn field(key: Key, window: &mut Window, cx: &mut Context<Self>) -> Field {
+        let input = cx.new(|cx| {
+            let input = InputState::new(window, cx);
+            match key.longest() {
+                Some(longest) => input.step(1.0).min(0.0).max(f64::from(longest)),
+                None => input,
+            }
+        });
+        let events = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.typed(key, cx),
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.save(key, cx),
+            InputEvent::Focus => {}
+        });
+        Field {
+            input,
+            seen: None,
+            saving: 0,
+            mistake: None,
+            _events: events,
+        }
+    }
+
+    fn reload(&self, cx: &App) {
+        self.commands.reload_settings(cx).detach();
+    }
+
+    /// Shows what is wrong with the box of `key` as it is typed in, and saves a number.
+    fn typed(&mut self, key: Key, cx: &mut Context<Self>) {
+        let text = self.fields[key as usize].input.read(cx).value();
+        self.fields[key as usize].mistake = key.change(&text, &self.fallbacks).err();
+        if key.longest().is_some() {
+            self.save(key, cx);
+        }
+        cx.notify();
+    }
+
+    /// Saves what the box of `key` holds, if it is valid and not what the file has.
+    fn save(&mut self, key: Key, cx: &Context<Self>) {
+        if self.receiver.borrow().problem.is_some() {
+            return;
+        }
+        let field = &mut self.fields[key as usize];
+        let text = field.input.read(cx).value().to_string();
+        if field.seen.as_ref() == Some(&text) {
+            return;
+        }
+        let Ok(change) = key.change(&text, &self.fallbacks) else {
+            return;
+        };
+        field.seen = Some(text);
+        field.saving += 1;
+        let answer = self.commands.change_setting(change, cx);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            // A window that has closed has nobody to tell; the player logs what failed.
+            drop(this.update(cx, |this, cx| this.saved(key, answer, cx)));
+        })
+        .detach();
+    }
+
+    fn saved(&mut self, key: Key, answer: Answer<()>, cx: &mut Context<Self>) {
+        let file = key.text(&self.receiver.borrow().saved);
+        let field = &mut self.fields[key as usize];
+        field.saving -= 1;
+        match answer {
+            Some(Ok(())) => self.notice = None,
+            Some(Err(PlayerError::SettingsNotSaved(ConfigEditError::Changed { .. }))) => {
+                self.notice = Some(
+                    "config.toml was changed outside aeri, so your change was not saved. These \
+                     are the values in the file."
+                        .into(),
+                );
+                for field in &mut self.fields {
+                    field.seen = None;
+                }
+                self.reload(cx);
+            }
+            Some(Err(error)) => {
+                self.notice = Some(format!("Not saved: {}", chain(&error)).into());
+                // A number goes back to the file's; text stays, to be saved again.
+                field.seen = key.longest().is_none().then_some(file);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Puts in each box what the file has, where that is new.
+    fn follow(&mut self, saved: &Settings, window: &mut Window, cx: &mut Context<Self>) {
+        for (key, field) in Key::ALL.into_iter().zip(&mut self.fields) {
+            let text = key.text(saved);
+            if field.saving == 0 && field.seen.as_ref() != Some(&text) {
+                field.mistake = None;
+                field.seen = Some(text.clone());
+                field
+                    .input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+        }
+    }
+
+    /// Puts `key` back to what a new file holds.
+    fn reset(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        let default = key.text(&Settings::default());
+        let field = &mut self.fields[key as usize];
+        field.mistake = None;
+        field
+            .input
+            .update(cx, |input, cx| input.set_value(default, window, cx));
+        self.save(key, cx);
+        cx.notify();
+    }
+
+    fn item(&self, key: Key, state: &SettingsState, cx: &Context<Self>) -> SettingItem {
+        let field = &self.fields[key as usize];
+        let waits = key.text(&state.saved) != key.text(&state.running);
+        let at_default = {
+            let default = key.text(&Settings::default());
+            key.text(&state.saved) == default && *field.input.read(cx).value() == default
+        };
+        let (input, mistake) = (field.input.clone(), field.mistake.clone());
+        let disabled = state.problem.is_some();
+        let view = cx.weak_entity();
+        let item = SettingItem::new(
+            key.title(),
+            SettingField::render(move |_, _, cx| {
+                let reset = view.clone();
+                let reset = Button::new(key.reset_id())
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .small()
+                    .tooltip("Put back to the default")
+                    .disabled(disabled || at_default)
+                    .on_click(move |_, window, cx| {
+                        // Gone only with the window that drew the button.
+                        drop(reset.update(cx, |view, cx| view.reset(key, window, cx)));
+                    });
+                let control = if key.longest().is_some() {
+                    div()
+                        .w_32()
+                        .child(NumberInput::new(&input).disabled(disabled))
+                } else {
+                    div().flex_1().child(Input::new(&input).disabled(disabled))
+                };
+                // A number sits beside its title, so what is said under it has to wrap.
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .map(|column| match key.longest() {
+                        Some(_) => column.w(NUMBER_WIDTH),
+                        None => column.w_full(),
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(control)
+                            .child(reset),
+                    )
+                    .when(waits, |column| {
+                        let note = Label::new("Takes effect when aeri is started again.");
+                        column.child(note.text_color(cx.theme().muted_foreground))
+                    })
+                    .when_some(mistake.clone(), |column, mistake| {
+                        column.child(Label::new(mistake).text_color(cx.theme().danger))
+                    })
+            }),
+        )
+        .description(key.about());
+        if key.longest().is_some() {
+            item
+        } else {
+            item.layout(Axis::Vertical)
+        }
+    }
+
+    /// What to say of a file that cannot be used.
+    fn problem(problem: &SettingsError) -> SharedString {
+        format!(
+            "{}\n\nNothing can be changed until the file is fixed; aeri reads it again when this \
+             window is brought forward. A deleted file is written anew only when aeri is next \
+             started.",
+            chain(problem)
+        )
+        .into()
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.receiver.borrow().clone();
+        self.follow(&state.saved, window, cx);
+        let [fade, crossfade, format] = Key::ALL.map(|key| self.item(key, &state, cx));
+        let pages = Pages::new("settings").sidebar_width(px(180.0)).pages([
+            SettingPage::new("Playback")
+                .resettable(false)
+                .group(SettingGroup::new().items([fade, crossfade])),
+            SettingPage::new("Files")
+                .resettable(false)
+                .group(SettingGroup::new().item(format)),
+        ]);
+        let problem = state.problem.as_deref().map(Self::problem);
+        let banner = |id: &'static str, text: SharedString, cx: &App| {
+            div()
+                .id(id)
+                .flex_none()
+                .p(tokens::SPACE_3)
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_color(cx.theme().danger)
+                .child(Label::new(text))
+        };
+        let focus = self.focus.clone();
+        div()
+            .id("settings-window")
+            .size_full()
+            .flex()
+            .flex_col()
+            .key_context(crate::keys::ROOT_CONTEXT)
+            .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if window.focused(cx).is_none() {
+                    window.focus(&focus, cx);
+                }
+            })
+            .children(problem.map(|text| banner("settings-problem", text, cx)))
+            .children(
+                self.notice
+                    .clone()
+                    .map(|text| banner("settings-notice", text, cx)),
+            )
+            .child(div().flex_1().min_h_0().child(pages))
+    }
+}
+
+#[cfg(test)]
+mod tests;

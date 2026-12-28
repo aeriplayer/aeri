@@ -53,6 +53,25 @@ pub struct Settings {
     pub fallbacks: BTreeMap<String, Vec<String>>,
 }
 
+impl Settings {
+    /// The longest [`fade_ms`](Self::fade_ms) the file may say.
+    pub const LONGEST_FADE_MS: u16 = LONGEST_FADE_MS;
+    /// The longest [`crossfade_seconds`](Self::crossfade_seconds) the file may say.
+    pub const LONGEST_CROSSFADE_SECONDS: u8 = LONGEST_CROSSFADE_SECONDS;
+}
+
+/// What a new settings file holds.
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            fade_ms: DEFAULT_FADE_MS,
+            crossfade_seconds: 0,
+            files_format: DEFAULT_FILES_FORMAT.to_owned(),
+            fallbacks: Fallbacks::defaults().entries().collect(),
+        }
+    }
+}
+
 /// The settings as a player has them now: see [`Player::settings`](crate::Player::settings).
 #[derive(Debug, Clone)]
 pub struct SettingsState {

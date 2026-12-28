@@ -132,3 +132,7 @@ context = "global"
 | `extend-next`, `extend-previous` | Grow the selection down or up | `shift-down`, `shift-up`, playlist |
 | `edit-tags` | Open the tag editor on the selected tracks | `secondary-i`, playlist |
 | `move-or-rename` | Rename, move or copy the files of the selected tracks | none |
+| `open-settings` | Open the settings window | `secondary-,`, global and text |
+| `quit` | Quit aeri, unless a write is still running | `secondary-q`, global and text |
+
+`open-settings` and `quit` are also in the menu bar, which is the system's on macOS and a row above the layout on Linux, whatever the layout holds. A `keys.toml` written before these actions existed does not bind them: add the bindings, or use the menu.

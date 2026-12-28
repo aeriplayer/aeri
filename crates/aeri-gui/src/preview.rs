@@ -20,10 +20,10 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Empty, Entity, EventEmitter, FocusHandle,
+    App, AppContext as _, Context, Div, Empty, Entity, EventEmitter, FocusHandle, Global,
     InteractiveElement as _, IntoElement, ListAlignment, ListSizingBehavior, ListState,
     ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, list, prelude::FluentBuilder as _, px,
+    Styled as _, Task, WeakEntity, Window, div, list, prelude::FluentBuilder as _, px,
 };
 
 use crate::commands::{Answer, Commands};
@@ -76,6 +76,20 @@ impl From<&FileAction> for Action {
     }
 }
 
+/// Every preview opened, to ask whether one is writing.
+#[derive(Default)]
+struct Opened(Vec<WeakEntity<Preview>>);
+
+impl Global for Opened {}
+
+/// Whether a preview is writing to files, and so has a report to show.
+pub(crate) fn writing(cx: &App) -> bool {
+    cx.try_global::<Opened>().is_some_and(|opened| {
+        let mut previews = opened.0.iter().filter_map(WeakEntity::upgrade);
+        previews.any(|preview| preview.read(cx).writing())
+    })
+}
+
 /// Opens the preview of `changes` to tags. Nothing is written until the user accepts.
 pub(crate) fn open(
     changes: ChangeSet,
@@ -86,6 +100,9 @@ pub(crate) fn open(
 ) -> Entity<Preview> {
     let preview = cx.new(|cx| Preview::new(Arc::new(changes), commands, jobs.clone(), cx));
     let shown = preview.clone();
+    let opened = cx.default_global::<Opened>();
+    opened.0.retain(|preview| preview.upgrade().is_some());
+    opened.0.push(preview.downgrade());
     // The window stays while a write runs, as the dialog does, or the report would be lost.
     let writing = preview.downgrade();
     window.on_window_should_close(cx, move |_, cx| {

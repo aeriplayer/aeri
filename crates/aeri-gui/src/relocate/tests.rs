@@ -7,9 +7,10 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aeri_core::{Change, ChangeSet, FileChange, FileStamp, PlaybackState, Source};
-use aeri_player::{EntryId, FilePlan};
+use aeri_player::{EntryId, FilePlan, SettingsChange};
 use aeri_script::{Fallbacks, Format};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -21,6 +22,7 @@ use tokio::sync::oneshot;
 
 use super::{NO_FOLDER, Relocate, destination, title};
 use crate::actions::MoveOrRename;
+use crate::models::Models;
 use crate::testing::{
     Library, Rig, Rooted, bind_default_keys, button, click, click_id, labels, press, redraw,
     rig_with_library,
@@ -88,10 +90,14 @@ thread_local! {
 }
 
 fn window_over<'a>(app: &'a TestAppContext, rig: &Rig) -> &'a mut VisualTestContext {
+    window_over_models(app, &rig.models)
+}
+
+fn window_over_models<'a>(app: &'a TestAppContext, models: &Models) -> &'a mut VisualTestContext {
     bind_default_keys(app);
     let table: toml::Table = SETTINGS.parse().expect("the settings are TOML");
     let settings = PlaylistView::settings(&table, &Fallbacks::default()).expect("they read");
-    let models = rig.models.clone();
+    let models = models.clone();
     app.update(|cx| {
         cx.observe_new::<Relocate>(|_, _, cx| DIALOG.set(Some(cx.entity())))
             .detach();
@@ -730,4 +736,30 @@ fn a_files_own_move_is_where_it_goes() {
         destination(&changes, Path::new("/m/a/c.flac")),
         Path::new("/m/d.flac")
     );
+}
+
+#[gpui_kit::test]
+fn the_dialog_starts_with_the_format_saved_a_moment_ago(app: &TestAppContext) {
+    // The player's threads answer, which the test scheduler does not run.
+    app.executor().allow_parking();
+    app.update(gpui_kit::init);
+    let library = library(&ALBUM);
+    let models = app.update(|cx| Models::new(library.player.clone(), cx));
+    let cx = window_over_models(app, &models);
+    let change = SettingsChange::FilesFormat("{title} of {album}".to_owned());
+
+    // What the settings window does.
+    cx.update(|_, cx| models.commands.change_setting(change, cx).detach());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.read(|cx| models.settings.read(cx).running.files_format != "{title} of {album}") {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "the format never arrived");
+        std::thread::yield_now();
+    }
+    redraw(cx);
+    open(cx, 2);
+
+    let shown = app.read(|cx| dialog().read(cx).format.read(cx).value().to_string());
+    assert_eq!(shown, "{title} of {album}");
+    models.commands.release();
 }
