@@ -1573,6 +1573,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_seek_while_paused_says_where_it_landed() {
+        let (engine, mut state, _events, _observer) = playing_one().await;
+        engine.pause().await.expect("the engine runs");
+
+        engine
+            .seek(Duration::from_millis(500))
+            .await
+            .expect("the fixture seeks");
+
+        // FLAC lands on a block boundary at or before the target.
+        position_reaches(&mut state, Duration::from_millis(390)).await;
+    }
+
+    #[tokio::test]
     async fn tracks_that_follow_each_other_are_each_heard_whole() {
         for next in ["sine.flac", "sine-48k.flac"] {
             let (engine, _state, mut events, observer) = playing_one().await;

@@ -30,14 +30,25 @@ mod tests {
         assert!(String::from_utf8_lossy(&output.stdout).contains("play"));
     }
 
-    const REMOTE: [&str; 5] = ["pause", "toggle", "stop", "next", "previous"];
+    /// Each command for a running aeri, with a value where it takes one.
+    const REMOTE: [&[&str]; 9] = [
+        &["pause"],
+        &["toggle"],
+        &["stop"],
+        &["next"],
+        &["previous"],
+        &["seek", "-10"],
+        &["volume", "-6"],
+        &["order", "shuffle"],
+        &["status"],
+    ];
 
     #[test]
     fn help_lists_the_commands_for_a_running_aeri() {
         let output = aeri(&["--help"]);
         let help = String::from_utf8_lossy(&output.stdout);
 
-        for command in REMOTE {
+        for command in REMOTE.map(|line| line[0]) {
             assert!(
                 help.lines()
                     .any(|line| line.trim_start().starts_with(command)),
@@ -51,8 +62,10 @@ mod tests {
         let directory = tempfile::tempdir().expect("the directory is created");
         let database = directory.path().join("library.db");
 
-        for name in REMOTE {
-            let output = command(&[name, "--database"])
+        for line in REMOTE {
+            let name = line[0];
+            let output = command(line)
+                .arg("--database")
                 .arg(&database)
                 .output()
                 .expect("the aeri binary starts");

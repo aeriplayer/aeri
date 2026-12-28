@@ -1,6 +1,7 @@
 //! Formats and queries typed on the command line, and what is said when one is wrong.
 
 use std::fmt::{self, Write as _};
+use std::ops::Range;
 
 use aeri_script::{Fallbacks, Format, ParseError, Query};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
@@ -24,6 +25,11 @@ impl std::error::Error for Rejected {}
 
 pub(crate) fn format(source: &str, fallbacks: &Fallbacks) -> Result<Format, Rejected> {
     Format::parse(source, fallbacks).map_err(|error| Rejected(caret(source, &error)))
+}
+
+/// The mistake a running aeri found in the bytes `span` of the format `source`.
+pub(crate) fn rejected(source: &str, span: Range<usize>, why: &str) -> Rejected {
+    Rejected(laid_out(source, span, why))
 }
 
 /// The order of a query that names none: by artist, then date, album, disc and track number, then title.
@@ -54,9 +60,9 @@ pub(crate) fn query(source: &str, fallbacks: &Fallbacks) -> Result<Query, Reject
 /// The carets are placed by display width (Unicode Standard Annex 11): a wide character, such as
 /// Chinese, Japanese or Korean text, takes two columns, and a combining mark none. A span that is
 /// empty, or that is at the end of the source, gets one caret.
-fn caret(source: &str, error: &ParseError) -> String {
-    let start = source.floor_char_boundary(error.span.start);
-    let end = source.floor_char_boundary(error.span.end).max(start);
+fn laid_out(source: &str, span: Range<usize>, why: &str) -> String {
+    let start = source.floor_char_boundary(span.start);
+    let end = source.floor_char_boundary(span.end).max(start);
     let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
     let line_end = source[start..]
         .find('\n')
@@ -78,11 +84,15 @@ fn caret(source: &str, error: &ParseError) -> String {
         .collect();
     let width = source[start..marked_end].width().max(1);
 
-    let mut text = format!("error: {}\n", error.kind);
+    let mut text = format!("error: {why}\n");
     // Writing to a String cannot fail.
     writeln!(text, "  {line}").ok();
     write!(text, "  {indent}{}", "^".repeat(width)).ok();
     text
+}
+
+fn caret(source: &str, error: &ParseError) -> String {
+    laid_out(source, error.span.clone(), &error.kind.to_string())
 }
 
 #[cfg(test)]

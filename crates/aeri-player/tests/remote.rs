@@ -10,9 +10,14 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use aeri_core::{PlaybackState, Source, Track, Transport};
+    use aeri_core::{
+        FieldName, PlaybackOrder, PlaybackState, Source, Tags, Track, Transport, Volume,
+    };
     use aeri_engine::{FakeSink, FakeSinkObserver};
-    use aeri_player::{Item, Listener, Player, RemoteCommand, RemoteError, send_command};
+    use aeri_player::{
+        Item, Listener, Player, RemoteCommand, RemoteError, RemoteStatus, Seek, VolumeChange,
+        read_request, remote_status, send_command,
+    };
     use tokio::time::timeout;
 
     const PATIENCE: Duration = Duration::from_secs(10);
@@ -118,6 +123,172 @@ mod tests {
         rig.transport_is(None).await;
     }
 
+    impl Rig {
+        /// Waits for the playback position to be `wanted`.
+        async fn position_is(&self, wanted: Duration) {
+            let mut playback = self.player.playback();
+            let reached = playback.wait_for(
+                |state| matches!(state, PlaybackState::Active { position, .. } if *position == wanted),
+            );
+            timeout(PATIENCE, reached)
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {wanted:?}"))
+                .expect("the engine is running");
+        }
+    }
+
+    #[tokio::test]
+    async fn seek_moves_forward_back_and_to_a_position() {
+        let rig = playing().await;
+        rig.send(RemoteCommand::Pause).expect("pause is answered");
+        let at = Duration::from_millis;
+
+        for (seek, landed) in [
+            (Seek::To(at(500)), at(500)),
+            (Seek::Forward(at(200)), at(700)),
+            (Seek::Back(at(600)), at(100)),
+        ] {
+            rig.send(RemoteCommand::Seek(seek))
+                .expect("seek is answered");
+            rig.position_is(landed).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn volume_sets_a_level_and_steps_from_it() {
+        let rig = rig().await;
+        let heard = || rig.player.subscribe().borrow().volume;
+        let send = |change| {
+            rig.send(RemoteCommand::Volume(change))
+                .expect("volume is answered");
+        };
+
+        send(VolumeChange::To(Volume::from_db(-6.0)));
+        assert_eq!(heard(), Volume::from_db(-6.0));
+        send(VolumeChange::Down);
+        assert!((heard().db() + 8.0).abs() < 1e-3, "{}", heard().db());
+        send(VolumeChange::Up);
+        send(VolumeChange::Up);
+        assert!((heard().db() + 4.0).abs() < 1e-3, "{}", heard().db());
+        send(VolumeChange::To(Volume::SILENT));
+        assert_eq!(heard(), Volume::SILENT);
+    }
+
+    #[tokio::test]
+    async fn order_reaches_the_player() {
+        let rig = rig().await;
+
+        for order in [
+            PlaybackOrder::Shuffle,
+            PlaybackOrder::RepeatTrack,
+            PlaybackOrder::RepeatPlaylist,
+            PlaybackOrder::Default,
+        ] {
+            rig.send(RemoteCommand::Order(order))
+                .expect("order is answered");
+            assert_eq!(rig.player.subscribe().borrow().order, order);
+        }
+    }
+
+    const NAMED: &str = "{title}";
+
+    impl Rig {
+        fn status(&self, format: &str) -> RemoteStatus {
+            remote_status(&self.database(), format, false).expect("status is answered")
+        }
+    }
+
+    #[tokio::test]
+    async fn status_says_what_is_heard_where_and_how() {
+        let rig = playing().await;
+        rig.send(RemoteCommand::Pause).expect("pause is answered");
+        rig.send(RemoteCommand::Seek(Seek::To(Duration::from_millis(500))))
+            .expect("seek is answered");
+        rig.send(RemoteCommand::Order(PlaybackOrder::Shuffle))
+            .expect("order is answered");
+        rig.send(RemoteCommand::Volume(VolumeChange::To(Volume::SILENT)))
+            .expect("volume is answered");
+
+        let status = rig.status(NAMED);
+
+        let heard = status.heard.expect("a track is loaded");
+        // `title` falls back to the file name in the running aeri's own table.
+        assert_eq!(heard.track, "sine");
+        assert!(heard.paused);
+        assert_eq!(heard.position, Duration::from_millis(500));
+        assert_eq!(status.place, Some((1, 2)));
+        assert_eq!(status.order, PlaybackOrder::Shuffle);
+        assert_eq!(status.volume, Volume::SILENT);
+        assert!(!status.stop_after_current);
+    }
+
+    #[tokio::test]
+    async fn status_says_playing_and_when_stopped_names_no_track() {
+        let rig = playing().await;
+
+        assert!(!rig.status(NAMED).heard.expect("it is playing").paused);
+        rig.send(RemoteCommand::Stop).expect("stop is answered");
+
+        let stopped = rig.status(NAMED);
+        assert_eq!(stopped.heard, None);
+        assert_eq!(stopped.place, None);
+    }
+
+    #[test]
+    fn a_mistake_in_a_format_comes_back_with_where_it_is() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let _listener = Listener::start(open(&database).0).expect("the player listens");
+
+        let refused = remote_status(&database, "a {shout(title)}", false)
+            .expect_err("there is no such function");
+
+        let RemoteError::BadFormat { span, why } = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!((span, why.as_str()), (3..8, "unknown function `shout`"));
+    }
+
+    #[tokio::test]
+    async fn control_characters_in_a_value_are_escaped_when_asked() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let track = Track {
+            tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from("a\u{1b}b"))]),
+            ..Track::new(Source::File(PathBuf::from("sine.flac")))
+        };
+        let (player, observer) = open(&database);
+        let list = player
+            .create_playlist("list".to_owned())
+            .await
+            .expect("the player is running");
+        player
+            .append_tracks(list, vec![Arc::new(track)])
+            .await
+            .expect("the playlist exists");
+        let _listener = Listener::start(player.clone()).expect("the player listens");
+        player.play().await.expect("it plays");
+        observer.allow(5_000);
+        let mut playback = player.playback();
+        timeout(
+            PATIENCE,
+            playback.wait_for(|state| matches!(state, PlaybackState::Active { .. })),
+        )
+        .await
+        .expect("it starts")
+        .expect("the engine is running");
+        let named = |escape| {
+            remote_status(&database, "\t{title}", escape)
+                .expect("status is answered")
+                .heard
+                .expect("it is playing")
+                .track
+        };
+
+        assert_eq!(named(false), "\ta\u{1b}b");
+        assert_eq!(named(true), "\ta\\u{1b}b");
+    }
+
     #[tokio::test]
     async fn a_commands_error_comes_back() {
         let directory = tempfile::tempdir().expect("the directory is created");
@@ -150,6 +321,17 @@ mod tests {
         let mut answer = String::new();
         stream.read_to_string(&mut answer).expect("answered");
         answer
+    }
+
+    /// The fuzz target starts from these, so each must still be a request.
+    #[test]
+    fn every_seed_of_the_fuzz_target_is_a_request() {
+        for seed in fs_err::read_dir("tests/requests").expect("the seeds are there") {
+            let seed = seed.expect("an entry").path();
+            let line = fs_err::read(&seed).expect("it is read");
+
+            read_request(&line).unwrap_or_else(|error| panic!("{seed:?}: {error}"));
+        }
     }
 
     #[test]

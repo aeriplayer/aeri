@@ -17,11 +17,20 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::{RemoteCommand, Response, line_of, read_request};
+use aeri_core::{PlaybackState, Printable, Transport};
+use aeri_script::Format;
+
+use super::{
+    Heard, RemoteCommand, RemoteRequest, RemoteStatus, Response, VolumeChange, line_of,
+    read_request,
+};
 use crate::block_on::block_on;
 use crate::error::PlayerError;
+use crate::ids::Item;
 use crate::lock::beside;
 use crate::player::Player;
+use crate::state::place;
+use crate::volume::{VOLUME_STEP_DB, step_volume};
 
 /// How long a sender has to say what it wants, and to take the answer.
 const SENDER_PATIENCE: Duration = Duration::from_secs(10);
@@ -233,13 +242,63 @@ fn serve(mut stream: &UnixStream, player: &Player) -> io::Result<()> {
         return Ok(());
     }
     let response = match read_request(&request) {
-        Ok(command) => match block_on(carry_out(command, player)) {
-            Ok(()) => Response::Done,
-            Err(error) => Response::Failed(with_causes(&error)),
-        },
+        Ok(asked) => answer(asked, player),
         Err(refused) => Response::Failed(refused.to_string()),
     };
     stream.write_all(&line_of(&response)?)
+}
+
+/// Does what was asked and says how it went.
+fn answer(asked: RemoteRequest, player: &Player) -> Response {
+    match asked {
+        RemoteRequest::Do(command) => match block_on(carry_out(command, player)) {
+            Ok(()) => Response::Done,
+            Err(error) => Response::Failed(with_causes(&error)),
+        },
+        RemoteRequest::Status {
+            format,
+            escape_values,
+        } => match Format::parse(&format, &player.fallbacks()) {
+            Ok(format) => Response::Status(status(player, &format, escape_values).into()),
+            Err(error) => Response::BadFormat {
+                why: error.kind.to_string(),
+                span: error.span,
+            },
+        },
+    }
+}
+
+/// What `player` is doing now, with the track heard named by `format`.
+fn status(player: &Player, format: &Format, escape_values: bool) -> RemoteStatus {
+    let playback = player.playback().borrow().clone();
+    let state = player.subscribe().borrow().clone();
+    let heard = match playback {
+        PlaybackState::Active {
+            track,
+            transport,
+            position,
+            ..
+        } => Some(Heard {
+            track: if escape_values {
+                format.render_with(&track, |value| Printable(value).to_string())
+            } else {
+                format.render(&track)
+            },
+            paused: transport == Transport::Paused,
+            position,
+        }),
+        _ => None,
+    };
+    RemoteStatus {
+        heard,
+        place: place(
+            &state.playlists,
+            state.current.as_ref().and_then(Item::entry),
+        ),
+        order: state.order,
+        volume: state.volume,
+        stop_after_current: state.stop_after_current,
+    }
 }
 
 async fn carry_out(command: RemoteCommand, player: &Player) -> Result<(), PlayerError> {
@@ -249,6 +308,17 @@ async fn carry_out(command: RemoteCommand, player: &Player) -> Result<(), Player
         RemoteCommand::Stop => player.stop().await,
         RemoteCommand::Next => player.next().await,
         RemoteCommand::Previous => player.previous().await,
+        RemoteCommand::Seek(seek) => player.seek(seek).await,
+        RemoteCommand::Volume(change) => {
+            let current = player.subscribe().borrow().volume;
+            let volume = match change {
+                VolumeChange::To(volume) => volume,
+                VolumeChange::Up => step_volume(current, VOLUME_STEP_DB),
+                VolumeChange::Down => step_volume(current, -VOLUME_STEP_DB),
+            };
+            player.set_volume(volume).await
+        }
+        RemoteCommand::Order(order) => player.set_order(order).await,
     }
 }
 

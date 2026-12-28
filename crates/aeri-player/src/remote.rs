@@ -6,16 +6,22 @@
 
 mod client;
 mod listener;
+mod wire;
 
+use std::ops::Range;
+use std::time::Duration;
+
+use aeri_core::{PlaybackOrder, Volume};
 use serde::{Deserialize, Serialize};
 
-pub use client::{RemoteError, send_command};
+use crate::state::Seek;
+
+pub use client::{RemoteError, remote_status, send_command};
 pub use listener::{ListenError, Listener};
 
 /// What a running `aeri` can be told to do, each as the [`Player`](crate::Player) method it
 /// stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum RemoteCommand {
     /// [`Player::pause`](crate::Player::pause).
@@ -28,6 +34,68 @@ pub enum RemoteCommand {
     Next,
     /// [`Player::previous`](crate::Player::previous).
     Previous,
+    /// [`Player::seek`](crate::Player::seek).
+    Seek(Seek),
+    /// [`Player::set_volume`](crate::Player::set_volume).
+    Volume(VolumeChange),
+    /// [`Player::set_order`](crate::Player::set_order).
+    Order(PlaybackOrder),
+}
+
+/// How a [`RemoteCommand::Volume`] changes the volume.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VolumeChange {
+    /// To this volume.
+    To(Volume),
+    /// Up by [`VOLUME_STEP_DB`](crate::VOLUME_STEP_DB), as [`step_volume`](crate::step_volume)
+    /// does.
+    Up,
+    /// Down by the same.
+    Down,
+}
+
+/// What one request asks.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum RemoteRequest {
+    /// To do this.
+    Do(RemoteCommand),
+    /// To say what it is doing, as [`remote_status`] asks.
+    Status {
+        /// How to name the track heard, as [`Format::parse`](aeri_script::Format::parse)
+        /// reads it.
+        format: String,
+        /// Whether to escape the control characters of the track's values.
+        escape_values: bool,
+    },
+}
+
+/// What a running `aeri` is doing.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RemoteStatus {
+    /// The track loaded, or `None` when it is stopped.
+    pub heard: Option<Heard>,
+    /// Where the current entry is in its playlist, as [`place`](crate::place) says.
+    pub place: Option<(usize, usize)>,
+    /// How the playlist is played through.
+    pub order: PlaybackOrder,
+    /// The output volume.
+    pub volume: Volume,
+    /// Whether playback stops when the current entry ends.
+    pub stop_after_current: bool,
+}
+
+/// The track a [`RemoteStatus`] has loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Heard {
+    /// The track, rendered by the format asked for.
+    pub track: String,
+    /// Whether it is paused. When it is not, it plays.
+    pub paused: bool,
+    /// How far into the track it is.
+    pub position: Duration,
 }
 
 /// Why a request was not acted on. It is what the sender is told.
@@ -59,7 +127,7 @@ struct Envelope {
 #[derive(Serialize, Deserialize)]
 struct Request<'a> {
     version: &'a str,
-    command: RemoteCommand,
+    command: wire::Command,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +135,12 @@ struct Request<'a> {
 enum Response {
     Done,
     Failed(String),
+    Status(wire::Report),
+    /// What is wrong with the format asked for, and the bytes of it that it is wrong at.
+    BadFormat {
+        span: Range<usize>,
+        why: String,
+    },
 }
 
 /// Reads the request a [`Listener`] was sent. It is public for the fuzz target.
@@ -75,12 +149,15 @@ enum Response {
 ///
 /// [`BadRequest::Unreadable`] when `line` is no request, [`BadRequest::OtherVersion`] when
 /// another version of aeri sent it.
-pub fn read_request(line: &[u8]) -> Result<RemoteCommand, BadRequest> {
+pub fn read_request(line: &[u8]) -> Result<RemoteRequest, BadRequest> {
     let Envelope { version } = serde_json::from_slice(line)?;
     if version != VERSION {
         return Err(BadRequest::OtherVersion { theirs: version });
     }
-    Ok(serde_json::from_slice::<Request<'_>>(line)?.command)
+    let request = serde_json::from_slice::<Request<'_>>(line)?;
+    RemoteRequest::try_from(request.command)
+        .map_err(serde::de::Error::custom)
+        .map_err(BadRequest::Unreadable)
 }
 
 /// `message` as the one line it is sent as.

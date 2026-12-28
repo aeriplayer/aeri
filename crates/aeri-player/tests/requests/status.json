@@ -1,0 +1,1 @@
+{"version":"0.1.0","command":{"status":{"format":"[{artist} — ]{title}","escape_values":true}}}

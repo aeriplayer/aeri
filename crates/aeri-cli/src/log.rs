@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use tracing_subscriber::fmt::MakeWriter;
 
-use crate::output::Printable;
+use aeri_core::Printable;
 
 /// What the terminal looks like to a log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{PlaybackState, Tally, Track, Transport, Volume};
+use aeri_core::{PlaybackState, Printable, Tally, Track, Transport, Volume};
 use aeri_player::{
     Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind, Item,
-    Normalization, PlaybackOrder, PlayerState, Playlist, Position, Restored, UnmeasuredError,
-    Unplaced,
+    Normalization, PlaybackOrder, PlayerState, RemoteStatus, Restored, UnmeasuredError, Unplaced,
+    place,
 };
 use aeri_script::Format;
 
@@ -64,19 +64,6 @@ impl Status {
     }
 }
 
-/// Where `current` is in its playlist: its place from 1, and the playlist's length.
-fn place(playlists: &[Arc<Playlist>], current: Option<Position>) -> Option<(usize, usize)> {
-    let current = current?;
-    let playlist = playlists
-        .iter()
-        .find(|list| list.id() == current.playlist)?;
-    let index = playlist
-        .entries()
-        .iter()
-        .position(|entry| entry.id == current.entry)?;
-    Some((index + 1, playlist.len()))
-}
-
 fn order_name(order: PlaybackOrder) -> &'static str {
     match order {
         PlaybackOrder::Default => "default",
@@ -114,22 +101,49 @@ pub(crate) fn progress(
             Transport::Paused => "paused",
         };
         write!(out, "\r{label:<9} {}", clock(*position))?;
-        if let Some((at, of)) = status.place {
-            write!(out, "  {at} of {of}")?;
-        }
-        write!(
-            out,
-            "  {}  {}",
-            order_name(status.order),
-            volume_text(status.volume)
-        )?;
-        if status.stop_after_current {
-            write!(out, "  stopping after this track")?;
-        }
+        settings(out, status)?;
         write!(out, "{}", style.clear_rest)?;
         out.flush()?;
     }
     Ok(())
+}
+
+/// What follows the transport and the clock on a line that says what is playing.
+fn settings(out: &mut impl Write, status: &Status) -> io::Result<()> {
+    if let Some((at, of)) = status.place {
+        write!(out, "  {at} of {of}")?;
+    }
+    write!(
+        out,
+        "  {}  {}",
+        order_name(status.order),
+        volume_text(status.volume)
+    )?;
+    if status.stop_after_current {
+        write!(out, "  stopping after this track")?;
+    }
+    Ok(())
+}
+
+/// What a running aeri is doing: the track it has loaded on a line of its own, then whether it
+/// plays, is paused or is stopped, and how.
+pub(crate) fn status(out: &mut impl Write, running: &RemoteStatus) -> io::Result<()> {
+    let status = Status {
+        place: running.place,
+        order: running.order,
+        volume: running.volume,
+        stop_after_current: running.stop_after_current,
+    };
+    match &running.heard {
+        Some(heard) => {
+            writeln!(out, "{}", heard.track)?;
+            let label = if heard.paused { "paused" } else { "playing" };
+            write!(out, "{label:<9} {}", clock(heard.position))?;
+        }
+        None => write!(out, "stopped")?,
+    }
+    settings(out, &status)?;
+    writeln!(out)
 }
 
 /// How far a loudness scan is, over the line it last wrote.
@@ -616,21 +630,6 @@ impl fmt::Display for Unquoted<'_> {
     }
 }
 
-/// Text with each control character escaped: an error can quote a tag or a path.
-pub(crate) struct Printable<'a>(pub(crate) &'a str);
-
-impl fmt::Display for Printable<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.chars().try_for_each(|character| {
-            if character.is_control() {
-                write!(f, "{}", character.escape_debug())
-            } else {
-                fmt::Write::write_char(f, character)
-            }
-        })
-    }
-}
-
 fn counted_files(count: usize) -> String {
     if count == 1 {
         "1 file".to_owned()
@@ -679,6 +678,8 @@ mod tests {
 
     use aeri_core::{FieldName, Source};
     use aeri_player::{FakeSink, Player, Sequence, TagEdits, TagProblem, TagSelection, WriteError};
+
+    use aeri_player::Position;
 
     use super::*;
 
