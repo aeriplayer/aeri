@@ -284,3 +284,19 @@ fn the_default_columns_are_title_and_artist() {
     let titles: Vec<&str> = settings.columns.iter().map(|c| c.title.as_ref()).collect();
     assert_eq!(titles, ["Title", "Artist"]);
 }
+
+#[gpui_kit::test]
+fn an_arrow_scrolls_to_the_row_it_selects(app: &mut TestAppContext) {
+    let seed = seed();
+    let tracks = (0..200).map(|at| track(&format!("t{at:03}"), "A", "1"));
+    block_on(seed.player.enqueue_tracks(tracks.collect())).expect("queued");
+    let (harness, cx) = harness(app, state_of(&seed), "");
+    click(cx, row(0));
+    cx.simulate_keystrokes("secondary-a down");
+    redraw(cx);
+
+    click(cx, row(0));
+
+    let top = selected(&harness, cx);
+    assert!(top[0].as_str() > "t100", "the top row is {top:?}");
+}

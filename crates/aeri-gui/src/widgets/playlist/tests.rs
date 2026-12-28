@@ -1097,3 +1097,20 @@ fn files_cannot_be_dropped_on_the_tracks_of_the_library(app: &mut TestAppContext
 
     assert_eq!(harness.sent(), []);
 }
+
+#[gpui_kit::test]
+fn an_arrow_scrolls_to_the_row_it_selects(app: &mut TestAppContext) {
+    let seed = seed();
+    let tracks = (0..200).map(|at| crate::testing::track(&format!("t{at:03}"), "A", "1"));
+    block_on(seed.player.append_tracks(seed.playlist, tracks.collect())).expect("added");
+    let state = seed.player.subscribe().borrow().clone();
+    let (harness, cx) = harness(app, state, SORTABLE);
+    click(cx, row(1));
+    cx.simulate_keystrokes("secondary-a down");
+    redraw(cx);
+
+    click(cx, row(1));
+
+    let top = harness.selected(cx);
+    assert!(top[0] > 100, "the top row is {top:?}");
+}
