@@ -28,7 +28,7 @@ use std::io::Write as _;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use aeri_player::{BringForward, default_log};
+use aeri_player::{BringForward, Player, default_log};
 use clap::Parser;
 use gpui_kit::{
     App, AppContext as _, Bounds, Entity, WindowBounds, WindowOptions, application, init,
@@ -80,20 +80,30 @@ fn main() {
     // Before GPUI, so that a panic while it starts is in the log, and before the hand-over, which
     // can warn.
     start_log();
-    let locations = Locations::resolve();
+    let mut asked = Opened {
+        paths,
+        ..Opened::default()
+    };
+    // macOS gives the files "Open with" chose only to an application that has started, so there
+    // the start waits for GPUI. Elsewhere they are arguments, and GPUI, which needs a display,
+    // is not started by an aeri that hands over.
+    let early = if cfg!(target_os = "macos") {
+        None
+    } else {
+        match begin(&asked) {
+            Ok(None) => return,
+            begun => Some(begun),
+        }
+    };
     let application = application();
     // Before it runs: what "Open with" chose to start aeri arrives before `launch` calls back.
     let mut urls = opened::receive(&application);
     launch(application, move |cx| {
-        let mut asked = Opened {
-            paths,
-            ..Opened::default()
-        };
-        asked.add_waiting(&mut urls);
-        // Before any window, so that an aeri that hands over opens none.
-        let player = locations
-            .and_then(|locations| Ok(start(&locations, &asked)?.map(|player| (locations, player))));
-        let opening = match player {
+        let begun = early.unwrap_or_else(|| {
+            asked.add_waiting(&mut urls);
+            begin(&asked)
+        });
+        let opening = match begun {
             Ok(None) => return cx.quit(),
             Ok(Some(here)) => Ok(here),
             Err(failure) => Err(failure),
@@ -111,6 +121,13 @@ fn main() {
             Err(failure) => open_failure(failure, cx),
         }
     });
+}
+
+/// The player and where aeri's files are, or `None` when the aeri that is already open has done
+/// all `asked` for. Before any window, so that an aeri that hands over opens none.
+fn begin(asked: &Opened) -> Result<Option<(Locations, Player)>, Failure> {
+    let locations = Locations::resolve()?;
+    Ok(start(&locations, asked)?.map(|player| (locations, player)))
 }
 
 fn options(extent: Extent, cx: &App) -> WindowOptions {
