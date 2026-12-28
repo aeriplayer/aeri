@@ -9,14 +9,14 @@ mod output;
 mod script;
 
 use std::io::{self, IsTerminal as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_core::{PlaybackState, Track, Volume};
 use aeri_player::{
     FileAction, Listener, Player, PlayerConfig, PlayerError, PlaylistId, RemoteCommand,
-    ReplayGainOptions,
+    RemoteError, ReplayGainOptions,
 };
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
@@ -71,19 +71,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             replaygain,
             format,
         } => {
-            // Report a bad path before opening the library or the audio device.
-            let files = commands::files_to_play(&paths).await?;
-            let player = open(cli.database, cli.config.clone())?;
-            let format = script::format(
-                format.as_deref().unwrap_or(script::DEFAULT_FORMAT),
-                &player.fallbacks(),
-            )?;
             let flags = Flags {
                 order,
                 volume,
                 replaygain,
             };
-            play(&player, files, flags, &format).await
+            open_and_play(cli.database, cli.config, &paths, flags, format).await
         }
         Command::Search { query, format } => commands::search(
             &open(cli.database, cli.config.clone())?,
@@ -139,6 +132,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
         }
         Command::Control(control) => remote(cli.database, control.into()),
+        Command::Status { format } => status(cli.database, format.as_deref()),
         Command::Restore { copy } => commands::restore(&database_or_default(cli.database)?, copy),
         Command::Reconnect { named, write } => {
             reconnect(&open(cli.database, cli.config.clone())?, named, write).await
@@ -158,6 +152,23 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         ),
     }?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn open_and_play(
+    database: Option<PathBuf>,
+    config: Option<PathBuf>,
+    paths: &[PathBuf],
+    flags: Flags,
+    format: Option<String>,
+) -> Result<()> {
+    // Report a bad path before opening the library or the audio device.
+    let files = commands::files_to_play(paths).await?;
+    let player = open(database, config)?;
+    let format = script::format(
+        format.as_deref().unwrap_or(script::DEFAULT_FORMAT),
+        &player.fallbacks(),
+    )?;
+    play(&player, files, flags, &format).await
 }
 
 async fn reconnect(player: &Player, named: Option<args::Named>, write: bool) -> Result<()> {
@@ -209,6 +220,42 @@ fn remote(database: Option<PathBuf>, command: RemoteCommand) -> Result<()> {
         &database_or_default(database)?,
         command,
     )?)
+}
+
+/// Prints what the aeri running on the database at `database` is doing.
+fn status(database: Option<PathBuf>, format: Option<&str>) -> Result<()> {
+    let stdout = io::stdout();
+    let to_terminal = stdout.is_terminal();
+    show_status(
+        &mut stdout.lock(),
+        &database_or_default(database)?,
+        format,
+        to_terminal,
+    )
+}
+
+/// Writes what the aeri running on the database at `database` is doing, or with `format` only
+/// the track it has loaded.
+fn show_status(
+    out: &mut impl io::Write,
+    database: &Path,
+    format: Option<&str>,
+    to_terminal: bool,
+) -> Result<()> {
+    let named = format.unwrap_or(script::DEFAULT_FORMAT);
+    let status =
+        aeri_player::remote_status(database, named, to_terminal).map_err(|error| match error {
+            RemoteError::BadFormat { span, why } => {
+                anyhow::Error::new(script::rejected(named, span, &why))
+            }
+            error => error.into(),
+        })?;
+    if format.is_none() {
+        output::status(out, &status)?;
+    } else if let Some(heard) = &status.heard {
+        writeln!(out, "{}", heard.track)?;
+    }
+    Ok(())
 }
 
 /// Lets other `aeri` commands control `player` for as long as the result is held. Where that
@@ -421,7 +468,7 @@ mod tests {
     use std::time::Duration;
 
     use aeri_core::{Source, Transport};
-    use aeri_player::{RemoteError, send_command};
+    use aeri_player::send_command;
 
     use super::*;
 
@@ -606,6 +653,89 @@ mod tests {
         .expect("it plays");
 
         stopper.join().expect("the sender did not panic");
+    }
+
+    /// What `status` prints for the player in `directory`.
+    fn status_of(directory: &tempfile::TempDir, format: Option<&str>) -> String {
+        let mut out = Vec::new();
+        show_status(
+            &mut out,
+            &directory.path().join("library.db"),
+            format,
+            false,
+        )
+        .expect("status succeeds");
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[tokio::test]
+    async fn status_says_stopped_playing_or_paused_and_with_a_format_only_the_track() {
+        let (player, observer, directory) = observed_player();
+        observer.hold();
+        let _listener = listen(&player).expect("it listens");
+
+        assert_eq!(status_of(&directory, None), "stopped  default  0.0 dB\n");
+        assert_eq!(status_of(&directory, Some("{title}")), "");
+
+        let playlist = player
+            .create_playlist("songs".to_owned())
+            .await
+            .expect("runs");
+        player
+            .append_tracks(playlist, vec![track(PathBuf::from("sine.flac"))])
+            .await
+            .expect("exists");
+        player.set_active(playlist).await.expect("exists");
+        player.play().await.expect("it plays");
+        observer.allow(5_000);
+        let mut playback = player.playback();
+        let playing = playback.wait_for(|state| {
+            matches!(
+                state,
+                PlaybackState::Active {
+                    transport: Transport::Playing,
+                    ..
+                }
+            )
+        });
+        tokio::time::timeout(Duration::from_secs(10), playing)
+            .await
+            .expect("it starts")
+            .expect("the engine runs");
+
+        let said = status_of(&directory, None);
+        assert!(
+            said.starts_with("sine\nplaying   0:00  1 of 1  default  0.0 dB"),
+            "{said:?}"
+        );
+        assert_eq!(status_of(&directory, Some("<{title}>")), "<sine>\n");
+
+        player.pause().await.expect("it pauses");
+        assert_eq!(
+            status_of(&directory, None),
+            "sine\npaused    0:00  1 of 1  default  0.0 dB\n"
+        );
+    }
+
+    #[test]
+    fn a_mistake_in_a_status_format_is_laid_out_as_play_lays_it_out() {
+        let (player, _observer, directory) = observed_player();
+        let _listener = listen(&player).expect("it listens");
+        let wrong = "{shout(title)}";
+
+        let error = show_status(
+            &mut Vec::new(),
+            &directory.path().join("library.db"),
+            Some(wrong),
+            false,
+        )
+        .expect_err("the format is wrong");
+
+        let as_play = script::format(wrong, &player.fallbacks()).expect_err("it is wrong");
+        let rejected = error
+            .downcast_ref::<script::Rejected>()
+            .expect("laid out already");
+        assert_eq!(rejected.to_string(), as_play.to_string());
     }
 
     #[tokio::test]

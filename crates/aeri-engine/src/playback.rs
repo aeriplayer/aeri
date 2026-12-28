@@ -685,6 +685,8 @@ impl Playback {
         if let End::Reopen(next, decoder) = mem::replace(&mut active.end, End::NotYet) {
             active.deferred = Some((next, decoder));
         }
+        // A paused track would otherwise not say where it now is until it is resumed.
+        self.publish(true);
         Ok(())
     }
 

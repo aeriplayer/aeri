@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
-use aeri_core::{FieldName, ReplayGainMode};
-use aeri_player::{PlaybackOrder, RemoteCommand, TagEdits};
+use aeri_core::{FieldName, ReplayGainMode, Volume};
+use aeri_player::{PlaybackOrder, RemoteCommand, Seek, TagEdits, VolumeChange};
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -50,6 +51,27 @@ pub(crate) enum Control {
 
     /// Take the running aeri to the track before.
     Previous,
+
+    /// Seek in the track the running aeri has loaded.
+    Seek {
+        /// `+10` or `-10` seconds from where it is, or `1:30` or `1:02:03` from the start.
+        #[arg(value_name = "TIME", allow_hyphen_values = true, value_parser = seek_to)]
+        time: Seek,
+    },
+
+    /// Set the running aeri's volume, or step it.
+    Volume {
+        /// Decibels below full volume, such as -6 (above 0 is full volume), or `up` or `down`
+        /// by 2 dB.
+        #[arg(value_name = "DB|up|down", allow_hyphen_values = true, value_parser = volume_change)]
+        change: VolumeChange,
+    },
+
+    /// Change the order the running aeri plays in.
+    Order {
+        #[arg(value_enum)]
+        order: Order,
+    },
 }
 
 impl From<Control> for RemoteCommand {
@@ -60,6 +82,9 @@ impl From<Control> for RemoteCommand {
             Control::Stop => Self::Stop,
             Control::Next => Self::Next,
             Control::Previous => Self::Previous,
+            Control::Seek { time } => Self::Seek(time),
+            Control::Volume { change } => Self::Volume(change),
+            Control::Order { order } => Self::Order(order.into()),
         }
     }
 }
@@ -111,6 +136,16 @@ pub(crate) enum Command {
 
     #[command(flatten)]
     Control(Control),
+
+    /// Say what the running aeri is playing, how far into it, at what volume and in what order.
+    ///
+    /// The running aeri is `aeri-gui`, or `aeri play` on the same `--database`.
+    Status {
+        /// Print only the track, as a format such as `{artist} - {title}`, and nothing when it
+        /// is stopped. The running aeri reads it with its own settings.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+    },
 
     /// Print the tracks of the library that a query matches, one to a line.
     Search {
@@ -488,6 +523,63 @@ impl From<Gain> for ReplayGainMode {
     }
 }
 
+/// The time of `seek`: a sign and whole seconds, or a position as the clock shows it.
+fn seek_to(text: &str) -> Result<Seek, String> {
+    let step =
+        |seconds, way: fn(Duration) -> Seek| number(seconds).map(Duration::from_secs).map(way);
+    let seek = match text.split_at_checked(1) {
+        Some(("+", seconds)) => step(seconds, Seek::Forward),
+        Some(("-", seconds)) => step(seconds, Seek::Back),
+        _ => position(text).map(Seek::To),
+    };
+    seek.ok_or_else(|| {
+        format!(
+            "`{text}` is not a time; write `+10` or `-10` seconds, or a position such as `1:30`"
+        )
+    })
+}
+
+/// `m:ss`, or `h:mm:ss`.
+fn position(text: &str) -> Option<Duration> {
+    // Minutes under an hour, and seconds, are two digits under 60.
+    let sixtieth = |part: &str| {
+        number(part)
+            .filter(|_| part.len() == 2)
+            .filter(|&value| value < 60)
+    };
+    let seconds = match *text.split(':').collect::<Vec<_>>() {
+        [minutes, seconds] => number(minutes)?
+            .checked_mul(60)?
+            .checked_add(sixtieth(seconds)?)?,
+        [hours, minutes, seconds] => number(hours)?
+            .checked_mul(3600)?
+            .checked_add(sixtieth(minutes)? * 60 + sixtieth(seconds)?)?,
+        _ => return None,
+    };
+    Some(Duration::from_secs(seconds))
+}
+
+/// A number written with digits only: `str::parse` also takes a `+`.
+fn number(text: &str) -> Option<u64> {
+    text.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| text.parse().ok())
+        .flatten()
+}
+
+/// The value of `volume`.
+fn volume_change(text: &str) -> Result<VolumeChange, String> {
+    let refused =
+        || format!("`{text}` is not a volume; write decibels such as `-6`, or `up` or `down`");
+    Ok(match text {
+        "up" => VolumeChange::Up,
+        "down" => VolumeChange::Down,
+        // `+6` reads as a step up, and as a level it would be full volume.
+        _ if text.starts_with('+') => return Err(refused()),
+        _ => VolumeChange::To(Volume::from_db(decibels(text).map_err(|_| refused())?)),
+    })
+}
+
 fn decibels(text: &str) -> Result<f32, String> {
     text.parse::<f32>()
         .ok()
@@ -596,6 +688,89 @@ mod tests {
             assert!(error.to_string().contains("decibels"), "{bad}: {error}");
         }
         assert!(play(&["--volume=-inf", "a.flac"]).is_err());
+    }
+
+    fn control(line: &[&str]) -> Result<RemoteCommand, clap::Error> {
+        parsed(line).map(|cli| match cli.command {
+            Command::Control(control) => control.into(),
+            other => panic!("not for a running aeri: {other:?}"),
+        })
+    }
+
+    #[test]
+    fn seek_takes_a_step_either_way_or_a_position() {
+        let secs = Duration::from_secs;
+        for (text, seek) in [
+            ("+10", Seek::Forward(secs(10))),
+            ("-10", Seek::Back(secs(10))),
+            ("1:30", Seek::To(secs(90))),
+            ("0:05", Seek::To(secs(5))),
+            ("75:00", Seek::To(secs(4500))),
+            ("1:02:03", Seek::To(secs(3723))),
+        ] {
+            let said = control(&["seek", text]).expect(text);
+            assert_eq!(said, RemoteCommand::Seek(seek), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_seek_that_is_no_time_is_refused_with_an_example() {
+        for bad in [
+            "10",
+            "1:5",
+            "1:75",
+            "1:60:00",
+            "++10",
+            "+-10",
+            "+1:30",
+            "-x",
+            "soon",
+            "",
+            "1:2:3:4",
+            "+1.5",
+            "99999999999999999999:00",
+        ] {
+            let error = control(&["seek", bad]).expect_err(bad).to_string();
+            assert!(error.contains("`+10` or `-10`"), "{bad}: {error}");
+            assert!(error.contains("`1:30`"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn volume_takes_decibels_or_a_step() {
+        for (text, change) in [
+            ("-6", VolumeChange::To(Volume::from_db(-6.0))),
+            ("-6.5", VolumeChange::To(Volume::from_db(-6.5))),
+            ("0", VolumeChange::To(Volume::UNITY)),
+            ("up", VolumeChange::Up),
+            ("down", VolumeChange::Down),
+        ] {
+            let said = control(&["volume", text]).expect(text);
+            assert_eq!(said, RemoteCommand::Volume(change), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_volume_command_that_is_no_volume_is_refused_with_an_example() {
+        for bad in ["loud", "+6", "nan", "-inf", "", "-x"] {
+            let error = control(&["volume", bad]).expect_err(bad).to_string();
+            assert!(error.contains("`-6`"), "{bad}: {error}");
+            assert!(error.contains("`up` or `down`"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn order_takes_the_values_of_the_order_flag() {
+        for (name, order) in [
+            ("default", PlaybackOrder::Default),
+            ("repeat-track", PlaybackOrder::RepeatTrack),
+            ("repeat-playlist", PlaybackOrder::RepeatPlaylist),
+            ("shuffle", PlaybackOrder::Shuffle),
+        ] {
+            let said = control(&["order", name]).expect(name);
+            assert_eq!(said, RemoteCommand::Order(order), "{name}");
+        }
+        assert!(control(&["order", "backwards"]).is_err());
     }
 
     #[test]

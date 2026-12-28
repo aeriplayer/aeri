@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::{PlaybackOrder, ReplayGainMode, Track, Volume};
+use serde::{Deserialize, Serialize};
 
-use crate::ids::{Item, PlaylistId, Queued};
+use crate::ids::{Item, PlaylistId, Position, Queued};
 use crate::playlist::Playlist;
 
 /// Where to move the playing track to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Seek {
     /// To this position from the start.
     To(Duration),
@@ -27,6 +29,21 @@ pub struct ResumePoint {
     pub item: Item,
     /// How far into its track.
     pub at: Duration,
+}
+
+/// Where `current` is in its playlist: its place from 1, and the playlist's length. `None`
+/// when there is none, or its entry has been removed.
+#[must_use]
+pub fn place(playlists: &[Arc<Playlist>], current: Option<Position>) -> Option<(usize, usize)> {
+    let current = current?;
+    let playlist = playlists
+        .iter()
+        .find(|list| list.id() == current.playlist)?;
+    let index = playlist
+        .entries()
+        .iter()
+        .position(|entry| entry.id == current.entry)?;
+    Some((index + 1, playlist.len()))
 }
 
 /// Everything a frontend renders except playback position, which is on

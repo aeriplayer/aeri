@@ -78,7 +78,8 @@ pub use paths::{LeftOut, PathKind, PathRead, ReadPathsError, is_playlist, read_p
 pub use player::{Exported, Imported, Player, PlayerConfig};
 pub use playlist::{Entry, Playlist};
 pub use remote::{
-    BadRequest, ListenError, Listener, RemoteCommand, RemoteError, read_request, send_command,
+    BadRequest, Heard, ListenError, Listener, RemoteCommand, RemoteError, RemoteRequest,
+    RemoteStatus, VolumeChange, read_request, remote_status, send_command,
 };
 pub use replay_gain::{
     Album, AlbumBy, ReplayGainOptions, ReplayGainPlan, ReplayGainReport, Unmeasured,
@@ -87,6 +88,6 @@ pub use replay_gain::{
 pub use restore::restore;
 pub use sequence::Sequence;
 pub use settings::SettingsError;
-pub use state::{PlayerState, ResumePoint, Seek};
+pub use state::{PlayerState, ResumePoint, Seek, place};
 pub use tag_edit::{FieldState, TagEdits, TagSelection, UnplannableError};
 pub use volume::{VOLUME_STEP_DB, step_volume};
