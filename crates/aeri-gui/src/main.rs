@@ -106,6 +106,7 @@ fn show_layout(loaded: Loaded, models: &Models, cx: &mut App) {
         height: pixels(loaded.window.height),
     };
     let models = models.clone();
+    let commands = models.commands.clone();
     let opening = open_window(options(extent, cx), cx, move |window, cx| {
         tokens::follow_the_system(window).detach();
         let root = loaded.root.build(&models, window, cx);
@@ -136,7 +137,11 @@ fn show_layout(loaded: Loaded, models: &Models, cx: &mut App) {
     cx.spawn(async move |cx| {
         if let Err(error) = opening.await {
             let failure = Failure::new("aeri cannot open its window", format!("{error:#}"));
-            cx.update(|cx| open_failure(failure, cx));
+            cx.update(|cx| {
+                // With no window to control it, the player and its socket are let go.
+                commands.release();
+                open_failure(failure, cx);
+            });
         }
     })
     .detach();
