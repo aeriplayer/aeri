@@ -5,18 +5,23 @@
 //! of JSON. They are private to aeri: both ends must be the same version.
 
 mod client;
+mod hand_over;
 mod listener;
 mod wire;
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use aeri_core::{PlaybackOrder, Volume};
+use aeri_core::{PlaybackOrder, ReplayGainMode, Volume};
 use serde::{Deserialize, Serialize};
 
 use crate::state::Seek;
 
-pub use client::{RemoteError, remote_status, send_command};
+pub use client::{
+    RemoteError, RemoteOpened, remote_play, remote_queue, remote_reach, remote_status, send_command,
+};
+pub use hand_over::{HandOverError, Reached, open_or_hand_over};
 pub use listener::{ListenError, Listener};
 
 /// What a running `aeri` can be told to do, each as the [`Player`](crate::Player) method it
@@ -69,6 +74,29 @@ pub enum RemoteRequest {
         /// Whether to escape the control characters of the track's values.
         escape_values: bool,
     },
+    /// To open files and play them, or to resume, as [`remote_play`] asks.
+    Play(RemotePlay),
+    /// To add files to the end of the queue, as [`remote_queue`] asks.
+    Queue(Vec<PathBuf>),
+}
+
+/// What `aeri play` asks of a running `aeri`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemotePlay {
+    /// What to open, as [`Player::play_paths`](crate::Player::play_paths) does. With none, it
+    /// resumes.
+    pub paths: Vec<PathBuf>,
+    /// The order to set first.
+    pub order: Option<PlaybackOrder>,
+    /// The volume to set first.
+    pub volume: Option<Volume>,
+    /// The `ReplayGain` mode to set first.
+    pub replay_gain: Option<ReplayGainMode>,
+    /// How to name the track that starts, as [`Format::parse`](aeri_script::Format::parse)
+    /// reads it.
+    pub format: String,
+    /// Whether to escape the control characters of the track's values.
+    pub escape_values: bool,
 }
 
 /// What a running `aeri` is doing.
@@ -137,6 +165,12 @@ enum Response {
     Done,
     Failed(String),
     Status(wire::Report),
+    /// What came of opening files: what was left out, and then the track that started, if one
+    /// is named, or why nothing was done.
+    Opened {
+        left_out: Vec<String>,
+        outcome: Result<Option<String>, String>,
+    },
     /// What is wrong with the format asked for, and the bytes of it that it is wrong at.
     BadFormat {
         span: Range<usize>,

@@ -1,0 +1,1 @@
+{"version":"0.1.0","command":{"play":{"paths":["/music/a.flac",[47,255]],"order":"shuffle","volume":0.5,"replay_gain":"album","format":"{title}","escape_values":false}}}

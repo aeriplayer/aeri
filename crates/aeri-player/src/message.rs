@@ -55,6 +55,11 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         reply: Reply<()>,
     },
+    /// Makes `tracks` all there is in the playlist called `play`, and starts the first.
+    Open {
+        tracks: Vec<Arc<Track>>,
+        reply: Reply<()>,
+    },
     Play(Reply<()>),
     PlayEntry {
         playlist: PlaylistId,

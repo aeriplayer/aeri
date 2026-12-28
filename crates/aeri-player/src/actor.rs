@@ -148,6 +148,9 @@ pub(crate) struct Actor {
 
 /// An error and its causes, innermost last: what a log line should say, since the file name
 /// and the reason are in the sources, not in the top-level message.
+/// The playlist that opened files replace the contents of.
+const OPENED: &str = "play";
+
 fn chain(error: &(dyn std::error::Error + 'static)) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
@@ -814,6 +817,69 @@ impl Actor {
         self.answer(reply, result.map_err(PlayerError::from));
     }
 
+    /// What [`Player::play_files`](crate::Player::play_files) asks: each step is the one a
+    /// frontend's command for it would take.
+    fn open(&mut self, tracks: Vec<Arc<Track>>) -> Result<(), PlayerError> {
+        if tracks.is_empty() {
+            return Err(PlayerError::NothingToPlay);
+        }
+        let (playlist, entries) = self.opened()?;
+        if !entries.is_empty() {
+            self.sequence.remove(playlist, &entries)?;
+            self.send(persist::remove(playlist, &entries));
+            self.prune_resume();
+        }
+        let tracks = self.current_versions(tracks);
+        let kept = tracks.clone();
+        let added = self.sequence.insert_before(playlist, None, tracks)?;
+        self.send(persist::insert(playlist, None, &added, &kept));
+        self.sequence.set_active(playlist)?;
+        // Should the first not start, the engine plays on, with nothing removed in its slot.
+        self.refill();
+        let first = added.first().copied().ok_or(PlayerError::NothingToPlay)?;
+        self.begin(
+            Position {
+                playlist,
+                entry: first,
+            }
+            .into(),
+            true,
+        )
+    }
+
+    /// The playlist that opened files go in, made when there is none, and what is in it.
+    fn opened(&mut self) -> Result<(PlaylistId, Vec<EntryId>), PlayerError> {
+        let found = self
+            .sequence
+            .playlists()
+            .iter()
+            .find(|list| list.name() == OPENED)
+            .map(|list| {
+                let entries = list.entries().iter().map(|entry| entry.id).collect();
+                (list.id(), entries)
+            });
+        let Some((playlist, entries)) = found else {
+            let playlist = self.sequence.create_playlist(OPENED.to_owned());
+            self.send(persist::create_playlist(playlist, OPENED));
+            return Ok((playlist, Vec::new()));
+        };
+        self.manual(playlist)?;
+        Ok((playlist, entries))
+    }
+
+    fn enqueue_tracks(
+        &mut self,
+        tracks: Vec<Arc<Track>>,
+        before: Option<QueueId>,
+        reply: Reply<()>,
+    ) {
+        let tracks = self.current_versions(tracks);
+        self.edited(reply, |sequence| {
+            sequence.enqueue_tracks(tracks, before);
+            Ok(())
+        });
+    }
+
     fn remove_queued(&mut self, places: Vec<QueueId>, reply: Reply<()>) {
         let places: HashSet<QueueId> = places.into_iter().collect();
         self.sequence.remove_queued(&places);
@@ -992,13 +1058,7 @@ impl Actor {
                 tracks,
                 before,
                 reply,
-            } => {
-                let tracks = self.current_versions(tracks);
-                self.edited(reply, |sequence| {
-                    sequence.enqueue_tracks(tracks, before);
-                    Ok(())
-                });
-            }
+            } => self.enqueue_tracks(tracks, before, reply),
             Command::RemoveQueued { places, reply } => self.remove_queued(places, reply),
             Command::MoveQueued {
                 places,
@@ -1013,6 +1073,10 @@ impl Actor {
                 sequence.set_stop_after_current(stop);
                 Ok(())
             }),
+            Command::Open { tracks, reply } => {
+                let result = self.open(tracks);
+                self.answer(reply, result);
+            }
             Command::Play(reply) => {
                 let result = self.play();
                 self.answer(reply, result);

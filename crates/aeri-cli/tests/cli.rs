@@ -31,7 +31,7 @@ mod tests {
     }
 
     /// Each command for a running aeri, with a value where it takes one.
-    const REMOTE: [&[&str]; 9] = [
+    const REMOTE: [&[&str]; 10] = [
         &["pause"],
         &["toggle"],
         &["stop"],
@@ -41,6 +41,7 @@ mod tests {
         &["volume", "-6"],
         &["order", "shuffle"],
         &["status"],
+        &["queue", "song.flac"],
     ];
 
     #[test]
@@ -1737,5 +1738,112 @@ mod tests {
         assert!(rename.contains("--format") && rename.contains("--write"));
         assert!(!rename.contains("--to"), "{rename}");
         assert!(moved.contains("--to") && moved.contains("--write"));
+    }
+
+    /// An aeri listening on the world's database, as `aeri play` or `aeri-gui` would, playing
+    /// into a fake sink.
+    fn running(world: &World) -> (aeri_player::Player, aeri_player::Listener) {
+        let sink =
+            aeri_player::FakeSink::new(std::num::NonZeroUsize::new(4_096).expect("non-zero"));
+        sink.observer().hold();
+        let player = aeri_player::Player::with_fake_sink_opening(
+            sink,
+            7,
+            &world.directory.path().join("library.db"),
+            aeri_player::open_file,
+        )
+        .expect("the player opens");
+        let listener = aeri_player::Listener::start(player.clone()).expect("it listens");
+        (player, listener)
+    }
+
+    #[test]
+    fn play_hands_files_to_the_running_aeri_and_says_what_started_and_what_was_left_out() {
+        let world = World::new();
+        world.put("no-tags.flac", "song.flac");
+        fs_err::write(
+            world.music().join("list.m3u8"),
+            "http://example.com/stream\nsong.flac\n",
+        )
+        .expect("the list is written");
+        let (player, _listener) = running(&world);
+        let database = world.directory.path().join("library.db");
+
+        // Without `--config`, which a running aeri refuses, and from the music folder.
+        let output = command(&["play", "list.m3u8", "--format", "<{filename}>"])
+            .arg("--database")
+            .arg(&database)
+            .current_dir(world.music())
+            .output()
+            .expect("the aeri binary starts");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "<song>\n");
+        assert!(
+            stderr.starts_with("left out: ") && stderr.contains("example.com"),
+            "{stderr}"
+        );
+        assert_eq!(player.subscribe().borrow().playlists[0].name(), "play");
+    }
+
+    #[test]
+    fn queue_adds_to_the_running_aeri_and_names_what_it_cannot_read() {
+        let world = World::new();
+        world.put("no-tags.flac", "song.flac");
+        let (player, _listener) = running(&world);
+        let database = world.directory.path().join("library.db");
+        let queue = |file: &str| {
+            command(&["queue", file])
+                .arg("--database")
+                .arg(&database)
+                .current_dir(world.music())
+                .output()
+                .expect("the aeri binary starts")
+        };
+
+        let added = queue("song.flac");
+        let refused = queue("gone.flac");
+
+        assert!(added.status.success(), "{added:?}");
+        assert_eq!(added.stdout, b"");
+        assert!(!refused.status.success(), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.starts_with("Error: cannot queue: cannot read ") && stderr.contains("gone.flac"),
+            "{stderr}"
+        );
+        assert_eq!(player.subscribe().borrow().queue.len(), 1);
+    }
+
+    #[test]
+    fn config_is_refused_when_an_aeri_is_running() {
+        let world = World::new();
+        let (player, _listener) = running(&world);
+
+        let stderr = world.stderr_of_failure(&["play"]);
+
+        assert!(stderr.contains("--config cannot be used"), "{stderr}");
+        assert!(player.subscribe().borrow().playlists.is_empty());
+    }
+
+    #[test]
+    fn play_says_aeri_is_busy_while_another_command_holds_the_database() {
+        let world = World::new();
+        // As `aeri scan` does: the lock, and nobody listening.
+        let lock = fs_err::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(world.directory.path().join("library.db.lock"))
+            .expect("the lock file is created");
+        lock.try_lock().expect("nobody else holds the lock");
+
+        let stderr = world.stderr_of_failure(&["play"]);
+
+        assert!(
+            stderr.starts_with("Error: aeri is busy with another command"),
+            "{stderr}"
+        );
     }
 }
