@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::crossfade::Crossfade;
 use crate::fade::FadeIn;
-use crate::{EngineError, EngineEvent, Opener};
+use crate::{EngineError, EngineEvent, Next, Opener, Transition};
 
 /// Position is published at most this often; transitions are published at once.
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
@@ -63,7 +63,7 @@ pub(crate) enum Command {
         reply: Reply,
     },
     SetNext {
-        track: Option<Arc<Track>>,
+        next: Option<Next>,
         reply: Reply,
     },
     Pause(Reply),
@@ -85,6 +85,13 @@ pub(crate) enum Command {
         length: Duration,
         reply: Reply,
     },
+}
+
+/// The slot's track, opened.
+struct Slot {
+    track: Arc<Track>,
+    transition: Transition,
+    decoder: Box<dyn Decoder>,
 }
 
 /// The sink, and how long it goes on playing after a pause or a flush, fading out.
@@ -110,7 +117,7 @@ pub(crate) struct Playback {
     /// The stream spec the sink is open for, and the spec it negotiated.
     opened: Option<(StreamSpec, StreamSpec)>,
     /// The track taken when the current one ends, already opened.
-    next: Option<(Arc<Track>, Box<dyn Decoder>)>,
+    next: Option<Slot>,
     active: Option<Active>,
     last_published: Instant,
 }
@@ -505,8 +512,8 @@ impl Playback {
         let (reply, result) = match command {
             Command::Play { track, reply } => (reply, self.play(track)),
             Command::PlayFrom { track, at, reply } => (reply, self.play_from(track, at)),
-            Command::SetNext { track, reply } => {
-                self.set_next(track);
+            Command::SetNext { next, reply } => {
+                self.set_next(next);
                 (reply, Ok(()))
             }
             Command::Pause(reply) => {
@@ -553,19 +560,25 @@ impl Playback {
 
     /// Fills or clears the slot. A file that cannot be opened is reported at once and leaves the
     /// slot empty, so the current track plays on and the owner can offer another.
-    fn set_next(&mut self, track: Option<Arc<Track>>) {
-        self.next = track.and_then(|track| match (self.open)(&track.source) {
-            Ok(decoder) => Some((track, decoder)),
-            Err(error) => {
-                tracing::warn!(
-                    file = %track.source,
-                    reason = %chain(&error),
-                    "the next track cannot be opened"
-                );
-                (self.events)(EngineEvent::Failed(track));
-                None
-            }
-        });
+    fn set_next(&mut self, next: Option<Next>) {
+        self.next = next.and_then(
+            |Next { track, transition }| match (self.open)(&track.source) {
+                Ok(decoder) => Some(Slot {
+                    track,
+                    transition,
+                    decoder,
+                }),
+                Err(error) => {
+                    tracing::warn!(
+                        file = %track.source,
+                        reason = %chain(&error),
+                        "the next track cannot be opened"
+                    );
+                    (self.events)(EngineEvent::Failed(track));
+                    None
+                }
+            },
+        );
     }
 
     fn play(&mut self, track: Arc<Track>) -> Result<(), EngineError> {
@@ -726,8 +739,16 @@ impl Playback {
             let mut frames = active.deck.stored().min(CHUNK);
             if active.deck.done {
                 // What is left goes out alone, up to where the next track comes in.
-                let next = active.deferred.as_ref().or(self.next.as_ref());
-                let next = next.map(|(_, decoder)| decoder.as_ref());
+                // A deferred track is here for its other format, which never overlaps.
+                let next = active
+                    .deferred
+                    .as_ref()
+                    .map(|(_, decoder)| decoder)
+                    .or_else(|| {
+                        let slot = self.next.as_ref()?;
+                        (slot.transition == Transition::Crossfade).then_some(&slot.decoder)
+                    });
+                let next = next.map(Box::as_ref);
                 let overlap = overlap(active.deck.decoder.as_ref(), next, hold);
                 let alone = active.deck.stored().saturating_sub(overlap);
                 if alone == 0 {
@@ -837,8 +858,9 @@ impl Playback {
         };
         let taken = match active.deferred.take() {
             Some(taken) => Some(taken),
-            None => self.next.take().inspect(|(track, _)| {
-                (self.events)(EngineEvent::TookNext(Arc::clone(track)));
+            None => self.next.take().map(|Slot { track, decoder, .. }| {
+                (self.events)(EngineEvent::TookNext(Arc::clone(&track)));
+                (track, decoder)
             }),
         };
         let Some((next, decoder)) = taken else {

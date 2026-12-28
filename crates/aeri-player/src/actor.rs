@@ -15,11 +15,12 @@ use std::time::{Duration, SystemTime};
 use aeri_core::{
     Job, JobId, Moves, PlaybackState, ReplayGainMode, Source, Track, Transport, Volume,
 };
-use aeri_engine::{Engine, EngineError, EngineEvent};
+use aeri_engine::{Engine, EngineError, EngineEvent, Next, Transition};
 use aeri_library::{Edit, Library, LibraryEvent, Snapshot};
 use aeri_script::{Query, SortKey};
 use tokio::sync::{mpsc, watch};
 
+use crate::album;
 use crate::block_on::block_on;
 use crate::error::{PlayerError, SequenceError};
 use crate::ids::{EntryId, Item, PlaylistId, Position, QueueId, Queued, Upcoming};
@@ -46,6 +47,8 @@ struct Offer {
     /// The place in the queue the item comes from.
     queued: Option<QueueId>,
     track: Arc<Track>,
+    /// Whether the slot could not open it, so the engine plays on with the track before.
+    unopened: bool,
 }
 
 /// How the first track of a start relates to the order and the queue.
@@ -95,8 +98,8 @@ pub(crate) struct Actor {
     replay_gain: ReplayGainMode,
     /// Offered to the engine's slot, with no report yet of what became of them.
     offers: VecDeque<Offer>,
-    /// What the engine's slot holds, as far as this thread knows.
-    in_slot: Option<Upcoming>,
+    /// What the engine's slot holds and how it comes in, as far as this thread knows.
+    in_slot: Option<(Upcoming, Transition)>,
     /// What the order has moved past since the track heard, and nobody has heard: taken from
     /// the slot by the engine, or passed over because it could not be opened. First first.
     ahead: VecDeque<Offer>,
@@ -616,7 +619,7 @@ impl Actor {
         self.moves = moves;
         // The slot may hold a track by its old path, which can no longer be opened. A dropped
         // entry there needs nothing: the refill takes it out.
-        let stale = self.in_slot.as_ref().is_some_and(|next| {
+        let stale = self.in_slot.as_ref().is_some_and(|(next, _)| {
             self.track_at(&next.item).is_some_and(|track| {
                 let offered = self.offers.iter().rev().find(|o| o.item == next.item);
                 offered.is_some_and(|offer| offer.track.source != track.source)
@@ -637,6 +640,8 @@ impl Actor {
         let newest = |path: &std::path::Path| snapshot.get(path).cloned();
         let entries = self.sequence.follow(newest);
         if self.retrack(|track| newest_of(track, newest)) || entries {
+            // New tags can change whether the slot's track follows on.
+            self.refill();
             self.publish();
         }
     }
@@ -653,7 +658,7 @@ impl Actor {
             .chain(&mut self.offers);
         for item in resume
             .into_iter()
-            .chain(self.in_slot.as_mut().map(|next| &mut next.item))
+            .chain(self.in_slot.as_mut().map(|(next, _)| &mut next.item))
             .chain(offered.map(|offer| &mut offer.item))
         {
             changed |= item.retrack(&newer);
@@ -1180,6 +1185,7 @@ impl Actor {
                 place: self.sequence.cursor(),
                 queued: next.queued,
                 track: fresh(&track),
+                unopened: false,
             };
             let started = if from.is_zero() {
                 block_on(self.engine.play(Arc::clone(&offer.track)))
@@ -1247,33 +1253,55 @@ impl Actor {
         self.playing.is_some() || !self.ahead.is_empty()
     }
 
-    /// Makes the engine's slot hold what the sequence says plays next.
+    /// The track the engine is decoding, as the tags are now: what the slot's track follows.
+    fn decoding(&self) -> Option<Arc<Track>> {
+        let offer = self
+            .ahead
+            .iter()
+            .rev()
+            .find(|offer| !offer.unopened)
+            .or(self.playing.as_ref())?;
+        let now = self.track_at(&offer.item);
+        Some(now.unwrap_or_else(|| Arc::clone(&offer.track)))
+    }
+
+    /// Makes the engine's slot hold what the sequence says plays next, to come in as
+    /// [`album::transition`] says.
     fn refill(&mut self) {
         if !self.is_active() {
             return;
         }
-        let wanted = self.sequence.peek_next();
+        let (wanted, offer) = match self.sequence.peek_next() {
+            None => (None, None),
+            Some(next) => {
+                let Some(track) = self.track_at(&next.item) else {
+                    return;
+                };
+                let transition = self.decoding().map_or(Transition::Crossfade, |before| {
+                    album::transition(&before, &track)
+                });
+                let offer = Offer {
+                    item: next.item.clone(),
+                    place: None,
+                    queued: next.queued,
+                    track: fresh(&track),
+                    unopened: false,
+                };
+                (Some((next, transition)), Some(offer))
+            }
+        };
         if wanted == self.in_slot {
             return;
         }
-        let result = match &wanted {
-            None => block_on(self.engine.set_next(None)).map(|()| None),
-            Some(next) => match self.track_at(&next.item) {
-                Some(track) => {
-                    let offer = Offer {
-                        item: next.item.clone(),
-                        place: None,
-                        queued: next.queued,
-                        track: fresh(&track),
-                    };
-                    let handed = Arc::clone(&offer.track);
-                    block_on(self.engine.set_next(Some(handed))).map(|()| Some(offer))
-                }
-                None => return,
-            },
-        };
-        match result {
-            Ok(offer) => {
+        let handed = offer
+            .as_ref()
+            .zip(wanted.as_ref())
+            .map(|(offer, &(_, transition))| Next {
+                track: Arc::clone(&offer.track),
+                transition,
+            });
+        match block_on(self.engine.set_next(handed)) {
+            Ok(()) => {
                 self.in_slot = wanted;
                 if let Some(offer) = offer {
                     if self.offers.len() == UNREPORTED_OFFERS {
@@ -1355,7 +1383,8 @@ impl Actor {
     }
 
     fn failed(&mut self, track: &Arc<Track>) {
-        if let Some(offer) = Self::claim(&mut self.offers, track) {
+        if let Some(mut offer) = Self::claim(&mut self.offers, track) {
+            offer.unopened = true;
             if self.offers.is_empty() {
                 self.in_slot = None;
             }

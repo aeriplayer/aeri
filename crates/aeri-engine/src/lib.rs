@@ -45,6 +45,24 @@ pub type Opener = Box<dyn Fn(&Source) -> Opened + Send>;
 /// What an [`Opener`] answers.
 pub type Opened = Result<Box<dyn Decoder>, DecodeError>;
 
+/// How the track in the slot comes in when the one before it ends by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    /// Right after its last frame, whatever the crossfade is set to.
+    Gapless,
+    /// Over its end, for as long as [`Engine::set_crossfade`] says; gapless when that is zero.
+    Crossfade,
+}
+
+/// The track for the engine's slot.
+#[derive(Debug, Clone)]
+pub struct Next {
+    /// What to open and play.
+    pub track: Arc<Track>,
+    /// How it comes in after the current track.
+    pub transition: Transition,
+}
+
 /// Commands may queue this deep before senders wait.
 const COMMAND_QUEUE: usize = 32;
 
@@ -203,14 +221,14 @@ impl Engine {
     }
 
     /// Fills or clears the slot the engine takes when the current track ends, or when the
-    /// crossfade out of it starts.
+    /// crossfade out of it starts. Offering the same track again with another [`Transition`]
+    /// changes how it comes in, until the slot is taken.
     ///
     /// # Errors
     ///
     /// [`EngineError::Stopped`] if the playback thread has exited.
-    pub async fn set_next(&self, track: Option<Arc<Track>>) -> Result<(), EngineError> {
-        self.request(|reply| Command::SetNext { track, reply })
-            .await
+    pub async fn set_next(&self, next: Option<Next>) -> Result<(), EngineError> {
+        self.request(|reply| Command::SetNext { next, reply }).await
     }
 
     /// Holds playback where it is. Does nothing when stopped or already paused.

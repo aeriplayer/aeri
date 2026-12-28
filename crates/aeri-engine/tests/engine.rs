@@ -16,7 +16,7 @@ mod tests {
         StreamSpec, Tags, Track, Transport, Volume,
     };
     use aeri_decode::{DecodeError, Decoder};
-    use aeri_engine::{Engine, EngineError, EngineEvent, FakeDecoder, Opener};
+    use aeri_engine::{Engine, EngineError, EngineEvent, FakeDecoder, Next, Opener, Transition};
     use tokio::sync::{mpsc, watch};
     use tokio::time::timeout;
 
@@ -38,6 +38,13 @@ mod tests {
             tags: Tags::from_iter([(FieldName::from("TITLE"), Arc::<str>::from(title.to_owned()))]),
             ..Track::new(Source::File(path))
         })
+    }
+
+    fn next(track: Arc<Track>) -> Next {
+        Next {
+            track,
+            transition: Transition::Crossfade,
+        }
     }
 
     fn held_sink() -> (FakeSink, FakeSinkObserver) {
@@ -386,7 +393,7 @@ mod tests {
         let (sink, observer) = held_sink();
         let (engine, mut state, mut events) = engine(sink);
         engine
-            .set_next(Some(track("sine.flac", "queued")))
+            .set_next(Some(next(track("sine.flac", "queued"))))
             .await
             .expect("the slot is filled");
 
@@ -433,7 +440,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
 
@@ -473,7 +480,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine-48k.flac", "second")))
+            .set_next(Some(next(track("sine-48k.flac", "second"))))
             .await
             .expect("set_next is answered");
 
@@ -557,7 +564,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
         engine.set_next(None).await.expect("set_next is answered");
@@ -659,7 +666,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
 
@@ -681,7 +688,7 @@ mod tests {
             .expect("the fixture plays");
 
         engine
-            .set_next(Some(track("missing.flac", "gone")))
+            .set_next(Some(next(track("missing.flac", "gone"))))
             .await
             .expect("set_next is answered");
 
@@ -701,13 +708,13 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("missing.flac", "gone")))
+            .set_next(Some(next(track("missing.flac", "gone"))))
             .await
             .expect("set_next is answered");
         assert_eq!(label(&next_event(&mut events).await), "failed gone");
 
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
         observer.release();
@@ -729,12 +736,12 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
 
         engine
-            .set_next(Some(track("missing.flac", "gone")))
+            .set_next(Some(next(track("missing.flac", "gone"))))
             .await
             .expect("set_next is answered");
         observer.release();
@@ -755,14 +762,14 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
 
         observer.allow(FRAMES as u64 - 100);
         assert_eq!(label(&next_event(&mut events).await), "took second");
         engine
-            .set_next(Some(track("sine.flac", "third")))
+            .set_next(Some(next(track("sine.flac", "third"))))
             .await
             .expect("set_next is answered");
         observer.release();
@@ -783,7 +790,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine-48k.flac", "second")))
+            .set_next(Some(next(track("sine-48k.flac", "second"))))
             .await
             .expect("set_next is answered");
 
@@ -828,7 +835,7 @@ mod tests {
             .expect("the fixture plays");
         // A next track of another spec is taken once the first is all written, to wait for the drain.
         engine
-            .set_next(Some(track("sine-48k.flac", "two")))
+            .set_next(Some(next(track("sine-48k.flac", "two"))))
             .await
             .expect("set_next is answered");
         // Room for the whole track now, so the engine has only to wait for it to play.
@@ -854,7 +861,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "two")))
+            .set_next(Some(next(track("sine.flac", "two"))))
             .await
             .expect("set_next is answered");
 
@@ -916,7 +923,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "two")))
+            .set_next(Some(next(track("sine.flac", "two"))))
             .await
             .expect("set_next is answered");
         observer.allow(FRAMES as u64 - 100);
@@ -997,7 +1004,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine-48k.flac", "two")))
+            .set_next(Some(next(track("sine-48k.flac", "two"))))
             .await
             .expect("set_next is answered");
         observer.allow(FRAMES as u64 - 100);
@@ -1112,7 +1119,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine-48k.flac", "two")))
+            .set_next(Some(next(track("sine-48k.flac", "two"))))
             .await
             .expect("set_next is answered");
         observer.allow(FRAMES as u64 - 100);
@@ -1140,7 +1147,7 @@ mod tests {
             .expect("the fixture plays");
 
         engine
-            .set_next(Some(track("sine-48k.flac", "two")))
+            .set_next(Some(next(track("sine-48k.flac", "two"))))
             .await
             .expect("set_next is answered");
         observer.release();
@@ -1275,7 +1282,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "untagged")))
+            .set_next(Some(next(track("sine.flac", "untagged"))))
             .await
             .expect("set_next is answered");
 
@@ -1310,7 +1317,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine-rg.flac", "tagged")))
+            .set_next(Some(next(track("sine-rg.flac", "tagged"))))
             .await
             .expect("set_next is answered");
 
@@ -1398,7 +1405,7 @@ mod tests {
             .await
             .expect("the fixture plays");
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
 
@@ -1530,7 +1537,7 @@ mod tests {
     async fn a_track_followed_gaplessly_is_heard_once_the_output_reaches_the_next() {
         let (engine, _state, mut events, observer) = playing_one().await;
         engine
-            .set_next(Some(track("sine.flac", "two")))
+            .set_next(Some(next(track("sine.flac", "two"))))
             .await
             .expect("set_next is answered");
 
@@ -1574,10 +1581,10 @@ mod tests {
 
     #[tokio::test]
     async fn tracks_that_follow_each_other_are_each_heard_whole() {
-        for next in ["sine.flac", "sine-48k.flac"] {
+        for file in ["sine.flac", "sine-48k.flac"] {
             let (engine, _state, mut events, observer) = playing_one().await;
             engine
-                .set_next(Some(track(next, "two")))
+                .set_next(Some(next(track(file, "two"))))
                 .await
                 .expect("set_next is answered");
 
@@ -1585,7 +1592,7 @@ mod tests {
             let first = heard_part(&mut events).await;
             let (title, heard, _) = next_heard(&mut events).await;
 
-            assert_eq!(first, part("one", FRAMES), "before {next}");
+            assert_eq!(first, part("one", FRAMES), "before {file}");
             assert_eq!((title.as_str(), heard), ("two", Duration::from_secs(1)));
         }
     }
@@ -1611,14 +1618,14 @@ mod tests {
             .expect("the playback thread starts");
         engine.play(track("one", "one")).await.expect("it plays");
         engine
-            .set_next(Some(track("two", "two")))
+            .set_next(Some(next(track("two", "two"))))
             .await
             .expect("set_next is answered");
         // Room for the rest of "one" and only some of "two".
         observer.allow(1_200);
         assert_eq!(label(&next_event(&mut received).await), "took two");
         engine
-            .set_next(Some(track("three", "three")))
+            .set_next(Some(next(track("three", "three"))))
             .await
             .expect("set_next is answered");
         // Room for the rest of "two" and all of "three", with "one" still going out.
@@ -1636,7 +1643,7 @@ mod tests {
     async fn a_seek_ends_the_hearing_of_the_track_still_on_its_way_out() {
         let (engine, mut state, mut events, observer) = playing_one().await;
         engine
-            .set_next(Some(track("sine.flac", "two")))
+            .set_next(Some(next(track("sine.flac", "two"))))
             .await
             .expect("set_next is answered");
         observer.allow(FRAMES as u64 - 100);
@@ -1803,7 +1810,7 @@ mod tests {
             .expect("the fixture plays");
 
         engine
-            .set_next(Some(track("panics-opening.flac", "bad")))
+            .set_next(Some(next(track("panics-opening.flac", "bad"))))
             .await
             .expect("set_next is answered");
 
@@ -1822,7 +1829,7 @@ mod tests {
             .await
             .expect("it opens");
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
 
@@ -1847,7 +1854,7 @@ mod tests {
             .await
             .expect("it opens");
         engine
-            .set_next(Some(track("sine.flac", "second")))
+            .set_next(Some(next(track("sine.flac", "second"))))
             .await
             .expect("set_next is answered");
 
