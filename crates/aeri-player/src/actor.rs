@@ -1052,8 +1052,8 @@ impl Actor {
 
     fn pause(&self) -> Result<(), PlayerError> {
         match self.transport() {
-            Some(Transport::Playing) => block_on(self.engine.pause()).map_err(Into::into),
-            _ => Ok(()),
+            Some(Transport::Paused) | None => Ok(()),
+            Some(_) => block_on(self.engine.pause()).map_err(Into::into),
         }
     }
 

@@ -792,6 +792,20 @@ mod tests {
         assert_eq!(transport(&rig.playback.borrow()), Some(Transport::Paused));
     }
 
+    #[tokio::test]
+    async fn pause_pauses_a_track_that_is_not_yet_heard() {
+        let mut rig = rig(vec![good("a")]).await;
+        rig.player.play().await.expect("the fixture plays");
+        until_playback(&mut rig.playback, "buffering", |s| {
+            transport(s) == Some(Transport::Buffering)
+        })
+        .await;
+
+        rig.player.pause().await.expect("pause is answered");
+
+        assert_eq!(transport(&rig.playback.borrow()), Some(Transport::Paused));
+    }
+
     // ---- the output device goes away ----
 
     /// Lets `frames` of the current track play, and waits until the player shows that much.

@@ -16,7 +16,7 @@ pub enum RemoteError {
     NotRunning(#[source] io::Error),
 
     /// The socket is there and cannot be used, or the connection broke.
-    #[error("cannot talk to the running aeri over {}", .socket.display())]
+    #[error("cannot use the socket {}", .socket.display())]
     Socket {
         /// `<database>.sock`.
         socket: PathBuf,

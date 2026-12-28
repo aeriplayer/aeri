@@ -85,23 +85,27 @@ impl Drop for Listener {
         if self.stop.send(()).is_err() {
             tracing::debug!("the listener thread had already exited");
         }
-        // The thread waits for a connection, so it is given one. Without the socket there is no
-        // way to, and joining it would never return.
+        // The thread waits for a connection, so it is given one. Without our socket at its path
+        // there is no way to, and joining the thread would never return.
         let ours =
             fs_err::symlink_metadata(&self.socket).is_ok_and(|found| found.ino() == self.inode);
-        let woken = ours
-            && UnixStream::connect(&self.socket)
-                .inspect_err(|error| tracing::warn!(%error, "cannot stop listening"))
-                .is_ok();
-        if ours && let Err(error) = fs_err::remove_file(&self.socket) {
+        if !ours {
+            tracing::warn!(socket = %self.socket.display(), "the socket was removed or replaced");
+            return;
+        }
+        let woken = UnixStream::connect(&self.socket);
+        if let Err(error) = fs_err::remove_file(&self.socket) {
             tracing::warn!(%error, "cannot remove the socket");
         }
-        if !woken {
-            tracing::warn!(socket = %self.socket.display(), "the socket was removed or replaced");
-        } else if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            tracing::error!("the listener thread panicked");
+        match woken {
+            Ok(_) => {
+                if let Some(thread) = self.thread.take()
+                    && thread.join().is_err()
+                {
+                    tracing::error!("the listener thread panicked");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "cannot stop listening"),
         }
     }
 }
