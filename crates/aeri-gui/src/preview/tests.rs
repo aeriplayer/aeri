@@ -9,7 +9,9 @@ use std::time::SystemTime;
 use aeri_core::{
     ChangeSet, FileChange, FileStamp, FolderNote, StayReason, StayingFile, Tags, Tally,
 };
-use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError, Stopper};
+use aeri_player::{
+    ApplyError, ApplyReport, CheckReport, Job, JobKind, LibraryError, PlayerError, Stopper,
+};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -831,6 +833,30 @@ fn while_writing_stop_takes_the_place_of_cancel_and_asks_the_write_to_stop(app: 
     assert!(stopper.stop_requested());
     assert!(dialog_is_open(cx));
     assert!(!cx.simulate_close());
+}
+
+#[gpui_kit::test]
+fn a_write_the_library_did_not_record_says_so(app: &TestAppContext) {
+    let (library, changes, answers) = passing();
+    let mut report = library.apply(&changes);
+    report.trash_not_stored = Some(ApplyError::TrashNotStored {
+        source: Box::new(LibraryError::Stopped),
+    });
+    let answers = Answers {
+        apply: Some(Ok(report)),
+        ..answers
+    };
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    let shown = labels(cx);
+    assert!(
+        shown
+            .iter()
+            .any(|label| label.starts_with("the library did not record what went to the Trash")),
+        "{shown:?}"
+    );
 }
 
 #[gpui_kit::test]

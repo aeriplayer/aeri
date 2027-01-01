@@ -838,6 +838,9 @@ fn report_rows(action: Action, changes: &ChangeSet, report: &ApplyReport) -> Vec
         copied => with_copies(tally.files, copied),
     };
     let mut rows = vec![Row::Note(Tone::Plain, summary.into())];
+    if let Some(error) = &report.trash_not_stored {
+        rows.extend(reasons(error));
+    }
     if report.failed.is_none() && !report.not_attempted.is_empty() {
         rows.extend(report.applied.iter().map(|file| path(&file.path)));
     }
