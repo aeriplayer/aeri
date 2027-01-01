@@ -12,12 +12,12 @@ use aeri_core::Track;
 use aeri_layout::{Drop, Row, Selection, row_of, rows, ungrouped};
 use aeri_player::{EntryId, Item, PlayerState, PlaylistId, Position, Snapshot, TrackId};
 use aeri_script::{Direction, Fallbacks, Format, SortKey};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, ExternalPaths, FontWeight, InteractiveElement,
     IntoElement, ParentElement as _, Render, Role, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, div,
     uniform_list,
 };
 use serde::Deserialize;
@@ -26,12 +26,14 @@ use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SEL
 use super::list::{self, Drawing, ListState, ListView, RowMenu};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, drag_label, script};
 use crate::actions::{
-    Activate, AddToQueue, MoveSelectedDown, MoveSelectedUp, PlayNext, RemoveSelected,
+    Activate, AddToQueue, MoveSelectedDown, MoveSelectedUp, MoveToTrash, PlayNext, RemoveSelected,
 };
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
 use crate::file_drop::{self, Onto};
 use crate::models::{Models, Viewed, shown_playlist};
+use crate::preview;
+use crate::startup::chain;
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
@@ -154,6 +156,9 @@ pub(crate) struct PlaylistView {
     titles: columns::Titles,
     /// Whether a key has moved rows, so that the list scrolls to where they land.
     follow_move: bool,
+    /// The plan of a move to the Trash that has yet to be previewed. Asking again replaces it,
+    /// so that one preview opens.
+    trashing: Task<()>,
     scratch: String,
 }
 
@@ -195,6 +200,7 @@ impl Widget for PlaylistView {
             found_in: None,
             selection: Selection::default(),
             sorted: None,
+            trashing: Task::ready(()),
             scratch: String::new(),
         }
     }
@@ -346,6 +352,8 @@ impl PlaylistView {
             let add = Rc::clone(&add);
             let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
             track_rows::menu_items(menu)
+                .separator()
+                .menu("Move to Trash…", Box::new(MoveToTrash))
         })
     }
 
@@ -503,6 +511,39 @@ impl PlaylistView {
             self.commands
                 .send(Command::Remove { playlist, entries }, cx);
         }
+    }
+
+    /// Plans the move of the selected files to the Trash, and opens its preview.
+    fn move_to_trash(&mut self, _: &MoveToTrash, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let files = self.selected_files(cx);
+        if files.is_empty() {
+            return;
+        }
+        let library = Arc::clone(self.models.library.read(cx));
+        let planned = self.commands.plan_trash(library, files, cx);
+        self.trashing = cx.spawn_in(window, async move |this, cx| {
+            // `None` once the player is released: aeri is quitting.
+            let Some(planned) = planned.await else {
+                return;
+            };
+            // There is no one to tell once the window has gone.
+            let _gone = this.update_in(cx, |this, window, cx| {
+                let error = planned.as_ref().err().map(|error| chain(error).into());
+                this.models.error.update(cx, |last, cx| {
+                    *last = error;
+                    cx.notify();
+                });
+                // A dialog opened meanwhile has the user's keys, and Enter in it must not
+                // come to accept this.
+                if let Ok(changes) = planned
+                    && !window.has_active_dialog(cx)
+                {
+                    let (commands, jobs) = (&this.commands, &this.models.jobs);
+                    preview::open_trash(changes, commands, jobs, window, cx);
+                }
+            });
+        });
     }
 
     fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
@@ -816,6 +857,7 @@ impl Render for PlaylistView {
             .flex_col()
             .on_action(cx.listener(Self::activate))
             .on_action(cx.listener(Self::remove_selected))
+            .on_action(cx.listener(Self::move_to_trash))
             .on_action(cx.listener(Self::add_to_queue))
             .on_action(cx.listener(Self::play_next))
             .on_action(cx.listener(Self::move_selected_up))

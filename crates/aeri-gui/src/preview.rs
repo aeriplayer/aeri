@@ -60,6 +60,7 @@ pub(crate) enum Action {
     Move,
     Copy,
     Convert,
+    Trash,
 }
 
 impl Action {
@@ -68,7 +69,8 @@ impl Action {
         match self {
             Self::Write => ("Write", "written"),
             Self::Rename => ("Rename", "renamed"),
-            Self::Move => ("Move", "moved"),
+            // Where they move to is said after what moves.
+            Self::Move | Self::Trash => ("Move", "moved"),
             Self::Copy => ("Copy", "copied"),
             Self::Convert => ("Convert", "converted"),
         }
@@ -167,6 +169,20 @@ pub(crate) fn open_plan(
     let preview = open(plan.changes, commands, jobs, window, cx);
     preview.update(cx, |preview, cx| {
         preview.planned(action, plan.unplaced, cx);
+    });
+}
+
+/// Opens the preview of `changes` that move files and folders to the Trash, as [`open`] does.
+pub(crate) fn open_trash(
+    changes: ChangeSet,
+    commands: &Commands,
+    jobs: &Entity<Arc<[Job]>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let preview = open(changes, commands, jobs, window, cx);
+    preview.update(cx, |preview, cx| {
+        preview.planned(Action::Trash, Box::default(), cx);
     });
 }
 
@@ -787,11 +803,15 @@ fn title(action: Action, tally: Tally, unplaced: usize) -> String {
         Action::Move => format!("Preview move of {what}"),
         Action::Copy => format!("Preview copy of {what}"),
         Action::Convert => format!("Preview conversion of {what}"),
+        Action::Trash => format!("Preview move of {what} to the Trash"),
     }
 }
 
 fn write_label(action: Action, tally: Tally) -> String {
     let (verb, _) = action.verbs();
+    if action == Action::Trash {
+        return format!("{verb} {} to the Trash", files_and_folders(tally));
+    }
     let folders = || counted(tally.folders, "folder");
     match tally {
         Tally { files, folders: 0 } => format!("{verb} {}", counted(files, "file")),
@@ -804,6 +824,9 @@ fn write_label(action: Action, tally: Tally) -> String {
 
 fn cannot_be_written(action: Action, tally: Tally) -> String {
     let (_, done) = action.verbs();
+    if action == Action::Trash {
+        return format!("{} cannot be {done} to the Trash", files_and_folders(tally));
+    }
     let files = || format!("{} cannot be {done}", counted(tally.files, "file"));
     let folders = || format!("{} cannot be renamed", counted(tally.folders, "folder"));
     match tally {
@@ -827,6 +850,9 @@ fn with_copies(files: usize, copied: usize) -> String {
 
 fn written(action: Action, tally: Tally) -> String {
     let (_, done) = action.verbs();
+    if action == Action::Trash {
+        return format!("{} {done} to the Trash", files_and_folders(tally));
+    }
     let folders = || format!("{} renamed", counted(tally.folders, "folder"));
     let files = || format!("{} {done}", counted(tally.files, "file"));
     match tally {
