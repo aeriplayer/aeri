@@ -61,9 +61,10 @@ impl Widget for VolumeSlider {
     }
 }
 
-/// `volume` as a position on the slider; silence is at the bottom.
+/// `volume` as a position on the slider; silence is at the bottom. It is in whole decibels, as
+/// the readout is, since the position is what a screen reader reads.
 fn to_db(volume: Volume) -> f32 {
-    volume.db().max(FLOOR_DB)
+    volume.db().max(FLOOR_DB).round_ties_even()
 }
 
 /// The volume at a slider position; the bottom is silence.

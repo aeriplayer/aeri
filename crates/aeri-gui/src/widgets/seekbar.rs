@@ -1,5 +1,6 @@
-//! `seekbar`: where in the track playback is, and a slider to move it
-//!. A drag previews and seeks once, on release.
+//! `seekbar`: where in the track playback is, and a slider to move it. A drag previews and
+//! seeks once, on release. The slider counts in seconds, as its number is all a screen reader
+//! gets of it.
 
 use std::time::Duration;
 
@@ -19,16 +20,12 @@ use crate::models::Models;
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
 
-/// The slider counts in this many steps from the start of the track to its end, so one range
-/// serves every track.
-const RANGE: f32 = 10_000.0;
-
 pub(crate) struct Seekbar {
     slider: Entity<SliderState>,
     playback: Entity<PlaybackState>,
     commands: Commands,
-    /// Where the pointer is while the slider is held, as a share of the track.
-    preview: Option<f32>,
+    /// The time under the pointer while the slider is held.
+    preview: Option<Duration>,
 }
 
 impl Widget for Seekbar {
@@ -40,14 +37,13 @@ impl Widget for Seekbar {
     }
 
     fn new((): (), models: &Models, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let start = timing(models.playback.read(cx))
-            .map_or(0.0, |(length, position)| share_of(position, length));
+        let (end, at) = scale(timing(models.playback.read(cx)));
         let slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
-                .max(RANGE)
-                .step(RANGE / 200.0)
-                .default_value(start * RANGE)
+                .max(end)
+                .step(1.0)
+                .default_value(at)
         });
         cx.subscribe(&slider, |this, _, event: &SliderEvent, cx| {
             this.slid(event, cx);
@@ -66,21 +62,6 @@ impl Widget for Seekbar {
     }
 }
 
-/// How far into a track of `length` the share `share` of it is.
-fn at_share(length: Duration, share: f32) -> Duration {
-    length.mul_f32(share.clamp(0.0, 1.0))
-}
-
-/// The share of a track of `length` that `position` is, which is nothing for a track with no
-/// length.
-fn share_of(position: Duration, length: Option<Duration>) -> f32 {
-    length
-        .filter(|length| !length.is_zero())
-        .map_or(0.0, |length| {
-            (position.as_secs_f32() / length.as_secs_f32()).clamp(0.0, 1.0)
-        })
-}
-
 /// The track's length and how far in playback is, when a track is loaded.
 fn timing(state: &PlaybackState) -> Option<(Option<Duration>, Duration)> {
     match state {
@@ -91,11 +72,31 @@ fn timing(state: &PlaybackState) -> Option<(Option<Duration>, Duration)> {
     }
 }
 
+/// Where the slider ends and where it stands, in whole seconds of playback as the readout
+/// counts them. A track with no length has a slider of one second, which is disabled: a range of
+/// nothing has no place for the thumb.
+fn scale(timing: Option<(Option<Duration>, Duration)>) -> (f32, f32) {
+    match timing {
+        Some((Some(length), position)) if !length.is_zero() => (
+            length.as_secs_f32(),
+            Duration::from_secs(position.as_secs()).as_secs_f32(),
+        ),
+        _ => (1.0, 0.0),
+    }
+}
+
+/// The time at `value` on the slider of a track of `length`.
+fn time_at(value: f32, length: Duration) -> Duration {
+    Duration::try_from_secs_f32(value)
+        .unwrap_or_default()
+        .min(length)
+}
+
 /// The time shown beside the slider: where the pointer would seek to while it is held, otherwise
 /// where playback is, against the length when the track has one.
-fn readout(preview: Option<f32>, timing: Option<(Option<Duration>, Duration)>) -> String {
+fn readout(preview: Option<Duration>, timing: Option<(Option<Duration>, Duration)>) -> String {
     let shown = match (preview, timing) {
-        (Some(share), Some((Some(length), _))) => at_share(length, share),
+        (Some(held), Some((Some(length), _))) => held.min(length),
         (_, Some((_, position))) => position,
         _ => Duration::ZERO,
     };
@@ -113,22 +114,25 @@ impl Seekbar {
     /// Moves the slider to where playback is, unless it is held.
     fn follow(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.is_none() {
-            let share = self
-                .timing(cx)
-                .map_or(0.0, |(length, position)| share_of(position, length));
-            self.slider
-                .update(cx, |slider, cx| slider.set_value(share * RANGE, window, cx));
+            let (end, at) = scale(self.timing(cx));
+            self.slider.update(cx, |slider, cx| {
+                slider.set_max(end, window, cx);
+                slider.set_value(at, window, cx);
+            });
         }
         cx.notify();
     }
 
     fn slid(&mut self, event: &SliderEvent, cx: &mut Context<Self>) {
+        let length = self.timing(cx).and_then(|(length, _)| length);
         match *event {
-            SliderEvent::Change(value) => self.preview = Some(value.end() / RANGE),
+            SliderEvent::Change(value) => {
+                self.preview = length.map(|length| time_at(value.end(), length));
+            }
             SliderEvent::Release(value) => {
                 self.preview = None;
-                if let Some((Some(length), _)) = self.timing(cx) {
-                    let to = at_share(length, value.end() / RANGE);
+                if let Some(length) = length {
+                    let to = time_at(value.end(), length);
                     self.commands.send(Command::Seek(Seek::To(to)), cx);
                 }
             }

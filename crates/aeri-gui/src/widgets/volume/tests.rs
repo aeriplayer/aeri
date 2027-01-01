@@ -1,10 +1,10 @@
 use aeri_core::{PlaybackState, Volume};
 use gpui_kit::component::slider::SliderEvent;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
 
 use super::{FLOOR_DB, VolumeSlider, from_db, to_db, volume_text};
 use crate::commands::Command;
-use crate::testing::{Rig, redraw, rig, seed};
+use crate::testing::{Rig, Rooted, bind_default_keys, opened, redraw, rig, seed, slider_value};
 use crate::widget::Widget as _;
 
 fn harness(app: &mut TestAppContext) -> (Rig, Entity<VolumeSlider>, &mut VisualTestContext) {
@@ -93,4 +93,26 @@ fn the_slider_and_the_readout_beside_it_have_names(app: &mut TestAppContext) {
 
     assert_eq!(crate::testing::names(&tree, "Slider"), ["Volume"]);
     assert_eq!(crate::testing::names(&tree, "Label").len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_slider_says_the_decibels_and_keys_set_the_volume(app: &TestAppContext) {
+    let mut state = seed().state;
+    // Decibels that a volume does not give back exactly.
+    state.volume = Volume::from_db(-12.0);
+    let rig = rig(app, state, PlaybackState::Stopped);
+    bind_default_keys(app);
+    let models = rig.models.clone();
+    let window = opened(app, WindowOptions::default(), move |window, cx| {
+        let view = cx.new(|cx| VolumeSlider::new((), &models, window, cx));
+        cx.new(|cx| Rooted::new(view.into(), window, cx))
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    redraw(cx);
+    assert_eq!(slider_value(cx), (-12.0, -60.0, 0.0));
+
+    cx.simulate_keystrokes("tab right");
+    redraw(cx);
+
+    assert_eq!(rig.sent(), [Command::SetVolume(Volume::from_db(-10.0))]);
 }
