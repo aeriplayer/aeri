@@ -87,6 +87,7 @@ pub(crate) fn job_text(job: &Job) -> JobText {
     let (what, folder) = match &job.kind {
         JobKind::Scan { root } => ("Scanning ", Some(root.display().to_string().into())),
         JobKind::Check { .. } => ("Checking tags", None),
+        JobKind::Write { changes } if changes.is_conversion() => ("Converting", None),
         JobKind::Write { .. } => ("Writing tags", None),
         JobKind::ReplayGain => ("Measuring loudness", None),
         JobKind::FileCheck => ("Checking files", None),
