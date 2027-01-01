@@ -1,7 +1,7 @@
 //! The list both views of tracks are, in a headless window: keys in, and out come commands,
 //! the focus and the accessibility tree.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -36,6 +36,8 @@ const PAGE: usize = 5;
 struct Between<V> {
     view: Entity<V>,
     focus: gpui_kit::FocusHandle,
+    /// How high the view is, in rows.
+    height: Rc<Cell<f32>>,
 }
 
 impl<V: Render> Render for Between<V> {
@@ -48,7 +50,7 @@ impl<V: Render> Render for Between<V> {
             .child(Button::new("before").label("Before"))
             .child(
                 div()
-                    .h(crate::tokens::ROW_HEIGHT * 6.0)
+                    .h(crate::tokens::ROW_HEIGHT * self.height.get())
                     .child(self.view.clone()),
             )
             .child(Button::new("after").label("After"))
@@ -133,6 +135,7 @@ impl Tested for QueueView {
 struct Harness<V: 'static> {
     rig: Rig,
     view: Entity<V>,
+    height: Rc<Cell<f32>>,
 }
 
 /// A `keys.toml` written before lists had keys of their own: it names none of them.
@@ -164,19 +167,25 @@ fn open_over<'a, V: Tested>(
     app.update(|cx| crate::keys::bind(&keymap, cx).expect("they are spelled right"));
     let view = Rc::new(RefCell::new(None));
     let (held, models) = (Rc::clone(&view), rig.models.clone());
+    let height = Rc::new(Cell::new(6.0));
+    let window_height = Rc::clone(&height);
     let window = opened(app, WindowOptions::default(), move |window, cx| {
         let view = cx.new(|cx| V::new(V::SETTINGS, &models, window, cx));
         *held.borrow_mut() = Some(view.clone());
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            Between { view, focus }
+            Between {
+                view,
+                focus,
+                height: window_height,
+            }
         })
     });
     let cx = VisualTestContext::from_window(window, app).into_mut();
     redraw(cx);
     let view = view.borrow().clone().expect("built");
-    (Harness { rig, view }, cx)
+    (Harness { rig, view, height }, cx)
 }
 
 impl<V: Tested> Harness<V> {
@@ -425,6 +434,27 @@ fn a_menu_key_selects_the_current_row_first<V: Tested>(app: &TestAppContext) {
 
     assert_eq!(harness.selected(cx), [0]);
     assert!(menu_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_menu_asked_for_while_no_row_shows_does_not_open_later(app: &TestAppContext) {
+    let (harness, cx) = open::<QueueView>(app, false, SPARSE_KEYS);
+    keys(cx, "tab tab");
+    // Only the column titles.
+    harness.height.set(1.0);
+    cx.update(|window, _| window.refresh());
+    redraw(cx);
+
+    keys(cx, "shift-f10");
+    harness.height.set(6.0);
+    cx.update(|window, _| window.refresh());
+    redraw(cx);
+    // Back to the row that was asked about.
+    keys(cx, "home");
+
+    assert!(marked_row(cx).is_some());
+    assert!(!menu_is_open(cx));
+    assert!(harness.has_focus(cx));
 }
 
 #[gpui_kit::test]

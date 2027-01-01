@@ -86,7 +86,8 @@ pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, Bin
         .collect()
 }
 
-/// Binds `keymap`'s keys and the built-in keys of lists, and gives a dialog each press of Enter and Escape only once.
+/// Binds `keymap`'s keys and the built-in keys of lists, and gives a dialog each press of
+/// Enter and Escape only once.
 pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     let (own, others): (Vec<_>, Vec<_>) = keymap
         .bindings

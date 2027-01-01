@@ -79,7 +79,7 @@ pub(crate) struct ListState {
     focus: FocusHandle,
     menu: Option<OpenMenu>,
     /// Whether the menu of the current row is to open once that row is drawn, which it may only
-    /// be after the list has scrolled to it.
+    /// be after the list has scrolled to it. The request does not outlast that frame.
     opening: bool,
 }
 
@@ -139,7 +139,20 @@ pub(crate) fn keyed<V: ListView>(
 ) -> Stateful<gpui_kit::Div> {
     let state = view.list();
     let menu = state.menu.as_ref().map(|open| (open.menu.clone(), open.at));
+    // A pane too small to show a row draws no mark to open the menu. A deferred element is
+    // painted after the rows, so the request ends with the frame that should have opened it.
+    let unanswered = state.opening.then(|| {
+        let view = cx.entity().downgrade();
+        deferred(canvas(
+            |_, _, _| (),
+            move |_, (), _, cx| {
+                view.update(cx, |this, _| this.list_mut().opening = false)
+                    .ok();
+            },
+        ))
+    });
     element
+        .children(unanswered)
         .key_context(format!("{CONTEXT} {context}").as_str())
         .track_focus(&state.focus)
         .role(Role::Grid)
