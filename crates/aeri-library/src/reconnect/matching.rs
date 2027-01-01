@@ -57,12 +57,13 @@ pub(crate) fn after_scan(
 }
 
 /// Reconnects what naming the files of the rows `named` can, without a scan: `arrived` are the
-/// rows just added for them.
+/// rows just added for them, and `there` the rows whose files were just seen.
 pub(crate) fn of_files(
     connection: &Connection,
     roots: &[PathBuf],
     named: &[i64],
     arrived: &HashSet<i64>,
+    there: &HashSet<i64>,
 ) -> rusqlite::Result<Vec<Moved>> {
     let audios = shared_audios(connection, named)?;
     let named: HashSet<i64> = named.iter().copied().collect();
@@ -71,7 +72,8 @@ pub(crate) fn of_files(
         roots,
         arrived,
     };
-    library.reconnect(audios, &|_, _| None, &|_, file| named.contains(&file))
+    let listed = |id: i64, _: &Path| there.contains(&id).then_some(true);
+    library.reconnect(audios, &listed, &|_, file| named.contains(&file))
 }
 
 /// Reconnects what trashing the files of the rows `trashed` can: a track whose file has just
@@ -115,7 +117,7 @@ struct Row {
     id: i64,
     path: PathBuf,
     missing: bool,
-    side: Side,
+    length_ns: Option<i64>,
 }
 
 /// What the rules compare of a track or a file.
@@ -148,7 +150,7 @@ impl Library<'_> {
     ) -> rusqlite::Result<Vec<Moved>> {
         let mut moved = Vec::new();
         for audio in audios {
-            let rows = rows_of(self.connection, &audio, self.arrived)?;
+            let rows = rows_of(self.connection, &audio)?;
             let paths: HashSet<&Path> = rows.iter().map(|row| row.path.as_path()).collect();
             let mut gone = Vec::new();
             let mut there = Vec::new();
@@ -163,8 +165,11 @@ impl Library<'_> {
                     there.push(row);
                 }
             }
-            let sides = |rows: &[&Row]| rows.iter().map(|row| row.side.clone()).collect::<Vec<_>>();
-            for (track, file) in pairs(&sides(&gone), &sides(&there)) {
+            // Nothing can match, so the tags, a query per row and field, are not read.
+            if gone.is_empty() {
+                continue;
+            }
+            for (track, file) in pairs(&self.sides(&gone)?, &self.sides(&there)?) {
                 let (track, file) = (gone[track], there[file]);
                 if !wanted(track.id, file.id) {
                     continue;
@@ -180,37 +185,37 @@ impl Library<'_> {
         }
         Ok(moved)
     }
+
+    fn sides(&self, rows: &[&Row]) -> rusqlite::Result<Vec<Side>> {
+        rows.iter()
+            .map(|row| {
+                Ok(Side {
+                    name: row.path.file_name().map(ToOwned::to_owned),
+                    length_ns: row.length_ns,
+                    tags: tags_of(self.connection, row.id)?,
+                    new: self.arrived.contains(&row.id),
+                })
+            })
+            .collect()
+    }
 }
 
 pub(super) fn path_of(bytes: Vec<u8>) -> PathBuf {
     OsString::from_vec(bytes).into()
 }
 
-fn rows_of(
-    connection: &Connection,
-    audio: &[u8],
-    arrived: &HashSet<i64>,
-) -> rusqlite::Result<Vec<Row>> {
+fn rows_of(connection: &Connection, audio: &[u8]) -> rusqlite::Result<Vec<Row>> {
     let mut statement = connection.prepare(
         "SELECT id, path, missing, duration_ns FROM track WHERE audio = ?1 ORDER BY path",
     )?;
     let mut found = statement.query([audio])?;
     let mut rows = Vec::new();
     while let Some(row) = found.next()? {
-        let id = row.get(0)?;
-        let path = path_of(row.get(1)?);
-        let tags = tags_of(connection, id)?;
-        let side = Side {
-            name: path.file_name().map(ToOwned::to_owned),
-            length_ns: row.get(3)?,
-            tags,
-            new: arrived.contains(&id),
-        };
         rows.push(Row {
-            id,
-            path,
+            id: row.get(0)?,
+            path: path_of(row.get(1)?),
             missing: row.get(2)?,
-            side,
+            length_ns: row.get(3)?,
         });
     }
     Ok(rows)

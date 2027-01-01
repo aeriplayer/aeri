@@ -92,7 +92,7 @@ mod tests {
         let answer = sender.join().expect("no panic").expect("answered");
         assert_eq!(
             answer.outcome,
-            Err("cannot queue: aeri was closed, so nothing was added".to_owned())
+            Err("cannot queue: aeri was closed, so nothing was queued".to_owned())
         );
         drop(held);
     }

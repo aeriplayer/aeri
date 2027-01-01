@@ -707,7 +707,7 @@ mod tests {
         assert_eq!(stored, 0);
         assert!(player.subscribe().borrow().queue.is_empty());
         let answer = sender.join().expect("the sender does not panic");
-        answer.outcome.expect_err("nothing was added")
+        answer.outcome.expect_err("nothing was done")
     }
 
     #[test]
@@ -716,7 +716,7 @@ mod tests {
             remote_queue(database, &[music]).expect("it is answered")
         });
 
-        assert_eq!(why, "cannot queue: aeri was closed, so nothing was added");
+        assert_eq!(why, "cannot queue: aeri was closed, so nothing was queued");
     }
 
     #[test]
@@ -725,7 +725,7 @@ mod tests {
             remote_play(database, &to_play(vec![music])).expect("it is answered")
         });
 
-        assert_eq!(why, "cannot play: aeri was closed, so nothing was added");
+        assert_eq!(why, "cannot play: aeri was closed, so nothing was played");
     }
 
     #[test]

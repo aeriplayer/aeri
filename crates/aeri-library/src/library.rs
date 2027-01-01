@@ -77,7 +77,7 @@ pub(crate) type Notify = Arc<dyn Fn(LibraryEvent) + Send + Sync>;
 ///
 /// When the last handle is dropped, the library lets a daily copy under way finish, stores every
 /// edit already sent, stops a scan that is running without finishing it, drops the adds that are
-/// still reading, and ends its threads. The drop waits for them. There is no
+/// not done, and ends its threads. The drop waits for them. There is no
 /// shutdown method to forget.
 #[derive(Debug, Clone)]
 pub struct Library {
@@ -444,8 +444,11 @@ impl Library {
     /// The files are read away from the writer, so the library goes on with everything else
     /// meanwhile, a scan and other adds included. What was read of a file is stored by the rule a
     /// scan keeps: one whose row changed since it was looked at keeps what it has, and one aeri
-    /// wrote or moved meanwhile is stored as it is now. Dropping the library drops an add that has
-    /// not read all of its files.
+    /// wrote or moved meanwhile is stored as it is now. A large add is stored a part at a time,
+    /// and the library does other jobs between two parts.
+    ///
+    /// Dropping the library drops an add that has not read all of its files. One it drops while
+    /// storing keeps the parts already stored, as a stopped scan keeps its batches.
     ///
     /// # Errors
     ///
@@ -460,8 +463,9 @@ impl Library {
     }
 
     /// As [`tracks`](Self::tracks), giving the add up once `give_up` resolves: it then reads no
-    /// further file, stores none and answers `None`. An add that is already being stored by
-    /// then answers with its tracks, so the answer always says which of the two happened.
+    /// further file, stores no further part and answers `None`. The parts of a large add that
+    /// were stored by then stay. An add whose last step has begun answers with its tracks, so
+    /// `None` always means that the add was not finished.
     ///
     /// # Errors
     ///

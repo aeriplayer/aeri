@@ -2,10 +2,15 @@
 //!
 //! Each add has a thread, `aeri-library-add`, and reads on a pool of its own. It asks the writer
 //! for the rows of its paths ([`Step::Look`]), reads what needs reading, and hands that to the
-//! writer to store ([`Step::Store`]), which stores it by the rule a scan keeps: an older read never
-//! replaces a newer one. A file aeri moved before the add could read it is read again where it is.
+//! writer to store a part at a time ([`Step::Store`]), which stores it by the rule a scan keeps:
+//! an older read never replaces a newer one. A file aeri moved before the add could read it is
+//! read again where it is. The writer does other jobs between two parts. Once all are stored, it
+//! reconnects what has moved and answers ([`Step::Finish`]).
+//!
 //! Nothing is stored for an add until all of its files are read, so one that is given up, or that
-//! the library drops, leaves nothing behind.
+//! the library drops, while it reads leaves nothing behind. The writer looks for a give-up before
+//! each part and before the last step. What an add has stored by the time it is given up, or
+//! dropped, stays.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -29,11 +34,12 @@ use crate::intern::Interner;
 use crate::library::{Job, LibraryEvent, Notify, Overtaken, Request};
 use crate::read::{self, TrackRead};
 use crate::reconnect::{self, matching};
-use crate::scan::{self, Found, Known, Meanwhile, Opened, Planned, Statements};
+use crate::scan::{self, CHUNK, Found, Known, Meanwhile, Opened, Planned, Statements};
 use crate::session;
 use crate::store::Store;
 
-/// Where the answer goes: `None` when the add was given up, with nothing stored.
+/// Where the answer goes: `None` when the add was given up before it finished. The parts it had
+/// stored by then stay.
 pub(crate) type Reply = oneshot::Sender<Result<Option<Vec<Arc<Track>>>, LibraryError>>;
 
 /// Where the writer answers a step of an add.
@@ -49,11 +55,18 @@ pub(crate) enum Step {
         paths: Vec<PathBuf>,
         answer: Answer<Lookup>,
     },
-    /// Stores what was read.
+    /// Stores what was read of one part of the files.
     Store {
         add: u64,
         files: Vec<AddedFile>,
+        progress: Progress,
         answer: Answer<Stored>,
+    },
+    /// Every part is stored: reconnects what has moved, and gives a track for each file.
+    Finish {
+        add: u64,
+        progress: Progress,
+        answer: Answer<Option<Vec<Arc<Track>>>>,
     },
 }
 
@@ -69,12 +82,39 @@ pub(crate) struct Lookup {
 /// The writer's answer to [`Step::Store`].
 #[derive(Debug)]
 pub(crate) enum Stored {
-    /// A track for each file, in order.
-    Tracks(Vec<Arc<Track>>),
-    /// Nothing is stored: some files moved before they could be read, and are to be read first.
-    Again(Vec<AddedFile>),
-    /// Nothing is stored: the add was given up.
+    /// The part is stored.
+    Part(Progress),
+    /// Nothing of the part is stored: some of its files moved before they could be read, and are
+    /// to be read first.
+    Again {
+        files: Vec<AddedFile>,
+        progress: Progress,
+    },
+    /// Nothing of the part is stored: the add was given up.
     GivenUp,
+}
+
+/// What the parts of an add have stored so far. It goes to the writer with each step and comes
+/// back with the answer.
+#[derive(Debug, Default)]
+pub(crate) struct Progress {
+    /// Each file stored, in order.
+    placed: Vec<Placed>,
+    /// Whether a part wrote what a snapshot shows.
+    changed: bool,
+}
+
+/// A file of an add whose part is stored. Its row is looked up again by its path at the end,
+/// since other jobs run between parts and can move the track or join its row to another.
+#[derive(Debug)]
+struct Placed {
+    path: PathBuf,
+    /// How many moves the add had heard of when it was stored.
+    since: usize,
+    /// Whether the add found a file there.
+    there: bool,
+    /// The row the add made for it, if it made one: by the end, another may be at its path.
+    added: Option<i64>,
 }
 
 /// One file of an add.
@@ -97,6 +137,8 @@ enum Content {
         found: Option<Box<Found>>,
         /// The file `found` was read from, where it was read whole.
         opened: Option<Opened>,
+        /// Whether there was a file.
+        there: bool,
     },
 }
 
@@ -113,7 +155,7 @@ struct Adding {
     thread: JoinHandle<()>,
     /// Set by who asked for the add, who no longer wants it.
     given_up: Stopper,
-    /// From the add's look at the rows until it stores.
+    /// From the add's look at the rows until it ends.
     meanwhile: Option<Meanwhile>,
 }
 
@@ -174,6 +216,29 @@ impl Adds {
                     tracing::debug!("nobody was waiting for the tracks");
                 }
             }
+        }
+    }
+
+    /// Whether who asked for the add no longer wants it.
+    fn given_up(&self, add: u64) -> bool {
+        self.running
+            .get(&add)
+            .is_some_and(|adding| adding.given_up.stop_requested())
+    }
+
+    /// Takes what an add has been told so far, to store by. It is told no more unless this is
+    /// given back.
+    fn take_meanwhile(&mut self, add: u64) -> Meanwhile {
+        self.running
+            .get_mut(&add)
+            .and_then(|adding| adding.meanwhile.take())
+            .unwrap_or_default()
+    }
+
+    /// Gives an add with parts still to store what was taken from it.
+    fn give_back(&mut self, add: u64, meanwhile: Meanwhile) {
+        if let Some(adding) = self.running.get_mut(&add) {
+            adding.meanwhile = Some(meanwhile);
         }
     }
 
@@ -244,37 +309,78 @@ fn read_and_store(
         Ok(lookup) => lookup,
         Err(error) => return Some(Err(error)),
     };
-    loop {
-        let read = pool.install(|| {
-            files
-                .par_iter_mut()
-                .try_for_each_init(Interner::default, |interner, file| {
-                    if halt.requested() {
-                        return None;
-                    }
-                    if matches!(file.content, Content::Unread) {
-                        file.content = read_file(&file.path, file.row.as_ref(), interner);
-                    }
-                    Some(())
-                })
-        });
-        if read.is_none() {
-            return Some(Ok(None));
-        }
-        match ask(writer, |answer| Step::Store { add, files, answer })? {
-            Ok(Stored::Again(unread)) => files = unread,
-            Ok(Stored::Tracks(tracks)) => {
-                return Some(Ok(Some(
-                    order
-                        .into_iter()
-                        .map(|at| Arc::clone(&tracks[at]))
-                        .collect(),
-                )));
-            }
-            Ok(Stored::GivenUp) => return Some(Ok(None)),
-            Err(error) => return Some(Err(error)),
-        }
+    if read_files(&pool, &mut files, || halt.requested()).is_none() {
+        return Some(Ok(None));
     }
+    let mut progress = Progress::default();
+    let mut rest = files.into_iter();
+    loop {
+        let mut part: Vec<AddedFile> = rest.by_ref().take(CHUNK).collect();
+        if part.is_empty() {
+            break;
+        }
+        progress = loop {
+            let stored = ask(writer, |answer| Step::Store {
+                add,
+                files: part,
+                progress,
+                answer,
+            })?;
+            match stored {
+                Ok(Stored::Part(progress)) => {
+                    #[cfg(test)]
+                    if let Some(placed) = progress.placed.last() {
+                        crate::testing::part_stored(&placed.path);
+                    }
+                    break progress;
+                }
+                Ok(Stored::Again {
+                    files,
+                    progress: so_far,
+                }) => {
+                    (part, progress) = (files, so_far);
+                    // Cut short or not: the writer looks for a give-up before it stores.
+                    read_files(&pool, &mut part, || halt.requested());
+                }
+                Ok(Stored::GivenUp) => return Some(Ok(None)),
+                Err(error) => return Some(Err(error)),
+            }
+        };
+    }
+    let tracks = ask(writer, |answer| Step::Finish {
+        add,
+        progress,
+        answer,
+    })?;
+    Some(tracks.map(|tracks| {
+        tracks.map(|tracks| {
+            order
+                .into_iter()
+                .map(|at| Arc::clone(&tracks[at]))
+                .collect()
+        })
+    }))
+}
+
+/// Reads each of `files` that is yet to be read. `None` once `halted`, without reading the rest.
+fn read_files(
+    pool: &ThreadPool,
+    files: &mut [AddedFile],
+    halted: impl Fn() -> bool + Sync,
+) -> Option<()> {
+    pool.install(|| {
+        files
+            .par_iter_mut()
+            .try_for_each_init(Interner::default, |interner, file| {
+                if halted() {
+                    return None;
+                }
+                if matches!(file.content, Content::Unread) {
+                    file.content = read_file(&file.path, file.row.as_ref(), interner);
+                }
+                Some(())
+            })
+    })
 }
 
 /// A pool for one add, so that none waits for the files of another, or for the scan.
@@ -298,25 +404,24 @@ fn ask<T>(
 
 /// What there is to store for the file at `path`, whose row is `row`.
 fn read_file(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Content {
-    let nothing = Content::Read {
-        found: None,
-        opened: None,
-    };
     let Some((size, mtime_ns)) = scan::stat(path) else {
-        return nothing;
+        return Content::Read {
+            found: None,
+            opened: None,
+            there: false,
+        };
     };
     if let Some(row) = row
         && row.was_read
         && row.size == size
         && row.mtime_ns == mtime_ns
     {
-        return if row.missing {
-            Content::Read {
-                found: Some(Box::new(Found::Returned { id: row.id })),
-                opened: None,
-            }
-        } else {
-            nothing
+        return Content::Read {
+            found: row
+                .missing
+                .then(|| Box::new(Found::Returned { id: row.id })),
+            opened: None,
+            there: true,
         };
     }
     // A panic costs this file only: the interner's two caches are valid at any length, and the
@@ -337,6 +442,7 @@ fn read_file(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Conte
                 return Content::Read {
                     found: row.unreadable(size, mtime_ns).map(Box::new),
                     opened: None,
+                    there: true,
                 };
             }
             let untagged = TrackRead {
@@ -365,6 +471,7 @@ fn read_file(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Conte
     Content::Read {
         found: Some(Box::new(found)),
         opened,
+        there: true,
     }
 }
 
@@ -393,34 +500,64 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
                 tracing::debug!("the add had already ended");
             }
         }
-        Step::Store { add, files, answer } => {
-            let mut unheard = Meanwhile::default();
-            let adding = adds.running.get_mut(&add);
-            // Looked at here, so that the add's one answer says whether anything was stored.
-            let given_up = adding
-                .as_ref()
-                .is_some_and(|adding| adding.given_up.stop_requested());
-            let meanwhile = adding
-                .and_then(|adding| adding.meanwhile.as_mut())
-                .unwrap_or(&mut unheard);
-            let published = store.published();
-            let result = if given_up {
+        Step::Store {
+            add,
+            files,
+            progress,
+            answer,
+        } => {
+            let earlier = progress.changed;
+            let mut meanwhile = adds.take_meanwhile(add);
+            // Looked at here, so that the add's one answer says how far it got.
+            let result = if adds.given_up(add) {
                 Ok(Stored::GivenUp)
             } else {
-                keep(store, files, meanwhile, notify).map_err(|source| store.error(source))
+                keep(store, files, progress, &mut meanwhile).map_err(|source| store.error(source))
             };
-            if !matches!(result, Ok(Stored::Again(_)))
-                && let Some(adding) = adds.running.get_mut(&add)
-            {
-                adding.meanwhile = None;
+            if matches!(result, Ok(Stored::Part(_) | Stored::Again { .. })) {
+                adds.give_back(add, meanwhile);
+            } else if earlier {
+                show_stored(store, notify);
             }
+            if answer.send(result).is_err() {
+                tracing::debug!("the add had already ended");
+            }
+        }
+        Step::Finish {
+            add,
+            progress,
+            answer,
+        } => {
+            let meanwhile = adds.take_meanwhile(add);
+            let published = store.published();
+            let changed = progress.changed;
+            let result = if adds.given_up(add) {
+                Ok(None)
+            } else {
+                finish(store, progress, &meanwhile, notify)
+                    .map(Some)
+                    .map_err(|source| store.error(source))
+            };
             if store.published() != published {
                 notify(LibraryEvent::Changed);
+            } else if changed && !matches!(result, Ok(Some(_))) {
+                show_stored(store, notify);
             }
             // After the events, so that the owner has them before the caller has its answer.
             if answer.send(result).is_err() {
                 tracing::debug!("the add had already ended");
             }
+        }
+    }
+}
+
+/// Shows the parts an add has stored, when it fails or is given up after them.
+fn show_stored(store: &mut Store, notify: &Notify) {
+    match store.publish() {
+        Ok(()) => notify(LibraryEvent::Changed),
+        Err(source) => {
+            let error = store.error(source);
+            tracing::warn!(%error, "what was added is not shown yet");
         }
     }
 }
@@ -466,22 +603,19 @@ fn since_moved(
         .map(Path::to_owned))
 }
 
-/// A track for each file, in order. A file that cannot be read keeps the row it has, as in a
-/// scan, or gets one without tags, and one that is not there gets a row marked missing, so that an
-/// entry can always point at it.
+/// Stores one part of an add. A file that cannot be read keeps the row it has, as in a scan, or
+/// gets one without tags, and one that is not there gets a row marked missing, so that an entry
+/// can always point at it.
 fn keep(
     store: &mut Store,
     mut files: Vec<AddedFile>,
+    mut progress: Progress,
     meanwhile: &mut Meanwhile,
-    notify: &Notify,
 ) -> rusqlite::Result<Stored> {
     if unread_moves(store, &mut files, &meanwhile.moves)? {
-        return Ok(Stored::Again(files));
+        return Ok(Stored::Again { files, progress });
     }
-    let roots = store.roots()?;
     let transaction = scan::writing(&mut store.connection)?;
-    let mut paths = Vec::with_capacity(files.len());
-    let mut ids = Vec::with_capacity(files.len());
     let mut stored = Vec::new();
     {
         let mut rows = scan::Rows::prepare(&transaction)?;
@@ -493,10 +627,14 @@ fn keep(
                 since,
                 content,
             } = file;
-            let (found, opened) = match content {
-                Content::Read { found, opened } => (found, opened),
+            let (found, opened, there) = match content {
+                Content::Read {
+                    found,
+                    opened,
+                    there,
+                } => (found, opened, there),
                 // Every file was read before this: a row is all one could get without.
-                Content::Unread => (None, None),
+                Content::Unread => (None, None, false),
             };
             let moves = meanwhile.moves.get(since..).unwrap_or_default();
             // Where the file is now, which is where its track is: aeri moved it, or its track
@@ -522,25 +660,22 @@ fn keep(
             } else {
                 None
             };
-            let id = match newer {
-                Some(found) => {
-                    let id = statements.store(&found)?;
-                    stored.push((found, id));
-                    id
-                }
-                None => session::track_row(&transaction, &at)?,
-            };
-            ids.push(id);
-            paths.push(at);
+            let mut added = None;
+            if let Some(found) = newer {
+                let id = statements.store(&found)?;
+                added = matches!(found, Found::New { .. }).then_some(id);
+                stored.push((found, id));
+            } else {
+                session::track_row(&transaction, &at)?;
+            }
+            progress.placed.push(Placed {
+                path: at,
+                since: meanwhile.moves.len(),
+                there,
+                added,
+            });
         }
     }
-    // A file named before a scan has seen it move is reconnected here, by the same rules.
-    let arrived: HashSet<i64> = stored
-        .iter()
-        .filter(|(found, _)| matches!(found, Found::New { .. }))
-        .map(|(_, id)| *id)
-        .collect();
-    let moved = matching::of_files(&transaction, &roots, &ids, &arrived)?;
     transaction.commit()?;
 
     for (found, id) in &stored {
@@ -549,13 +684,52 @@ fn keep(
             return Err(error);
         }
     }
+    progress.changed |= !stored.is_empty();
+    Ok(Stored::Part(progress))
+}
+
+/// Reconnects what has moved among the files of an add, by the rules of a scan, and gives a
+/// track for each, in order. All parts are stored by now: a match is one to one only among all
+/// of them.
+fn finish(
+    store: &mut Store,
+    progress: Progress,
+    meanwhile: &Meanwhile,
+    notify: &Notify,
+) -> rusqlite::Result<Vec<Arc<Track>>> {
+    let roots = store.roots()?;
+    let transaction = scan::writing(&mut store.connection)?;
+    let count = progress.placed.len();
+    let mut paths = Vec::with_capacity(count);
+    let mut ids = Vec::with_capacity(count);
+    let mut arrived = HashSet::new();
+    let mut there = HashSet::new();
+    for placed in progress.placed {
+        let moves = meanwhile.moves.get(placed.since..).unwrap_or_default();
+        // The stored row has gone where aeri moved the file, whatever has taken its name since.
+        let at = scan::carried(&placed.path, moves);
+        let at = since_moved(&transaction, &store.moves, &at)?.unwrap_or(at);
+        let id = session::track_row(&transaction, &at)?;
+        if placed.added == Some(id) {
+            arrived.insert(id);
+        }
+        if placed.there && !meanwhile.trashed.contains(&at) {
+            there.insert(id);
+        }
+        ids.push(id);
+        paths.push(at);
+    }
+    // A file named before a scan has seen it move is reconnected here, by the same rules.
+    let moved = matching::of_files(&transaction, &roots, &ids, &arrived, &there)?;
+    transaction.commit()?;
+
     reconnect::announce(store, &moved, notify)?;
     for track in &moved {
         for id in ids.iter_mut().filter(|id| **id == track.joined) {
             *id = track.id;
         }
     }
-    if !stored.is_empty() || !moved.is_empty() {
+    if progress.changed || !moved.is_empty() {
         store.publish()?;
     }
 
@@ -567,7 +741,7 @@ fn keep(
                 .unwrap_or_else(|| Arc::new(Track::new(Source::File(path)))),
         );
     }
-    Ok(Stored::Tracks(tracks))
+    Ok(tracks)
 }
 
 /// Turns each file that had no row, and that aeri moved before it could be read, back into one to
