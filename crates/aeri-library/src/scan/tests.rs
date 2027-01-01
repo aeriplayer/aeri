@@ -1511,6 +1511,36 @@ mod during {
     }
 
     #[tokio::test]
+    async fn a_file_whose_name_another_took_is_stored_where_it_went() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        let moved = world.music().join("moved.mp3");
+
+        move_file(&world, &first, &moved).await;
+        // Another file, of another time, takes the name the scan read.
+        let name = first
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("named");
+        files(&world, &[name]);
+        touch(&world, &[name]);
+        drop(held);
+        finished(running).await;
+
+        let stored: Vec<aeri_core::Source> = world
+            .snapshot()
+            .iter()
+            .map(|track| track.source.clone())
+            .collect();
+        assert_eq!(stored.len(), 2);
+        assert!(stored.contains(&aeri_core::Source::File(moved)));
+        assert!(!stored.contains(&aeri_core::Source::File(first)));
+    }
+
+    #[tokio::test]
     async fn a_file_read_both_before_and_after_a_move_is_stored_once() {
         let world = World::new();
         files(&world, &["a.mp3", "b.mp3"]);
