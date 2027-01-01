@@ -13,15 +13,13 @@ use super::{LibraryTree, arrow};
 use crate::browse::Part;
 use crate::commands::Command;
 use crate::testing::{
-    Rig, add_to_playlist, browse_rig, click, opened, pick_from_menu, playlists,
-    queue_and_one_put_ahead, redraw,
+    Rig, add_to_playlist, browse_rig, click, of_role, opened, pick_from_menu, playlists,
+    queue_and_one_put_ahead, redraw, reported_focus, tree,
 };
 use crate::tokens;
 use crate::widget::Widget as _;
 use crate::widgets::add_to::Destination;
-use crate::widgets::list::tests::{
-    Between, SPARSE_KEYS, button_focused, keys, marked_row, of_role, reported_focus, tree,
-};
+use crate::widgets::list::tests::{Between, SPARSE_KEYS, button_focused, keys, marked_row};
 
 fn harness(app: &mut TestAppContext) -> (Rig, Entity<LibraryTree>, &mut VisualTestContext) {
     let rig = browse_rig(app);

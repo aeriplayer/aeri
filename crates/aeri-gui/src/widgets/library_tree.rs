@@ -466,12 +466,9 @@ impl ListView for LibraryTree {
         }
     }
 
-    /// A right click on a node neither chooses it nor makes it current.
-    fn context_row(&mut self, _: usize) {}
-
-    fn menu(&self, cx: &Context<Self>) -> RowMenu {
-        let path = self.current_node().map(|node| node.path.clone());
-        self.node_menu(path.unwrap_or_default(), cx)
+    fn menu(&self, cx: &Context<Self>) -> Option<RowMenu> {
+        self.current_node()
+            .map(|node| self.node_menu(node.path.clone(), cx))
     }
 }
 
