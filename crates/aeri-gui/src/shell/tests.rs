@@ -8,8 +8,9 @@ use aeri_player::ConfigFile;
 use aeri_script::{Fallbacks, Query};
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::{
-    AnyView, AppContext as _, Bounds, Entity, EntityId, Point, TestAppContext, VisualTestContext,
-    WindowBounds, WindowOptions, point, px, size,
+    AnyView, AppContext as _, Bounds, Entity, EntityId, Modifiers, MouseButton, MouseUpEvent,
+    Pixels, PlatformInput, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions,
+    point, px, size,
 };
 
 use super::{Extent, Shell, element_id, shown_page};
@@ -235,15 +236,44 @@ children = [
 ]
 "#;
 
-/// Drags the divider of a row of two halves 900 wide to `x`.
-fn drag_divider(open: &mut Open, x: f32) {
+/// Where the divider of a row of two halves 900 wide is taken hold of.
+fn divider(open: &Open) -> Point<Pixels> {
     let width = open.sizes()[0];
-    let from = point(
+    point(
         px(f32::from(u16::try_from(width).expect("narrow"))),
         px(300.0),
-    );
+    )
+}
+
+/// Drags the divider of a row of two halves 900 wide to `x`.
+fn drag_divider(open: &mut Open, x: f32) {
+    let from = divider(open);
     drag(open.cx, from, point(px(x), px(300.0)));
     redraw(open.cx);
+}
+
+/// [`drag_divider`], letting go without giving any task the time to run.
+fn drag_divider_and_let_go(open: &mut Open, x: f32) {
+    let from = divider(open);
+    let to = point(px(x), px(300.0));
+    open.cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    let started = point(from.x, from.y + px(6.0));
+    open.cx
+        .simulate_mouse_move(started, MouseButton::Left, Modifiers::none());
+    redraw(open.cx);
+    open.cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    redraw(open.cx);
+    open.cx.update(|window, cx| {
+        let up = MouseUpEvent {
+            position: to,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 1,
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
 }
 
 #[gpui_kit::test]
@@ -722,4 +752,56 @@ fn a_change_asked_for_before_an_outside_change_was_found_is_dropped(app: &TestAp
     redraw(open.cx);
 
     assert_eq!(open.text(), outside);
+}
+
+/// Checks that the divider of [`ROW`], let go at 300, is what the file holds.
+fn saved_at_300(open: &Open) {
+    let saved: toml::Table = toml::from_str(&open.text()).expect("a layout");
+    let sizes = saved["root"]["sizes"].as_array().expect("sizes");
+    let first = sizes[0].as_integer().expect("a size");
+    assert!(first.abs_diff(300) < 8, "{}", open.text());
+}
+
+#[gpui_kit::test]
+fn a_divider_let_go_just_before_quitting_is_saved(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+
+    drag_divider_and_let_go(&mut open, 300.0);
+    assert_eq!(open.text(), ROW, "not written yet");
+    app.quit();
+
+    saved_at_300(&open);
+}
+
+#[gpui_kit::test]
+fn a_divider_let_go_just_before_the_window_closes_is_saved(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+
+    drag_divider_and_let_go(&mut open, 300.0);
+    open.cx.update(|window, _| window.remove_window());
+    // As closing the last window does.
+    app.quit();
+
+    saved_at_300(&open);
+}
+
+#[gpui_kit::test]
+fn a_change_waiting_behind_another_is_saved_when_aeri_quits(app: &TestAppContext) {
+    let open = open(app, ROW);
+
+    open.shell.read_with(open.cx, |shell, _| {
+        for (pane, format) in [(0, "{date}"), (1, "{genre}")] {
+            shell.change(Box::new(move |file| {
+                file["root"]["children"][pane]["settings"]["format"] = format.into();
+            }));
+        }
+    });
+    app.quit();
+
+    let text = open.text();
+    assert_eq!(
+        text,
+        ROW.replace("{title}", "{date}")
+            .replace("{artist}", "{genre}")
+    );
 }

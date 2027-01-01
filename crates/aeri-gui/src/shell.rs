@@ -165,7 +165,7 @@ pub(crate) struct Shell {
     /// The menus, where the system draws none.
     menu_row: Option<Entity<AppMenuBar>>,
     /// To the task that writes the layout file.
-    changes: UnboundedSender<change::Asked>,
+    changes: UnboundedSender<change::Request>,
     /// How often the file was found written by something else, and read again.
     reread: u64,
     /// What was said of the last change that was not saved, until one is.
@@ -194,7 +194,7 @@ impl Shell {
             this.retitle(window, cx);
         })
         .detach();
-        let changes = change::writer(file, window, cx);
+        let changes = change::writer(file, models.fallbacks.clone(), window, cx);
         let Loaded {
             window: given,
             title,
@@ -225,11 +225,11 @@ impl Shell {
 
     /// Writes `change` to the layout file, then shows what the file says.
     pub(crate) fn change(&self, change: Change) {
-        // The writer ends only with the window.
-        let _ = self.changes.send(change::Asked {
+        // The writer ends only when aeri quits.
+        let _ = self.changes.send(change::Request::Change(change::Asked {
             on: self.reread,
             change,
-        });
+        }));
     }
 
     /// Shows `loaded` in place of the layout on screen. A widget that is in both keeps its view,
@@ -271,9 +271,14 @@ impl Shell {
         ));
     }
 
-    /// Says why a change was not saved, where a command's error is said.
+    /// Logs why a change was not saved, and says it.
     fn report(&mut self, problem: String, cx: &mut Context<Self>) {
         tracing::warn!("{problem}");
+        self.say(problem, cx);
+    }
+
+    /// Says why a change was not saved, where a command's error is said.
+    fn say(&mut self, problem: String, cx: &mut Context<Self>) {
         let problem = SharedString::from(problem);
         self.unsaved = Some(problem.clone());
         self.models.error.update(cx, |error, cx| {
@@ -282,7 +287,7 @@ impl Shell {
         });
     }
 
-    /// Takes back what [`Shell::report`] said, unless something else has been said since.
+    /// Takes back what [`Shell::say`] said, unless something else has been said since.
     fn retract(&mut self, cx: &mut Context<Self>) {
         let Some(unsaved) = self.unsaved.take() else {
             return;
