@@ -19,6 +19,7 @@
 //! - A FLAC's tags and pictures are its own, not those of an `ID3v2` tag in front of it.
 
 use std::ffi::OsStr;
+use std::fs;
 use std::io;
 use std::num::NonZeroU8;
 use std::ops::RangeInclusive;
@@ -123,11 +124,30 @@ pub fn read_track(path: &Path) -> Result<TrackRead, ReadError> {
 }
 
 pub(crate) fn read_with(path: &Path, interner: &mut Interner) -> Result<TrackRead, ReadError> {
-    let file = fs_err::File::open(path).map_err(|source| ReadError::Io {
+    read_from(open(path)?.into_file(), path, interner)
+}
+
+/// As [`read_with`], with the metadata of the very file that was read, which by then another may
+/// have replaced at `path`.
+pub(crate) fn read_opened(
+    path: &Path,
+    interner: &mut Interner,
+) -> Result<(TrackRead, fs::Metadata), ReadError> {
+    let file = open(path)?;
+    let metadata = file.metadata().map_err(|source| ReadError::Io {
         path: path.to_owned(),
         source,
     })?;
-    read_from(file.into_file(), path, interner)
+    Ok((read_from(file.into_file(), path, interner)?, metadata))
+}
+
+fn open(path: &Path) -> Result<fs_err::File, ReadError> {
+    #[cfg(test)]
+    crate::testing::before_open(path);
+    fs_err::File::open(path).map_err(|source| ReadError::Io {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 /// Reads `bytes` as a track. Exists only for the fuzz target.

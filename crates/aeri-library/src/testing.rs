@@ -102,6 +102,35 @@ pub(crate) fn placed(path: &Path) {
     }
 }
 
+/// What to run before each open of a file under a folder.
+static OPENS: Mutex<Vec<(PathBuf, OpenWatch)>> = Mutex::new(Vec::new());
+
+type OpenWatch = Arc<dyn Fn(&Path) + Send + Sync>;
+
+/// Runs `watch` as each file under `folder` is about to be opened to be read, with its path.
+/// Unlike [`on_read_under`], whose reader already holds the file it will read.
+pub(crate) fn on_open_under(folder: &Path, watch: impl Fn(&Path) + Send + Sync + 'static) {
+    OPENS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((folder.to_owned(), Arc::new(watch)));
+}
+
+/// Called by the reader before it opens `path`.
+pub(crate) fn before_open(path: &Path) {
+    // The lock is released before a watch runs.
+    let watching: Vec<OpenWatch> = OPENS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(folder, _)| path.starts_with(folder))
+        .map(|(_, watch)| Arc::clone(watch))
+        .collect();
+    for watch in watching {
+        watch(path);
+    }
+}
+
 /// Runs `watch` as each file under `folder` is about to be read, on the thread reading it: how a
 /// test acts at a known point of a scan.
 pub(crate) fn on_read_under(folder: &Path, watch: impl Fn() + Send + Sync + 'static) {
