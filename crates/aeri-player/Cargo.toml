@@ -38,5 +38,5 @@ tracing.workspace       = true
 aeri-player        = { workspace = true, features = ["test-util"] }
 proptest.workspace = true
 rusqlite.workspace = true
-rustix.workspace   = true
+rustix             = { workspace = true, features = ["process"] }
 tokio              = { workspace = true, features = ["macros", "rt", "time"] }

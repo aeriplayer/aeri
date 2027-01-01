@@ -398,6 +398,15 @@ impl fmt::Display for StayReason {
     }
 }
 
+impl Change {
+    /// Whether this is a change a conversion makes: a converted copy, or a copy taken
+    /// unchanged. Either leaves the file as it is.
+    #[must_use]
+    pub const fn is_of_a_conversion(&self) -> bool {
+        matches!(self, Self::Convert { .. } | Self::CopyUnchanged { .. })
+    }
+}
+
 /// Planned changes, one per path, in path order, what stays behind, and what their moves mean
 /// for folders.
 ///
@@ -519,6 +528,16 @@ impl ChangeSet {
         }
     }
 
+    /// Whether this is a conversion: at least one change, and none but those a conversion makes.
+    #[must_use]
+    pub fn is_conversion(&self) -> bool {
+        !self.files.is_empty()
+            && self
+                .files
+                .iter()
+                .all(|file| file.change.is_of_a_conversion())
+    }
+
     /// Whether no file is to be changed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -632,6 +651,19 @@ mod tests {
     fn change(path: &str, before: &[(&str, &str)], after: &[(&str, &str)]) -> FileChange {
         FileChange::tags(PathBuf::from(path), STAMP, tags(before), tags(after))
             .expect("the tags differ")
+    }
+
+    #[test]
+    fn a_conversion_is_a_set_of_nothing_but_converted_and_unchanged_copies() {
+        let unchanged = |path: &str| {
+            FileChange::copied_unchanged(path.into(), STAMP, "/out/a.mp3".into())
+                .expect("another path")
+        };
+        let set = |files: Vec<FileChange>| ChangeSet::new(files).expect("each path once");
+
+        assert!(set(vec![unchanged("/a.mp3")]).is_conversion());
+        assert!(!set(vec![unchanged("/a.mp3"), retitle("/b.flac")]).is_conversion());
+        assert!(!set(Vec::new()).is_conversion());
     }
 
     fn retitle(path: &str) -> FileChange {

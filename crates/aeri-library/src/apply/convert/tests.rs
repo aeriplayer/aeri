@@ -10,7 +10,12 @@ use crate::testing::World;
 
 /// A change that converts the file at `original` to `to` with the shell `script`, whose `$1`
 /// and `$2` are `{in}` and `{out}`. The copy is to be `longer` than the original is.
-fn converting(original: &Path, to: &Path, script: &str, longer: Duration) -> FileChange {
+pub(in crate::apply) fn converting(
+    original: &Path,
+    to: &Path,
+    script: &str,
+    longer: Duration,
+) -> FileChange {
     let command = ["sh", "-c", script, "sh", "{in}", "{out}"];
     converting_by(original, to, &command, longer)
 }
@@ -299,7 +304,10 @@ fn the_last_of_what_a_program_printed_on_either_output_is_kept() {
         "printf 'x%.0s' $(seq 5000); echo out; echo err >&2; exit 3",
     ]);
 
-    let (status, said) = run(command).expect("sh runs");
+    let program = spawn(command).expect("sh runs");
+    let Ran::Ended(status, said) = program.wait(&|| false).expect("sh runs") else {
+        panic!("nothing stops it");
+    };
 
     assert_eq!(status.code(), Some(3));
     assert!(said.len() <= KEPT_OUTPUT, "{}", said.len());
