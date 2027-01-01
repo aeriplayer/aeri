@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use aeri_core::PlaybackState;
 use aeri_player::{Job, JobKind, Stopper};
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, WindowOptions, px,
+};
 use serde_json::Value;
 
 use super::Health;
@@ -355,4 +358,43 @@ fn what_the_check_found_is_named(app: &mut TestAppContext) {
             .any(|aria| aria["value"] == "Files checked just now"),
         "{tree:#}"
     );
+}
+
+#[gpui_kit::test]
+fn the_end_of_a_text_taller_than_the_tab_is_reached_with_keys(app: &mut TestAppContext) {
+    let library = three_findings();
+    // Two tracks with one number, one of them with a very long title.
+    let title = "a long title ".repeat(1_000);
+    let fields = [("TITLE", title.trim_end()), ("TRACKNUMBER", "1")];
+    let report = library.apply(&library.edit(&["x/b.flac"], &fields));
+    assert_eq!(report.applied.len(), 1);
+    let (_harness, cx) = open(app, &library, |commands| commands);
+    // The last finding.
+    keys(cx, "tab tab tab end");
+    let start = bounds(cx, "whole-row");
+    let after = bounds(cx, "after");
+    assert!(start.bottom() > after.bottom(), "{start:?} {after:?}");
+
+    for _ in 0..500 {
+        keys(cx, "shift-pagedown");
+    }
+
+    let end = bounds(cx, "whole-row");
+    assert!(end.bottom() <= after.top(), "{end:?} {after:?}");
+    let row = bounds(cx, "current-row");
+    assert!(
+        row.size.height > px(0.0) && row.bottom() < after.top(),
+        "{row:?}"
+    );
+    for _ in 0..500 {
+        keys(cx, "shift-pageup");
+    }
+    assert_eq!(bounds(cx, "whole-row"), start);
+}
+
+fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
 }

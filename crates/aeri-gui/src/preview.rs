@@ -37,17 +37,19 @@ use crate::presentation::job_text;
 use crate::startup::chain;
 use crate::tokens;
 use crate::widgets::list::{self as rows_list, ListView, RowFacts};
+use crate::widgets::whole_row::{self, WholeRow};
 
 const WIDTH: Pixels = px(760.0);
 const TOOLTIP_WIDTH: Pixels = px(480.0);
 /// Narrower than the dialog's rows. The list takes its height from rows measured with no width
 /// bounding them, so without this a note counts as one line and the rows below it are cut off.
-const NOTE_WIDTH: Pixels = px(680.0);
 const NAME_WIDTH: Pixels = px(160.0);
 /// Drawn for a field a file does not have.
 const NONE: &str = "none";
 /// How much of the window's height the list may take.
 const LIST_HEIGHT: f32 = 0.5;
+/// The share of the window's height that the current row's whole text takes at most.
+const WHOLE_HEIGHT: f32 = 0.2;
 /// How far past what is in view the list measures. It is also all the list knows of its height on
 /// its first frame, so it must be more than the list can take.
 const OVERDRAW: Pixels = px(2000.0);
@@ -303,6 +305,7 @@ pub(crate) struct Preview {
     list: ListState,
     /// The keyboard focus of the rows, which is not `focus`: Enter on a row writes nothing.
     rows_focus: rows_list::ListState,
+    whole: WholeRow,
     /// The row the keys move from.
     current: usize,
     /// Has the focus while no button does: when the dialog opens, and when the button that had it
@@ -452,6 +455,7 @@ impl Preview {
         Self {
             list: ListState::new(rows.len(), ListAlignment::Top, OVERDRAW),
             rows_focus: rows_list::ListState::new(cx),
+            whole: WholeRow::default(),
             current: 0,
             rows,
             action: Action::Write,
@@ -706,7 +710,7 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
             // Wraps: a reason names paths, and what to do about them is at its end.
             line.pl(tokens::SPACE_2).child(
                 div()
-                    .max_w(NOTE_WIDTH)
+                    .max_w(whole_row::WIDTH)
                     .min_w_0()
                     .child(Label::new(note.clone()).text_color(color)),
             )
@@ -724,21 +728,6 @@ pub(crate) fn with_tooltip(line: Stateful<Div>, whole: SharedString) -> Stateful
     })
 }
 
-/// The current row of a list, with all of its text: what the tooltip shows the pointer.
-pub(crate) fn whole_row(whole: SharedString, cx: &App) -> Div {
-    div()
-        .w_full()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .pt(tokens::SPACE_2)
-        .child(
-            div()
-                .max_w(NOTE_WIDTH)
-                .min_w_0()
-                .child(Label::new(whole).id("whole-row")),
-        )
-}
-
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview = cx.entity();
@@ -753,11 +742,16 @@ impl Render for Preview {
             .on_action(cx.listener(Self::select_next))
             .child(rows);
         let rows = rows_list::keyed(rows, self, "Preview", "Changes".into(), (window, cx));
+        let rows = whole_row::keyed(rows, |preview: &Self| &preview.whole, cx);
         let whole = self
             .current()
             .filter(|_| self.rows_focus.focus_handle().is_focused(window))
-            .and_then(|current| self.rows.get(current))
-            .map(|row| whole_row(row.whole(), cx));
+            .and_then(|current| Some((current, self.rows.get(current)?.whole())))
+            .map(|(current, whole)| {
+                self.whole
+                    .show(current, whole, cx)
+                    .max_h(window.viewport_size().height * WHOLE_HEIGHT)
+            });
         div()
             .track_focus(&self.focus)
             .flex()

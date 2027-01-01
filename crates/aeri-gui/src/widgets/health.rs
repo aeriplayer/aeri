@@ -26,12 +26,13 @@ use crate::browse::{Browse, Part};
 use crate::commands::{Commands, LastError};
 use crate::models::Models;
 use crate::presentation::{files_checked, job_text};
-use crate::preview::{whole_row, with_tooltip};
+use crate::preview::with_tooltip;
 use crate::startup::chain;
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
 use crate::widgets::control;
 use crate::widgets::list::{self, Drawing, ListState, ListView, RowFacts};
+use crate::widgets::whole_row::{self, WholeRow};
 
 mod listing;
 
@@ -62,6 +63,7 @@ pub(crate) struct Health {
     /// The current finding, by its place in `findings`.
     current: usize,
     list: ListState,
+    whole: WholeRow,
     /// Shared by `Check files` and `Stop`, which take each other's place.
     check_focus: FocusHandle,
     listing: Option<Task<()>>,
@@ -94,6 +96,7 @@ impl Widget for Health {
             findings: Vec::new(),
             current: 0,
             list: ListState::new(cx),
+            whole: WholeRow::default(),
             check_focus: cx.focus_handle(),
             listing: None,
             checked: None,
@@ -452,20 +455,16 @@ impl Render for Health {
             .on_action(cx.listener(Self::select_previous))
             // Enter does nothing here, and is kept from a `global` binding.
             .on_action(|_: &Activate, _, _| {});
-        // What the tooltip shows the pointer, for the keyboard.
-        let whole = self
+        let findings = whole_row::keyed(findings, |health: &Self| &health.whole, cx);
+        let current = self
             .list
             .focus_handle()
             .is_focused(window)
-            .then(|| self.listed(self.current))
-            .flatten()
-            .map(|listed| {
-                // Cut off rather than push the findings out of the tab.
-                whole_row(listed.whole.clone(), cx)
-                    .min_h_0()
-                    .overflow_hidden()
-                    .px(tokens::SPACE_2)
-            });
+            .then(|| Some((self.current, self.listed(self.current)?.whole.clone())))
+            .flatten();
+        // Takes what the findings leave, and scrolls rather than push them out of the tab.
+        let whole = current
+            .map(|(position, whole)| self.whole.show(position, whole, cx).px(tokens::SPACE_2));
         div()
             .size_full()
             .flex()
