@@ -386,7 +386,32 @@ fn a_status_error_longer_than_the_line_is_read_to_its_end_by_key(app: &TestAppCo
     assert_read_to_its_end_by_key(cx, "reading", "reading-text");
     assert_eq!(reported_focus(&tree(cx))["label"], "Error");
     assert!(names(&tree(cx), "Label").contains(&message));
+    assert_eq!(names(&tree(cx), "Dialog"), ["Error"]);
     tap(cx, "escape");
     settle(cx);
     assert_eq!(reported_focus(&tree(cx))["label"], "Full error");
+}
+
+#[gpui_kit::test]
+fn in_a_short_window_the_end_of_an_error_stays_above_the_dialogs_buttons(app: &TestAppContext) {
+    let rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = rooted(app, &rig);
+    cx.simulate_resize(size(px(640.0), px(200.0)));
+    rig.models.error.update(cx, |error, cx| {
+        *error = Some("a file could not be read. ".repeat(600).into());
+        cx.notify();
+    });
+    redraw(cx);
+    tap(cx, "tab");
+    tap(cx, "enter");
+    settle(cx);
+
+    tap(cx, "end");
+
+    let (text, close) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let text = window.find("reading-text").bounds();
+        (text, window.find("close-reading").bounds())
+    });
+    assert!(text.bottom() <= close.top(), "{text:?} {close:?}");
 }

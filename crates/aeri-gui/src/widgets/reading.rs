@@ -11,8 +11,6 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 
-use crate::tokens;
-
 const CONTEXT: &str = "Reading";
 
 /// How much of the window's height a text shown in a dialog takes at most.
@@ -120,16 +118,23 @@ pub(crate) fn open(title: &'static str, text: SharedString, window: &mut Window,
     let reading = Reading::new(cx);
     let shown = reading.clone();
     window.open_dialog(cx, move |dialog, window, _| {
-        let area = div()
-            .id("reading")
-            .role(Role::Document)
-            .aria_label(title)
-            .max_h(window.viewport_size().height * DIALOG_HEIGHT)
-            .pr(tokens::SPACE_2)
-            .child(Label::new(text.clone()).id("reading-text"));
+        let (shown, text) = (shown.clone(), text.clone());
+        let height = window.viewport_size().height * DIALOG_HEIGHT;
         dialog
-            .title(Label::new(title))
-            .child(shown.keyed(area).test_support())
+            // A plain string: the dialog takes its accessible name from one, not from a label.
+            .title(title)
+            // Not a child: those go in the dialog's own scroll, which no key reaches. This
+            // shrinks in a short window, and so does the area in it.
+            .content(move |content, _, _| {
+                let area = div()
+                    .id("reading")
+                    .role(Role::Document)
+                    .aria_label(title)
+                    .min_h_0()
+                    .max_h(height)
+                    .child(Label::new(text.clone()).id("reading-text"));
+                content.min_h_0().child(shown.keyed(area).test_support())
+            })
             .footer(
                 DialogFooter::new().child(
                     Button::new("close-reading")
