@@ -60,7 +60,7 @@ fn check_system(path: &Path) -> io::Result<()> {
     {
         objc2_foundation::NSURL::from_file_path(path)
             .map(drop)
-            .ok_or_else(no_such_path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, NO_SUCH_PATH))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -69,9 +69,7 @@ fn check_system(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn no_such_path() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, "the system takes no such path")
-}
+const NO_SUCH_PATH: &str = "the system takes no such path";
 
 /// One function for every system, so that the test of it covers whichever is compiled.
 fn system(path: &Path) -> io::Result<()> {
@@ -79,7 +77,8 @@ fn system(path: &Path) -> io::Result<()> {
     {
         use objc2_foundation::{NSFileManager, NSURL};
 
-        let url = NSURL::from_file_path(path).ok_or_else(no_such_path)?;
+        let url = NSURL::from_file_path(path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, NO_SUCH_PATH))?;
         NSFileManager::defaultManager()
             .trashItemAtURL_resultingItemURL_error(&url, None)
             .map_err(|error| io::Error::other(error.localizedDescription().to_string()))
