@@ -197,4 +197,31 @@ mod tests {
             Some("New")
         );
     }
+
+    #[tokio::test]
+    async fn files_are_added_to_a_playlist_before_the_scan_ends() {
+        let world = World::new(&["a.mp3", "b.mp3"]);
+        let held = world.held_scan().await;
+        let list = world
+            .player
+            .create_playlist("during".to_owned())
+            .await
+            .expect("the player runs");
+        let outside = world.directory.path().join("c.mp3");
+        fs_err::copy(&held.first, &outside).expect("copied");
+
+        let entries = timeout(
+            PATIENCE,
+            world.player.append(list, vec![held.first.clone(), outside]),
+        )
+        .await
+        .expect("it answers while the scan is held")
+        .expect("the playlist exists");
+
+        assert_eq!(entries.len(), 2);
+        assert!(!held.scan.is_finished());
+        world.counts("SELECT count(*) FROM playlist_entry", 2);
+        let report = held.finish().await;
+        assert_eq!((report.added, report.unchanged), (1, 1));
+    }
 }

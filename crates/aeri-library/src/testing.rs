@@ -3,14 +3,17 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aeri_core::Track;
+use aeri_core::{ChangeSet, FieldName, FileChange, FileStamp, Tags, Track};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use crate::Library;
+use crate::{Library, read_track};
 
 pub(crate) fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -49,6 +52,14 @@ pub(crate) fn crosses_disks(from: &Path, to: &Path) -> bool {
     disks()
         .iter()
         .any(|(disk, _)| from.starts_with(disk) != to.starts_with(disk))
+}
+
+/// The number a test gave the disk `path` is on, if it made one of it: none a real disk has.
+pub(crate) fn disk_of(path: &Path) -> Option<u64> {
+    let index = disks()
+        .iter()
+        .position(|(disk, _)| path.starts_with(disk))?;
+    Some(u64::MAX - u64::try_from(index).expect("tests make few disks"))
 }
 
 /// Whether a test says that `path` is on another disk, which planning takes to be one without
@@ -299,4 +310,129 @@ pub(crate) fn arrived_change(
 ) -> Option<crate::LibraryEvent> {
     std::iter::from_fn(|| events.try_recv().ok())
         .find(|event| *event == crate::LibraryEvent::Changed)
+}
+
+/// How long a test waits for what should happen at once.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+
+/// A scan held at the second file it reads, with the first read and not yet handed over; or an
+/// add held at its first.
+pub(crate) struct Held {
+    first: Receiver<PathBuf>,
+    _release: Sender<()>,
+}
+
+impl Held {
+    /// Holds with the second file open. To be called before the scan starts.
+    pub(crate) fn under(folder: &Path) -> Self {
+        let (held, watch) = Self::watching(1);
+        crate::hooks::on_read_under(folder, watch);
+        held
+    }
+
+    /// Holds before the second file is opened. To be called before the scan starts.
+    pub(crate) fn opening(folder: &Path) -> Self {
+        let (held, watch) = Self::watching(1);
+        on_open_under(folder, watch);
+        held
+    }
+
+    /// Holds with the first file open, and lets every later read through: for an add of one
+    /// file, whose file a write or a move then reads too.
+    pub(crate) fn at_first_read(folder: &Path) -> Self {
+        let (held, watch) = Self::watching(0);
+        crate::hooks::on_read_under(folder, watch);
+        held
+    }
+
+    /// As [`at_first_read`](Self::at_first_read), before the file is opened.
+    pub(crate) fn at_first_open(folder: &Path) -> Self {
+        let (held, watch) = Self::watching(0);
+        on_open_under(folder, watch);
+        held
+    }
+
+    /// Holds at the read numbered `at`, counting from 0, and reports the first one's path.
+    fn watching(at: usize) -> (Self, impl Fn(&Path) + Send + Sync + 'static) {
+        let (first, at_first) = channel();
+        let (release, released) = channel::<()>();
+        let released = Mutex::new(released);
+        let reads = AtomicUsize::new(0);
+        let read = Mutex::new(PathBuf::new());
+        let watch = move |path: &Path| {
+            let number = reads.fetch_add(1, Ordering::SeqCst);
+            if number == 0 {
+                path.clone_into(&mut read.lock().expect("not poisoned"));
+            }
+            if number == at {
+                let read = read.lock().expect("not poisoned").clone();
+                first.send(read).expect("the test listens");
+                // Until the test drops its end.
+                let _gone = released.lock().expect("not poisoned").recv();
+            }
+        };
+        let held = Self {
+            first: at_first,
+            _release: release,
+        };
+        (held, watch)
+    }
+
+    /// The file that was read before the scan stopped where it is.
+    pub(crate) fn first(&self) -> PathBuf {
+        self.first.recv_timeout(PATIENCE).expect("the scan reads")
+    }
+}
+
+/// Everything stored, which the writer answers only once it gets to the question.
+pub(crate) fn session(world: &World) -> crate::Session {
+    let library = world.library.clone();
+    let (answer, answered) = channel();
+    thread::Builder::new()
+        .name("test-session".into())
+        .spawn(move || answer.send(library.session()))
+        .expect("the thread starts");
+    answered
+        .recv_timeout(PATIENCE)
+        .expect("the writer answers while the read is held")
+        .expect("it loads")
+}
+
+pub(crate) fn title(world: &World, path: &Path) -> Option<String> {
+    world
+        .snapshot()
+        .iter()
+        .find(|track| track.source == aeri_core::Source::File(path.to_owned()))
+        .expect("the track is there")
+        .tags
+        .title()
+        .map(str::to_owned)
+}
+
+pub(crate) fn retitled(path: &Path) -> Arc<ChangeSet> {
+    let before = read_track(path).expect("it reads").track.tags;
+    let after: Tags = std::iter::once((FieldName::from("TITLE"), Arc::from("New"))).collect();
+    let stamp = FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("timed");
+    let change = FileChange::tags(path.to_owned(), stamp, before, after).expect("they differ");
+    Arc::new(ChangeSet::new([change]).expect("one change"))
+}
+
+pub(crate) async fn write_new_title(world: &World, path: &Path) {
+    let report = tokio::time::timeout(PATIENCE, world.library.apply(retitled(path)))
+        .await
+        .expect("the write reports while the read is held")
+        .expect("the library runs");
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+}
+
+/// Moves `from` to `to` with a read held.
+pub(crate) async fn move_file(world: &World, from: &Path, to: &Path) {
+    let stamp = FileStamp::of(&fs_err::metadata(from).expect("it is there")).expect("timed");
+    let change = FileChange::moved(from.to_owned(), stamp, to.to_owned()).expect("another path");
+    let changes = Arc::new(ChangeSet::new([change]).expect("one change"));
+    let applied = tokio::time::timeout(PATIENCE, world.library.apply(changes))
+        .await
+        .expect("the move reports while the read is held")
+        .expect("the library runs");
+    assert_eq!(applied.applied.len(), 1, "{applied:?}");
 }

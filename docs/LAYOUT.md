@@ -64,10 +64,11 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 #### `playlist`
 
 - **`columns`** is a list of tables, each with `title` and `format` and optionally `width` (pixels; without one the column shares what is left), `align` (`left`, `right` or `center`) and `sort`.
+- **The column titles** are one Tab stop before the rows. `left` and `right` move between them, `home`, `end`, `pageup` and `pagedown` go to the first or the last, and `enter` does what a click on the title does. A screen reader is told which title the playlist is sorted by and which way, and which cannot sort.
 - **A header click sorts the playlist itself** by the column, and a second click reverses it. `sort` names the key to sort by; without it the column's `format` is used when it is a key, such as `{title}`, and a column whose format is more than a key, such as `[{artist} — ]{title}`, does not sort. An autoplaylist, whose order is its query's, and the library selection do not sort.
 - **`group`** is a format; a header row stands before each run of tracks for which it renders the same text. Without it there are no headers.
 - **Queuing:** every row's menu, here and in the queue, the library tree and the filters, has `Add to queue` and `Play next`, which puts the tracks ahead of everything queued. Rows, tree nodes and filter values can also be dragged onto the queue, before the row they are dropped on, or to the end when dropped below the last or on an empty queue. Nothing is taken out of where they came from.
-- **Selection:** click, shift-click to extend, secondary-click (cmd on macOS, ctrl elsewhere) to add or take out. A double-click or Return plays the entry. Dragging the selection moves it as one edit; Delete removes it from the playlist. A right-click selects its row, unless the row is already selected, and its menu opens the tag editor on the selection. The library selection is read-only, and playing from it makes a new playlist of all of it.
+- **Selection:** click, shift-click to extend, secondary-click (cmd on macOS, ctrl elsewhere) to add or take out. A double-click or Return plays the entry. Dragging the selection, or `move-selected-up` and `move-selected-down`, moves it as one edit, and separate entries end up together; Delete removes it from the playlist. A right-click selects its row, unless the row is already selected, and its menu opens the tag editor on the selection. The library selection is read-only, and playing from it makes a new playlist of all of it.
 
 #### `health`
 
@@ -128,6 +129,7 @@ context = "global"
 | `seek-forward`, `seek-back` | Seek 5 seconds | `right`, `left`, playlist |
 | `activate` | Play the focused entry | `enter`, playlist |
 | `remove-selected` | Take the selected entries out of the playlist | `delete`, `backspace`, playlist |
+| `move-selected-up`, `move-selected-down` | Move the selected entries of a playlist up or down by one | `alt-up`, `alt-down`, playlist |
 | `add-to-queue` | Add the selected tracks to the end of the queue | `q`, playlist |
 | `play-next` | Add the selected tracks to the front of the queue | none |
 | `select-all` | Select every entry | `secondary-a`, playlist |
@@ -148,13 +150,31 @@ The playlist view, the queue and the library tree are each one Tab stop with a c
 | `home`, `end` | Select the first or the last row |
 | `pageup`, `pagedown` | Move the selection by the rows in view |
 | `enter` | Play the current row, as `activate` does |
+| `shift-space` | Add the current row to the selection, or take it out |
+| `secondary-shift-up`, `secondary-shift-down` | Make the row above or below the current one, and leave the selection as it is |
 | `shift-f10`, `menu`, and on macOS `ctrl-enter` | Open the menu of the current row |
 
-In the library tree, moving to a node chooses it, as a click does, and `enter` plays its tracks, as a double-click does. `right` opens the current node, and `left` closes it, or goes to its parent when there is nothing to close.
+In the library tree, moving to a node chooses it, as a click does, and `enter` plays its tracks, as a double-click does. `right` opens the current node, and `left` closes it, or goes to its parent when there is nothing to close. The tree has no selection of rows, so `shift-space` and `secondary-shift-up` and `secondary-shift-down` do nothing there.
+
+**Column titles** have keys of their own, described under [`playlist`](#playlist), and the keys of `playlist` do not reach them.
 
 **Which key wins.** A key bound to `playlist` wins over a built-in one, and a built-in one wins over the same key bound to `global`.
 
 `open-settings` and `quit` are also in the menu bar, which is the system's on macOS and a row above the layout on Linux, whatever the layout holds. A `keys.toml` written before these actions existed does not bind them: add the bindings, or use the menu.
+
+A `keys.toml` written before `move-selected-up` and `move-selected-down` existed does not move rows by key until you add:
+
+```toml
+[[binding]]
+key     = "alt-up"
+action  = "move-selected-up"
+context = "playlist"
+
+[[binding]]
+key     = "alt-down"
+action  = "move-selected-down"
+context = "playlist"
+```
 
 ## The log
 

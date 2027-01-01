@@ -57,9 +57,13 @@ impl<V: Render> Render for Between<V> {
     }
 }
 
+mod rows_by_key;
+
 /// What a test needs of either view.
 trait Tested: ListView + Render + TrackRows {
     const SETTINGS: &'static str;
+    /// The presses of Tab from the start of the window to the rows.
+    const TO_ROWS: &'static str;
     /// Puts `LONG` tracks, or the five of the seed, in the list.
     fn fill(seed: &Seed, long: bool) -> PlayerState;
     fn new(settings: &str, models: &Models, window: &mut Window, cx: &mut Context<Self>) -> Self;
@@ -75,6 +79,9 @@ fn long_tracks() -> Vec<Arc<Track>> {
 }
 
 impl Tested for PlaylistView {
+    // The column titles come first.
+    const TO_ROWS: &'static str = "tab tab tab";
+
     const SETTINGS: &'static str = r#"
         group = "{album}"
         columns = [
@@ -106,6 +113,8 @@ impl Tested for PlaylistView {
 }
 
 impl Tested for QueueView {
+    const TO_ROWS: &'static str = "tab tab";
+
     const SETTINGS: &'static str = r#"
         columns = [
             { title = "Title", format = "{title}" },
@@ -273,7 +282,8 @@ fn tab_passes_through<V: Tested>(app: &TestAppContext) {
     keys(cx, "tab");
     assert!(button_focused(cx, "before"));
     assert_eq!(marked_row(cx), None, "shown only with the focus");
-    keys(cx, "tab");
+    // On from the button.
+    keys(cx, &V::TO_ROWS["tab ".len()..]);
     assert!(harness.has_focus(cx));
     assert_eq!(harness.current(cx), Some(0));
     assert!(marked_row(cx).is_some(), "the current row shows");
@@ -298,7 +308,7 @@ fn tab_reaches_the_queue_once_and_changes_nothing(app: &TestAppContext) {
 
 fn built_in_keys_move_and_play<V: Tested>(app: &TestAppContext) {
     let (harness, cx) = open::<V>(app, true, SPARSE_KEYS);
-    keys(cx, "tab tab");
+    keys(cx, V::TO_ROWS);
     let at = |cx: &mut VisualTestContext| {
         let selected = harness.selected(cx);
         assert_eq!(selected, [harness.current(cx).expect("a row")]);
@@ -353,7 +363,7 @@ fn the_first_arrow_starts_from_the_framed_row<V: Tested>(
     selected: &[usize],
 ) {
     let (harness, cx) = open::<V>(app, false, SPARSE_KEYS);
-    keys(cx, "tab tab");
+    keys(cx, V::TO_ROWS);
     assert_eq!(marked_row(cx).map(|_| harness.current(cx)), Some(Some(0)));
 
     keys(cx, stroke);
@@ -465,7 +475,7 @@ fn turn_wheel(cx: &mut VisualTestContext) {
 
 fn the_wheel_leaves_the_list_still_under_a_menu<V: Tested>(app: &TestAppContext, right: bool) {
     let (_, cx) = open::<V>(app, true, SPARSE_KEYS);
-    keys(cx, "tab tab");
+    keys(cx, V::TO_ROWS);
     if right {
         let at = cx.update(|window, cx| {
             window.render_frame(cx);
@@ -498,7 +508,7 @@ fn the_wheel_does_not_scroll_behind_a_menu_opened_by_a_right_click(app: &TestApp
 #[gpui_kit::test]
 fn the_wheel_scrolls_a_list_with_no_menu(app: &TestAppContext) {
     let (_, cx) = open::<QueueView>(app, true, SPARSE_KEYS);
-    keys(cx, "tab tab");
+    keys(cx, QueueView::TO_ROWS);
 
     turn_wheel(cx);
 
@@ -507,7 +517,7 @@ fn the_wheel_scrolls_a_list_with_no_menu(app: &TestAppContext) {
 
 fn a_menu_key_selects_the_current_row_first<V: Tested>(app: &TestAppContext) {
     let (harness, cx) = open::<V>(app, true, SPARSE_KEYS);
-    keys(cx, "tab tab");
+    keys(cx, V::TO_ROWS);
     assert_eq!(harness.selected(cx), [0; 0]);
 
     keys(cx, "shift-f10");
@@ -519,7 +529,7 @@ fn a_menu_key_selects_the_current_row_first<V: Tested>(app: &TestAppContext) {
 #[gpui_kit::test]
 fn a_menu_asked_for_while_no_row_shows_does_not_open_later(app: &TestAppContext) {
     let (harness, cx) = open::<QueueView>(app, false, SPARSE_KEYS);
-    keys(cx, "tab tab");
+    keys(cx, QueueView::TO_ROWS);
     // Only the column titles.
     harness.height.set(1.0);
     cx.update(|window, _| window.refresh());
@@ -549,7 +559,7 @@ fn a_menu_key_in_the_queue_selects_the_current_row(app: &TestAppContext) {
 
 fn rows_are_named_and_counted<V: Tested>(app: &TestAppContext, list: &str) {
     let (harness, cx) = open::<V>(app, true, SPARSE_KEYS);
-    keys(cx, "tab tab");
+    keys(cx, V::TO_ROWS);
 
     let before = tree(cx);
     let grids = of_role(&before, "Grid");
@@ -650,7 +660,7 @@ fn the_queues_current_row_stays_on_its_track_as_the_front_leaves(app: &TestAppCo
 #[gpui_kit::test]
 fn an_empty_queue_says_so(app: &TestAppContext) {
     let (harness, cx) = open_over::<QueueView>(app, seed().state, SPARSE_KEYS);
-    keys(cx, "tab tab");
+    keys(cx, QueueView::TO_ROWS);
     keys(cx, "down end shift-f10 enter");
 
     let tree = tree(cx);
@@ -692,7 +702,7 @@ fn a_lists_built_in_key_wins_over_a_global_one_and_loses_to_its_own(app: &TestAp
         [Command::Next],
         "global, outside the list"
     );
-    keys(cx, "tab tab");
+    keys(cx, PlaylistView::TO_ROWS);
 
     keys(cx, "down");
     assert_eq!(harness.selected(cx), [1]);

@@ -60,7 +60,7 @@ mod tests;
 mod conversion;
 mod convert;
 mod copy;
-mod relocate;
+pub(crate) mod relocate;
 
 /// What a check found: one result per file it looked at, in the change set's order.
 #[derive(Debug)]
@@ -419,18 +419,7 @@ pub enum ApplyError {
         source: Box<LibraryError>,
     },
 
-    /// This system has no Trash that aeri can use.
-    #[error(
-        "{} stays: moving files to the Trash is not supported on Linux yet",
-        .path.display()
-    )]
-    TrashUnsupported {
-        /// The file.
-        path: PathBuf,
-    },
-
-    /// The system refused to move the file to the Trash, which it does on a disk with none.
-    /// The file is where it was.
+    /// The file could not be moved to the Trash, as on a disk with none. It is where it was.
     #[error(
         "cannot move {} to the Trash; if its disk has no Trash, remove the file yourself",
         .path.display()
@@ -438,7 +427,7 @@ pub enum ApplyError {
     Trash {
         /// The file.
         path: PathBuf,
-        /// What the system reported.
+        /// Why not.
         source: io::Error,
     },
 
@@ -1138,12 +1127,11 @@ fn prepare_trash<'a>(
     path: &Path,
     seen: &mut Seen<'a>,
 ) -> Result<(), ApplyError> {
-    if !trash.supported() {
-        return Err(ApplyError::TrashUnsupported {
-            path: file.path().to_owned(),
-        });
-    }
     let (_, resolved) = relocate::as_planned(path, file.stamp(), true)?;
+    trash.check(path).map_err(|source| ApplyError::Trash {
+        path: file.path().to_owned(),
+        source,
+    })?;
     first_time(&resolved, file.path(), seen)?;
     seen.insert(resolved, file.path());
     Ok(())
