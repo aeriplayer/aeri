@@ -112,7 +112,8 @@ context = "global"
 ```
 
 - **`key`** is the modifiers, then the key, joined by `-`: `shift-down`, `secondary-t`, `space`. The modifiers are `ctrl`, `alt`, `shift`, `fn`, `cmd`, `super`, `win` and `secondary`, which is cmd on macOS and ctrl elsewhere. Several strokes in a row are separated by spaces.
-- **`context`** says where the binding applies: `global` is anywhere but a text box or a dialog, so a space is typed in the search box, leaves playback alone under a dialog, and pauses everywhere else; `playlist` is while the playlist view or the queue has focus; `text` is while a text box has focus.
+- **`context`** says where the binding applies: `global` is anywhere but a text box or a dialog, so a space is typed in the search box, leaves playback alone under a dialog, and pauses everywhere but on a control; `playlist` is while the playlist view or the queue has focus; `text` is while a text box has focus.
+- **A focused control keeps Space and Enter.** A `global` binding of `space` or `enter` without modifiers gives way to a focused button, tab or menu button, which the key presses, and to an open menu, where it picks the item. Every other key does what it is bound to. Tab moves the focus.
 - **A key may be bound once in each context,** and the same key may do different things in different contexts.
 
 ### Actions and their default keys

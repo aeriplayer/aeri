@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use aeri_layout::Keymap;
 use aeri_player::{VOLUME_STEP_DB, step_volume};
+use gpui_kit::component::dialog::Confirm;
 use gpui_kit::{App, Entity, KeyBinding, KeyBindingContextPredicate};
 
 use crate::actions::{
@@ -22,18 +23,38 @@ mod dialog;
 /// has focus: GPUI evaluates a predicate against no context as false.
 pub(crate) const ROOT_CONTEXT: &str = "Aeri";
 
+/// The context around a control that Space and Enter press: see [`crate::widgets::control`].
+pub(crate) const CONTROL_CONTEXT: &str = "Control";
+
+/// The context an open menu of the component library has.
+pub(crate) const MENU_CONTEXT: &str = "PopupMenu";
+
 /// The key contexts `keys.toml` may name.
 pub(crate) const CONTEXTS: [&str; 3] = ["global", "playlist", "text"];
 
 /// The GPUI context predicate of a context id: `global` is anywhere but a text box or a dialog,
 /// so that a space is typed in the search box, does nothing to playback under a dialog, and
-/// pauses everywhere else.
-fn predicate(context: &str) -> String {
+/// pauses everywhere else. A `key` that presses a control leaves a focused control and an open
+/// menu to it as well.
+fn predicate(context: &str, key: &str) -> String {
     match context {
         "playlist" => PLAYLIST_CONTEXT.to_owned(),
         "text" => "Input".to_owned(),
+        _ if presses_a_control(key) => {
+            format!("!Input && !Dialog && !{CONTROL_CONTEXT} && !{MENU_CONTEXT}")
+        }
         _ => "!Input && !Dialog".to_owned(),
     }
+}
+
+/// Whether the first stroke of `key` is Space or Enter without modifiers, which are what press a
+/// focused control. GPUI reads a key's name in either case.
+fn presses_a_control(key: &str) -> bool {
+    key.split_whitespace().next().is_some_and(|stroke| {
+        ["space", "enter"]
+            .iter()
+            .any(|name| stroke.eq_ignore_ascii_case(name))
+    })
 }
 
 /// `key` as GPUI spells it: `secondary` is cmd on macOS and ctrl elsewhere.
@@ -78,7 +99,7 @@ pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, Bin
             let key = spelled(&binding.key);
             let action = named(&binding.action)
                 .ok_or_else(|| wrong(format!("unknown action `{}`", binding.action)))?;
-            let context = KeyBindingContextPredicate::parse(&predicate(&binding.context))
+            let context = KeyBindingContextPredicate::parse(&predicate(&binding.context, &key))
                 .map_err(|error| wrong(format!("the context cannot be used: {error}")))?;
             KeyBinding::load(&key, action, Some(Rc::new(context)), false, None, cx)
                 .map_err(|error| wrong(format!("`{}` is not a key: {error}", binding.key)))
@@ -86,8 +107,8 @@ pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, Bin
         .collect()
 }
 
-/// Binds `keymap`'s keys and the built-in keys of lists, and gives a dialog each press of
-/// Enter and Escape only once.
+/// Binds `keymap`'s keys and the built-in keys of lists, has Space pick the item of a menu as
+/// Enter does, and gives a dialog each press of Enter and Escape only once.
 pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     let (own, others): (Vec<_>, Vec<_>) = keymap
         .bindings
@@ -99,6 +120,12 @@ pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     cx.bind_keys(others.into_iter().map(|(_, bound)| bound));
     cx.bind_keys(list::bindings());
     cx.bind_keys(own.into_iter().map(|(_, bound)| bound));
+    // The component library binds Enter alone.
+    cx.bind_keys([KeyBinding::new(
+        "space",
+        Confirm { secondary: false },
+        Some(MENU_CONTEXT),
+    )]);
     dialog::install(cx);
     Ok(())
 }

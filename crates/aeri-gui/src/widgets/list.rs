@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{Activate, SelectNext, SelectPrevious};
+use crate::keys::MENU_CONTEXT;
 use crate::tokens;
 
 /// The keymap context of a list, which the built-in keys apply in.
@@ -45,7 +46,8 @@ struct PageDown;
 /// lose to the second.
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     // An open menu is drawn inside its list, and keeps its keys to itself.
-    let context = Some("List && !PopupMenu");
+    let context = format!("{CONTEXT} && !{MENU_CONTEXT}");
+    let context = Some(context.as_str());
     let mut bindings = vec![
         KeyBinding::new("up", SelectPrevious, context),
         KeyBinding::new("down", SelectNext, context),

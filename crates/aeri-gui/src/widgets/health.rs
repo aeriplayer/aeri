@@ -27,6 +27,7 @@ use crate::preview::with_tooltip;
 use crate::startup::chain;
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
+use crate::widgets::control;
 
 mod listing;
 
@@ -219,14 +220,14 @@ impl Health {
             .gap(tokens::SPACE_2)
             .px(tokens::SPACE_2)
             .text_size(tokens::TEXT_SMALL)
-            .child(check.xsmall())
+            .child(control(check.xsmall()))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .children(said.map(|said| Label::new(SharedString::from(said)).truncate())),
             )
-            .children(clear)
+            .children(clear.map(control))
     }
 
     fn row(&self, index: usize, cx: &Context<Self>) -> Option<AnyElement> {

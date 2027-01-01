@@ -19,7 +19,7 @@ use crate::file_drop::Onto;
 use crate::models::Viewed;
 use crate::testing::{
     Library, Rig, add_to_playlist, block_on, browse_rig, click, drop_files, pick_from_menu,
-    playlists, press, queue_and_one_put_ahead, redraw, rig, seed,
+    playlists, press, queue_and_one_put_ahead, redraw, rig, seed, tap,
 };
 use crate::widget::Widget as _;
 use crate::widgets::track_rows::drag_label;
@@ -1164,4 +1164,17 @@ fn play_next_puts_rows_of_the_library_ahead_of_the_queue(app: &mut TestAppContex
         panic!("one enqueue, got {sent:?}");
     };
     assert_eq!((tracks.len(), *before), (1, Some(one[0].id)));
+}
+
+#[gpui_kit::test]
+fn space_pauses_while_the_view_has_the_focus(app: &mut TestAppContext) {
+    let (harness, cx) = harness(app, seed().state, SETTINGS);
+    let models = harness.models.clone();
+    cx.update(|_, app| crate::keys::handle(&models, app));
+
+    click(cx, row(entry_row(0)));
+    redraw(cx);
+    tap(cx, "space");
+
+    assert_eq!(harness.sent(), [Command::Play]);
 }
