@@ -297,6 +297,7 @@ pub(crate) fn intents_of(snapshot: &Snapshot, changes: &ChangeSet) -> BTreeMap<P
             Change::Tags(_)
             | Change::Move { .. }
             | Change::Copy { .. }
+            | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
             | Change::Trash => None,
         })
@@ -329,6 +330,7 @@ pub(crate) fn intents_of(snapshot: &Snapshot, changes: &ChangeSet) -> BTreeMap<P
             Change::Tags(_)
             | Change::Move { .. }
             | Change::Copy { .. }
+            | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
             | Change::Trash => None,
         });

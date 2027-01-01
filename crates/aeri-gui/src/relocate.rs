@@ -353,9 +353,10 @@ fn destination(changes: &ChangeSet, path: &Path) -> PathBuf {
         .iter()
         .filter(|file| file.path() == path)
         .find_map(|file| match file.change() {
-            Change::Move { to } | Change::Copy { to } | Change::Convert { to, .. } => {
-                Some(to.clone())
-            }
+            Change::Move { to }
+            | Change::Copy { to }
+            | Change::CopyUnchanged { to }
+            | Change::Convert { to, .. } => Some(to.clone()),
             Change::Tags(_) | Change::FolderName { .. } | Change::Trash => None,
         });
     let renamed = || {
@@ -370,6 +371,7 @@ fn destination(changes: &ChangeSet, path: &Path) -> PathBuf {
                 Change::Tags(_)
                 | Change::Move { .. }
                 | Change::Copy { .. }
+                | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
                 | Change::Trash => None,
             })

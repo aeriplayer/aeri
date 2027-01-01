@@ -102,8 +102,8 @@ pub struct Checked {
 /// How far a write got. A folder the change set lists as emptied is removed once its files have
 /// gone and it holds nothing else.
 ///
-/// A conversion that fails does not stop the write: it changes nothing, and no other file
-/// depends on it.
+/// A conversion, or a copy it takes unchanged, that fails does not stop the write: it changes
+/// nothing, and no other file depends on it.
 ///
 /// Files are written in the change set's order, except that a move whose destination another move
 /// of the set leaves comes after it. Those written come first, then the one that failed, then
@@ -115,7 +115,8 @@ pub struct ApplyReport {
     pub applied: Box<[Applied]>,
     /// The file the write stopped at, when one failed.
     pub failed: Option<Failed>,
-    /// The conversions that failed, each without stopping the write.
+    /// The files of a conversion that were neither converted nor copied, each without stopping
+    /// the write.
     pub unconverted: Box<[Failed]>,
     /// The files after those, which are as they were. Empty unless the write stopped at a file
     /// that failed, or, with `failed` unset, because it was asked to stop.
@@ -648,7 +649,7 @@ fn check_all(
                 prepare_transfer(&plan, index, file, way, &mut seen)?;
                 Ok(Box::default())
             }
-            Change::Copy { to } => {
+            Change::Copy { to } | Change::CopyUnchanged { to } => {
                 let way = (file.path(), to.as_path());
                 prepare_transfer(&plan, index, file, way, &mut seen)?;
                 Ok(Box::default())
@@ -674,6 +675,7 @@ fn check_all(
                 Change::Tags(_) => other_links(file.path()),
                 Change::Move { .. }
                 | Change::Copy { .. }
+                | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
                 | Change::FolderName { .. }
                 | Change::Trash => 0,
@@ -732,6 +734,15 @@ fn as_this_files_error<T>(
     })
 }
 
+/// Whether `change` reads its file and no more, as a conversion does, so that when it fails the
+/// others can still be made.
+fn only_reads(change: &Change) -> bool {
+    matches!(
+        change,
+        Change::Convert { .. } | Change::CopyUnchanged { .. }
+    )
+}
+
 /// Writes or moves each file until one fails, it is asked to stop or nobody awaits the report
 /// any more.
 fn apply_all(
@@ -783,7 +794,7 @@ fn apply_all(
                         Ok(Box::default())
                     })
             }
-            Change::Copy { to } => {
+            Change::Copy { to } | Change::CopyUnchanged { to } => {
                 let way = (path.as_path(), to.as_path());
                 prepare_transfer(&plan, index, file, way, &mut seen)
                     .and_then(|()| relocate::duplicate(&path, to))
@@ -814,8 +825,7 @@ fn apply_all(
                 });
                 running.advance(1);
             }
-            // A conversion reads its original and no more, so the others can still be made.
-            Err(error) if matches!(file.change(), Change::Convert { .. }) => {
+            Err(error) if only_reads(file.change()) => {
                 unconverted.push(Failed { path, error });
                 running.advance(1);
             }
@@ -1152,7 +1162,9 @@ fn prepare_transfer<'a>(
     }
     // A destination that a write has already freed reads as free; only a check finds it held.
     let transfer = match file.change() {
-        Change::Copy { .. } | Change::Convert { .. } => Transfer::Copy,
+        Change::Copy { .. } | Change::CopyUnchanged { .. } | Change::Convert { .. } => {
+            Transfer::Copy
+        }
         Change::Move { .. } | Change::Tags(_) | Change::FolderName { .. } | Change::Trash => {
             Transfer::Move {
                 freed: plan.holder(index).is_some(),

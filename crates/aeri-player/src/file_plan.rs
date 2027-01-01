@@ -6,8 +6,8 @@ use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
 
 use aeri_core::{
-    AudioProperties, Change, ChangeSet, Codec, Conversion, Converter, FileChange, FolderNote,
-    Source, StreamSpec, Track,
+    AudioProperties, Change, ChangeSet, Conversion, Converter, FileChange, FolderNote, Source,
+    StreamSpec, Track,
 };
 use aeri_library::{Snapshot, resolved};
 use aeri_script::{EmptyName, Format};
@@ -35,8 +35,9 @@ pub enum FileAction {
         /// The folder.
         to: PathBuf,
     },
-    /// A converted copy of each file goes to its whole path under a folder, and the original
-    /// stays as it is. `{codec}` and the extension are those of the copy.
+    /// A copy of each file goes to its whole path under a folder, and the original stays as it
+    /// is. A lossy file, or one already in the converter's format, is copied unchanged, and
+    /// every other one is converted. `{codec}` and the extension are those of the copy.
     Convert {
         /// The folder.
         to: PathBuf,
@@ -77,14 +78,6 @@ pub enum PlaceError {
     /// The format leaves a name empty.
     #[error("{0}; fill in the missing tags, or change the format")]
     Empty(#[from] EmptyName),
-    /// A conversion would copy the file unchanged, being lossy or already in the profile's
-    /// format, which aeri cannot do yet.
-    #[error(
-        "it is {}, so it would be copied unchanged, not converted, which aeri cannot \
-         do yet; leave it out of the query",
-        .0.name()
-    )]
-    CopiedUnchanged(Codec),
     /// The file states no length, so a converted copy could not be checked against it.
     #[error("it states no length, so a copy of it could not be checked")]
     UnknownLength,
@@ -163,12 +156,13 @@ fn plan_on(
                         })
                 };
                 let destination = match action {
-                    FileAction::Convert { converter, .. } => converted(track, &path, converter)
-                        .and_then(|(copy, conversion)| {
+                    FileAction::Convert { converter, .. } if is_encoded(track, converter) => {
+                        converted(track, &path, converter).and_then(|(copy, conversion)| {
                             let intent = destination(&copy)?;
                             conversions.insert(path.clone(), conversion);
                             Ok(intent)
-                        }),
+                        })
+                    }
                     _ => destination(track),
                 };
                 match destination {
@@ -200,17 +194,40 @@ fn plan_on(
         }
         FileAction::Convert { .. } => {
             settle_new_folders(&mut intents, base_of, one_folder);
-            let copies = intents.into_iter().filter_map(|(from, intent)| {
-                let conversion = conversions.remove(&from)?;
-                FileChange::converted(from, intent.stamp, intent.to, conversion)
-            });
-            ChangeSet::new(copies).expect("each path once")
+            conversion_set(intents, conversions)
         }
     };
     Ok(Ok(FilePlan {
         changes,
         unplaced: unplaced.into(),
     }))
+}
+
+/// The changes of a conversion: each file with a conversion is converted, and the others are
+/// copied.
+fn conversion_set(
+    intents: BTreeMap<PathBuf, Intent>,
+    mut conversions: BTreeMap<PathBuf, Conversion>,
+) -> ChangeSet {
+    let changes =
+        intents
+            .into_iter()
+            .filter_map(|(from, intent)| match conversions.remove(&from) {
+                Some(conversion) => {
+                    FileChange::converted(from, intent.stamp, intent.to, conversion)
+                }
+                None => FileChange::copied_unchanged(from, intent.stamp, intent.to),
+            });
+    ChangeSet::new(changes).expect("each path once")
+}
+
+/// Whether `converter` is to encode `track`. A lossy file is only made worse by that, and one
+/// already in the converter's format gains nothing.
+fn is_encoded(track: &Track, converter: &Converter) -> bool {
+    track
+        .properties
+        .codec
+        .is_none_or(|original| !original.is_lossy() && original != converter.codec())
 }
 
 /// The converted copy `converter` makes of `track`, as a format is to name it, and what it
@@ -222,11 +239,6 @@ fn converted(
     converter: &Arc<Converter>,
 ) -> Result<(Track, Conversion), PlaceError> {
     let codec = converter.codec();
-    if let Some(original) = track.properties.codec
-        && (original.is_lossy() || original == codec)
-    {
-        return Err(PlaceError::CopiedUnchanged(original));
-    }
     let length = track.properties.duration.ok_or(PlaceError::UnknownLength)?;
     let mut copy = track.clone();
     copy.source = Source::File(path.with_extension(converter.extension()));
@@ -260,7 +272,7 @@ pub(crate) fn leave_out(
     let left_out: HashSet<PathBuf> = left_out.into_iter().collect();
     // A copy takes nothing along, so there is nothing to plan again.
     let copies = changes.files().iter().any(|file| match file.change() {
-        Change::Copy { .. } | Change::Convert { .. } => true,
+        Change::Copy { .. } | Change::CopyUnchanged { .. } | Change::Convert { .. } => true,
         Change::Tags(_) | Change::Move { .. } | Change::FolderName { .. } | Change::Trash => false,
     });
     if copies {

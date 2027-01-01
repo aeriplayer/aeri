@@ -1,6 +1,7 @@
 //! The commands that read or change the library and play nothing: `scan`, `tag`, `convert`,
 //! `replaygain`, `health`, `reconnect`, `import`, `export`, and reading the paths `play` is given.
 
+use std::collections::HashSet;
 use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -8,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_player::{
-    ChangeSet, FileAction, Job, JobKind, PlayerError, PlaylistId, ReplayGainOptions,
-    ReplayGainPlan, TagEdits, TagSelection,
+    Change, ChangeSet, FileAction, FileChange, Job, JobKind, PlayerError, PlaylistId,
+    ReplayGainOptions, ReplayGainPlan, TagEdits, TagSelection,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::sync::watch;
@@ -371,7 +372,16 @@ async fn review(
     let writable = Arc::new(writable);
     let report = player.apply(Arc::clone(&writable)).await?;
     let tally = writable.tally_of(report.applied.iter().map(|file| &*file.path));
-    let mut said = writeln!(io::stdout(), "{}", doing.did(tally));
+    // The files a conversion takes as they are, which its report tells from the converted.
+    let unchanged: HashSet<&Path> = writable
+        .files()
+        .iter()
+        .filter(|file| matches!(file.change(), Change::CopyUnchanged { .. }))
+        .map(FileChange::path)
+        .collect();
+    let is_copy = |path: &Path| unchanged.contains(path);
+    let written = report.applied.iter().filter(|file| is_copy(&file.path));
+    let mut said = writeln!(io::stdout(), "{}", doing.did(tally, written.count()));
     for applied in &report.applied {
         if let Some(change) = applied.stream_change {
             let line = output::stream_change(&applied.path, change);
@@ -382,7 +392,7 @@ async fn review(
         writeln!(
             io::stderr(),
             "{}",
-            output::unconverted(&failed.path, &failed.error)
+            output::unconverted(&failed.path, &failed.error, is_copy(&failed.path))
         )?;
     }
     // A closed stdout must not hide what was not converted, or where a write stopped.
@@ -395,7 +405,12 @@ async fn review(
         )));
     }
     if !report.unconverted.is_empty() {
-        bail!(output::not_converted(report.unconverted.len()));
+        let uncopied = report.unconverted.iter().filter(|file| is_copy(&file.path));
+        let uncopied = uncopied.count();
+        bail!(output::not_converted(
+            report.unconverted.len() - uncopied,
+            uncopied
+        ));
     }
     Ok(said?)
 }

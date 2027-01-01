@@ -486,6 +486,7 @@ mod tests {
                 }
                 Change::Move { .. }
                 | Change::Copy { .. }
+                | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
                 | Change::FolderName { .. }
                 | Change::Trash => {

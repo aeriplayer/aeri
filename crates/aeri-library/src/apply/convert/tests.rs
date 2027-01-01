@@ -233,6 +233,35 @@ async fn a_conversion_that_fails_does_not_stop_the_next() {
     assert_eq!(report.applied.len(), 1, "{report:?}");
 }
 
+#[tokio::test]
+async fn a_copy_of_a_conversion_that_fails_does_not_stop_the_next() {
+    let world = World::new();
+    let first = world.put("no-tags.mp3", "a.mp3");
+    let second = world.put("no-tags.mp3", "b.mp3");
+    let taken = first.with_file_name("taken.mp3");
+    fs_err::write(&taken, "mine").expect("written");
+    let copying = |from: &Path, to: &Path| {
+        let stamp = FileStamp::of(&fs_err::metadata(from).expect("there")).expect("a time");
+        FileChange::copied_unchanged(from.to_owned(), stamp, to.to_owned()).expect("another path")
+    };
+    let to = second.with_file_name("copy.mp3");
+    let changes = [copying(&first, &taken), copying(&second, &to)];
+
+    let report = apply(&world, changes).await;
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert!(
+        matches!(report.unconverted[0].error, ApplyError::Exists { .. }),
+        "{report:?}"
+    );
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+    assert_eq!(
+        fs_err::read(&to).expect("copied"),
+        fs_err::read(&second).expect("kept")
+    );
+    assert_eq!(fs_err::read(&taken).expect("kept"), b"mine");
+}
+
 fn program(folder: &Path, name: &str, mode: u32) -> PathBuf {
     let path = folder.join(name);
     fs_err::write(&path, "").expect("written");
