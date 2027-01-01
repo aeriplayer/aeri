@@ -13,9 +13,9 @@ use crate::actions::{
 };
 use crate::commands::Command;
 use crate::models::{Models, Request, Requests};
-use crate::widgets::list;
 use crate::widgets::track_rows::CONTEXT as PLAYLIST_CONTEXT;
 use crate::widgets::transport::play_command;
+use crate::widgets::{list, tabs};
 
 mod dialog;
 
@@ -119,6 +119,7 @@ pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     // of bindings that match equally deep, GPUI takes the one bound last.
     cx.bind_keys(others.into_iter().map(|(_, bound)| bound));
     cx.bind_keys(list::bindings());
+    cx.bind_keys(tabs::bindings());
     cx.bind_keys(own.into_iter().map(|(_, bound)| bound));
     // The component library binds Enter alone.
     cx.bind_keys([KeyBinding::new(

@@ -150,6 +150,8 @@ The playlist view and the queue are each one Tab stop with a current row, which 
 | `enter` | Play the current row, as `activate` does |
 | `shift-f10`, `menu`, and on macOS `ctrl-enter` | Open the menu of the current row |
 
+The playlist tabs are one Tab stop too, side by side: `left` and `right` show a playlist, `home`, `end`, `pageup` and `pagedown` show the first or the last, `enter` renames it and the menu keys open its tab's menu. `escape` ends a rename or a query box, and keeps a playlist that a tab asks about deleting.
+
 **Which key wins.** A key bound to `playlist` wins over a built-in one, and a built-in one wins over the same key bound to `global`.
 
 `open-settings` and `quit` are also in the menu bar, which is the system's on macOS and a row above the layout on Linux, whatever the layout holds. A `keys.toml` written before these actions existed does not bind them: add the bindings, or use the menu.

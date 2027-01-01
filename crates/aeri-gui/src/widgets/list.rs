@@ -2,8 +2,10 @@
 //! the keys that move it, the menu of the current row, and the roles a screen reader goes by.
 //!
 //! A view keeps its own GPUI list, drawing and dragging. It implements [`ListView`], puts
-//! [`keyed`] around its list and passes each row through [`row`]. The arrows and Enter are the
-//! actions `select-previous`, `select-next` and `activate`, which the view handles itself.
+//! [`keyed`] around its list and passes each row through [`row`]. The arrows along its
+//! [`Layout`] and Enter are the actions `select-previous`, `select-next` and `activate`, which
+//! the view handles itself. A list that holds controls of its own must leave these alone, by
+//! propagating them, while the list itself does not have the focus.
 
 use std::rc::Rc;
 
@@ -12,10 +14,10 @@ use gpui_kit::component::menu::{PopupMenu, ShowContextMenu};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, App, Bounds, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Point, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, UniformListScrollHandle, Window, anchored, canvas, deferred, div, point,
-    px,
+    InteractiveElement as _, IntoElement, KeyBinding, Orientation, ParentElement as _, Pixels,
+    Point, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, UniformListScrollHandle, Window, anchored, canvas, deferred,
+    div, point, px,
 };
 
 use crate::actions::{Activate, SelectNext, SelectPrevious};
@@ -24,6 +26,19 @@ use crate::tokens;
 
 /// The keymap context of a list, which the built-in keys apply in.
 const CONTEXT: &str = "List";
+
+/// The further context of a list laid out sideways.
+const ACROSS: &str = "Across";
+
+/// How a list is laid out, which says the arrows that step through it and what a screen reader
+/// calls it and its rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// A grid of rows, one under another.
+    Rows,
+    /// Tabs, side by side.
+    Tabs,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri_list, no_json)]
@@ -47,10 +62,14 @@ struct PageDown;
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     // An open menu is drawn inside its list, and keeps its keys to itself.
     let context = format!("{CONTEXT} && !{MENU_CONTEXT}");
+    let down = format!("{context} && !{ACROSS}");
+    let across = format!("{context} && {ACROSS}");
     let context = Some(context.as_str());
     let mut bindings = vec![
-        KeyBinding::new("up", SelectPrevious, context),
-        KeyBinding::new("down", SelectNext, context),
+        KeyBinding::new("up", SelectPrevious, Some(down.as_str())),
+        KeyBinding::new("down", SelectNext, Some(down.as_str())),
+        KeyBinding::new("left", SelectPrevious, Some(across.as_str())),
+        KeyBinding::new("right", SelectNext, Some(across.as_str())),
         KeyBinding::new("enter", Activate, context),
         KeyBinding::new("home", First, context),
         KeyBinding::new("end", Last, context),
@@ -102,6 +121,8 @@ impl ListState {
 
 /// A view whose rows are a list.
 pub(crate) trait ListView: Sized + 'static {
+    const LAYOUT: Layout = Layout::Rows;
+
     fn list(&self) -> &ListState;
     fn list_mut(&mut self) -> &mut ListState;
     /// Brings the rows up to what there is to show.
@@ -157,22 +178,42 @@ pub(crate) fn keyed<V: ListView>(
             },
         ))
     });
+    let element = match V::LAYOUT {
+        Layout::Rows => element
+            .key_context(format!("{CONTEXT} {context}").as_str())
+            .role(Role::Grid)
+            .aria_row_count(view.len()),
+        Layout::Tabs => element
+            .key_context(format!("{CONTEXT} {ACROSS} {context}").as_str())
+            .role(Role::TabList)
+            .aria_orientation(Orientation::Horizontal),
+    };
     element
         .children(unanswered)
-        .key_context(format!("{CONTEXT} {context}").as_str())
         .track_focus(&state.focus)
-        .role(Role::Grid)
         .aria_label(name)
-        .aria_row_count(view.len())
-        .on_action(cx.listener(|this, _: &First, _, cx| move_to(this, |_, _, _| 0, cx)))
-        .on_action(cx.listener(|this, _: &Last, _, cx| move_to(this, |_, _, last| last, cx)))
-        .on_action(cx.listener(|this, _: &PageUp, _, cx| {
-            move_to(this, |this, from, _| this.page_from(from, false), cx);
+        .on_action(cx.listener(|this, _: &First, window, cx| {
+            move_to(this, |_, _, _| 0, window, cx);
         }))
-        .on_action(cx.listener(|this, _: &PageDown, _, cx| {
-            move_to(this, |this, from, _| this.page_from(from, true), cx);
+        .on_action(cx.listener(|this, _: &Last, window, cx| {
+            move_to(this, |_, _, last| last, window, cx);
         }))
-        .on_action(cx.listener(|this, _: &ShowContextMenu, _, cx| {
+        .on_action(cx.listener(|this, _: &PageUp, window, cx| {
+            move_to(
+                this,
+                |this, from, _| this.page_from(from, false),
+                window,
+                cx,
+            );
+        }))
+        .on_action(cx.listener(|this, _: &PageDown, window, cx| {
+            move_to(this, |this, from, _| this.page_from(from, true), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+            if !this.list().focus.is_focused(window) {
+                cx.propagate();
+                return;
+            }
             this.sync(cx);
             let Some(current) = this.current() else {
                 cx.propagate();
@@ -207,8 +248,13 @@ pub(crate) fn keyed<V: ListView>(
 fn move_to<V: ListView>(
     view: &mut V,
     to: impl FnOnce(&V, usize, usize) -> usize,
+    window: &Window,
     cx: &mut Context<V>,
 ) {
+    if !view.list().focus.is_focused(window) {
+        cx.propagate();
+        return;
+    }
     view.sync(cx);
     let (Some(from), Some(last)) = (view.current(), view.len().checked_sub(1)) else {
         return;
@@ -240,7 +286,10 @@ pub(crate) fn row<V: ListView>(
     } = facts;
     let element = element
         .relative()
-        .role(Role::Row)
+        .role(match V::LAYOUT {
+            Layout::Rows => Role::Row,
+            Layout::Tabs => Role::Tab,
+        })
         .aria_label(name)
         .aria_selected(selected)
         .aria_position_in_set(position + 1)
