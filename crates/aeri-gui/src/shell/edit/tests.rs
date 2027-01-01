@@ -436,3 +436,38 @@ fn a_tab_is_not_left_without_a_name(app: &TestAppContext) {
         "it still asks"
     );
 }
+
+#[gpui_kit::test]
+fn the_rename_dialogs_buttons_answer_to_enter(app: &TestAppContext) {
+    for (button, expected) in [("Rename", "New"), ("Cancel", "One")] {
+        let mut open = open(app, PANELS);
+        edit_mode(&mut open);
+        pick(&mut open, "stack root/2", STACK_RENAME);
+        settle(open.cx);
+        open.cx.simulate_input("New");
+        redraw(open.cx);
+        for _ in 0..8 {
+            if crate::testing::reported_focus(&tree(open.cx))["label"] == button {
+                break;
+            }
+            press_keys(open.cx, "tab", 1);
+        }
+        assert_eq!(
+            crate::testing::reported_focus(&tree(open.cx))["label"],
+            button
+        );
+
+        tap(open.cx, "enter");
+        // A dialog slides away.
+        settle(open.cx);
+
+        assert_eq!(
+            saved(&open)["root"]["children"][2]["titles"][0].as_str(),
+            Some(expected)
+        );
+        assert!(
+            !tree(open.cx).to_string().contains("Name of the tab"),
+            "{button}"
+        );
+    }
+}
