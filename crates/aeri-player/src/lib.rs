@@ -100,7 +100,7 @@ pub use replay_gain::{
 pub use restore::restore;
 pub use sequence::Sequence;
 pub use settings::{ConvertSettings, Settings, SettingsChange, SettingsError, SettingsState};
-pub use signals::hangup_ignored;
+pub use signals::{hangup_ignored, interrupt_ignored};
 pub use state::{PlayerState, ResumePoint, Seek, place};
 pub use tag_edit::{FieldState, TagEdits, TagSelection, UnplannableError};
 pub use volume::{VOLUME_STEP_DB, step_volume};

@@ -2085,6 +2085,95 @@ mod tests {
         assert!(!out.exists(), "nothing is left");
     }
 
+    /// `command` as `nohup`, or a script's `&`, would start it: with `signal` ignored.
+    fn ignoring(signal: &str, command: &Command) -> Command {
+        let mut ignoring = Command::new("/bin/sh");
+        ignoring
+            .args(["-c", &format!("trap '' {signal}; exec \"$0\" \"$@\"")])
+            .arg(command.get_program())
+            .args(command.get_args());
+        for (key, value) in command.get_envs() {
+            match value {
+                Some(value) => ignoring.env(key, value),
+                None => ignoring.env_remove(key),
+            };
+        }
+        ignoring
+    }
+
+    /// Sends `signal` to an aeri converting one file, which is let finish a moment later. With
+    /// `ignored`, aeri is started with the signal ignored.
+    fn signaled_while_converting(signal: &str, ignored: bool) -> (World, Output) {
+        let world = World::new();
+        converts_with(
+            &world,
+            &format!(
+                "here=$(dirname \"$0\"); touch \"$here/started\"\n\
+                 while [ ! -e \"$here/go\" ]; do sleep 0.01; done\n{}",
+                makes_an_mp3()
+            ),
+        );
+        world.put("no-tags.flac", "a.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+        let mut command = world.command(&[
+            "convert",
+            "",
+            "--to",
+            out.to_str().expect("UTF-8"),
+            "--format",
+            "{filename}",
+            "--write",
+        ]);
+        if ignored {
+            command = ignoring(signal, &command);
+        }
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the aeri binary starts");
+        let started = world.directory.path().join("started");
+        while !started.exists() {
+            assert!(child.try_wait().expect("asked").is_none(), "it ended early");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let sent = Command::new("kill")
+            .args([format!("-{signal}"), child.id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(sent.success());
+        // Time to stop in, were aeri to take the signal as a request to.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs_err::write(world.directory.path().join("go"), "").expect("written");
+        let output = child.wait_with_output().expect("it ends");
+        (world, output)
+    }
+
+    #[test]
+    fn a_conversion_goes_on_after_a_signal_that_was_ignored_at_start() {
+        for signal in ["HUP", "INT"] {
+            let (world, output) = signaled_while_converting(signal, true);
+
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{signal}: {stderr}");
+            assert!(world.directory.path().join("out/a.mp3").is_file());
+        }
+    }
+
+    /// Holds unless the tests are themselves run with SIGHUP ignored. Ctrl-C's SIGINT has a test
+    /// of its own.
+    #[test]
+    fn a_hangup_stops_a_conversion() {
+        let (world, output) = signaled_while_converting("HUP", false);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("the conversion was stopped"), "{stderr}");
+        assert!(!world.directory.path().join("out").exists());
+    }
+
     #[test]
     fn a_closed_stdout_does_not_hide_which_files_were_not_converted() {
         let world = World::new();
