@@ -1,4 +1,4 @@
-//! `library-tree`: the library grouped level by level, each level opened when asked for, so a library of 100,000 tracks does not build every leaf.
+//! `library-tree`: the library grouped level by level, each level opened when asked for, so a library of 100,000 tracks does not build every leaf. It is a list of [`list`] to the keyboard and a tree to a screen reader.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -12,20 +12,46 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, UniformListScrollHandle, Window, div, px, uniform_list,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Render, Role, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks};
+use super::list::{self, Drawing, ListState, ListView, RowFacts, RowMenu};
+use super::track_rows;
+use crate::actions::{Activate, SelectNext, SelectPrevious};
 use crate::browse::{Browse, Part};
 use crate::commands::{Command, Commands};
+use crate::keys::MENU_CONTEXT;
 use crate::models::Models;
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
 
 type Path = Vec<Arc<str>>;
+
+/// The keymap context of the tree, besides that of a list.
+const CONTEXT: &str = "LibraryTree";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri_tree, no_json)]
+struct Expand;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri_tree, no_json)]
+struct Collapse;
+
+/// The keys the tree has besides those of a list, to be bound where those are.
+pub(crate) fn bindings() -> [KeyBinding; 2] {
+    let context = format!("{CONTEXT} && !{MENU_CONTEXT}");
+    let context = Some(context.as_str());
+    [
+        KeyBinding::new("right", Expand, context),
+        KeyBinding::new("left", Collapse, context),
+    ]
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +70,11 @@ pub(crate) struct LibraryTree {
     below: HashMap<Path, Values>,
     open: HashSet<Path>,
     chosen: Option<Path>,
+    list: ListState,
+    /// The nodes in view, as [`rebuild`](Self::rebuild) last made them.
+    shown: Rc<[TreeNode]>,
+    /// Which of `shown` is the current one.
+    current: usize,
     /// The counts being found, by the node they are for; dropping one cancels it.
     counting: HashMap<Path, Task<()>>,
     counting_roots: Option<Task<()>>,
@@ -86,6 +117,9 @@ impl Widget for LibraryTree {
             below: HashMap::new(),
             open: HashSet::new(),
             chosen: None,
+            list: ListState::new(cx),
+            shown: Rc::from([]),
+            current: 0,
             counting: HashMap::new(),
             counting_roots: None,
         };
@@ -115,6 +149,7 @@ impl LibraryTree {
                 for path in open {
                     this.count_below(path, cx);
                 }
+                this.rebuild();
                 cx.notify();
             })
             .ok();
@@ -139,6 +174,7 @@ impl LibraryTree {
             this.update(cx, |this, cx| {
                 this.below.insert(for_path.clone(), found);
                 this.counting.remove(&for_path);
+                this.rebuild();
                 cx.notify();
             })
             .ok();
@@ -153,7 +189,70 @@ impl LibraryTree {
                 self.count_below(path.clone(), cx);
             }
         }
+        self.rebuild();
         cx.notify();
+    }
+
+    /// Makes `shown` what is in view. The current node stays the current one; when it is no
+    /// longer in view, the nearest node above it is, or else whatever took its place.
+    fn rebuild(&mut self) {
+        let shown: Rc<[TreeNode]> =
+            visible(&self.roots, self.levels.len(), &self.below, &self.open).into();
+        if let Some(was) = self.shown.get(self.current) {
+            let kept = (1..=was.path.len()).rev().find_map(|depth| {
+                shown
+                    .iter()
+                    .position(|node| was.path.starts_with(&node.path) && node.path.len() == depth)
+            });
+            self.current = kept.unwrap_or_else(|| self.current.min(shown.len().saturating_sub(1)));
+        }
+        self.shown = shown;
+    }
+
+    fn current_node(&self) -> Option<&TreeNode> {
+        self.shown.get(self.current)
+    }
+
+    /// Opens the current node, when it is closed and has a level below it.
+    fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.current_node() else {
+            return;
+        };
+        if node.openable && !node.open {
+            let path = node.path.clone();
+            self.toggle(&path, cx);
+        }
+        self.reveal(self.current);
+    }
+
+    /// Closes the current node, or goes to its parent when there is nothing to close.
+    fn collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.current_node() else {
+            return;
+        };
+        if node.open {
+            let path = node.path.clone();
+            self.toggle(&path, cx);
+            self.reveal(self.current);
+            return;
+        }
+        let parent = &node.path[..node.depth];
+        if let Some(at) = self.shown.iter().position(|node| node.path == parent) {
+            self.go_to(at, cx);
+        }
+    }
+
+    /// Goes to the node `delta` from the current one, stopping at the ends.
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(last) = self.shown.len().checked_sub(1) {
+            self.go_to(self.current.saturating_add_signed(delta).min(last), cx);
+        }
+    }
+
+    fn activate(&mut self, _: &Activate, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(node) = self.current_node() {
+            self.play(&node.path, cx);
+        }
     }
 
     fn choose(&mut self, path: Option<Path>, cx: &mut Context<Self>) {
@@ -188,23 +287,48 @@ impl LibraryTree {
         self.send_tracks_of(path, move |tracks| to.take(name, tracks), cx);
     }
 
-    /// A click on `node`: a double click sends it to a new playlist and plays it, a single one
-    /// chooses it.
+    /// Sends the node at `path` to a new playlist and plays it.
+    fn play(&self, path: &Path, cx: &App) {
+        let name = node_name(path);
+        let play = |tracks| Command::SendToNewPlaylist {
+            name,
+            tracks,
+            play: Some(0),
+        };
+        self.send_tracks_of(path, play, cx);
+    }
+
+    /// A click on `node`: a double click plays it, a single one makes it current and chooses it.
     fn clicked(&mut self, node: &TreeNode, clicks: usize, cx: &mut Context<Self>) {
         if clicks == 2 {
-            let name = node_name(&node.path);
-            let play = |tracks| Command::SendToNewPlaylist {
-                name,
-                tracks,
-                play: Some(0),
-            };
-            self.send_tracks_of(&node.path, play, cx);
+            self.play(&node.path, cx);
         } else {
+            if let Some(at) = self.shown.iter().position(|shown| shown.path == node.path) {
+                self.current = at;
+            }
             self.choose(Some(node.path.clone()), cx);
         }
     }
 
-    fn row(&self, index: usize, node: &TreeNode, cx: &Context<Self>) -> AnyElement {
+    /// The menu of the node at `path`.
+    fn node_menu(&self, path: Path, cx: &Context<Self>) -> RowMenu {
+        let view = cx.entity().downgrade();
+        let add: AddTracks = Rc::new(move |to, cx| {
+            view.update(cx, |this, cx| this.add(&path, to, cx)).ok();
+        });
+        let session = self.session.clone();
+        Rc::new(move |menu, window, cx| {
+            let add = Rc::clone(&add);
+            add_to::items(menu, &session, window, cx, move |to, cx| add(to, cx))
+        })
+    }
+
+    fn row(
+        &self,
+        index: usize,
+        node: &TreeNode,
+        (window, cx): Drawing<'_, '_, Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (selected, hover, muted) =
             (theme.list_active, theme.list_hover, theme.muted_foreground);
@@ -216,17 +340,22 @@ impl LibraryTree {
                 .map_or_else(String::new, ToString::to_string),
         );
         let view = cx.entity().downgrade();
-        let session = self.session.clone();
         let (for_click, for_arrow, for_add) = (node.clone(), node.path.clone(), node.path.clone());
         let add: AddTracks = Rc::new(move |to, cx| {
             view.update(cx, |this, cx| this.add(&for_add, to, cx)).ok();
         });
         let tracks = DraggedTracks {
             moves_in: None,
-            add: Rc::clone(&add),
+            add,
         };
         let name = SharedString::from(node_name(&node.path));
         let arrow = arrow(node);
+        let menu = self.node_menu(node.path.clone(), cx);
+        let facts = RowFacts {
+            name: format!("{label}, {}", track_rows::drag_label(node.count)).into(),
+            position: index,
+            selected: is_chosen,
+        };
         let row = div()
             .id(("node", index))
             .w_full()
@@ -264,11 +393,12 @@ impl LibraryTree {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.clicked(&for_click, event.click_count(), cx);
             }));
+        let row = list::row(row, self, facts, window, cx)
+            .role(Role::TreeItem)
+            .aria_level(node.depth + 1)
+            .when(node.openable, |row| row.aria_expanded(node.open));
         add_to::draggable(row, tracks, move |_| name.clone())
-            .context_menu(move |menu, window, cx| {
-                let add = Rc::clone(&add);
-                add_to::items(menu, &session, window, cx, move |to, cx| add(to, cx))
-            })
+            .context_menu(move |popup, window, cx| menu(popup, window, cx))
             .into_any_element()
     }
 }
@@ -293,24 +423,82 @@ fn node_name(path: &[Arc<str>]) -> String {
         .join(" — ")
 }
 
+impl ListView for LibraryTree {
+    fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    fn list_mut(&mut self) -> &mut ListState {
+        &mut self.list
+    }
+
+    /// The rows are rebuilt as soon as what they show changes.
+    fn sync(&mut self, _: &App) {}
+
+    fn len(&self) -> usize {
+        self.shown.len()
+    }
+
+    fn current(&self) -> Option<usize> {
+        self.current_node().map(|_| self.current)
+    }
+
+    fn go_to(&mut self, position: usize, cx: &mut Context<Self>) {
+        if let Some(node) = self.shown.get(position) {
+            let path = node.path.clone();
+            self.current = position;
+            self.reveal(position);
+            self.choose(Some(path), cx);
+        }
+    }
+
+    fn reveal(&self, position: usize) {
+        self.scroll
+            .scroll_to_item(position, ScrollStrategy::Nearest);
+    }
+
+    fn page_from(&self, from: usize, forward: bool) -> usize {
+        let page = list::rows_per_page(&self.scroll);
+        if forward {
+            from + page
+        } else {
+            from.saturating_sub(page)
+        }
+    }
+
+    /// A right click on a node neither chooses it nor makes it current.
+    fn context_row(&mut self, _: usize) {}
+
+    fn menu(&self, cx: &Context<Self>) -> RowMenu {
+        let path = self.current_node().map(|node| node.path.clone());
+        self.node_menu(path.unwrap_or_default(), cx)
+    }
+}
+
 impl Render for LibraryTree {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let nodes = visible(&self.roots, self.levels.len(), &self.below, &self.open);
-        let count = nodes.len();
-        div().size_full().child(
-            uniform_list(
-                "library-tree-nodes",
-                count,
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .filter_map(|index| nodes.get(index).map(|node| (index, node)))
-                        .map(|(index, node)| this.row(index, node, cx))
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.scroll)
-            .size_full(),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let nodes = Rc::clone(&self.shown);
+        let list = uniform_list(
+            "library-tree-nodes",
+            nodes.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                range
+                    .filter_map(|index| nodes.get(index).map(|node| (index, node)))
+                    .map(|(index, node)| this.row(index, node, (window, cx)))
+                    .collect::<Vec<_>>()
+            }),
         )
+        .track_scroll(&self.scroll)
+        .size_full();
+        let element = div().id("library-tree").size_full().child(list);
+        list::keyed(element, self, CONTEXT, "Library".into(), (window, cx))
+            .role(Role::Tree)
+            .on_action(cx.listener(Self::activate))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(Self::expand))
+            .on_action(cx.listener(Self::collapse))
+            .test_support()
     }
 }
 

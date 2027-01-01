@@ -33,11 +33,11 @@ const LONG: usize = 100;
 const PAGE: usize = 5;
 
 /// The view under test between two buttons, which Tab comes from and goes to.
-struct Between<V> {
-    view: Entity<V>,
-    focus: gpui_kit::FocusHandle,
+pub(crate) struct Between<V> {
+    pub(crate) view: Entity<V>,
+    pub(crate) focus: gpui_kit::FocusHandle,
     /// How high the view is, in rows.
-    height: Rc<Cell<f32>>,
+    pub(crate) height: Rc<Cell<f32>>,
 }
 
 impl<V: Render> Render for Between<V> {
@@ -139,7 +139,7 @@ struct Harness<V: 'static> {
 }
 
 /// A `keys.toml` written before lists had keys of their own: it names none of them.
-const SPARSE_KEYS: &str = r#"
+pub(crate) const SPARSE_KEYS: &str = r#"
     [[binding]]
     key = "q"
     action = "add-to-queue"
@@ -202,14 +202,14 @@ impl<V: Tested> Harness<V> {
     }
 }
 
-fn keys(cx: &mut VisualTestContext, strokes: &str) {
+pub(crate) fn keys(cx: &mut VisualTestContext, strokes: &str) {
     for stroke in strokes.split(' ') {
         cx.simulate_keystrokes(stroke);
         redraw(cx);
     }
 }
 
-fn button_focused(cx: &mut VisualTestContext, id: &'static str) -> bool {
+pub(crate) fn button_focused(cx: &mut VisualTestContext, id: &'static str) -> bool {
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.find(id).focused() == Some(true)
@@ -217,7 +217,7 @@ fn button_focused(cx: &mut VisualTestContext, id: &'static str) -> bool {
 }
 
 /// Where the current row's mark is drawn, as the row of the window under the column titles.
-fn marked_row(cx: &mut VisualTestContext) -> Option<f32> {
+pub(crate) fn marked_row(cx: &mut VisualTestContext) -> Option<f32> {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let mark = window.try_find("current-row")?;
@@ -228,7 +228,7 @@ fn marked_row(cx: &mut VisualTestContext) -> Option<f32> {
 }
 
 /// The accessibility tree of the window's last frame.
-fn tree(cx: &mut VisualTestContext) -> Value {
+pub(crate) fn tree(cx: &mut VisualTestContext) -> Value {
     cx.simulate_accessibility_activation();
     redraw(cx);
     cx.update(|window, _| window.refresh());
@@ -240,7 +240,7 @@ fn tree(cx: &mut VisualTestContext) -> Value {
 }
 
 /// The accessibility facts of every node with `role`.
-fn of_role<'a>(tree: &'a Value, role: &str) -> Vec<&'a Value> {
+pub(crate) fn of_role<'a>(tree: &'a Value, role: &str) -> Vec<&'a Value> {
     tree["nodes"]
         .as_object()
         .expect("nodes")
@@ -259,7 +259,7 @@ fn row_named<'a>(tree: &'a Value, name: &str) -> &'a Value {
 }
 
 /// The facts of the node a screen reader is told has the focus.
-fn reported_focus(tree: &Value) -> &Value {
+pub(crate) fn reported_focus(tree: &Value) -> &Value {
     let id = tree["active_descendant_focus"]
         .as_str()
         .or_else(|| tree["gpui_focus"].as_str())

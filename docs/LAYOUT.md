@@ -140,7 +140,7 @@ context = "global"
 
 ### Keys built into lists
 
-The playlist view and the queue are each one Tab stop with a current row, which is framed while the list has the focus. These keys work there whether or not `keys.toml` names them:
+The playlist view, the queue and the library tree are each one Tab stop with a current row, which is framed while the list has the focus. These keys work there whether or not `keys.toml` names them:
 
 | Key | Does |
 | --- | --- |
@@ -149,6 +149,8 @@ The playlist view and the queue are each one Tab stop with a current row, which 
 | `pageup`, `pagedown` | Move the selection by the rows in view |
 | `enter` | Play the current row, as `activate` does |
 | `shift-f10`, `menu`, and on macOS `ctrl-enter` | Open the menu of the current row |
+
+In the library tree, moving to a node chooses it, as a click does, and `enter` plays its tracks, as a double-click does. `right` opens the current node, and `left` closes it, or goes to its parent when there is nothing to close.
 
 **Which key wins.** A key bound to `playlist` wins over a built-in one, and a built-in one wins over the same key bound to `global`.
 
