@@ -7,6 +7,7 @@ mod keys;
 mod log;
 mod output;
 mod script;
+mod signals;
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -22,7 +23,6 @@ use aeri_player::{
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
 use crossterm::event::KeyEvent;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
@@ -32,6 +32,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use crate::args::{Cli, Command, Gain, Order};
 use crate::keys::{Action, Keys};
 use crate::output::{Status, Style};
+use crate::signals::StopRequests;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -421,12 +422,9 @@ async fn play(
     let _listener = listen(player);
     start(player, turn, files, flags).await?;
 
-    // Before the keyboard is taken, so that a Ctrl-C ignored at start stays ignored. In raw mode
-    // Ctrl-C is a key instead.
-    let mut interrupt = (!commands::left_ignored("SIGINT", aeri_player::interrupt_ignored()))
-        .then(|| signal(SignalKind::interrupt()))
-        .transpose()
-        .context("cannot listen for Ctrl-C")?;
+    // Before the keyboard is taken, so that none of these ends the process with the terminal in
+    // raw mode. There Ctrl-C is a key instead of a signal.
+    let mut stop_requests = StopRequests::listen()?;
 
     // Keys only when a person is typing: with input piped in there is no keyboard to read.
     let (keys, mut pressed) = if io::stdin().is_terminal() {
@@ -496,7 +494,7 @@ async fn play(
                     None => {}
                 }
             }
-            () = commands::arrival(&mut interrupt) => break,
+            () = stop_requests.next() => break,
         }
     }
     output::finish(&mut stdout, style)?;
@@ -721,8 +719,14 @@ mod tests {
     }
 
     impl Playing {
-        /// Starts one with `shell` run first, by a shell that then becomes this test binary.
+        /// Starts one with `shell` run first, by a shell that then becomes this test binary,
+        /// and with nothing to read keys from.
         fn start(shell: &str) -> Self {
+            Self::reading(shell, Stdio::null())
+        }
+
+        /// As [`Self::start`], with `stdin` as its standard input.
+        fn reading(shell: &str, stdin: Stdio) -> Self {
             let module = module_path!().split_once("::").expect("in the crate").1;
             let directory = tempfile::tempdir().expect("a temporary directory");
             let mut process = Command::new("/bin/sh")
@@ -730,7 +734,7 @@ mod tests {
                 .arg(std::env::current_exe().expect("this test"))
                 .args(["--exact", &format!("{module}::an_interrupt_ends_playing")])
                 .env(PLAY_IN, directory.path())
-                .stdin(Stdio::null())
+                .stdin(stdin)
                 .stdout(Stdio::piped())
                 .spawn()
                 .expect("started");
@@ -756,11 +760,12 @@ mod tests {
             playing
         }
 
-        fn interrupt(&self) {
+        /// Sends it the signal `kill` knows by `name`.
+        fn send(&self, name: &str) {
             // Time to be listening, were it to listen only once it has said what it plays.
             std::thread::sleep(Duration::from_millis(200));
             let sent = Command::new("kill")
-                .args(["-INT", &self.process.id().to_string()])
+                .args([format!("-{name}"), self.process.id().to_string()])
                 .status()
                 .expect("kill runs");
             assert!(sent.success());
@@ -797,7 +802,7 @@ mod tests {
         }
         let mut playing = Playing::start("");
 
-        playing.interrupt();
+        playing.send("INT");
 
         let status = playing.ends();
         assert!(status.success(), "{status}");
@@ -807,7 +812,99 @@ mod tests {
     fn playing_goes_on_after_an_interrupt_that_was_ignored_at_start() {
         let mut playing = Playing::start("trap '' INT;");
 
-        playing.interrupt();
+        playing.send("INT");
+
+        // Long enough for a signal that was listened for to have been acted on.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(playing.process.try_wait().expect("asked"), None);
+        send_command(
+            &playing.directory.path().join("library.db"),
+            RemoteCommand::Stop,
+        )
+        .expect("it is stopped");
+        let status = playing.ends();
+        assert!(status.success(), "{status}");
+    }
+
+    /// A pseudo-terminal, held open as a terminal emulator holds one.
+    struct Terminal {
+        /// The emulator's end. Nothing is written to the terminal, so nothing has to be read.
+        screen: rustix::fd::OwnedFd,
+        /// The program's end, kept open so that its settings outlast the program.
+        keyboard: fs_err::File,
+    }
+
+    impl Terminal {
+        fn open() -> Self {
+            use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+            let screen =
+                openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
+            // Or a program started on this terminal would hold it open too.
+            rustix::io::fcntl_setfd(&screen, rustix::io::FdFlags::CLOEXEC).expect("set");
+            grantpt(&screen).expect("granted");
+            unlockpt(&screen).expect("unlocked");
+            let name = ptsname(&screen, Vec::new()).expect("it has a name");
+            let keyboard = fs_err::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(name.to_str().expect("UTF-8"))
+                .expect("the terminal opens");
+            Self { screen, keyboard }
+        }
+
+        fn stdin(&self) -> Stdio {
+            let (keyboard, _) = self.keyboard.try_clone().expect("cloned").into_parts();
+            keyboard.into()
+        }
+
+        /// Every setting of it, as `stty` writes them to be put back.
+        fn settings(&self) -> String {
+            let output = Command::new("stty")
+                .arg("-g")
+                .stdin(self.stdin())
+                .output()
+                .expect("stty runs");
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).expect("UTF-8")
+        }
+    }
+
+    /// Holds unless the tests are themselves run with SIGINT or SIGHUP ignored.
+    #[test]
+    fn a_signal_that_ends_playing_leaves_the_terminal_as_it_was() {
+        for signal in ["INT", "TERM", "HUP"] {
+            let terminal = Terminal::open();
+            let before = terminal.settings();
+            let mut playing = Playing::reading("", terminal.stdin());
+            assert_ne!(terminal.settings(), before, "it reads keys");
+
+            playing.send(signal);
+
+            let status = playing.ends();
+            assert_eq!(terminal.settings(), before, "{signal}");
+            assert!(status.success(), "{signal}: {status}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_closes_ends_playing() {
+        let Terminal { screen, keyboard } = Terminal::open();
+        let (stdin, _) = keyboard.into_parts();
+        let mut playing = Playing::reading("", stdin.into());
+
+        drop(screen);
+        playing.send("HUP");
+
+        let status = playing.ends();
+        assert!(status.success(), "{status}");
+    }
+
+    #[test]
+    fn playing_goes_on_after_a_hangup_that_was_ignored_at_start() {
+        let mut playing = Playing::start("trap '' HUP;");
+
+        playing.send("HUP");
 
         // Long enough for a signal that was listened for to have been acted on.
         std::thread::sleep(Duration::from_millis(500));
