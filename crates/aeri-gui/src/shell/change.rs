@@ -1,7 +1,9 @@
 //! The one path a change to the layout takes: the file is written first, off the drawing thread
 //! and one change at a time, and then the window shows what the file says. Quitting waits for
-//! every change asked for, also one whose window is gone.
+//! every change asked for, also one whose window is gone. While edit mode is on, the earlier
+//! text is kept of each change, and undoing puts it back by the same path.
 
+use aeri_layout::Edit;
 use aeri_player::{ConfigEditError, ConfigFile};
 use aeri_script::Fallbacks;
 use gpui_kit::{App, AppContext as _, Context, Task, Window};
@@ -12,49 +14,132 @@ use crate::load::load;
 use crate::startup::chain;
 use crate::widgets::REGISTRY;
 
-/// A change to the table of the layout file.
-pub(crate) type Change = Box<dyn FnOnce(&mut toml::Table) + Send>;
+/// A change to the table of the layout file, which says what it did to the widgets' places.
+pub(crate) type Change = Box<dyn FnOnce(&mut toml::Table) -> Edit + Send>;
 
 /// A change, and what it was made to.
 pub(super) struct Asked {
     /// [`Shell::reread`] when the change was asked for.
     pub(super) on: u64,
-    pub(super) change: Change,
+    pub(super) change: Step,
+}
+
+/// What is asked of the file.
+pub(super) enum Step {
+    Change(Change),
+    /// Puts back the text from before the last change that was recorded.
+    Undo,
 }
 
 /// What the task that writes is sent.
 pub(super) enum Request {
-    Change(Asked),
+    Step(Asked),
+    /// Keep the earlier text of each change from now on, or forget what was kept and stop.
+    Record(bool),
     /// aeri is quitting: the task ends, once it has written what was asked for before this.
     End,
 }
 
 /// What became of a change.
 enum Outcome {
-    /// Saved, and the file now holds this.
-    Saved(String),
+    Saved {
+        /// What the file now holds.
+        text: String,
+        edit: Edit,
+        /// How many changes can be undone now.
+        steps: usize,
+    },
     /// Something else had written the file, so the change was refused and the file read again.
     Refused(String),
     /// Not saved, and why.
     Failed(String),
 }
 
+/// The layout file, and what to put back in it.
+struct Writer {
+    file: ConfigFile,
+    fallbacks: Fallbacks,
+    /// The texts before each change, and what each did, while they are kept.
+    history: Option<Vec<(String, Edit)>>,
+}
+
+impl Writer {
+    fn take(&mut self, step: Step) -> Option<Outcome> {
+        let checked = &self.fallbacks;
+        let check = |text: &str| load(text, REGISTRY, checked).map(drop);
+        let (result, edit, undone) = match step {
+            Step::Change(change) => {
+                let before = self.file.text().to_owned();
+                let mut edit = Edit::default();
+                let result = self.file.edit(|table| edit = change(table), check);
+                if self.file.text() == before {
+                    // Nothing was written, so no widget moved.
+                    edit = Edit::default();
+                } else if let Some(history) = &mut self.history {
+                    history.push((before, edit.clone()));
+                }
+                (result, edit, None)
+            }
+            Step::Undo => {
+                let (text, edit) = self.history.as_mut()?.pop()?;
+                let result = self.file.replace(&text, check);
+                (result, edit.clone().undone(), Some((text, edit)))
+            }
+        };
+        let failed = |error: String| Outcome::Failed(format!("the layout was not saved: {error}"));
+        Some(match result {
+            Ok(()) => Outcome::Saved {
+                text: self.file.text().to_owned(),
+                edit,
+                steps: self.history.as_ref().map_or(0, Vec::len),
+            },
+            Err(ConfigEditError::Changed { .. }) => match self.file.reload() {
+                Ok(()) => {
+                    // The earlier texts are of a file that is no longer there.
+                    self.history = None;
+                    Outcome::Refused(self.file.text().to_owned())
+                }
+                Err(error) => failed(chain(&error)),
+            },
+            Err(error) => {
+                // Still to be undone.
+                if let (Some(history), Some(kept)) = (&mut self.history, undone) {
+                    history.push(kept);
+                }
+                failed(chain(&error))
+            }
+        })
+    }
+}
+
 /// Starts the task that writes to `file` each change that the returned sender is given, and has
 /// the shell show the result while there is a window.
 pub(super) fn writer(
-    mut file: ConfigFile,
+    file: ConfigFile,
     fallbacks: Fallbacks,
     window: &Window,
     cx: &Context<Shell>,
 ) -> UnboundedSender<Request> {
     let (requests, mut asked) = unbounded_channel();
     let (outcomes, mut written) = unbounded_channel();
-    let checked = fallbacks.clone();
+    let mut writer = Writer {
+        file,
+        fallbacks: fallbacks.clone(),
+        history: None,
+    };
     // Not tied to the window, which can close with changes still to write.
     let writing = cx.background_spawn(async move {
         // Counts as `Shell::reread` does, which hears of each refusal only later.
         let mut reread = 0;
-        while let Some(Request::Change(Asked { on, change })) = asked.recv().await {
+        while let Some(request) = asked.recv().await {
+            let Asked { on, change } = match request {
+                Request::Step(asked) => asked,
+                Request::Record(record) => {
+                    writer.history = record.then(Vec::new);
+                    continue;
+                }
+                Request::End => break,
+            };
             if on != reread {
                 tracing::warn!(
                     "a change to the layout was not saved: it was made before layout.toml was \
@@ -62,10 +147,12 @@ pub(super) fn writer(
                 );
                 continue;
             }
-            let outcome = write(&mut file, change, &checked);
+            let Some(outcome) = writer.take(change) else {
+                continue;
+            };
             // Logged here, as nothing else is left to hear of it while aeri quits.
             match &outcome {
-                Outcome::Saved(_) => {}
+                Outcome::Saved { .. } => {}
                 Outcome::Refused(_) => {
                     reread += 1;
                     tracing::warn!("layout.toml changed outside aeri: your change was not saved");
@@ -80,17 +167,24 @@ pub(super) fn writer(
     cx.spawn_in(window, async move |shell, cx| {
         while let Some(outcome) = written.recv().await {
             let shown = shell.update_in(cx, |shell, window, cx| {
-                let (text, refused) = match outcome {
-                    Outcome::Saved(text) => (text, false),
+                let (text, edit, refused) = match outcome {
+                    Outcome::Saved { text, edit, steps } => {
+                        if let Some(undoable) = &mut shell.editing {
+                            *undoable = steps;
+                        }
+                        (text, edit, false)
+                    }
                     Outcome::Refused(text) => {
                         shell.reread += 1;
-                        (text, true)
+                        shell.editing = None;
+                        cx.notify();
+                        (text, Edit::default(), true)
                     }
                     Outcome::Failed(problem) => return shell.say(problem, cx),
                 };
                 match load(&text, REGISTRY, &fallbacks) {
                     Ok(loaded) => {
-                        shell.show(loaded, window, cx);
+                        shell.show(loaded, edit, window, cx);
                         if refused {
                             shell.say(
                                 "layout.toml changed outside aeri: your change was not saved, and \
@@ -119,19 +213,6 @@ pub(super) fn writer(
     })
     .detach();
     requests
-}
-
-/// Writes `change` to `file`, which is read again if something else has written it.
-fn write(file: &mut ConfigFile, change: Change, fallbacks: &Fallbacks) -> Outcome {
-    let failed = |error: String| Outcome::Failed(format!("the layout was not saved: {error}"));
-    match file.edit(change, |text| load(text, REGISTRY, fallbacks).map(drop)) {
-        Ok(()) => Outcome::Saved(file.text().to_owned()),
-        Err(ConfigEditError::Changed { .. }) => match file.reload() {
-            Ok(()) => Outcome::Refused(file.text().to_owned()),
-            Err(error) => failed(chain(&error)),
-        },
-        Err(error) => failed(chain(&error)),
-    }
 }
 
 /// Makes a quit end the task `writing` and wait for it.

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 
-use aeri_layout::{Axis, resize, shares};
+use aeri_layout::{Axis, Edit, resize, shares};
 use aeri_player::ConfigFile;
 use aeri_script::Format;
 use gpui_kit::component::ActiveTheme as _;
@@ -19,12 +19,13 @@ use gpui_kit::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::load::{BuiltNode, Loaded, Reuse, weights_of};
-use crate::models::Models;
+use crate::models::{Models, Request};
 use crate::presentation::window_title;
 use crate::tokens;
 use crate::widgets::control;
 
 mod change;
+mod edit;
 
 pub(crate) use change::Change;
 
@@ -170,6 +171,8 @@ pub(crate) struct Shell {
     reread: u64,
     /// What was said of the last change that was not saved, until one is.
     unsaved: Option<SharedString>,
+    /// While edit mode is on, how many changes can be undone.
+    editing: Option<usize>,
 }
 
 impl Shell {
@@ -194,6 +197,12 @@ impl Shell {
             this.retitle(window, cx);
         })
         .detach();
+        cx.observe_in(&models.requests, window, |this, requests, window, cx| {
+            if requests.read(cx).0 == Some(Request::EditLayout) {
+                this.edit_layout(window, cx);
+            }
+        })
+        .detach();
         let changes = change::writer(file, models.fallbacks.clone(), window, cx);
         let Loaded {
             window: given,
@@ -211,6 +220,7 @@ impl Shell {
             changes,
             reread: 0,
             unsaved: None,
+            editing: None,
         };
         // The models notify only when they change, and nothing has yet.
         shell.retitle(window, cx);
@@ -225,20 +235,28 @@ impl Shell {
 
     /// Writes `change` to the layout file, then shows what the file says.
     pub(crate) fn change(&self, change: Change) {
-        // The writer ends only when aeri quits.
-        let _ = self.changes.send(change::Request::Change(change::Asked {
+        self.ask(change::Step::Change(change));
+    }
+
+    fn ask(&self, change: change::Step) {
+        self.send(change::Request::Step(change::Asked {
             on: self.reread,
             change,
         }));
     }
 
-    /// Shows `loaded` in place of the layout on screen. A widget that is in both keeps its view,
-    /// and one that goes takes back what it chose.
-    fn show(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&self, request: change::Request) {
+        // The writer ends only when aeri quits.
+        let _ = self.changes.send(request);
+    }
+
+    /// Shows `loaded` in place of the layout on screen, which `edit` made it from. A widget that
+    /// is in both keeps its view, and one that goes takes back what it chose.
+    fn show(&mut self, loaded: Loaded, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         let Loaded {
             window: given,
             title,
-            root,
+            mut root,
         } = loaded;
         let extent = Extent::of(&given);
         if extent != self.extent {
@@ -250,10 +268,16 @@ impl Shell {
         }
         let mut seen = HashSet::new();
         on_screen(&self.root, &[], &self.pages, &mut seen);
-        let mut reuse = Reuse::of(&self.root);
+        let mut reuse = Reuse::of(&self.root, edit.gone.as_deref());
+        if let Some(fresh) = &edit.fresh {
+            root.renew(fresh);
+        }
         self.root = root.build(&mut reuse, &self.models, window, cx);
         let before = std::mem::take(&mut self.pages);
         keep_pages(&self.root, &[], &seen, &before, &mut self.pages);
+        if let Some((stack, page)) = edit.reveal {
+            self.pages.insert(stack, page);
+        }
         let gone = reuse.left();
         self.models
             .browse
@@ -303,7 +327,10 @@ impl Shell {
     fn dragged(&self, place: &[usize], dividers: &Entity<ResizableState>, cx: &Context<Self>) {
         let sizes = weights_of(dividers.read(cx).sizes());
         let place = place.to_vec();
-        self.change(Box::new(move |file| resize(file, &place, &sizes)));
+        self.change(Box::new(move |file| {
+            resize(file, &place, &sizes);
+            Edit::default()
+        }));
     }
 
     fn element(
@@ -314,7 +341,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
-            BuiltNode::View(placed) => placed.view.clone().into_any_element(),
+            BuiltNode::View(placed) if self.editing.is_none() => {
+                placed.view.clone().into_any_element()
+            }
+            BuiltNode::View(placed) => self.frame(placed, place, cx),
             BuiltNode::Split {
                 axis,
                 panes,
@@ -363,11 +393,17 @@ impl Shell {
                     || div().into_any_element(),
                     |(_, child)| self.element(child, &within(place, shown), extent, cx),
                 );
+                let bar = control(bar);
+                let bar = if self.editing.is_none() {
+                    bar.into_any_element()
+                } else {
+                    self.stack_bar(bar, node, place, cx)
+                };
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(control(bar))
+                    .child(bar)
                     .child(div().flex_1().child(page))
                     .into_any_element()
             }
@@ -404,6 +440,9 @@ impl Render for Shell {
                         .border_color(cx.theme().border)
                         .child(row),
                 )
+            })
+            .when_some(self.editing, |shell, steps| {
+                shell.child(Self::edit_bar(steps, cx))
             })
             .child(
                 div()

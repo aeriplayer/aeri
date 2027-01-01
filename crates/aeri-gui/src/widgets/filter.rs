@@ -64,6 +64,8 @@ pub(crate) struct Filter {
 
 impl Widget for Filter {
     const ID: &'static str = "filter";
+    const NAME: &'static str = "Filter";
+    const DEFAULTS: &'static str = "key = '{genre}'";
     type Settings = Settings;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Settings, SettingsError> {

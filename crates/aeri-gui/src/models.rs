@@ -57,6 +57,8 @@ pub(crate) enum Request {
     FocusSearch,
     /// Make a playlist.
     NewPlaylist,
+    /// Turn edit mode on.
+    EditLayout,
 }
 
 /// The last thing a key asked of the widgets; a widget that can do it observes this.

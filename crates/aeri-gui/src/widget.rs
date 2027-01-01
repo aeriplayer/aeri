@@ -34,6 +34,12 @@ pub(crate) trait Widget: Render + Sized + 'static {
     /// The id the layout file names this widget by.
     const ID: &'static str;
 
+    /// What the menus of edit mode call it.
+    const NAME: &'static str;
+
+    /// The `settings` table a new one starts with, as TOML: empty when it needs none.
+    const DEFAULTS: &'static str;
+
     /// This widget's own settings, once read.
     type Settings: 'static;
 
@@ -60,6 +66,9 @@ pub(crate) type Built = Box<dyn FnOnce(&Models, &mut Window, &mut App) -> AnyVie
 pub(crate) struct WidgetEntry {
     /// The id the layout names it by.
     pub(crate) id: &'static str,
+    /// What the menus of edit mode call it.
+    pub(crate) name: &'static str,
+    defaults: &'static str,
     load: fn(&toml::Table, &Fallbacks) -> Result<Built, SettingsError>,
 }
 
@@ -68,8 +77,15 @@ impl WidgetEntry {
     pub(crate) const fn of<T: Widget>() -> Self {
         Self {
             id: T::ID,
+            name: T::NAME,
+            defaults: T::DEFAULTS,
             load: load::<T>,
         }
+    }
+
+    /// The settings a new one starts with.
+    pub(crate) fn defaults(&self) -> Result<toml::Table, toml::de::Error> {
+        self.defaults.parse()
     }
 
     /// Reads `table` as this widget's settings.

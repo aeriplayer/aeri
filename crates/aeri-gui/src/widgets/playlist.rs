@@ -164,6 +164,16 @@ pub(crate) struct PlaylistView {
 
 impl Widget for PlaylistView {
     const ID: &'static str = "playlist";
+    const NAME: &'static str = "Playlist";
+    const DEFAULTS: &'static str = r##"
+group = "[{albumartist} — ][{date} — ]{album}"
+columns = [
+    { title = "#", format = "{tracknumber}", width = 40, align = "right" },
+    { title = "Title", format = "{title}" },
+    { title = "Artist", format = "{artist}" },
+    { title = "Length", format = "{length}", width = 64, align = "right" },
+]
+"##;
     type Settings = Settings;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Settings, SettingsError> {

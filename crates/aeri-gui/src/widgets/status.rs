@@ -65,6 +65,8 @@ struct DrawnJob {
 
 impl Widget for Status {
     const ID: &'static str = "status";
+    const NAME: &'static str = "Status";
+    const DEFAULTS: &'static str = "format = '{codec} {samplerate} Hz | {length}'";
     type Settings = Format;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Format, SettingsError> {

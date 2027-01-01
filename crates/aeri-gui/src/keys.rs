@@ -9,7 +9,7 @@ use gpui_kit::component::dialog::Confirm;
 use gpui_kit::{App, Entity, KeyBinding, KeyBindingContextPredicate};
 
 use crate::actions::{
-    FocusSearch, NewPlaylist, Next, Previous, TogglePause, VolumeDown, VolumeUp, named,
+    EditLayout, FocusSearch, NewPlaylist, Next, Previous, TogglePause, VolumeDown, VolumeUp, named,
 };
 use crate::commands::Command;
 use crate::models::{Models, Request, Requests};
@@ -157,6 +157,7 @@ pub(crate) fn handle(models: &Models, cx: &mut App) {
     cx.on_action(move |_: &VolumeDown, cx| change_volume(&held, -VOLUME_STEP_DB, cx));
     ask(&models.requests, cx, |_: &FocusSearch| Request::FocusSearch);
     ask(&models.requests, cx, |_: &NewPlaylist| Request::NewPlaylist);
+    ask(&models.requests, cx, |_: &EditLayout| Request::EditLayout);
 }
 
 /// Sets the volume `delta_db` decibels from where it is.

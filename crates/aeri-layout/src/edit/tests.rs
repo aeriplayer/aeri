@@ -1,8 +1,11 @@
 use std::num::NonZeroU32;
 
+use proptest::prelude::*;
 use toml::Table;
 
-use super::resize;
+use super::{Edit, Side, add_tab, removable, remove, rename_tab, replace, resize, split, widget};
+use crate::Layout;
+use crate::tree::{Node, Split};
 
 const FILE: &str = r#"
 [root]
@@ -62,4 +65,349 @@ fn a_place_without_a_split_of_as_many_panes_changes_nothing() {
     resize(&mut changed, &[], &sizes(&[5, 5, 5]));
 
     assert_eq!(changed, file());
+}
+
+fn new_widget(n: i64) -> Table {
+    let mut settings = Table::new();
+    settings.insert("n".to_owned(), n.into());
+    widget("w", settings)
+}
+
+/// The layout with one split of two widgets, `n = 0` and `n = 1`, sized as `sizes` says.
+fn row(sizes: &str) -> Table {
+    toml::from_str(&format!(
+        "[root]\nkind = 'split'\naxis = 'row'\nsizes = {sizes}\nchildren = [\n\
+         {{ kind = 'widget', widget = 'w', settings = {{ n = 0 }} }},\n\
+         {{ kind = 'widget', widget = 'w', settings = {{ n = 1 }} }},\n]"
+    ))
+    .expect("TOML")
+}
+
+/// The tree in a few characters: `r[1 0, 3 1]` is a row of widget 0 and widget 1.
+fn shape(node: &Node) -> String {
+    match node {
+        Node::Widget(widget) => widget.settings.table["n"]
+            .as_integer()
+            .unwrap_or_default()
+            .to_string(),
+        Node::Split(Split { axis, panes }) => {
+            let panes: Vec<_> = panes
+                .iter()
+                .map(|pane| format!("{} {}", pane.weight, shape(&pane.node)))
+                .collect();
+            let axis = super::axis_name(*axis).chars().next().unwrap_or_default();
+            format!("{axis}[{}]", panes.join(", "))
+        }
+        Node::Tabs(tabs) => {
+            let pages: Vec<_> = tabs
+                .pages
+                .iter()
+                .map(|page| format!("{} {}", page.title, shape(&page.node)))
+                .collect();
+            format!("t[{}]", pages.join(", "))
+        }
+    }
+}
+
+fn read(file: &Table) -> Layout {
+    let text = toml::to_string(file).expect("TOML");
+    Layout::parse(&text, &["w"]).unwrap_or_else(|error| panic!("{error}\n{text}"))
+}
+
+#[test]
+fn a_split_along_the_parents_axis_joins_it_with_half_the_room() {
+    let mut file = row("[4, 2]");
+
+    let edit = split(&mut file, &[0], Side::Right, new_widget(2));
+
+    assert_eq!(shape(&read(&file).root), "r[2 0, 2 2, 2 1]");
+    assert_eq!(edit.fresh, Some(vec![1]));
+}
+
+#[test]
+fn an_odd_size_is_halved_by_doubling_them_all() {
+    let mut file = row("[1, 3]");
+
+    split(&mut file, &[0], Side::Left, new_widget(2));
+
+    assert_eq!(shape(&read(&file).root), "r[1 2, 1 0, 6 1]");
+}
+
+#[test]
+fn the_largest_sizes_can_still_be_split() {
+    let mut file = row("[4294967295, 4294967295]");
+
+    split(&mut file, &[1], Side::Right, new_widget(2));
+
+    read(&file);
+}
+
+#[test]
+fn a_split_across_the_parents_axis_wraps_the_pane() {
+    let mut file = row("[1, 3]");
+
+    let edit = split(&mut file, &[1], Side::Above, new_widget(2));
+
+    assert_eq!(shape(&read(&file).root), "r[1 0, 3 c[1 2, 1 1]]");
+    assert_eq!(edit.fresh, Some(vec![1, 0]));
+}
+
+#[test]
+fn a_replaced_widget_is_both_gone_and_new() {
+    let mut file = row("[1, 3]");
+
+    let edit = replace(&mut file, &[1], new_widget(2));
+
+    assert_eq!(shape(&read(&file).root), "r[1 0, 3 2]");
+    assert_eq!((edit.gone, edit.fresh), (Some(vec![1]), Some(vec![1])));
+}
+
+#[test]
+fn only_a_widget_is_replaced() {
+    let mut file = row("[1, 3]");
+
+    let edit = replace(&mut file, &[], new_widget(2));
+
+    assert_eq!(edit, Edit::default());
+    assert_eq!(file, row("[1, 3]"));
+}
+
+#[test]
+fn a_tab_added_to_a_pane_wraps_it_and_one_added_to_a_stack_joins_it() {
+    let mut file = row("[1, 3]");
+
+    let first = add_tab(&mut file, &[1], new_widget(2), "One", "Two");
+    let second = add_tab(&mut file, &[1], new_widget(3), "unused", "Three");
+
+    assert_eq!(
+        shape(&read(&file).root),
+        "r[1 0, 3 t[One 1, Two 2, Three 3]]"
+    );
+    assert_eq!(first.fresh, Some(vec![1, 1]));
+    assert_eq!(first.reveal, Some((vec![1], 1)));
+    assert_eq!(second.fresh, Some(vec![1, 2]));
+    assert_eq!(second.reveal, Some((vec![1], 2)));
+}
+
+#[test]
+fn a_tab_is_renamed() {
+    let mut file = row("[1, 3]");
+    add_tab(&mut file, &[1], new_widget(2), "One", "Two");
+
+    rename_tab(&mut file, &[1], 0, "First");
+
+    assert_eq!(shape(&read(&file).root), "r[1 0, 3 t[First 1, Two 2]]");
+}
+
+#[test]
+fn a_split_left_with_one_pane_becomes_that_pane() {
+    let mut file = row("[1, 3]");
+    split(&mut file, &[1], Side::Below, new_widget(2));
+
+    let edit = remove(&mut file, &[1, 0]);
+
+    assert_eq!(shape(&read(&file).root), "r[1 0, 3 2]");
+    assert_eq!(edit.gone, Some(vec![1, 0]));
+}
+
+#[test]
+fn a_stack_left_with_one_page_stays_and_one_left_with_none_goes() {
+    let mut file = row("[1, 3]");
+    add_tab(&mut file, &[1], new_widget(2), "One", "Two");
+
+    remove(&mut file, &[1, 0]);
+    assert_eq!(shape(&read(&file).root), "r[1 0, 3 t[Two 2]]");
+
+    let edit = remove(&mut file, &[1, 0]);
+    assert_eq!(shape(&read(&file).root), "0");
+    assert_eq!(edit.gone, Some(vec![1]));
+}
+
+#[test]
+fn the_last_widget_stays() {
+    let mut file = row("[1, 3]");
+    remove(&mut file, &[1]);
+    let before = file.clone();
+
+    assert!(!removable(&file, &[]));
+    assert_eq!(remove(&mut file, &[]), Edit::default());
+    assert_eq!(file, before);
+}
+
+#[test]
+fn undoing_swaps_what_went_and_what_came() {
+    let edit = Edit {
+        gone: Some(vec![0]),
+        fresh: Some(vec![1]),
+        reveal: Some((vec![], 1)),
+    };
+
+    assert_eq!(
+        edit.undone(),
+        Edit {
+            gone: Some(vec![1]),
+            fresh: Some(vec![0]),
+            reveal: None,
+        }
+    );
+}
+
+/// A node as the file has it, its widgets not yet told apart.
+fn tree() -> impl Strategy<Value = Table> {
+    let leaf = Just(new_widget(0));
+    leaf.prop_recursive(4, 24, 4, |inner| {
+        prop_oneof![
+            (
+                prop_oneof!["row", "column"],
+                prop::collection::vec((inner.clone(), 1_u32..=u32::MAX), 1..4)
+            )
+                .prop_map(|(axis, panes)| {
+                    let (children, sizes): (Vec<_>, Vec<_>) = panes
+                        .into_iter()
+                        .map(|(child, size)| {
+                            (toml::Value::Table(child), toml::Value::Integer(size.into()))
+                        })
+                        .unzip();
+                    let mut node = Table::new();
+                    node.insert("kind".to_owned(), "split".into());
+                    node.insert("axis".to_owned(), axis.into());
+                    node.insert("sizes".to_owned(), sizes.into());
+                    node.insert("children".to_owned(), children.into());
+                    node
+                }),
+            prop::collection::vec(inner, 1..4).prop_map(|pages| {
+                let titles: Vec<_> = pages.iter().map(|_| "page".into()).collect();
+                let pages: Vec<_> = pages.into_iter().map(toml::Value::Table).collect();
+                let mut node = Table::new();
+                node.insert("kind".to_owned(), "tabs".into());
+                node.insert("titles".to_owned(), toml::Value::Array(titles));
+                node.insert("children".to_owned(), pages.into());
+                node
+            }),
+        ]
+    })
+}
+
+/// Gives each widget of `node` its own number.
+fn number(node: &mut toml::Value, next: &mut i64) {
+    if let Some(settings) = node.get_mut("settings") {
+        settings["n"] = (*next).into();
+        *next += 1;
+    }
+    for child in node
+        .get_mut("children")
+        .and_then(toml::Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        number(child, next);
+    }
+}
+
+fn places(node: &Node, here: &[usize], all: &mut Vec<Vec<usize>>) {
+    all.push(here.to_vec());
+    let children: Vec<&Node> = match node {
+        Node::Widget(_) => Vec::new(),
+        Node::Split(split) => split.panes.iter().map(|pane| &pane.node).collect(),
+        Node::Tabs(tabs) => tabs.pages.iter().map(|page| &page.node).collect(),
+    };
+    for (index, child) in children.into_iter().enumerate() {
+        places(child, &[here, &[index]].concat(), all);
+    }
+}
+
+fn numbers(node: &Node) -> Vec<i64> {
+    match node {
+        Node::Widget(widget) => widget.settings.table["n"]
+            .as_integer()
+            .into_iter()
+            .collect(),
+        Node::Split(split) => split.panes.iter().flat_map(|p| numbers(&p.node)).collect(),
+        Node::Tabs(tabs) => tabs.pages.iter().flat_map(|p| numbers(&p.node)).collect(),
+    }
+}
+
+fn node_at<'a>(mut node: &'a Node, place: &[usize]) -> &'a Node {
+    for &index in place {
+        node = match node {
+            Node::Widget(_) => node,
+            Node::Split(split) => &split.panes[index].node,
+            Node::Tabs(tabs) => &tabs.pages[index].node,
+        };
+    }
+    node
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Operation {
+    Split(Side),
+    Replace,
+    AddTab,
+    Rename,
+    Remove,
+}
+
+fn operation() -> impl Strategy<Value = Operation> {
+    prop_oneof![
+        prop_oneof![
+            Just(Side::Left),
+            Just(Side::Right),
+            Just(Side::Above),
+            Just(Side::Below)
+        ]
+        .prop_map(Operation::Split),
+        Just(Operation::Replace),
+        Just(Operation::AddTab),
+        Just(Operation::Rename),
+        Just(Operation::Remove),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn every_operation_leaves_a_layout_holding_every_widget_but_those_it_took(
+        root in tree(),
+        operations in prop::collection::vec((operation(), any::<prop::sample::Index>()), 1..8),
+    ) {
+        let mut root = toml::Value::Table(root);
+        let mut next = 0;
+        number(&mut root, &mut next);
+        let mut file = Table::new();
+        file.insert("root".to_owned(), root);
+
+        for (operation, which) in operations {
+            let before = read(&file).root;
+            let mut all = Vec::new();
+            places(&before, &[], &mut all);
+            let place = which.get(&all).clone();
+            let new = new_widget(next);
+            let edit = match operation {
+                Operation::Split(side) => split(&mut file, &place, side, new),
+                Operation::Replace => replace(&mut file, &place, new),
+                Operation::AddTab => add_tab(&mut file, &place, new, "old", "new"),
+                Operation::Rename => {
+                    rename_tab(&mut file, &place, 0, "other");
+                    Edit::default()
+                }
+                Operation::Remove => remove(&mut file, &place),
+            };
+            let after = read(&file).root;
+
+            let went = edit.gone.as_deref().map_or_else(Vec::new, |gone| {
+                numbers(node_at(&before, gone))
+            });
+            let came = edit.fresh.as_deref().map(|fresh| numbers(node_at(&after, fresh)));
+            if let Some(came) = &came {
+                prop_assert_eq!(came, &vec![next]);
+            }
+            let mut expected = numbers(&before);
+            expected.retain(|n| !went.contains(n));
+            expected.extend(came.into_iter().flatten());
+            let mut held = numbers(&after);
+            expected.sort_unstable();
+            held.sort_unstable();
+            prop_assert_eq!(held, expected);
+            next += 1;
+        }
+    }
 }

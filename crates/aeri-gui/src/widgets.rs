@@ -118,6 +118,19 @@ mod tests {
         text.parse().expect("the settings are TOML")
     }
 
+    #[test]
+    fn every_widgets_default_settings_load() {
+        for entry in REGISTRY {
+            let defaults = entry
+                .defaults()
+                .unwrap_or_else(|error| panic!("{}: {error}", entry.id));
+
+            let loaded = entry.load(&defaults, &Fallbacks::default());
+
+            assert!(loaded.is_ok(), "{}: {:?}", entry.id, loaded.err());
+        }
+    }
+
     #[gpui_kit::test]
     fn every_widget_with_something_to_show_names_something(app: &mut TestAppContext) {
         let seed = seed();

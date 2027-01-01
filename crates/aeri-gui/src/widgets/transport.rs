@@ -27,6 +27,8 @@ pub(crate) struct Transport {
 
 impl Widget for Transport {
     const ID: &'static str = "transport";
+    const NAME: &'static str = "Transport";
+    const DEFAULTS: &'static str = "";
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

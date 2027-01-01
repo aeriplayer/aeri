@@ -45,6 +45,8 @@ pub(crate) enum LoadedNode {
     Widget {
         spec: Spec,
         build: Built,
+        /// To be built anew, also where a view on screen is of the same widget.
+        anew: bool,
     },
 }
 
@@ -122,6 +124,7 @@ fn node(
             entry
                 .load(&widget.settings.table, fallbacks)
                 .map(|build| LoadedNode::Widget {
+                    anew: false,
                     spec: Spec {
                         id: entry.id,
                         settings: widget.settings.table.clone(),
@@ -166,14 +169,23 @@ struct Divided {
 #[derive(Default)]
 pub(crate) struct Reuse {
     views: Vec<Placed>,
+    /// Views of widgets that went, which no other takes.
+    gone: Vec<Placed>,
     splits: Vec<Divided>,
 }
 
 impl Reuse {
-    /// Everything that `tree` holds.
-    pub(crate) fn of(tree: &BuiltNode) -> Self {
+    /// Everything that `tree` holds, but for the views of the widgets at the place `gone`: of two
+    /// widgets that are the same, the one that stays must not get the other's view.
+    pub(crate) fn of(tree: &BuiltNode, gone: Option<&[usize]>) -> Self {
         let mut reuse = Self::default();
         reuse.take_from(tree);
+        let lost = gone
+            .and_then(|place| tree.at(place))
+            .map_or_else(Vec::new, BuiltNode::views);
+        (reuse.gone, reuse.views) = std::mem::take(&mut reuse.views)
+            .into_iter()
+            .partition(|placed| lost.contains(&placed.view.entity_id()));
         reuse
     }
 
@@ -207,6 +219,7 @@ impl Reuse {
     pub(crate) fn left(self) -> Vec<EntityId> {
         self.views
             .iter()
+            .chain(&self.gone)
             .map(|placed| placed.view.entity_id())
             .collect()
     }
@@ -245,6 +258,18 @@ pub(crate) fn weights_of(sizes: &[Pixels]) -> Vec<NonZeroU32> {
 }
 
 impl BuiltNode {
+    /// The node at `place`, the indices to take from this one.
+    pub(crate) fn at(&self, place: &[usize]) -> Option<&Self> {
+        let Some((&index, rest)) = place.split_first() else {
+            return Some(self);
+        };
+        match self {
+            Self::View(_) => None,
+            Self::Tabs { pages } => pages.get(index)?.1.at(rest),
+            Self::Split { panes, .. } => panes.get(index)?.1.at(rest),
+        }
+    }
+
     /// The views it holds, in the order the layout has them.
     pub(crate) fn views(&self) -> Vec<EntityId> {
         match self {
@@ -256,6 +281,30 @@ impl BuiltNode {
 }
 
 impl LoadedNode {
+    /// Has the widgets at `place` built anew.
+    pub(crate) fn renew(&mut self, place: &[usize]) {
+        let first = place.split_first();
+        match self {
+            Self::Widget { anew, .. } => *anew |= first.is_none(),
+            Self::Split { panes, .. } => match first {
+                Some((&index, rest)) => {
+                    if let Some((_, pane)) = panes.get_mut(index) {
+                        pane.renew(rest);
+                    }
+                }
+                None => panes.iter_mut().for_each(|(_, pane)| pane.renew(place)),
+            },
+            Self::Tabs { pages } => match first {
+                Some((&index, rest)) => {
+                    if let Some((_, page)) = pages.get_mut(index) {
+                        page.renew(rest);
+                    }
+                }
+                None => pages.iter_mut().for_each(|(_, page)| page.renew(place)),
+            },
+        }
+    }
+
     /// Builds the views of every widget in the tree, taking from `reuse` those that have one.
     pub(crate) fn build(
         self,
@@ -285,9 +334,10 @@ impl LoadedNode {
                     .map(|(title, child)| (title, child.build(reuse, models, window, cx)))
                     .collect(),
             },
-            Self::Widget { spec, build } => {
-                let view = reuse
-                    .view(&spec)
+            Self::Widget { spec, build, anew } => {
+                let view = (!anew)
+                    .then(|| reuse.view(&spec))
+                    .flatten()
                     .unwrap_or_else(|| build(models, window, cx));
                 BuiltNode::View(Placed { spec, view })
             }

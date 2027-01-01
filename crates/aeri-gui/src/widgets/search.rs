@@ -55,6 +55,8 @@ pub(crate) struct Search {
 
 impl Widget for Search {
     const ID: &'static str = "search";
+    const NAME: &'static str = "Search";
+    const DEFAULTS: &'static str = "";
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

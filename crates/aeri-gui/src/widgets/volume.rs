@@ -29,6 +29,8 @@ pub(crate) struct VolumeSlider {
 
 impl Widget for VolumeSlider {
     const ID: &'static str = "volume";
+    const NAME: &'static str = "Volume";
+    const DEFAULTS: &'static str = "";
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {
