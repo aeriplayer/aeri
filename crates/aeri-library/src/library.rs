@@ -28,8 +28,11 @@
 //! waits on it but when it closes: it then stops the adds and joins them.
 
 use std::collections::VecDeque;
+use std::future::{self, Future};
 use std::path::{Path, PathBuf};
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -126,6 +129,7 @@ pub(crate) enum Request {
     /// Starts an add: its files are read on threads of its own.
     Tracks {
         paths: Vec<PathBuf>,
+        given_up: Stopper,
         reply: tracks::Reply,
     },
     /// What an add asks of the writer.
@@ -449,12 +453,45 @@ impl Library {
     /// library shuts down first, and [`LibraryError::Spawn`] when the operating system refuses
     /// the threads that read.
     pub async fn tracks(&self, paths: Vec<PathBuf>) -> Result<Vec<Arc<Track>>, LibraryError> {
-        let (reply, answer) = oneshot::channel();
+        // Nothing gives this one up, so it is never answered with `None`.
+        self.tracks_unless(paths, future::pending())
+            .await?
+            .ok_or(LibraryError::Stopped)
+    }
+
+    /// As [`tracks`](Self::tracks), giving the add up once `give_up` resolves: it then reads no
+    /// further file, stores none and answers `None`. An add that is already being stored by
+    /// then answers with its tracks, so the answer always says which of the two happened.
+    ///
+    /// # Errors
+    ///
+    /// As [`tracks`](Self::tracks).
+    pub async fn tracks_unless(
+        &self,
+        paths: Vec<PathBuf>,
+        give_up: impl Future<Output = ()>,
+    ) -> Result<Option<Vec<Arc<Track>>>, LibraryError> {
+        let stopper = Stopper::default();
+        let (reply, mut answer) = oneshot::channel();
+        let request = Request::Tracks {
+            paths,
+            given_up: stopper.clone(),
+            reply,
+        };
         self.inner
             .jobs
-            .send(Request::Tracks { paths, reply }.into())
+            .send(request.into())
             .map_err(|_| LibraryError::Stopped)?;
-        answer.await.map_err(|_| LibraryError::Stopped)?
+        let mut give_up = pin!(give_up);
+        future::poll_fn(|context| {
+            // Once it has resolved, it is not polled again.
+            if !stopper.stop_requested() && give_up.as_mut().poll(context) == Poll::Ready(()) {
+                stopper.stop();
+            }
+            Pin::new(&mut answer).poll(context)
+        })
+        .await
+        .map_err(|_| LibraryError::Stopped)?
     }
 
     /// Says that the file of the track at `old` is now the one at `new`: the track takes that
@@ -864,7 +901,11 @@ fn handle(store: &mut Store, request: Request, notify: &Notify, adds: &mut Adds)
                 tracing::debug!("nobody was waiting for the accepted matches");
             }
         }
-        Request::Tracks { paths, reply } => adds.start(paths, reply),
+        Request::Tracks {
+            paths,
+            given_up,
+            reply,
+        } => adds.start(paths, given_up, reply),
         Request::Add(step) => tracks::step(store, step, adds, notify),
         Request::Edit(edit) => {
             store_edit(store, &edit);

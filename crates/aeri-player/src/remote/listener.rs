@@ -8,12 +8,15 @@
 //! and none can be made once the socket's file is gone. The thread that holds the player waits on
 //! a channel, so it can always be told to stop.
 
+use std::future::{self, Future as _};
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::Shutdown;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::mpsc;
+use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -21,6 +24,7 @@ use aeri_core::{PlaybackState, Printable, Track, Transport};
 use aeri_script::Format;
 
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use super::{
     BringForward, Heard, RemoteCommand, RemotePlay, RemoteRequest, RemoteStatus, Response,
@@ -51,6 +55,51 @@ pub struct ListenError {
     source: io::Error,
 }
 
+/// Tells a connection that the listener is being dropped. Nothing is ever sent: the sender is
+/// dropped.
+#[derive(Debug, Clone)]
+struct Closing(watch::Receiver<()>);
+
+impl Closing {
+    /// Resolves once the listener is being dropped.
+    async fn closed(mut self) {
+        // An error is the only way this ends, and it says just that.
+        if self.0.changed().await.is_ok() {
+            tracing::error!("something was sent on the channel that only closes");
+        }
+    }
+
+    /// What `paths` name, or `None` when the listener is dropped while they are listed. With no
+    /// paths there is nothing to drop.
+    async fn list(&self, paths: Vec<PathBuf>) -> Option<Opening<Vec<PathBuf>>> {
+        if paths.is_empty() {
+            return Some(files_to_open(paths).await);
+        }
+        let mut closed = pin!(self.clone().closed());
+        let mut listed = pin!(files_to_open(paths));
+        future::poll_fn(|context| {
+            if closed.as_mut().poll(context).is_ready() {
+                return Poll::Ready(None);
+            }
+            listed.as_mut().poll(context).map(Some)
+        })
+        .await
+    }
+}
+
+/// Why what was to be opened was not.
+enum Unopened {
+    /// The listener was dropped before the files were read.
+    Closed,
+    Failed(OpenPathsError),
+}
+
+impl<E: Into<OpenPathsError>> From<E> for Unopened {
+    fn from(error: E) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 /// Where the frontend's window is told what to do, if it has one.
 type Window = Option<UnboundedSender<BringForward>>;
 
@@ -66,6 +115,10 @@ enum Message {
 /// Dropping it answers the requests under way, removes the socket and lets go of the player, so
 /// that the player can close and a new listener can be started on another. That holds even when
 /// the socket's file is gone or is no longer this listener's, which is then left alone.
+///
+/// Files that a request under way is still adding, to play or to queue, are dropped rather than
+/// waited for: no further one is read, none is stored, and the sender is told that nothing was
+/// added. An add that the library is already storing is finished.
 #[derive(Debug)]
 pub struct Listener {
     socket: PathBuf,
@@ -222,13 +275,17 @@ fn accept(listener: &UnixListener, connections: &mpsc::Sender<Message>) {
 /// Serves each connection on a thread of its own until told to stop, then waits for them.
 fn serve_until_stopped(inbox: &mpsc::Receiver<Message>, player: &Player, window: &Window) {
     let mut connections: Vec<(UnixStream, JoinHandle<()>)> = Vec::new();
+    let (close, closing) = watch::channel(());
+    let closing = Closing(closing);
     while let Ok(Message::Connection(stream)) = inbox.recv() {
         connections.retain(|(_, thread)| !thread.is_finished());
-        match connect(stream, player.clone(), window.clone()) {
+        match connect(stream, player.clone(), window.clone(), closing.clone()) {
             Ok(connection) => connections.push(connection),
             Err(error) => tracing::warn!(%error, "cannot serve a connection"),
         }
     }
+    // Gives up the files still being added, which would otherwise be waited for.
+    drop(close);
     for (stream, thread) in connections {
         // Ends the wait for a sender that has said nothing. What is under way is answered.
         if let Err(error) = stream.shutdown(Shutdown::Read) {
@@ -245,6 +302,7 @@ fn connect(
     stream: UnixStream,
     player: Player,
     window: Window,
+    closing: Closing,
 ) -> io::Result<(UnixStream, JoinHandle<()>)> {
     let ours = stream.try_clone()?;
     // Here, on the thread that takes connections one at a time, so that what two senders open is
@@ -253,7 +311,7 @@ fn connect(
     let thread = thread::Builder::new()
         .name("aeri-connection".into())
         .spawn(move || {
-            if let Err(error) = serve(&stream, turn, &player, &window) {
+            if let Err(error) = serve(&stream, turn, &player, &window, &closing) {
                 tracing::debug!(%error, "a sender was not answered");
             }
             // The other handle keeps the stream open, and the sender waits for its end.
@@ -270,6 +328,7 @@ fn serve(
     turn: OpenTurn,
     player: &Player,
     window: &Window,
+    closing: &Closing,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(SENDER_PATIENCE))?;
     stream.set_write_timeout(Some(SENDER_PATIENCE))?;
@@ -283,14 +342,20 @@ fn serve(
         return Ok(());
     }
     let response = match read_request(&request) {
-        Ok(asked) => answer(asked, turn, player, window),
+        Ok(asked) => answer(asked, turn, player, window, closing),
         Err(refused) => Response::Failed(refused.to_string()),
     };
     stream.write_all(&line_of(&response)?)
 }
 
 /// Does what was asked and says how it went.
-fn answer(asked: RemoteRequest, turn: OpenTurn, player: &Player, window: &Window) -> Response {
+fn answer(
+    asked: RemoteRequest,
+    turn: OpenTurn,
+    player: &Player,
+    window: &Window,
+    closing: &Closing,
+) -> Response {
     match asked {
         RemoteRequest::Do(command) => match block_on(carry_out(command, player)) {
             Ok(()) => Response::Done,
@@ -304,10 +369,10 @@ fn answer(asked: RemoteRequest, turn: OpenTurn, player: &Player, window: &Window
             Err(error) => bad_format(error),
         },
         RemoteRequest::Play(asked) => match Format::parse(&asked.format, &player.fallbacks()) {
-            Ok(format) => block_on(play(asked, turn, player, &format)),
+            Ok(format) => block_on(play(asked, turn, player, &format, closing)),
             Err(error) => bad_format(error),
         },
-        RemoteRequest::Queue(paths) => block_on(queue(paths, player)),
+        RemoteRequest::Queue(paths) => block_on(queue(paths, player, closing)),
         RemoteRequest::BringForward(asked) => match window {
             Some(window) if window.send(asked).is_ok() => Response::Done,
             _ => Response::NoWindow,
@@ -323,13 +388,21 @@ fn bad_format(error: aeri_script::ParseError) -> Response {
 }
 
 /// Opens or resumes as `aeri play` does, and names what started.
-async fn play(asked: RemotePlay, turn: OpenTurn, player: &Player, format: &Format) -> Response {
+async fn play(
+    asked: RemotePlay,
+    turn: OpenTurn,
+    player: &Player,
+    format: &Format,
+    closing: &Closing,
+) -> Response {
     // With no paths there is nothing to read.
-    let Opening { left_out, outcome } = files_to_open(asked.paths.clone()).await;
+    let Some(Opening { left_out, outcome }) = closing.list(asked.paths.clone()).await else {
+        return dropped("play");
+    };
     // What is named is read first, so that a wrong path changes nothing.
     let done = match outcome {
-        Ok(files) => start(&asked, turn, files, player).await,
-        Err(error) => Err(error),
+        Ok(files) => start(&asked, turn, files, player, closing).await,
+        Err(error) => Err(error.into()),
     };
     Response::Opened {
         left_out: left_out
@@ -343,12 +416,21 @@ async fn play(asked: RemotePlay, turn: OpenTurn, player: &Player, format: &Forma
     }
 }
 
+/// The answer to a request that was dropped before it was known what it named.
+fn dropped(verb: &str) -> Response {
+    Response::Opened {
+        left_out: Vec::new(),
+        outcome: Err(why_not(verb, &Unopened::Closed)),
+    }
+}
+
 async fn start(
     asked: &RemotePlay,
     turn: OpenTurn,
     files: Vec<PathBuf>,
     player: &Player,
-) -> Result<(), OpenPathsError> {
+    closing: &Closing,
+) -> Result<(), Unopened> {
     let modes = Modes {
         order: asked.order,
         volume: asked.volume,
@@ -359,19 +441,28 @@ async fn start(
         player.set_modes(modes).await?;
         player.play().await?;
     } else {
-        player.play_files(turn, files, modes).await?;
+        player
+            .play_files_unless(turn, files, modes, closing.clone().closed())
+            .await?
+            .ok_or(Unopened::Closed)?;
     }
     Ok(())
 }
 
-async fn queue(paths: Vec<PathBuf>, player: &Player) -> Response {
-    let Opening { left_out, outcome } = files_to_open(paths).await;
+async fn queue(paths: Vec<PathBuf>, player: &Player, closing: &Closing) -> Response {
+    let Some(Opening { left_out, outcome }) = closing.list(paths).await else {
+        return dropped("queue");
+    };
     let done = match outcome {
-        Ok(files) => player
-            .enqueue_files(files, None)
+        Ok(files) => match player
+            .enqueue_files_unless(files, closing.clone().closed())
             .await
-            .map_err(OpenPathsError::from),
-        Err(error) => Err(error),
+        {
+            Ok(Some(())) => Ok(()),
+            Ok(None) => Err(Unopened::Closed),
+            Err(error) => Err(error.into()),
+        },
+        Err(error) => Err(error.into()),
     };
     Response::Opened {
         left_out: left_out
@@ -385,7 +476,13 @@ async fn queue(paths: Vec<PathBuf>, player: &Player) -> Response {
 }
 
 /// Why nothing was done, as `aeri play` says it of its own player.
-fn why_not(verb: &str, error: &OpenPathsError) -> String {
+fn why_not(verb: &str, error: &Unopened) -> String {
+    let error = match error {
+        Unopened::Closed => {
+            return format!("cannot {verb}: aeri was closed, so nothing was added");
+        }
+        Unopened::Failed(error) => error,
+    };
     let why = with_causes(error);
     match error {
         OpenPathsError::LeftOut(_) => format!("cannot {verb}: {why}"),
