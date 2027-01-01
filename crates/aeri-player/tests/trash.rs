@@ -619,6 +619,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_folder_left_with_nothing_but_the_finders_file_has_no_note() {
+        let world = World::new();
+        // Outside every library folder, so its files go alone.
+        let outside = world.directory.path().join("downloads");
+        fs_err::create_dir(&outside).expect("made");
+        let outside = fs_err::canonicalize(outside).expect("it exists");
+        let file = outside.join("one.flac");
+        fs_err::copy(world.put("spare.flac"), &file).expect("copied");
+        fs_err::write(outside.join(".DS_Store"), "the finder's").expect("written");
+        world.playlist("mine", &[&file]).await;
+
+        let changes = world.plan(&[&file]).await;
+
+        assert_eq!(items(&world, &changes), [file.display().to_string()]);
+        assert_eq!(keeping(&world, &changes), Vec::<PathBuf>::new());
+    }
+
+    #[tokio::test]
+    async fn a_track_not_named_as_audio_keeps_its_folder_until_it_is_chosen() {
+        let world = World::new();
+        let chosen = world.put("album/one.flac");
+        let odd = world.put_fixture("flac-picard-totals.flac", "album/odd.bin");
+        world.scan().await;
+        world.playlist("mine", &[&odd]).await;
+
+        let changes = world.plan(&[&chosen]).await;
+        let both = world.plan(&[&chosen, &odd]).await;
+
+        assert_eq!(items(&world, &changes), ["album/one.flac"]);
+        assert_eq!(items(&world, &both), ["album/"]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_does_not_go_whole_when_a_chosen_file_is_no_longer_in_it() {
+        let world = World::new();
+        let one = world.put("album/one.flac");
+        let gone = world.put_fixture("flac-picard-totals.flac", "album/two.flac");
+        world.scan().await;
+        let snapshot = world.player.library().borrow().clone();
+        fs_err::remove_file(&gone).expect("removed");
+
+        let changes = world
+            .player
+            .plan_trash(snapshot, vec![one, gone])
+            .await
+            .expect("it is planned");
+
+        // The write then says that the file is not there, and does not leave it out unseen.
+        assert_eq!(
+            items(&world, &changes),
+            ["album/one.flac", "album/two.flac"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_folder_reached_through_a_link_does_not_go() {
         let world = World::new();
         let track = world.put("artist/album/one.flac");
