@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::{self, ErrorKind, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -30,6 +31,10 @@ pub(super) mod tests;
 const LENGTH_TOLERANCE: Duration = Duration::from_millis(100);
 /// How much of the end of what a program printed a report keeps.
 const KEPT_OUTPUT: usize = 2000;
+/// The permission bit that lets a file's owner write it.
+const OWNER_WRITE: u32 = 0o200;
+/// The permissions of a copy while it is tagged, when its own would not let it be written.
+const OWNER_ONLY: u32 = 0o600;
 /// Where an application opened from Finder does not look, and Homebrew installs.
 #[cfg(target_os = "macos")]
 const ALSO_LOOKED_IN: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
@@ -218,21 +223,35 @@ impl Ready<'_> {
             .map(|(from, to)| StreamChange { from, to }))
     }
 
-    /// Gives the copy the original's tags, in their canonical form, and flushes it.
+    /// Gives the copy the original's tags, in their canonical form, and flushes it. A program
+    /// that gives what it makes the permissions of a read-only original leaves it read-only, so
+    /// it is made writable for as long as that takes.
     fn tag(&self, path: &Path, copy: &Path) -> Result<(), ApplyError> {
         let tagging = |source| ApplyError::Tagging {
             path: path.to_owned(),
             source: Box::new(source),
         };
+        let io = |source| {
+            tagging(WriteError::Io {
+                path: copy.to_owned(),
+                source,
+            })
+        };
+        let made = fs_err::metadata(copy).map_err(io)?.permissions();
+        // Left alone when it may be, as some disks refuse any change of permissions.
+        let read_only = made.mode() & OWNER_WRITE == 0;
+        if read_only {
+            fs_err::set_permissions(copy, std::fs::Permissions::from_mode(OWNER_ONLY))
+                .map_err(io)?;
+        }
+        // Read after the change of permissions, which a stamp may tell.
         let stamp = fs_err::metadata(copy)
             .and_then(|metadata| FileStamp::of(&metadata))
-            .map_err(|source| {
-                tagging(WriteError::Io {
-                    path: copy.to_owned(),
-                    source,
-                })
-            })?;
+            .map_err(io)?;
         write(copy, stamp, &self.tags).map_err(tagging)?;
+        if read_only {
+            fs_err::set_permissions(copy, made).map_err(io)?;
+        }
         Ok(())
     }
 }

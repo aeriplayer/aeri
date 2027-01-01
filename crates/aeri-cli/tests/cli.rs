@@ -2343,19 +2343,29 @@ mod tests {
 
     #[test]
     fn a_failed_copy_is_named_and_the_rest_are_made() {
-        use std::os::unix::fs::PermissionsExt as _;
+        // Of `limits.h`.
+        const PATH_MAX: usize = if cfg!(target_os = "macos") {
+            1024
+        } else {
+            4096
+        };
 
         let world = World::new();
-        let out = world.directory.path().join("out");
+        // A folder so deep that the names the copies are to have fit in it, so the check passes,
+        // and so do the temporary names for the short ones, but not that for the long one, which
+        // is 17 bytes longer than its name: that one copy fails, whenever it is made.
+        let mut out = fs_err::canonicalize(world.directory.path()).expect("it is there");
+        let wanted = PATH_MAX - 50;
+        while out.as_os_str().len() < wanted {
+            let left = wanted - out.as_os_str().len() - 1;
+            out.push("d".repeat(left.clamp(1, 200)));
+        }
+        let long = format!("{}.mp3", "b".repeat(36));
         converts_with(&world, &makes_an_mp3());
         world.put("no-tags.flac", "a.flac");
-        world.put("no-tags.mp3", "b.mp3");
+        world.put("no-tags.mp3", &long);
         world.put("no-tags.mp3", "c.mp3");
         world.stdout(&["scan", &world.music().display().to_string()]);
-        // Passes the check, which opens no file, and fails the copy, whenever it is made.
-        let unreadable = std::fs::Permissions::from_mode(0o200);
-        fs_err::set_permissions(world.music().join("b.mp3"), unreadable).expect("set");
-
         let output = world.aeri(&[
             "convert",
             "",
@@ -2374,11 +2384,11 @@ mod tests {
             "{stdout}"
         );
         assert!(
-            stderr.contains("not copied: ") && stderr.contains("b.mp3"),
+            stderr.contains("not copied: ") && stderr.contains(&long),
             "{stderr}"
         );
         assert!(stderr.contains("1 file could not be copied"), "{stderr}");
-        assert!(!out.join("b.mp3").exists());
+        assert!(!out.join(&long).exists());
         assert!(out.join("c.mp3").is_file());
     }
 

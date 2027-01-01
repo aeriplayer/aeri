@@ -44,7 +44,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::apply::conversion::Folders;
 pub(crate) use crate::apply::conversion::{ConversionJob, serve_conversions};
 use crate::apply::convert::Made;
-use crate::apply::relocate::{Performed, Plan, Transfer};
+use crate::apply::relocate::{Original, Performed, Plan, Transfer};
 use crate::error::LibraryError;
 use crate::intern::Interner;
 use crate::library::{self, Notify};
@@ -182,6 +182,21 @@ pub enum ApplyError {
     /// The file may not be written.
     #[error("{} is read-only; make it writable to change it", .path.display())]
     ReadOnlyFile {
+        /// The file.
+        path: PathBuf,
+    },
+
+    /// A file to be copied or converted may not be read.
+    #[error("{} cannot be read; let yourself read it to copy or convert it", .path.display())]
+    UnreadableFile {
+        /// The file.
+        path: PathBuf,
+    },
+
+    /// A file to be copied is locked: on macOS its copy would be too, and could then not be
+    /// given its name.
+    #[error("{} is locked; unlock it to copy it", .path.display())]
+    LockedFile {
         /// The file.
         path: PathBuf,
     },
@@ -1201,7 +1216,7 @@ fn prepare_trash_folder<'a>(
         source,
     })?;
     for (within, &stamp) in files {
-        let (_, resolved) = relocate::as_planned(within, stamp, true)?;
+        let (_, resolved) = relocate::as_planned(within, stamp, Original::Leaves)?;
         first_time(&resolved, within, seen)?;
         seen.insert(resolved, within);
     }
@@ -1222,7 +1237,7 @@ fn prepare_trash<'a>(
     path: &Path,
     seen: &mut Seen<'a>,
 ) -> Result<(), ApplyError> {
-    let (_, resolved) = relocate::as_planned(path, file.stamp(), true)?;
+    let (_, resolved) = relocate::as_planned(path, file.stamp(), Original::Leaves)?;
     trash.check(path).map_err(|source| ApplyError::Trash {
         path: file.path().to_owned(),
         source,
@@ -1250,11 +1265,11 @@ fn prepare<'a>(
     first_time(&resolved, path, seen)?;
     // A file replaced by a copy needs no permission of its own, but one that is read-only says
     // that it is not to be changed.
-    writable(&resolved, Access::WRITE_OK, || ApplyError::ReadOnlyFile {
+    permitted(&resolved, Access::WRITE_OK, || ApplyError::ReadOnlyFile {
         path: path.to_owned(),
     })?;
     if let Some(folder) = resolved.parent() {
-        writable(folder, Access::WRITE_OK.union(Access::EXEC_OK), || {
+        permitted(folder, Access::WRITE_OK.union(Access::EXEC_OK), || {
             ApplyError::ReadOnlyFolder {
                 path: folder.to_owned(),
             }
@@ -1306,9 +1321,8 @@ fn prepare_transfer<'a>(
     }
     // A destination that a write has already freed reads as free; only a check finds it held.
     let transfer = match file.change() {
-        Change::Copy { .. } | Change::CopyUnchanged { .. } | Change::Convert { .. } => {
-            Transfer::Copy
-        }
+        Change::Copy { .. } | Change::CopyUnchanged { .. } => Transfer::Copy,
+        Change::Convert { .. } => Transfer::Conversion,
         Change::Move { .. }
         | Change::Tags(_)
         | Change::FolderName { .. }
@@ -1336,7 +1350,7 @@ fn first_time(resolved: &Path, path: &Path, seen: &Seen<'_>) -> Result<(), Apply
 }
 
 /// Asks the system whether `path` may be used as `wanted`, without opening it.
-fn writable(
+fn permitted(
     path: &Path,
     wanted: Access,
     refused: impl FnOnce() -> ApplyError,
