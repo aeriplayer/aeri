@@ -33,6 +33,8 @@ const LENGTH_TOLERANCE: Duration = Duration::from_millis(100);
 const KEPT_OUTPUT: usize = 2000;
 /// The permission bit that lets a file's owner write it.
 const OWNER_WRITE: u32 = 0o200;
+/// The permissions of a copy while it is tagged, when its own would not let it be written.
+const OWNER_ONLY: u32 = 0o600;
 /// Where an application opened from Finder does not look, and Homebrew installs.
 #[cfg(target_os = "macos")]
 const ALSO_LOOKED_IN: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
@@ -239,9 +241,8 @@ impl Ready<'_> {
         // Left alone when it may be, as some disks refuse any change of permissions.
         let read_only = made.mode() & OWNER_WRITE == 0;
         if read_only {
-            let mut writable = made.clone();
-            writable.set_mode(made.mode() | OWNER_WRITE);
-            fs_err::set_permissions(copy, writable).map_err(io)?;
+            fs_err::set_permissions(copy, std::fs::Permissions::from_mode(OWNER_ONLY))
+                .map_err(io)?;
         }
         // Read after the change of permissions, which a stamp may tell.
         let stamp = fs_err::metadata(copy)

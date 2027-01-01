@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Component, Path, PathBuf};
 
 use aeri_core::{Change, ChangeSet, Codec, FileChange, FileStamp, FolderNote, name_key};
-use rustix::fs::{Access, CWD, RenameFlags, listxattr_query, renameat_with};
+use rustix::fs::{Access, CWD, RenameFlags, access, listxattr_query, renameat_with};
 use rustix::io::Errno;
 
 use crate::apply::conversion::Target;
@@ -331,23 +331,6 @@ pub(super) fn as_planned(
     Ok((source, resolved_path))
 }
 
-/// Whether the file is one a copy of it would be locked as: macOS copies the flags that keep a
-/// file from being renamed and removed.
-#[cfg(target_os = "macos")]
-fn is_locked(file: &Metadata) -> bool {
-    use std::os::macos::fs::MetadataExt as _;
-
-    // `UF_IMMUTABLE` and `UF_APPEND` of `sys/stat.h`.
-    const LOCKING: u32 = 0x2 | 0x4;
-    file.st_flags() & LOCKING != 0
-}
-
-/// No other system copies such flags with a file.
-#[cfg(not(target_os = "macos"))]
-fn is_locked(_: &Metadata) -> bool {
-    false
-}
-
 /// What a move or a copy needs of the disk, looked at without changing it.
 pub(super) fn prepare(
     path: &Path,
@@ -372,7 +355,11 @@ pub(super) fn prepare(
         Transfer::Copy | Transfer::Conversion => Original::Stays,
     };
     let (source, resolved_path) = as_planned(path, planned, original)?;
-    if matches!(transfer, Transfer::Copy) && is_locked(&source) {
+    // A locked file is refused writing with `EPERM`, whatever its permissions. macOS copies the
+    // lock with it, and the temporary copy could then be given no name and not be removed.
+    if matches!(transfer, Transfer::Copy)
+        && access(&resolved_path, Access::WRITE_OK) == Err(Errno::PERM)
+    {
         return Err(ApplyError::LockedFile {
             path: path.to_owned(),
         });

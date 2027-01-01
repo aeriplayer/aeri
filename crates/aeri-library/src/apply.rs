@@ -193,8 +193,8 @@ pub enum ApplyError {
         path: PathBuf,
     },
 
-    /// A file to be copied is locked, and so would its copy be, which could then not be given
-    /// its name. macOS only.
+    /// A file to be copied is locked: on macOS its copy would be too, and could then not be
+    /// given its name.
     #[error("{} is locked; unlock it to copy it", .path.display())]
     LockedFile {
         /// The file.

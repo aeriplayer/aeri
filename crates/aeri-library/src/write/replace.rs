@@ -239,7 +239,7 @@ pub(crate) fn unchanged(first: &Metadata, now: &Metadata) -> bool {
 /// What `std::fs::copy` leaves behind on Linux.
 #[cfg(target_os = "linux")]
 mod attributes {
-    use std::fs::File;
+    use std::fs::Permissions;
     use std::io;
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -254,14 +254,11 @@ mod attributes {
     /// read-only copy is made writable for as long as that takes. The ACL comes last: it holds
     /// the permissions the copy is to have.
     pub(super) fn copy(from: &fs_err::File, to: &fs_err::File) -> io::Result<()> {
-        let (from, to_fd) = (from.file(), to.file());
         let made = to.metadata()?.permissions();
         // Left alone when it may be, as some disks refuse any change of permissions.
         let read_only = made.mode() & 0o200 == 0;
         if read_only {
-            let mut writable = made.clone();
-            writable.set_mode(made.mode() | 0o200);
-            to_fd.set_permissions(writable)?;
+            to.set_permissions(Permissions::from_mode(0o600))?;
         }
         let mut names = vec![0; flistxattr_query(from)?];
         let length = flistxattr(from, names.as_mut_slice())?;
@@ -269,18 +266,18 @@ mod attributes {
         let names = names[..length].split(|&byte| byte == 0);
         let user = names.clone().filter(|name| name.starts_with(b"user."));
         for name in user {
-            give(from, to_fd, name)?;
+            give(from, to, name)?;
         }
         if read_only {
-            to_fd.set_permissions(made)?;
+            to.set_permissions(made)?;
         }
         for name in names.filter(|&name| name == b"system.posix_acl_access") {
-            give(from, to_fd, name)?;
+            give(from, to, name)?;
         }
         Ok(())
     }
 
-    fn give(from: &File, to: &File, name: &[u8]) -> io::Result<()> {
+    fn give(from: &fs_err::File, to: &fs_err::File, name: &[u8]) -> io::Result<()> {
         let mut value = vec![0; fgetxattr_query(from, name)?];
         let length = fgetxattr(from, name, value.as_mut_slice())?;
         match fsetxattr(to, name, &value[..length], XattrFlags::empty()) {

@@ -114,28 +114,31 @@ async fn a_read_only_original_is_not_moved() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_locked_original_is_not_copied_and_leaves_nothing() {
-    let world = World::new();
-    let original = world.put("no-tags.flac", "a.flac");
-    let to = world.music().join("copies/a.flac");
-    let change = copied(&original, &to);
-    let chflags = |flag: &str| {
-        let status = std::process::Command::new("chflags")
-            .args([flag.as_ref(), original.as_os_str()])
-            .status();
-        assert!(status.expect("chflags runs").success());
-    };
-    chflags("uchg");
+    for (lock, unlock) in [("uchg", "nouchg"), ("uappnd", "nouappnd")] {
+        for permissions in [0o644, 0o444] {
+            let world = World::new();
+            let original = world.put("no-tags.flac", "a.flac");
+            let to = world.music().join("copies/a.flac");
+            set_mode(&original, permissions);
+            let change = copied(&original, &to);
+            let chflags = |flag: &str| {
+                let status = std::process::Command::new("chflags")
+                    .args([flag.as_ref(), original.as_os_str()])
+                    .status();
+                assert!(status.expect("chflags runs").success());
+            };
+            chflags(lock);
 
-    let report = world.library.apply(set([change])).await;
-    chflags("nouchg");
+            let report = world.library.apply(set([change])).await;
+            chflags(unlock);
 
-    let report = report.expect("applied");
-    assert!(
-        matches!(
-            report.failed.as_ref().map(|failed| &failed.error),
-            Some(ApplyError::LockedFile { .. })
-        ),
-        "{report:?}"
-    );
-    assert!(!world.music().join("copies").exists());
+            let report = report.expect("applied");
+            let error = report.failed.as_ref().map(|failed| &failed.error);
+            assert!(
+                matches!(error, Some(ApplyError::LockedFile { .. })),
+                "{lock} {permissions:o}: {report:?}"
+            );
+            assert!(!world.music().join("copies").exists());
+        }
+    }
 }
