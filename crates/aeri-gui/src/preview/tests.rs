@@ -17,8 +17,9 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use crate::actions::Quit;
 use crate::commands::{Commands, Review};
 use crate::testing::{
-    Library, PAUSED_AT, button, click, click_id, hold_enter, key_down, key_up, labels,
-    pause_part_way, redraw, release_enter, stored_position, tap, window_showing_nothing,
+    Library, PAUSED_AT, button, click, click_id, hold_enter, key_down, key_up, labels, of_role,
+    pause_part_way, redraw, release_enter, reported_focus, stored_position, tab_round, tap, tree,
+    window_showing_nothing,
 };
 use crate::tokens;
 
@@ -1342,4 +1343,210 @@ fn quit_waits_for_the_report_of_a_write(app: &TestAppContext) {
     assert_eq!(quit.get(), 1);
     assert!(dialog_is_open(cx));
     drop(report);
+}
+
+/// The whole text of the current row, as it is shown below the rows.
+fn whole(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find("whole-row")?.value().map(ToOwned::to_owned)
+    })
+}
+
+/// The name of what a screen reader is told has the focus.
+fn heard(cx: &mut VisualTestContext) -> String {
+    let tree = tree(cx);
+    let name = reported_focus(&tree)["label"].as_str();
+    name.unwrap_or_default().to_owned()
+}
+
+/// Fifty files that each get a title of their own: two rows to a file.
+fn fifty_files() -> ChangeSet {
+    changes((0..50).map(|at| {
+        let title = format!("x{at}");
+        change(&format!("/m/{at:02}.flac"), &[], &[("TITLE", &title)])
+    }))
+}
+
+#[gpui_kit::test]
+fn tab_reaches_the_rows_and_the_arrows_move_between_them(app: &TestAppContext) {
+    let (_calls, cx) = harness(app, two_files(), Answers::default());
+    assert_eq!(whole(cx), None, "shown only with the focus");
+
+    key(cx, "tab");
+
+    assert_eq!(heard(cx), "/m/a.flac");
+    assert_eq!(whole(cx).as_deref(), Some("/m/a.flac"));
+    key(cx, "down");
+    assert_eq!(heard(cx), "TITLE: before One, after 1");
+    assert_eq!(whole(cx).as_deref(), Some("TITLE: One → 1"));
+    key(cx, "up");
+    assert_eq!(whole(cx).as_deref(), Some("/m/a.flac"));
+}
+
+#[gpui_kit::test]
+fn the_last_row_of_a_long_preview_is_reached_with_keys(app: &TestAppContext) {
+    let (_calls, cx) = harness(app, fifty_files(), Answers::default());
+    key(cx, "tab");
+
+    key(cx, "end");
+
+    assert_eq!(whole(cx).as_deref(), Some("TITLE: none → x49"));
+    let drawn = labels(cx);
+    assert!(drawn.contains(&"/m/49.flac".to_owned()), "{drawn:?}");
+    assert_eq!(heard(cx), "TITLE: before none, after x49");
+    key(cx, "home");
+    assert_eq!(whole(cx).as_deref(), Some("/m/00.flac"));
+    assert!(labels(cx).contains(&"/m/00.flac".to_owned()));
+}
+
+#[gpui_kit::test]
+fn page_keys_move_by_the_rows_in_view(app: &TestAppContext) {
+    let (_calls, cx) = harness(app, fifty_files(), Answers::default());
+    key(cx, "tab");
+
+    key(cx, "pagedown");
+    let once = whole(cx);
+    assert_ne!(once.as_deref(), Some("/m/00.flac"));
+    assert_ne!(once.as_deref(), Some("TITLE: none → x49"));
+    key(cx, "pagedown");
+    assert_ne!(whole(cx), once);
+    key(cx, "pageup");
+    assert_eq!(whole(cx), once);
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_row_makes_it_current(app: &TestAppContext) {
+    let (_calls, cx) = harness(app, two_files(), Answers::default());
+    crate::testing::settle(cx);
+
+    let at = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(("preview-row", 2_usize)).bounds().center()
+    });
+    click(cx, at);
+    redraw(cx);
+    // The click focused the rows, which is when the current one shows.
+
+    assert_eq!(whole(cx).as_deref(), Some("/m/b.flac"));
+}
+
+#[gpui_kit::test]
+fn enter_with_the_rows_focused_starts_no_write(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (calls, cx) = harness(app, changes, answers);
+    key(cx, "tab");
+    assert!(whole(cx).is_some());
+
+    tap(cx, "enter");
+
+    assert_eq!(applies(&calls), 0);
+    assert!(dialog_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn tab_goes_through_the_whole_preview_and_back(app: &TestAppContext) {
+    let (_library, changes, answers) = passing();
+    let (_calls, cx) = harness(app, changes, answers);
+
+    let stops = tab_round(cx);
+
+    let stops: Vec<(&str, &str)> = stops
+        .iter()
+        .map(|(role, name)| (role.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(stops[0].0, "Row");
+    assert_eq!(
+        stops[1..],
+        [
+            ("Button", "Cancel"),
+            ("Button", "Write 2 files"),
+            ("Button", "Close"),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn the_preview_its_rows_and_their_values_are_named(app: &TestAppContext) {
+    let stamp = FileStamp {
+        size: 1,
+        modified: SystemTime::UNIX_EPOCH,
+    };
+    let moved =
+        FileChange::moved("/m/c.flac".into(), stamp, "/n/c.flac".into()).expect("another path");
+    let mut files: Vec<FileChange> = two_files().files().to_vec();
+    files.push(moved);
+    let (_calls, cx) = harness(app, changes(files), Answers::default());
+
+    let tree = tree(cx);
+
+    let names = |role: &str| -> Vec<&str> {
+        of_role(&tree, role)
+            .into_iter()
+            .map(|aria| aria["label"].as_str().unwrap_or_default())
+            .collect()
+    };
+    assert_eq!(names("Dialog"), ["Preview changes to 3 files"]);
+    assert_eq!(names("Grid"), ["Changes"]);
+    let mut rows = names("Row");
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [
+            "/m/a.flac",
+            "/m/b.flac",
+            "/m/c.flac",
+            r"ARTIST: before Ann; Bo, after Cy",
+            r"GENRE: before none, after a\nb",
+            "TITLE: before One, after 1",
+            "To /n/c.flac",
+        ]
+    );
+    let buttons = names("Button");
+    assert!(buttons.iter().all(|name| !name.is_empty()), "{buttons:?}");
+}
+
+#[gpui_kit::test]
+fn the_current_row_stays_when_the_check_puts_notes_above_it(app: &TestAppContext) {
+    let (library, changes, _answers) = passing();
+    library.make_read_only("a.flac");
+    let report = library.check(&changes);
+    let calls = Calls::default();
+    let commands = Commands::recorded_by(|command| panic!("sent {command:?}")).reviewing(
+        None,
+        None,
+        Rc::clone(&calls),
+    );
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        tokens::install(cx);
+    });
+    let cx = window_showing_nothing(app);
+    let jobs = cx.update(|_, cx| cx.new(|_| Arc::from([])));
+    let preview = cx.update(|window, cx| super::open(changes, &commands, &jobs, window, cx));
+    redraw(cx);
+    key(cx, "tab");
+    key(cx, "down");
+    key(cx, "down");
+    let second_file = whole(cx).expect("a current row");
+    assert!(second_file.ends_with("b.mp3"), "{second_file}");
+
+    preview.update(cx, |preview, cx| preview.checked(Some(Ok(report)), cx));
+    redraw(cx);
+
+    assert_eq!(whole(cx), Some(second_file));
+    key(cx, "up");
+    assert!(heard(cx).starts_with("Error: "), "{}", heard(cx));
+}
+
+#[gpui_kit::test]
+fn a_row_has_no_menu(app: &TestAppContext) {
+    let (_calls, cx) = harness(app, two_files(), Answers::default());
+    key(cx, "tab");
+
+    key(cx, "shift-f10");
+
+    assert_eq!(heard(cx), "/m/a.flac");
+    key(cx, "down");
+    assert_eq!(heard(cx), "TITLE: before One, after 1");
 }

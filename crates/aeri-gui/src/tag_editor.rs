@@ -12,13 +12,16 @@ use aeri_core::FieldName;
 use aeri_player::{FieldState, Job, Snapshot, TagEdits, TagSelection};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Stateful, Styled as _, Subscription, Window, div, px,
+    Action as _, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Unbind, Window, div, px,
 };
 
 use crate::commands::{Commands, LastError};
@@ -29,6 +32,20 @@ use text::{text_of, values_of};
 const WIDTH: Pixels = px(640.0);
 const NAME_WIDTH: Pixels = px(160.0);
 const BUTTON_WIDTH: Pixels = px(80.0);
+
+/// The keymap context of the editor.
+const CONTEXT: &str = "TagEditor";
+
+/// Has Tab and Shift-Tab leave a text area, which would indent and outdent with them, so that
+/// they go on to the dialog's next stop.
+pub(crate) fn bindings() -> [KeyBinding; 2] {
+    let context = format!("{CONTEXT} > Input");
+    let context = Some(context.as_str());
+    [
+        KeyBinding::new("tab", Unbind(IndentInline.name().into()), context),
+        KeyBinding::new("shift-tab", Unbind(OutdentInline.name().into()), context),
+    ]
+}
 
 /// What the editor takes from the widget that opens it.
 pub(crate) struct Host<'a> {
@@ -73,7 +90,8 @@ pub(crate) fn open(paths: Vec<PathBuf>, host: &Host<'_>, window: &mut Window, cx
         });
         dialog
             .w(WIDTH)
-            .title(Label::new(title(editor.read(cx).selection.len())))
+            // Plain text, which is what names the dialog to a screen reader.
+            .title(title(editor.read(cx).selection.len()))
             .child(editor.clone())
             .footer(
                 DialogFooter::new()
@@ -326,11 +344,13 @@ impl TagEditor {
     /// One field: its name, its values, and the button that removes it or undoes its edit.
     fn row(&self, index: usize, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
         let muted = cx.theme().muted_foreground;
+        let name = one_line(row.name.as_str());
         let button = Button::new(("field-action", index));
         let button = if self.has_edit(&row.name) {
             Some(
                 button
                     .label("Undo")
+                    .accessibility_label(format!("Undo {name}"))
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         editor.undo(index, window, cx);
                     })),
@@ -339,6 +359,7 @@ impl TagEditor {
             row.is_present().then(|| {
                 button
                     .label("Remove")
+                    .accessibility_label(format!("Remove {name}"))
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         editor.remove(index, window, cx);
                     }))
@@ -346,6 +367,8 @@ impl TagEditor {
         };
         div()
             .id(("field", index))
+            .role(Role::Group)
+            .aria_label(name.clone())
             .flex()
             .items_start()
             .gap(tokens::SPACE_2)
@@ -353,21 +376,21 @@ impl TagEditor {
                 div()
                     .w(NAME_WIDTH)
                     .flex_none()
-                    .child(line("name", one_line(row.name.as_str()))),
+                    .child(line("name", name.clone())),
             )
-            .child(values(row, muted))
+            .child(values(row, name, muted))
             .child(div().w(BUTTON_WIDTH).flex_none().children(button))
     }
 }
 
 /// What stands between a row's name and its button.
-fn values(row: &Row, muted: Hsla) -> Stateful<Div> {
+fn values(row: &Row, name: String, muted: Hsla) -> Stateful<Div> {
     let column = div().id("values").flex_1().min_w_0().flex().flex_col();
     if row.removed {
         return column.child(line("removed", "removed").text_color(muted));
     }
     if let Some(area) = &row.area {
-        return column.child(Textarea::new(&area.state));
+        return column.child(Textarea::new(&area.state).aria_label(name));
     }
     let FieldState::Same(same) = &row.state else {
         return column;
@@ -388,6 +411,7 @@ fn values(row: &Row, muted: Hsla) -> Stateful<Div> {
 impl Render for TagEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
             .flex()
             .flex_col()
@@ -402,7 +426,11 @@ impl Render for TagEditor {
                 div()
                     .flex()
                     .gap(tokens::SPACE_2)
-                    .child(div().flex_1().child(Input::new(&self.new_field)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.new_field).aria_label("New field name")),
+                    )
                     .child(
                         Button::new("add-field")
                             .label("Add field")

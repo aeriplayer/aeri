@@ -20,7 +20,9 @@ use serde_json::Value;
 use super::ListView;
 use crate::commands::Command;
 use crate::models::Models;
-use crate::testing::{Rig, Seed, block_on, click, opened, redraw, rig, seed};
+use crate::testing::{
+    Rig, Seed, block_on, click, of_role, opened, redraw, reported_focus, rig, seed, tree,
+};
 use crate::widget::Widget;
 use crate::widgets::playlist::PlaylistView;
 use crate::widgets::queue::QueueView;
@@ -227,44 +229,12 @@ fn marked_row(cx: &mut VisualTestContext) -> Option<f32> {
     })
 }
 
-/// The accessibility tree of the window's last frame.
-fn tree(cx: &mut VisualTestContext) -> Value {
-    cx.simulate_accessibility_activation();
-    redraw(cx);
-    cx.update(|window, _| window.refresh());
-    redraw(cx);
-    let json = cx
-        .update(|window, _| window.debug_a11y_tree_json())
-        .expect("a tree");
-    serde_json::from_str(&json).expect("the tree is JSON")
-}
-
-/// The accessibility facts of every node with `role`.
-fn of_role<'a>(tree: &'a Value, role: &str) -> Vec<&'a Value> {
-    tree["nodes"]
-        .as_object()
-        .expect("nodes")
-        .values()
-        .map(|node| &node["aria"])
-        .filter(|aria| aria["role"] == role)
-        .collect()
-}
-
 /// The facts of the row called `name`.
 fn row_named<'a>(tree: &'a Value, name: &str) -> &'a Value {
     of_role(tree, "Row")
         .into_iter()
         .find(|aria| aria["label"] == name)
         .unwrap_or_else(|| panic!("no row called {name:?} in {tree:#}"))
-}
-
-/// The facts of the node a screen reader is told has the focus.
-fn reported_focus(tree: &Value) -> &Value {
-    let id = tree["active_descendant_focus"]
-        .as_str()
-        .or_else(|| tree["gpui_focus"].as_str())
-        .expect("something has the focus");
-    &tree["nodes"][id]["aria"]
 }
 
 fn tab_passes_through<V: Tested>(app: &TestAppContext) {
