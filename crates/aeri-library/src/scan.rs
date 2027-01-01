@@ -30,8 +30,10 @@
 //!   is as it was when the scan looked at the rows: the same path, stamp and state, or still no
 //!   row. A row that was never read only holds a place, and is filled in. Any other result is
 //!   dropped and its file counts as unchanged, since something stored since knows better. A
-//!   track is marked missing only under the same condition. Where aeri wrote a file that has no
-//!   row yet, what it read back stands in for what the scan read.
+//!   track is marked missing only under the same condition.
+//! - A file with no row yet has none to show what aeri did with it meanwhile, so the scan is
+//!   told: what aeri read back of one it wrote stands in for what the scan read, and one it moved
+//!   is stored where it went.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -50,7 +52,7 @@ use tokio::sync::oneshot;
 
 use crate::error::LibraryError;
 use crate::intern::Interner;
-use crate::library::{Notify, Request, Writer, serve};
+use crate::library::{Notify, Overtaken, Request, Writer, serve};
 use crate::read::identity::AudioId;
 use crate::read::{self, TrackRead};
 use crate::reconnect::{self, matching};
@@ -90,6 +92,24 @@ struct Tally {
     /// What aeri read back of files it wrote while they had no row: newer than what the scan may
     /// have read of them.
     written: HashMap<PathBuf, Rewrite>,
+    /// What aeri has moved since the scan began, in the order it did.
+    moves: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Tally {
+    fn hear(&mut self, overtaken: Overtaken) {
+        match overtaken {
+            Overtaken::Nothing => {}
+            Overtaken::Written(rewrites) => {
+                for rewrite in rewrites {
+                    if let aeri_core::Source::File(path) = &rewrite.read.track.source {
+                        self.written.insert(path.clone(), rewrite);
+                    }
+                }
+            }
+            Overtaken::Moved { from, to } => self.moves.push((from, to)),
+        }
+    }
 }
 
 /// Where a scan's answer goes.
@@ -271,11 +291,7 @@ fn scan(
         match writer.queue.look(reply) {
             Control::Continue => {}
             Control::Serve(request) => {
-                for rewrite in serve(store, request, &writer.notify) {
-                    if let aeri_core::Source::File(path) = &rewrite.read.track.source {
-                        tally.written.insert(path.clone(), rewrite);
-                    }
-                }
+                tally.hear(serve(store, request, &writer.notify));
                 continue;
             }
             Control::Abandon => break None,
@@ -679,6 +695,32 @@ impl<'c> Rows<'c> {
 }
 
 impl Planned {
+    /// Takes a file that had no row to where `moves` took it, unless the file that was read is
+    /// still at its path.
+    fn follow(&mut self, moves: &[(PathBuf, PathBuf)]) {
+        let Found::New {
+            path,
+            size,
+            mtime_ns,
+            read,
+        } = &mut self.found
+        else {
+            return;
+        };
+        if moves.is_empty() || stat(&self.path) == Some((*size, *mtime_ns)) {
+            return;
+        }
+        for (from, to) in moves {
+            if self.path == *from {
+                self.path.clone_from(to);
+            } else if let Ok(within) = self.path.strip_prefix(from) {
+                self.path = to.join(within);
+            }
+        }
+        *path = self.path.as_os_str().as_bytes().to_vec();
+        read.track.source = aeri_core::Source::File(self.path.clone());
+    }
+
     /// What to write now that the row at the path is `now`, or nothing when a newer write has
     /// overtaken what this was planned from. `written` is what aeri read of the file since, if it
     /// wrote it while it had no row.
@@ -723,16 +765,24 @@ fn apply(store: &mut Store, batch: Batch, tally: &mut Tally) -> rusqlite::Result
         report,
         arrived,
         written,
+        moves,
     } = tally;
     // Every row is looked at before any is written: two writes can be for one file.
     let mut files = Vec::with_capacity(batch.files.len());
     let mut added = Vec::with_capacity(batch.files.len());
     let mut rows = Rows::prepare(&store.connection)?;
-    for planned in batch.files {
-        let now = rows.at(&planned.path)?;
-        let newer = written.remove(&planned.path);
+    // The paths of the files with no row: a move can bring two reads of one file to one path.
+    let mut unrowed = HashSet::new();
+    for mut planned in batch.files {
         let (had_no_row, counted) = (planned.row.is_none(), planned.counted);
-        match planned.still(now, newer) {
+        let read_at = planned.path.clone();
+        planned.follow(moves);
+        let newer = written
+            .remove(&planned.path)
+            .or_else(|| written.remove(&read_at));
+        let now = rows.at(&planned.path)?;
+        let taken = had_no_row && !unrowed.insert(planned.path.clone());
+        match planned.still(now, newer).filter(|_| !taken) {
             Some(found) => {
                 files.push(found);
                 added.push(had_no_row);
@@ -1043,11 +1093,11 @@ fn finish(
     }
     let database = |source| LibraryError::database(root, source);
     let roots = store.roots().map_err(database)?;
-    let transaction = store.connection.transaction().map_err(database)?;
-    // A row that changed since the scan looked says nothing about a file it did not see.
+    // A row that changed since the scan looked says nothing about a file it did not see. Looked
+    // up outside the transaction: one that reads first cannot wait for another's write lock.
     let mut unseen = HashMap::new();
     {
-        let mut rows = Rows::prepare(&transaction).map_err(database)?;
+        let mut rows = Rows::prepare(&store.connection).map_err(database)?;
         for (path, row) in &finished.unseen {
             if rows.at(path).map_err(database)? == Some(*row) {
                 unseen.insert(row.id, row.missing);
@@ -1058,6 +1108,7 @@ fn finish(
         .iter()
         .filter_map(|(id, was_missing)| (!was_missing).then_some(*id))
         .collect();
+    let transaction = store.connection.transaction().map_err(database)?;
     for id in &vanished {
         transaction
             .execute("UPDATE track SET missing = 1 WHERE id = ?1", [id])

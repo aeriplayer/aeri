@@ -679,8 +679,10 @@ fn write(mut store: Store, mut writer: Writer) {
                     (writer.notify)(LibraryEvent::Changed);
                 }
             }
-            // No scan is running, so nothing holds an older read of a file without a row.
-            Job::Request(request) => drop(serve(&mut store, request, &writer.notify)),
+            // No scan is running, so no older read of any file is waiting to be stored.
+            Job::Request(request) => {
+                serve(&mut store, request, &writer.notify);
+            }
         }
     }
     // The watcher may be waiting for an answer from a job still in the queue: dropping the queue
@@ -690,9 +692,22 @@ fn write(mut store: Store, mut writer: Writer) {
     drop(watcher);
 }
 
-/// Does one request. Returns what was read of written files that have no row, which a running
-/// scan may be about to add.
-pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Vec<Rewrite> {
+/// What a request did to files that a running scan may have read before it, and that have no
+/// row to show it.
+#[derive(Debug)]
+pub(crate) enum Overtaken {
+    Nothing,
+    /// What was read back of written files that have no row.
+    Written(Vec<Rewrite>),
+    /// A file or folder that aeri moved.
+    Moved {
+        from: PathBuf,
+        to: PathBuf,
+    },
+}
+
+/// Does one request.
+pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Overtaken {
     let published = store.published();
     let changed = |store: &Store| {
         if store.published() != published {
@@ -737,10 +752,12 @@ pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Vec
         Request::Moved { from, to, done } => {
             let result = reconnect::moved(store, &from, &to, notify);
             answer_move(store, result, done);
+            return Overtaken::Moved { from, to };
         }
         Request::FolderMoved { from, to, done } => {
             let result = reconnect::folder_moved(store, &from, &to, notify);
             answer_move(store, result, done);
+            return Overtaken::Moved { from, to };
         }
         Request::Publish { done } => {
             if let Err(source) = store.publish() {
@@ -760,12 +777,12 @@ pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Vec
             if done.send(()).is_err() {
                 tracing::debug!("nobody was waiting for the written files");
             }
-            return unstored;
+            return Overtaken::Written(unstored);
         }
         Request::Folders { reply } => send_folders(store, &reply),
         Request::Session(reply) => send_session(store, &reply),
     }
-    Vec::new()
+    Overtaken::Nothing
 }
 
 /// Stores a change to what the player keeps, and shows a play. A failure is logged: nobody waits

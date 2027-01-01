@@ -1421,6 +1421,84 @@ mod during {
     }
 
     #[tokio::test]
+    async fn a_file_moved_before_the_scan_stored_it_is_stored_where_it_went() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        let moved = world.music().join("moved.mp3");
+        let stamp = FileStamp::of(&fs_err::metadata(&first).expect("it is there")).expect("timed");
+        let change = FileChange::moved(first.clone(), stamp, moved.clone()).expect("another path");
+        let changes = Arc::new(ChangeSet::new([change]).expect("one change"));
+
+        let applied = tokio::time::timeout(PATIENCE, world.library.apply(changes))
+            .await
+            .expect("the move reports while the scan is held")
+            .expect("the library runs");
+        assert_eq!(applied.applied.len(), 1, "{applied:?}");
+        drop(held);
+        let report = finished(running).await;
+
+        assert_eq!((report.added, report.missing), (2, 0));
+        let other = world.music().join(if first.ends_with("a.mp3") {
+            "b.mp3"
+        } else {
+            "a.mp3"
+        });
+        let mut stored: Vec<aeri_core::Source> = world
+            .snapshot()
+            .iter()
+            .map(|track| track.source.clone())
+            .collect();
+        stored.sort_by_key(|source| format!("{source:?}"));
+        let mut expected = [other, moved].map(aeri_core::Source::File);
+        expected.sort_by_key(|source| format!("{source:?}"));
+        assert_eq!(stored, expected);
+    }
+
+    #[tokio::test]
+    async fn a_file_read_both_before_and_after_a_move_is_stored_once() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        // The second file goes elsewhere and the first takes its name, which the scan then reads.
+        let second = world.music().join(if first.ends_with("a.mp3") {
+            "b.mp3"
+        } else {
+            "a.mp3"
+        });
+        let changes = [
+            (&second, world.music().join("c.mp3")),
+            (&first, second.clone()),
+        ]
+        .map(|(from, to)| {
+            let stamp =
+                FileStamp::of(&fs_err::metadata(from).expect("it is there")).expect("timed");
+            FileChange::moved(from.clone(), stamp, to).expect("another path")
+        });
+        let changes = Arc::new(ChangeSet::new(changes).expect("one change per file"));
+
+        let applied = tokio::time::timeout(PATIENCE, world.library.apply(changes))
+            .await
+            .expect("the moves report while the scan is held")
+            .expect("the library runs");
+        assert_eq!(applied.applied.len(), 2, "{applied:?}");
+        drop(held);
+        let report = finished(running).await;
+
+        assert_eq!((report.added, report.unchanged), (1, 1));
+        let stored: Vec<aeri_core::Source> = world
+            .snapshot()
+            .iter()
+            .map(|track| track.source.clone())
+            .collect();
+        assert_eq!(stored, [aeri_core::Source::File(second)]);
+    }
+
+    #[tokio::test]
     async fn an_entry_added_for_a_file_the_scan_has_yet_to_store_gets_its_tags() {
         let world = World::new();
         files(&world, &["a.mp3", "b.mp3"]);
