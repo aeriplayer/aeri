@@ -16,7 +16,7 @@ use crate::models::{Models, Request, Requests};
 use crate::tag_editor;
 use crate::widgets::track_rows::{self, CONTEXT as PLAYLIST_CONTEXT};
 use crate::widgets::transport::play_command;
-use crate::widgets::{library_tree, list, playlist, tabs, whole_row};
+use crate::widgets::{library_tree, list, playlist, reading, tabs, whole_row};
 
 mod dialog;
 
@@ -126,6 +126,7 @@ pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     cx.bind_keys(track_rows::bindings());
     cx.bind_keys(playlist::column_bindings());
     cx.bind_keys(whole_row::bindings());
+    cx.bind_keys(reading::bindings());
     cx.bind_keys(own.into_iter().map(|(_, bound)| bound));
     // The component library binds Enter alone.
     cx.bind_keys([KeyBinding::new(

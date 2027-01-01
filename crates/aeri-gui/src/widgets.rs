@@ -17,6 +17,7 @@ pub(crate) mod library_tree;
 pub(crate) mod list;
 pub(crate) mod playlist;
 mod queue;
+pub(crate) mod reading;
 pub(crate) mod search;
 mod seekbar;
 pub(crate) mod status;

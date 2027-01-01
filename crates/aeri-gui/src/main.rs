@@ -271,10 +271,12 @@ fn show_layout(loaded: Loaded, models: &Models, cx: &mut App) {
 }
 
 fn open_failure(failure: Failure, cx: &mut App) {
+    // Here, not with the other keys: aeri may fail to start before it has read any.
+    cx.bind_keys(widgets::reading::bindings());
     open_window(options(FAILURE_EXTENT, cx), cx, |window, cx| {
         tokens::follow_the_system(window).detach();
         window.set_window_title(&error_title(&failure.headline));
-        cx.new(|_| FailureView(failure))
+        cx.new(|cx| FailureView::new(failure, window, cx))
     })
     .detach();
 }

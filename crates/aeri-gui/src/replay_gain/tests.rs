@@ -13,8 +13,9 @@ use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, WindowOptions
 
 use crate::models::Models;
 use crate::testing::{
-    Library, Rooted, browse_rig, button, click, click_id, labels, redraw, rig_with_library, seed,
-    stored_position, tree, window_showing_nothing,
+    Library, Rooted, assert_inside_a_narrow_window, browse_rig, button, click, click_id, labels,
+    playing_a_long_title, redraw, reported_focus, rig_with_library, seed, settle, stored_position,
+    tap, tree, window_showing_nothing,
 };
 use crate::tokens;
 use crate::widget::Widget as _;
@@ -113,7 +114,7 @@ fn bench<'a>(app: &'a TestAppContext, library: Library, names: &[&str]) -> Bench
     let models = app.update(|cx| Models::new(player, cx));
     let held = models.clone();
     let window = crate::testing::opened(app, WindowOptions::default(), move |window, cx| {
-        let format = Format::parse("{codec}", &Fallbacks::default()).expect("a format");
+        let format = Format::parse("{title}", &Fallbacks::default()).expect("a format");
         let status = cx.new(|cx| Status::new(format, &held, window, cx));
         cx.new(|cx| Rooted::new(status.into(), window, cx))
     });
@@ -513,4 +514,51 @@ fn only_the_first_few_failures_and_albums_are_named(app: &TestAppContext) {
     assert_eq!(lines[11], "and 2 more albums without values");
     // The tooltip shows it to the pointer alone.
     assert_eq!(crate::testing::names(&tree(bench.cx), "Group"), [detail]);
+}
+
+#[gpui_kit::test]
+fn what_a_scan_left_out_is_read_by_key(app: &TestAppContext) {
+    let library = measurable(&[("1.flac", SONG), ("2.flac", SONG)]);
+    let mut bench = bench(app, library, &["1.flac", "2.flac"]);
+    fs_err::write(&bench.paths[1], b"not audio").expect("written");
+    bench.scan();
+    bench.wait_for("the scan ends", |bench| bench.has("review-replay-gain"));
+    let detail = bench.detail().expect("why it failed");
+
+    tap(bench.cx, "tab");
+    assert_eq!(reported_focus(&tree(bench.cx))["label"], "Details");
+    tap(bench.cx, "enter");
+    settle(bench.cx);
+
+    assert_eq!(reported_focus(&tree(bench.cx))["label"], "ReplayGain scan");
+    let shown = labels(bench.cx);
+    assert!(
+        shown.iter().any(|label| label.ends_with(&detail)),
+        "{shown:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_track_text_leaves_the_buttons_of_a_scan_inside_the_bar(app: &TestAppContext) {
+    let library = measurable(&[("1.flac", SONG), ("2.flac", SONG)]);
+    let mut bench = bench(app, library, &["1.flac", "2.flac"]);
+    fs_err::write(&bench.paths[1], b"not audio").expect("written");
+    bench.scan();
+    bench.wait_for("the scan ends", |bench| bench.has("review-replay-gain"));
+    // The dialog the scan was asked from is gone, and a track plays.
+    settle(bench.cx);
+    bench.models.playback.update(bench.cx, |playback, cx| {
+        *playback = playing_a_long_title();
+        cx.notify();
+    });
+    redraw(bench.cx);
+
+    assert_inside_a_narrow_window(
+        bench.cx,
+        &[
+            "read-replay-gain",
+            "review-replay-gain",
+            "dismiss-replay-gain",
+        ],
+    );
 }

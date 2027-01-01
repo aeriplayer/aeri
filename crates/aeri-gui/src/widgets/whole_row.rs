@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::keys::MENU_CONTEXT;
 use crate::tokens;
+use crate::widgets::reading;
 
 /// The width the text wraps at.
 pub(crate) const WIDTH: Pixels = px(680.0);
@@ -74,18 +75,11 @@ impl WholeRow {
             .child(text)
     }
 
-    /// Scrolls by what is in view, less a line that stays to read on from.
+    /// Scrolls by a page.
     fn page(&self, down: bool, window: &Window) {
-        let line = window.line_height();
-        let page = (self.scroll.bounds().size.height - line).max(line);
-        let mut offset = self.scroll.offset();
-        let y = if down {
-            offset.y - page
-        } else {
-            offset.y + page
-        };
-        offset.y = y.clamp(-self.scroll.max_offset().y, px(0.0));
-        self.scroll.set_offset(offset);
+        let page = reading::page_of(&self.scroll, window);
+        let by = if down { -page } else { page };
+        reading::scroll_to(&self.scroll, self.scroll.offset().y + by);
     }
 }
 
