@@ -537,7 +537,8 @@ impl Library {
     /// A trashed file goes to the system's Trash, on macOS; on Linux every one is refused. Its
     /// track keeps its places and is marked missing once the write ends, however it ends, or
     /// goes at once to a copy the library keeps, by the rules of a [`scan`](Self::scan), which
-    /// a [`LibraryEvent::Moved`] then says.
+    /// a [`LibraryEvent::Moved`] then says. When the library cannot record that, the files are in
+    /// the Trash all the same, and [`ApplyReport::trash_not_stored`] says why.
     ///
     /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
     /// The files written that the library has are read again, and their new tags are in the
