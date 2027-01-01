@@ -33,6 +33,29 @@ fn names(folder: &Path) -> Vec<OsString> {
 }
 
 #[test]
+fn a_folder_that_is_there_by_the_time_it_is_made_is_not_one_made() {
+    let (_directory, root) = directory();
+    let mut made = Vec::new();
+
+    // `new/..` is not there until `new` is, and is a folder when its turn comes.
+    make_folders(&root.join("new/.."), &mut made).expect("made");
+
+    assert_eq!(made, [root.join("new")]);
+}
+
+#[test]
+fn a_file_where_a_folder_is_to_be_made_is_refused() {
+    let (_directory, root) = directory();
+    let taken = root.join("taken");
+    file(&taken);
+    let mut made = Vec::new();
+
+    make_folders(&taken, &mut made).expect_err("it is no folder");
+
+    assert_eq!(made, [] as [PathBuf; 0]);
+}
+
+#[test]
 fn a_chain_is_ordered_from_its_free_end() {
     let (order, cyclic) = order(&[Some(1), Some(2), None, None]);
 

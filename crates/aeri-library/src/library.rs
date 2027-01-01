@@ -11,7 +11,8 @@
 //! file it wrote again, sends the writer what it read, and waits until that is published before it
 //! answers. It does the same for each file it moves, before it touches the next. The writer never
 //! waits on it, and dropping the last handle joins it before stopping
-//! the writer, so that the writer outlives it.
+//! the writer, so that the writer outlives it. Conversions have a thread of their own,
+//! `aeri-library-convert`, which asks the writer nothing; the drop joins it too.
 //!
 //! Checks of the files run on a thread of their own, `aeri-library-health`, which asks the writer
 //! for the folders and writes nothing. The writer never waits on it either.
@@ -83,6 +84,11 @@ struct Inner {
     backup: Option<Daily>,
     /// Taken when the handle is dropped: the apply thread ends when its sender is gone.
     apply: Option<(std::sync::mpsc::Sender<apply::Job>, JoinHandle<()>)>,
+    /// As `apply`, for the conversion thread.
+    convert: Option<(
+        std::sync::mpsc::Sender<apply::ConversionJob>,
+        JoinHandle<()>,
+    )>,
     /// As `apply`, for the health thread.
     health: Option<(std::sync::mpsc::Sender<file_check::Job>, JoinHandle<()>)>,
 }
@@ -172,6 +178,13 @@ impl Drop for Inner {
         // Before the writer is told to stop, so that its connection is the last to close and
         // folds the log into the database.
         drop(self.backup.take());
+        // It ends the programs it runs, since nobody is left to await a report.
+        if let Some((jobs, thread)) = self.convert.take() {
+            drop(jobs);
+            if thread.join().is_err() {
+                tracing::error!("the library conversion thread panicked");
+            }
+        }
         // Before the writer is told to stop: the apply thread may be waiting on it.
         if let Some((jobs, thread)) = self.apply.take() {
             drop(jobs);
@@ -313,6 +326,14 @@ impl Library {
                 move || apply::serve(inbox, &writer, &notify, &trash)
             })
             .map_err(LibraryError::Spawn)?;
+        let (conversions, inbox) = std::sync::mpsc::channel();
+        let converter = thread::Builder::new()
+            .name("aeri-library-convert".into())
+            .spawn({
+                let notify = Arc::clone(&notify);
+                move || apply::serve_conversions(inbox, &notify)
+            })
+            .map_err(LibraryError::Spawn)?;
         let (checks, inbox) = std::sync::mpsc::channel();
         let checker = thread::Builder::new()
             .name("aeri-library-health".into())
@@ -342,6 +363,7 @@ impl Library {
             thread: Some(thread),
             backup: None,
             apply: Some((change_sets, applier)),
+            convert: Some((conversions, converter)),
             health: Some((checks, checker)),
         };
         // Last, so that the load is not slowed by it, and `inner` ends the others if it fails.
@@ -549,17 +571,30 @@ impl Library {
     /// never reached in [`ApplyReport::not_attempted`]. Dropping the future ends the write the
     /// same way, without a report, and logs how many were written.
     ///
+    /// A conversion, which is a change set of nothing but conversions and the copies taken
+    /// unchanged, is made on a thread of its own: other writes do not wait for it, and it waits
+    /// only for another conversion. It makes as many copies at once as half the processor's
+    /// cores. Stopping it, or dropping the future or the library, also ends the programs it
+    /// runs, and leaves no temporary file.
+    ///
     /// # Errors
     ///
     /// [`LibraryError::Stopped`] when the library has shut down. A file that cannot be written
     /// is in the report, not an error.
     pub async fn apply(&self, changes: Arc<ChangeSet>) -> Result<ApplyReport, LibraryError> {
         let (reply, answer) = oneshot::channel();
-        self.hand_over(apply::Job::Apply {
-            changes,
-            reply,
-            stopper: Stopper::default(),
-        })?;
+        let stopper = Stopper::default();
+        match apply::ConversionJob::new(&changes, reply, stopper.clone()) {
+            Ok(job) => {
+                let (jobs, _) = self.inner.convert.as_ref().ok_or(LibraryError::Stopped)?;
+                jobs.send(job).map_err(|_| LibraryError::Stopped)?;
+            }
+            Err(reply) => self.hand_over(apply::Job::Apply {
+                changes,
+                reply,
+                stopper,
+            })?,
+        }
         answer.await.map_err(|_| LibraryError::Stopped)
     }
 

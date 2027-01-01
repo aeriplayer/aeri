@@ -9,10 +9,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_player::{
-    Change, ChangeSet, FileAction, FileChange, Job, JobKind, PlayerError, PlaylistId,
+    ApplyReport, Change, ChangeSet, FileAction, FileChange, Job, JobKind, PlayerError, PlaylistId,
     ReplayGainOptions, ReplayGainPlan, TagEdits, TagSelection,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::args::Files;
@@ -370,7 +371,11 @@ async fn review(
     }
 
     let writable = Arc::new(writable);
-    let report = player.apply(Arc::clone(&writable)).await?;
+    let report = if writable.is_conversion() {
+        apply_until_asked_to_stop(player, &writable).await?
+    } else {
+        player.apply(Arc::clone(&writable)).await?
+    };
     let tally = writable.tally_of(report.applied.iter().map(|file| &*file.path));
     // The files a conversion takes as they are, which its report tells from the converted.
     let unchanged: HashSet<&Path> = writable
@@ -412,6 +417,9 @@ async fn review(
     if let Some(line) = unrecorded {
         bail!(output::Escaped(line));
     }
+    if !report.not_attempted.is_empty() {
+        bail!(output::Escaped(output::interrupted(&report.not_attempted)));
+    }
     if !report.unconverted.is_empty() {
         let uncopied = report.unconverted.iter().filter(|file| is_copy(&file.path));
         let uncopied = uncopied.count();
@@ -421,6 +429,43 @@ async fn review(
         ));
     }
     Ok(said?)
+}
+
+/// [`Player::apply`](aeri_player::Player::apply) for a conversion, which Ctrl-C, a closed
+/// terminal or `kill` stop rather than kill: the programs it runs are in process groups of their
+/// own, and would otherwise go on, each leaving its temporary file.
+async fn apply_until_asked_to_stop(
+    player: &aeri_player::Player,
+    changes: &Arc<ChangeSet>,
+) -> Result<ApplyReport> {
+    let listen = |kind| signal(kind).context("cannot listen for a request to stop");
+    // Before the write starts, so that none is missed.
+    let mut interrupt = listen(SignalKind::interrupt())?;
+    let mut terminate = listen(SignalKind::terminate())?;
+    let mut hangup = listen(SignalKind::hangup())?;
+    let mut apply = pin!(player.apply(Arc::clone(changes)));
+    tokio::select! {
+        report = &mut apply => return Ok(report?),
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
+        _ = hangup.recv() => {}
+    }
+    let ours =
+        |job: &Job| matches!(&job.kind, JobKind::Write { changes: of } if Arc::ptr_eq(of, changes));
+    let mut jobs = player.jobs();
+    let stop = async {
+        // The write may not be listed yet.
+        if let Ok(listed) = jobs.wait_for(|jobs| jobs.iter().any(ours)).await {
+            let stopper = listed.iter().find(|job| ours(job));
+            if let Some(stopper) = stopper.and_then(|job| job.stopper.as_ref()) {
+                stopper.stop();
+            }
+        }
+    };
+    tokio::select! {
+        report = &mut apply => Ok(report?),
+        () = stop => Ok(apply.await?),
+    }
 }
 
 /// Makes the autoplaylist and the playlist `play` plays.

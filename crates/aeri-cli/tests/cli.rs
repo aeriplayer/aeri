@@ -2005,6 +2005,54 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_c_stops_a_conversion_and_names_what_was_not_attempted() {
+        let world = World::new();
+        converts_with(
+            &world,
+            "here=$(dirname \"$0\"); echo part > \"$2\"; touch \"$here/started\"; exec sleep 60",
+        );
+        world.put("no-tags.flac", "a.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+        let to = out.to_str().expect("UTF-8");
+        let mut child = world
+            .command(&[
+                "convert",
+                "",
+                "--to",
+                to,
+                "--format",
+                "{filename}",
+                "--write",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the aeri binary starts");
+        let started = world.directory.path().join("started");
+        while !started.exists() {
+            assert!(child.try_wait().expect("asked").is_none(), "it ended early");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let sent = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(sent.success());
+        let output = child.wait_with_output().expect("it ends");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("the conversion was stopped"), "{stderr}");
+        assert!(
+            stderr.contains("not attempted: ") && stderr.contains("a.flac"),
+            "{stderr}"
+        );
+        assert!(!out.exists(), "nothing is left");
+    }
+
+    #[test]
     fn a_closed_stdout_does_not_hide_which_files_were_not_converted() {
         let world = World::new();
         let mono = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -13,6 +13,7 @@ use aeri_core::{Change, ChangeSet, Codec, FileChange, FileStamp, FolderNote, nam
 use rustix::fs::{Access, CWD, RenameFlags, listxattr_query, renameat_with};
 use rustix::io::Errno;
 
+use crate::apply::conversion::Target;
 use crate::apply::{Applied, ApplyError, copy, writable};
 use crate::tracks::resolved;
 use crate::write::{WriteError, unchanged};
@@ -560,7 +561,27 @@ fn transfer(path: &Path, to: &Path) -> Result<Performed, ApplyError> {
 
 /// Copies the file at `path` to `to`, making the folders it needs, and replaces nothing. A copy that fails leaves neither a file nor those folders.
 pub(super) fn duplicate(path: &Path, to: &Path) -> Result<(), ApplyError> {
-    let failed = |source: io::Error| match source.kind() {
+    let failed = |source: io::Error| copy_failed(path, to, source);
+    in_new_folders(to, failed, |now, made| {
+        copy::into_place(path, now, made, failed)
+    })
+    .map(drop)
+}
+
+/// Copies the file to `target`, whose folders are there, as [`duplicate`] does.
+pub(super) fn duplicate_into(path: &Path, target: &Target<'_>) -> Result<(), ApplyError> {
+    let &Target { to, ref made } = target;
+    let failed = |source: io::Error| copy_failed(path, to, source);
+    let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else {
+        return Err(failed(ErrorKind::InvalidInput.into()));
+    };
+    let folder = fs_err::canonicalize(folder).map_err(failed)?;
+    copy::into_place(path, &folder.join(name), made, failed).map(drop)
+}
+
+/// Why the file at `path` could not be copied to `to`.
+fn copy_failed(path: &Path, to: &Path, source: io::Error) -> ApplyError {
+    match source.kind() {
         ErrorKind::AlreadyExists => ApplyError::Exists {
             path: to.to_owned(),
         },
@@ -569,11 +590,7 @@ pub(super) fn duplicate(path: &Path, to: &Path) -> Result<(), ApplyError> {
             to: to.to_owned(),
             source,
         },
-    };
-    in_new_folders(to, failed, |now, made| {
-        copy::into_place(path, now, made, failed)
-    })
-    .map(drop)
+    }
 }
 
 /// Makes the folders `to` needs and runs `put` with the path the file is to have, their symlinks
@@ -632,14 +649,18 @@ fn move_across(
 
 /// Makes `folder` and those above it that are not there, and adds each one it makes to `made`,
 /// outermost first.
-fn make_folders(folder: &Path, made: &mut Vec<PathBuf>) -> io::Result<()> {
+pub(super) fn make_folders(folder: &Path, made: &mut Vec<PathBuf>) -> io::Result<()> {
     let missing: Vec<&Path> = folder
         .ancestors()
         .take_while(|folder| !folder.is_dir())
         .collect();
     for folder in missing.into_iter().rev() {
-        fs_err::create_dir(folder)?;
-        made.push(folder.to_owned());
+        match fs_err::create_dir(folder) {
+            Ok(()) => made.push(folder.to_owned()),
+            // A conversion, on a thread of its own, may make the same folder at the same time.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && folder.is_dir() => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }

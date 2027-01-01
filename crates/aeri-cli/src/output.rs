@@ -633,6 +633,17 @@ pub(crate) fn unrecorded(error: &ApplyError) -> String {
     Printable(&causes(error)).to_string()
 }
 
+/// That a conversion was stopped, and which files it left without a copy.
+pub(crate) fn interrupted(not_attempted: &[PathBuf]) -> String {
+    let rest = not_attempted
+        .iter()
+        .map(|path| format!("not attempted: {}", Quoted(path)));
+    iter::once("the conversion was stopped".to_owned())
+        .chain(rest)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Why a file cannot be written, one reason to a line: every problem of its tags, or else
 /// the error and its causes.
 fn reasons(error: &ApplyError) -> Vec<String> {
