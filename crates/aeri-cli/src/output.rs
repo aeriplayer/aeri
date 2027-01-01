@@ -800,7 +800,9 @@ mod tests {
     use std::sync::Arc;
 
     use aeri_core::{FieldName, Source};
-    use aeri_player::{FakeSink, Player, Sequence, TagEdits, TagProblem, TagSelection, WriteError};
+    use aeri_player::{
+        FakeSink, LibraryError, Player, Sequence, TagEdits, TagProblem, TagSelection, WriteError,
+    };
 
     use aeri_player::Position;
 
@@ -1105,6 +1107,18 @@ mod tests {
         assert_eq!(
             checked(Doing::Writing, Path::new("a\x1b\n"), 0, &Err(hostile())),
             format!("\"a\\u{{1b}}\\n\": cannot be written: {HOSTILE}\n")
+        );
+    }
+
+    #[test]
+    fn a_trash_the_library_did_not_record_is_said_with_what_to_do_and_why() {
+        let error = ApplyError::TrashNotStored {
+            source: Box::new(LibraryError::Stopped),
+        };
+
+        assert_eq!(
+            unrecorded(&error),
+            format!("{error}: {}", LibraryError::Stopped)
         );
     }
 
