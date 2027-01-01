@@ -254,8 +254,10 @@ pub(crate) enum Command {
     /// The originals, and the library's playlists and queue, stay as they are. A copy is given
     /// the original's tags; in the format's path, `{codec}` and the extension are the copy's.
     /// A file that is lossy or already in the profile's format is copied unchanged, as `copy`
-    /// does, since encoding it again would gain nothing. Files are converted or copied one
-    /// after another, and one that fails does not stop the rest. No file is replaced.
+    /// does, since encoding it again would gain nothing. As many files are converted or copied
+    /// at once as half the processor's cores, and one that fails does not stop the rest. No
+    /// file is replaced. Ctrl-C stops a conversion: finished copies stay, and the files left
+    /// out are named.
     ///
     /// An outside program converts, and has to be installed: `ffmpeg` with the default
     /// profile, from your package manager (`brew install ffmpeg` on macOS). It is looked for on

@@ -1,7 +1,9 @@
 //! A change set, checked and carried out, on a thread of its own.
 //!
-//! The thread, `aeri-library-apply`, takes one change set at a time, so two are never written at
-//! once, and a long write does not hold up the database's writer. The files it wrote are read
+//! The thread, `aeri-library-apply`, takes one change set at a time, so the user's files are never
+//! written for two at once, and a long write does not hold up the database's writer. A conversion only reads the
+//! user's files and can take far longer, so it has a thread of its own,
+//! `aeri-library-convert`, and does not hold up the other writes. The files it wrote are read
 //! again here, by the scanner's reader, and the database's writer stores them, so that the
 //! snapshot holds the new tags without a rescan.
 //!
@@ -15,7 +17,8 @@
 //! both of two copies went.
 //!
 //! Each check and write is a job its owner is told of, from here. The thread looks at the job's
-//! [`Stopper`] before each file, so a job ends between two files once asked.
+//! [`Stopper`] before each file, so a job ends between two files once asked. The programs of a
+//! conversion are also ended as they run.
 //!
 //! A parser that panics on one file makes that file's error, [`ApplyError::Panicked`], and the
 //! thread goes on.
@@ -38,6 +41,9 @@ use rustix::fs::{Access, access};
 use rustix::io::Errno;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::apply::conversion::Folders;
+pub(crate) use crate::apply::conversion::{ConversionJob, serve_conversions};
+use crate::apply::convert::Made;
 use crate::apply::relocate::{Performed, Plan, Transfer};
 use crate::error::LibraryError;
 use crate::intern::Interner;
@@ -52,6 +58,7 @@ use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, st
 #[cfg(test)]
 mod tests;
 
+mod conversion;
 mod convert;
 mod copy;
 mod relocate;
@@ -357,6 +364,13 @@ pub enum ApplyError {
         program: Box<str>,
         /// What is wrong with it.
         fault: CopyFault,
+    },
+
+    /// The system refused the thread that would make a copy.
+    #[error("cannot start a thread to make the copy")]
+    NoThread {
+        /// What the system reported.
+        source: io::Error,
     },
 
     /// The copy the program made cannot be given the tags. There is no copy.
@@ -742,15 +756,6 @@ fn as_this_files_error<T>(
     })
 }
 
-/// Whether `change` reads its file and no more, as a conversion does, so that when it fails the
-/// others can still be made.
-fn only_reads(change: &Change) -> bool {
-    matches!(
-        change,
-        Change::Convert { .. } | Change::CopyUnchanged { .. }
-    )
-}
-
 /// Writes or moves each file until one fails, it is asked to stop or nobody awaits the report
 /// any more.
 fn apply_all(
@@ -772,6 +777,8 @@ fn apply_all(
     let mut failed = None;
     let mut unconverted = Vec::new();
     let mut trashed = Vec::new();
+    // The file whose conversion was stopped, which was not attempted after all.
+    let mut interrupted = None;
     let mut files = plan
         .order
         .iter()
@@ -785,23 +792,13 @@ fn apply_all(
             Change::Tags(change) => {
                 write_tags(file, change, &mut seen, (&mut interner, &mut rewrites))
             }
-            Change::Move { to } => {
-                // The owner takes a track's tags from the snapshot by its path, which must not
-                // still have the one that has just left.
-                if unpublished && plan.holder(index).is_some() {
-                    publish_moves(writer);
-                    unpublished = false;
-                }
-                let from = plan.after_renames(&path);
-                prepare_transfer(&plan, index, file, (&from, to), &mut seen)
-                    .and_then(|()| relocate::perform(&from, to))
-                    .and_then(|performed| {
-                        let planned = file.stamp();
-                        let read = (&mut interner, &mut rewrites);
-                        unpublished |= store_performed(&from, planned, performed, read, writer)?;
-                        Ok(Box::default())
-                    })
-            }
+            Change::Move { to } => move_file(
+                (&plan, index, file),
+                to,
+                &mut seen,
+                (&mut interner, &mut rewrites),
+                (&mut unpublished, writer),
+            ),
             Change::Copy { to } | Change::CopyUnchanged { to } => {
                 let way = (path.as_path(), to.as_path());
                 prepare_transfer(&plan, index, file, way, &mut seen)
@@ -809,12 +806,17 @@ fn apply_all(
                     .map(|()| Box::default())
             }
             Change::Convert { to, conversion } => {
-                convert_file(&plan, index, file, (to, conversion), &mut seen).map(
-                    |(normalizations, change)| {
-                        stream_change = change;
-                        normalizations
-                    },
-                )
+                let stop = || reply.is_closed() || stopper.stop_requested();
+                let how = (&mut seen, &stop as &dyn Fn() -> bool);
+                let made = convert_file(&plan, index, file, (to, conversion), how);
+                let Some(made) = made.transpose() else {
+                    interrupted = Some(path);
+                    break;
+                };
+                made.map(|(normalizations, change)| {
+                    stream_change = change;
+                    normalizations
+                })
             }
             Change::FolderName { to, tracks } => {
                 change_folder(&plan, &path, (to, tracks), &mut unpublished, writer)
@@ -833,7 +835,8 @@ fn apply_all(
                 });
                 running.advance(1);
             }
-            Err(error) if only_reads(file.change()) => {
+            // A conversion reads its original and no more, so the others can still be made.
+            Err(error) if file.change().is_of_a_conversion() => {
                 unconverted.push(Failed { path, error });
                 running.advance(1);
             }
@@ -845,18 +848,40 @@ fn apply_all(
     }
     relocate::remove_emptied(&plan, changes.folders(), &applied);
     // Even when nobody awaits the report: the files are written all the same.
+    store_written(unpublished, rewrites, trashed, writer);
+    let not_attempted = interrupted
+        .into_iter()
+        .chain(files.map(|(_, file)| file.path().to_owned()))
+        .collect();
+    answer(
+        reply,
+        ApplyReport {
+            applied: applied.into(),
+            failed,
+            unconverted: unconverted.into(),
+            not_attempted,
+        },
+    );
+}
+
+/// Has the writer store and publish what a write did that it has not been told of, and the
+/// moves it has only stored.
+fn store_written(
+    unpublished: bool,
+    rewrites: Vec<Rewrite>,
+    trashed: Vec<PathBuf>,
+    writer: &mpsc::UnboundedSender<library::Job>,
+) {
     if unpublished {
         publish_moves(writer);
     }
     publish(rewrites, writer);
     // After the written files, so that a copy is matched by the tags it has now.
     store_trashed(trashed, writer);
-    let report = ApplyReport {
-        applied: applied.into(),
-        failed,
-        unconverted: unconverted.into(),
-        not_attempted: files.map(|(_, file)| file.path().to_owned()).collect(),
-    };
+}
+
+/// Sends the report of a write to whoever awaits it.
+fn answer(reply: oneshot::Sender<ApplyReport>, report: ApplyReport) {
     if let Err(report) = reply.send(report) {
         tracing::warn!(
             written = report.applied.len(),
@@ -883,6 +908,27 @@ fn write_tags<'a>(
     Ok(written.normalizations)
 }
 
+/// Moves the file at `index` to `to`, and has the library record it.
+fn move_file<'a>(
+    (plan, index, file): (&Plan<'_>, usize, &'a FileChange),
+    to: &Path,
+    seen: &mut Seen<'a>,
+    read: (&mut Interner, &mut Vec<Rewrite>),
+    (unpublished, writer): (&mut bool, &mpsc::UnboundedSender<library::Job>),
+) -> Result<Box<[Normalization]>, ApplyError> {
+    // The owner takes a track's tags from the snapshot by its path, which must not still have
+    // the one that has just left.
+    if *unpublished && plan.holder(index).is_some() {
+        publish_moves(writer);
+        *unpublished = false;
+    }
+    let from = plan.after_renames(file.path());
+    prepare_transfer(plan, index, file, (&from, to), seen)?;
+    let performed = relocate::perform(&from, to)?;
+    *unpublished |= store_performed(&from, file.stamp(), performed, read, writer)?;
+    Ok(Box::default())
+}
+
 /// Gives the folder the change set names `path` the name `to` ends in, and has the library
 /// record and publish it.
 fn change_folder(
@@ -904,20 +950,35 @@ fn change_folder(
     Ok(Box::default())
 }
 
-/// Makes the converted copy of the file at `index` at `to`.
+/// What a converted copy changes beside its format.
+type Encoded = (Box<[Normalization]>, Option<StreamChange>);
+
+/// Makes the converted copy of the file at `index` at `to`, and gives what it changes beside the
+/// format. `None` when `stop` said to end the program, and there is no copy.
 fn convert_file<'a>(
     plan: &Plan<'_>,
     index: usize,
     file: &'a FileChange,
     (to, conversion): (&Path, &Conversion),
-    seen: &mut Seen<'a>,
-) -> Result<(Box<[Normalization]>, Option<StreamChange>), ApplyError> {
+    (seen, stop): (&mut Seen<'a>, &dyn Fn() -> bool),
+) -> Result<Option<Encoded>, ApplyError> {
     let ready = as_this_files_error(file.path(), || {
         prepare_transfer(plan, index, file, (file.path(), to), seen)?;
         convert::check(conversion)
     })?;
-    let stream_change = ready.perform(file.path(), file.stamp(), to)?;
-    Ok((ready.normalizations(), stream_change))
+    let mut folders = Folders::default();
+    let target = folders.make(file.path(), to)?;
+    let made = as_this_files_error(file.path(), || {
+        if stop() {
+            return Ok(Made::Stopped);
+        }
+        let started = ready.start(file.path(), &target)?;
+        ready.finish(file, &target, started, stop)
+    })?;
+    Ok(match made {
+        Made::Copy(stream_change) => Some((ready.normalizations(), stream_change)),
+        Made::Stopped => None,
+    })
 }
 
 /// [`store_move`], for the file `performed` says has moved from `from`, where its stamp was

@@ -5,15 +5,20 @@
 mod tests {
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
+    use std::pin::pin;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use aeri_engine::FakeSink;
     use aeri_player::{
-        ApplyError, ApplyReport, ChangeSet, Codec, Converter, CopyFault, FileAction, FilePlan,
-        Normalization, Player, WriteError,
+        ApplyError, ApplyReport, ChangeSet, Codec, Converter, CopyFault, FileAction, FilePlan, Job,
+        JobKind, Normalization, Player, PlayerError, TagEdits, TagSelection, WriteError,
     };
     use aeri_script::Format;
+    use rustix::process::{Pid, test_kill_process};
     use tempfile::TempDir;
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -126,7 +131,11 @@ mod tests {
         /// Every file in the world but what the test itself made beside the music.
         fn files_made(&self) -> Vec<String> {
             fn walk(folder: &Path, into: &mut Vec<PathBuf>) {
-                for entry in fs_err::read_dir(folder).expect("listed") {
+                // An empty folder made for a copy may be removed while it is looked at.
+                let Ok(entries) = fs_err::read_dir(folder) else {
+                    return;
+                };
+                for entry in entries {
                     let path = entry.expect("listed").path();
                     if path.is_dir() {
                         walk(&path, into);
@@ -555,6 +564,293 @@ mod tests {
             matches!(error, ApplyError::Write(WriteError::Changed { .. })),
             "{error}"
         );
+    }
+
+    /// How many copies are made at once.
+    fn limit() -> usize {
+        (std::thread::available_parallelism().map_or(1, NonZeroUsize::get) / 2).max(1)
+    }
+
+    /// Waits until `done`, but not for ever.
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let waiting = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), waiting)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+    }
+
+    /// A script that notes in `started` the program it then waits in, having written a part of
+    /// the copy. The program is not the script, but one the script started, which holds its
+    /// output open, as a wrapper's does.
+    const HANGS: &str = "here=$(dirname \"$0\"); echo part > \"$2\"\n\
+                         sleep 60 & echo $! >> \"$here/started\"; wait";
+
+    impl World {
+        /// The programs that [`HANGS`] has started.
+        fn hanging(&self) -> Vec<Pid> {
+            let started = fs_err::read_to_string(self.root().join("started")).unwrap_or_default();
+            started
+                .lines()
+                .filter_map(|line| Pid::from_raw(line.parse().ok()?))
+                .collect()
+        }
+
+        /// Waits until no program that hung is left, and nothing but `files` is.
+        async fn is_left_with(&self, files: &[&str]) {
+            let programs = self.hanging();
+            assert!(!programs.is_empty(), "nothing ran");
+            until("the programs have ended", || {
+                programs
+                    .iter()
+                    .all(|&program| test_kill_process(program).is_err())
+            })
+            .await;
+            until("no temporary file is left", || self.files_made() == files).await;
+        }
+
+        /// Starts applying `changes` on a task of its own, and waits until a program hangs.
+        async fn hang(
+            &self,
+            changes: Arc<ChangeSet>,
+        ) -> JoinHandle<Result<ApplyReport, PlayerError>> {
+            let player = self.player.clone();
+            let applying = tokio::spawn(async move { player.apply(changes).await });
+            until("a program hangs", || !self.hanging().is_empty()).await;
+            applying
+        }
+
+        /// The write of `changes`, as the player lists it.
+        fn job(&self, changes: &Arc<ChangeSet>) -> Option<Job> {
+            let jobs = self.player.jobs();
+            let listed = jobs.borrow().clone();
+            listed
+                .iter()
+                .find(|job| {
+                    matches!(&job.kind, JobKind::Write { changes: of } if Arc::ptr_eq(of, changes))
+                })
+                .cloned()
+        }
+    }
+
+    #[tokio::test]
+    async fn as_many_programs_run_at_once_as_half_the_cores_and_never_more() {
+        // Each waits until as many as the limit have started, and notes how many run.
+        let world = World::new(&format!(
+            "here=$(dirname \"$0\"); mkdir -p \"$here/running\" \"$here/ran\"\n\
+             touch \"$here/running/$$\" \"$here/ran/$$\"\n\
+             ls \"$here/running\" | wc -l >> \"$here/at-once\"\n\
+             tries=0\n\
+             while [ \"$(ls \"$here/ran\" | wc -l)\" -lt {} ]; do\n\
+             tries=$((tries + 1)); [ $tries -gt 1000 ] && exit 9; sleep 0.01; done\n\
+             sleep 0.1; rm \"$here/running/$$\"\n{}",
+            limit(),
+            makes("no-tags.mp3")
+        ));
+        let originals: Vec<PathBuf> = (0..=2 * limit())
+            .map(|number| world.put("no-tags.flac", &format!("{number:03}.flac")))
+            .collect();
+        world.scan(world.root().join("music")).await;
+        let changes = world.changes(&originals.iter().collect::<Vec<_>>()).await;
+
+        let report = world.apply(changes).await;
+
+        assert!(report.unconverted.is_empty(), "{:?}", report.unconverted);
+        let made: Vec<&Path> = report.applied.iter().map(|file| &*file.path).collect();
+        assert_eq!(made, originals, "in the change set's order");
+        let counts = fs_err::read_to_string(world.root().join("at-once")).expect("noted");
+        let most = counts
+            .lines()
+            .filter_map(|line| line.trim().parse::<usize>().ok())
+            .max();
+        assert_eq!(most, Some(limit()));
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_finishes_while_a_conversion_runs() {
+        let world = World::new(HANGS);
+        let original = world.put("no-tags.flac", "a.flac");
+        let other = world.put("no-tags.flac", "b.flac");
+        world.scan(world.root().join("music")).await;
+        let converting = world.hang(world.changes(&[&original]).await).await;
+        let snapshot = world.player.library().borrow().clone();
+        let mut edits = TagEdits::default();
+        edits.set("TITLE".into(), vec!["New".into()]);
+        let tags = TagSelection::new(&snapshot, [other.clone()])
+            .expect("known")
+            .plan(&edits);
+
+        let written = timeout(Duration::from_secs(20), world.player.apply(Arc::new(tags)))
+            .await
+            .expect("it does not wait for the conversion")
+            .expect("applies");
+
+        assert_eq!(written.applied.len(), 1, "{written:?}");
+        assert!(!converting.is_finished());
+        converting.abort();
+        world.is_left_with(&["music/a.flac", "music/b.flac"]).await;
+    }
+
+    #[tokio::test]
+    async fn a_second_conversion_waits_for_the_first() {
+        let world = World::new(&format!(
+            "here=$(dirname \"$0\")\n\
+             case \"$1\" in *a.flac) touch \"$here/first\"\n\
+             while [ ! -e \"$here/go\" ]; do sleep 0.01; done;;\n\
+             *) touch \"$here/second\";; esac\n{}",
+            makes("no-tags.mp3")
+        ));
+        let first = world.put("no-tags.flac", "a.flac");
+        let second = world.put("no-tags.flac", "b.flac");
+        world.scan(world.root().join("music")).await;
+        let first = world.changes(&[&first]).await;
+        let second = world.changes(&[&second]).await;
+        let mut one = pin!(world.player.apply(first));
+        let mut two = pin!(world.player.apply(second));
+        // Polled once each, in order, which is what asks for them.
+        assert!(timeout(Duration::ZERO, &mut one).await.is_err());
+        assert!(timeout(Duration::ZERO, &mut two).await.is_err());
+        until("the first runs", || world.root().join("first").exists()).await;
+
+        assert!(
+            timeout(Duration::from_millis(300), &mut two).await.is_err(),
+            "the second did not wait"
+        );
+        assert!(!world.root().join("second").exists());
+        fs_err::write(world.root().join("go"), "").expect("written");
+
+        assert_eq!(one.await.expect("applies").applied.len(), 1);
+        assert_eq!(two.await.expect("applies").applied.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_conversion_says_what_was_made_what_failed_and_what_was_not_attempted() {
+        let world = World::new(&format!(
+            "case \"$1\" in *a.flac) {}; exit;; *b.flac) exit 1;; esac\n{HANGS}",
+            makes("no-tags.mp3")
+        ));
+        // More than the limit, so that some are not started.
+        let originals: Vec<PathBuf> = ('a'..='z')
+            .take(limit() + 3)
+            .map(|name| world.put("no-tags.flac", &format!("{name}.flac")))
+            .collect();
+        world.scan(world.root().join("music")).await;
+        let changes = world.changes(&originals.iter().collect::<Vec<_>>()).await;
+        let converting = world.hang(Arc::clone(&changes)).await;
+        until("two files are done", || {
+            world.job(&changes).is_some_and(|job| job.done == 2)
+        })
+        .await;
+
+        let job = world.job(&changes).expect("listed");
+        job.stopper.expect("it can be stopped").stop();
+        let report = timeout(Duration::from_secs(20), converting)
+            .await
+            .expect("it does not wait for the programs")
+            .expect("the task runs")
+            .expect("applies");
+
+        let made: Vec<&Path> = report.applied.iter().map(|file| &*file.path).collect();
+        let failed: Vec<&Path> = report.unconverted.iter().map(|file| &*file.path).collect();
+        assert_eq!(made, originals[..1]);
+        assert_eq!(failed, originals[1..2]);
+        assert_eq!(*report.not_attempted, originals[2..]);
+        assert!(report.failed.is_none(), "{:?}", report.failed);
+        let mut left: Vec<String> = originals
+            .iter()
+            .map(|path| {
+                let path = path.strip_prefix(world.root()).expect("inside");
+                path.display().to_string()
+            })
+            .collect();
+        left.push("out/a.mp3".to_owned());
+        left.sort();
+        let left: Vec<&str> = left.iter().map(String::as_str).collect();
+        world.is_left_with(&left).await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_call_ends_the_programs_and_leaves_nothing() {
+        let world = World::new(HANGS);
+        let original = world.put("no-tags.flac", "a.flac");
+        world.scan(world.root().join("music")).await;
+        let converting = world.hang(world.changes(&[&original]).await).await;
+
+        converting.abort();
+
+        world.is_left_with(&["music/a.flac"]).await;
+        // The folder goes last, once no copy is being made.
+        until("its folder is gone", || !world.root().join("out").exists()).await;
+    }
+
+    #[tokio::test]
+    async fn quitting_ends_the_programs_and_leaves_nothing() {
+        let world = World::new(HANGS);
+        let original = world.put("no-tags.flac", "a.flac");
+        world.scan(world.root().join("music")).await;
+        let converting = world.hang(world.changes(&[&original]).await).await;
+        let programs = world.hanging();
+        converting.abort();
+        assert!(converting.await.is_err_and(|error| error.is_cancelled()));
+
+        let World { directory, player } = world;
+        // Returns once the library's threads have ended.
+        drop(player);
+
+        let root = fs_err::canonicalize(directory.path()).expect("it exists");
+        assert!(!root.join("out").exists(), "it returned early");
+        until("the programs have ended", || {
+            programs
+                .iter()
+                .all(|&program| test_kill_process(program).is_err())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_does_not_wait_for_a_program_that_ended_and_left_another_running() {
+        let world =
+            World::new("here=$(dirname \"$0\"); sleep 60 & echo $! >> \"$here/started\"; exit 0");
+        let original = world.put("no-tags.flac", "a.flac");
+        world.scan(world.root().join("music")).await;
+        let changes = world.changes(&[&original]).await;
+        let converting = world.hang(Arc::clone(&changes)).await;
+
+        let job = world.job(&changes).expect("listed");
+        job.stopper.expect("it can be stopped").stop();
+        let report = timeout(Duration::from_secs(20), converting)
+            .await
+            .expect("it does not wait")
+            .expect("the task runs")
+            .expect("applies");
+
+        assert_eq!(*report.not_attempted, [original]);
+        world.is_left_with(&["music/a.flac"]).await;
+    }
+
+    #[tokio::test]
+    async fn a_program_that_closes_its_output_and_goes_on_can_be_stopped() {
+        let world = World::new(
+            "here=$(dirname \"$0\"); echo $$ >> \"$here/started\"; exec sleep 60 >&- 2>&-",
+        );
+        let original = world.put("no-tags.flac", "a.flac");
+        world.scan(world.root().join("music")).await;
+        let changes = world.changes(&[&original]).await;
+        let converting = world.hang(Arc::clone(&changes)).await;
+
+        let job = world.job(&changes).expect("listed");
+        job.stopper.expect("it can be stopped").stop();
+        let report = timeout(Duration::from_secs(20), converting)
+            .await
+            .expect("it does not wait")
+            .expect("the task runs")
+            .expect("applies");
+
+        assert_eq!(*report.not_attempted, [original]);
+        world.is_left_with(&["music/a.flac"]).await;
     }
 
     #[tokio::test]
