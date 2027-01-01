@@ -13,13 +13,13 @@ use aeri_player::{
     ReplayGainOptions, ReplayGainPlan, TagEdits, TagSelection,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
-use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::args::Files;
 use crate::log;
 use crate::output::{self, Doing};
 use crate::script;
+use crate::signals::StopRequests;
 
 /// Puts `copy` back in place of the database, or with none lists the copies.
 pub(crate) fn restore(database: &Path, copy: Option<PathBuf>) -> Result<()> {
@@ -439,21 +439,12 @@ async fn apply_until_asked_to_stop(
     player: &aeri_player::Player,
     changes: &Arc<ChangeSet>,
 ) -> Result<ApplyReport> {
-    let listen = |kind| signal(kind).context("cannot listen for a request to stop");
     // Before the write starts, so that none is missed.
-    let mut interrupt = (!left_ignored("SIGINT", aeri_player::interrupt_ignored()))
-        .then(|| listen(SignalKind::interrupt()))
-        .transpose()?;
-    let mut terminate = listen(SignalKind::terminate())?;
-    let mut hangup = (!left_ignored("SIGHUP", aeri_player::hangup_ignored()))
-        .then(|| listen(SignalKind::hangup()))
-        .transpose()?;
+    let mut stop_requests = StopRequests::listen()?;
     let mut apply = pin!(player.apply(Arc::clone(changes)));
     tokio::select! {
         report = &mut apply => return Ok(report?),
-        () = arrival(&mut interrupt) => {}
-        _ = terminate.recv() => {}
-        () = arrival(&mut hangup) => {}
+        () = stop_requests.next() => {}
     }
     let ours =
         |job: &Job| matches!(&job.kind, JobKind::Write { changes: of } if Arc::ptr_eq(of, changes));
@@ -470,25 +461,6 @@ async fn apply_until_asked_to_stop(
     tokio::select! {
         report = &mut apply => Ok(report?),
         () = stop => Ok(apply.await?),
-    }
-}
-
-/// Whether to leave the signal `name` alone, given whether it was ignored at start. One that
-/// cannot be told is left as it was: overriding what the caller may have set is the worse error.
-pub(crate) fn left_ignored(name: &str, ignored: io::Result<bool>) -> bool {
-    ignored.unwrap_or_else(|error| {
-        tracing::warn!("{name} is left as it was: {error}");
-        true
-    })
-}
-
-/// The next arrival of the signal listened for, or never when it is not.
-pub(crate) async fn arrival(signal: &mut Option<Signal>) {
-    match signal {
-        Some(signal) => {
-            signal.recv().await;
-        }
-        None => std::future::pending().await,
     }
 }
 

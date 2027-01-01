@@ -4,7 +4,7 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
@@ -54,6 +54,10 @@ pub(crate) fn action(key: KeyEvent) -> Option<Action> {
 
 /// How often the reader looks up to see whether it should stop.
 const LOOK_UP_EVERY: Duration = Duration::from_millis(100);
+
+/// How long a dropped reader is waited for. Its source may never return: crossterm reads a terminal
+/// that has closed over and over, without regard to the timeout.
+const STOPS_WITHIN: Duration = Duration::from_secs(1);
 
 /// Waits up to a timeout for a key.
 type Source = dyn FnMut(Duration) -> io::Result<Option<KeyEvent>> + Send;
@@ -110,7 +114,8 @@ fn from_terminal(timeout: Duration) -> io::Result<Option<KeyEvent>> {
     Ok(None)
 }
 
-/// A thread that reads keys from a source and forwards them. Dropping it stops and joins it.
+/// A thread that reads keys from a source and forwards them. Dropping it stops and joins it, or
+/// after [`STOPS_WITHIN`] leaves it to end with the process.
 #[derive(Debug)]
 struct Reader {
     stop: Arc<AtomicBool>,
@@ -140,9 +145,18 @@ impl Reader {
 impl Drop for Reader {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let asked = Instant::now();
+        while !thread.is_finished() {
+            if asked.elapsed() >= STOPS_WITHIN {
+                tracing::debug!("the key reader did not stop");
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if thread.join().is_err() {
             tracing::error!("the key reader panicked");
         }
     }
@@ -307,6 +321,28 @@ mod tests {
             1,
             "the thread still holds its source"
         );
+    }
+
+    #[test]
+    fn dropping_a_reader_whose_source_never_returns_does_not_hang() {
+        let (reader, _received) = Reader::spawn(Box::new(|_| {
+            loop {
+                thread::park();
+            }
+        }))
+        .expect("the thread starts");
+        let (dropped, done) = std::sync::mpsc::channel();
+
+        thread::Builder::new()
+            .name("test-dropper".into())
+            .spawn(move || {
+                drop(reader);
+                dropped.send(()).expect("the test waits");
+            })
+            .expect("the thread starts");
+
+        done.recv_timeout(Duration::from_secs(10))
+            .expect("the drop returns");
     }
 
     #[test]
