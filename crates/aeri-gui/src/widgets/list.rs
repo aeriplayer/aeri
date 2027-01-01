@@ -7,6 +7,7 @@
 //! the view handles itself. A list that holds controls of its own must leave these alone, by
 //! propagating them, while the list itself does not have the focus.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -98,6 +99,8 @@ struct OpenMenu {
 /// What a list holds of its own.
 pub(crate) struct ListState {
     focus: FocusHandle,
+    /// Whether the list had the focus when it was last drawn.
+    focused: Cell<bool>,
     menu: Option<OpenMenu>,
     /// Whether the menu of the current row is to open once that row is drawn, which it may only
     /// be after the list has scrolled to it. The request does not outlast that frame.
@@ -108,6 +111,7 @@ impl ListState {
     pub(crate) fn new(cx: &App) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            focused: Cell::new(false),
             menu: None,
             opening: false,
         }
@@ -166,6 +170,7 @@ pub(crate) fn keyed<V: ListView>(
     (window, cx): Drawing<'_, '_, V>,
 ) -> Stateful<gpui_kit::Div> {
     let state = view.list();
+    show_current_on_arrival(view, window);
     let size = window.viewport_size();
     let menu = state.menu.as_ref().map(|open| (open.menu.clone(), open.at));
     // A pane too small to show a row draws no mark to open the menu. A deferred element is
@@ -244,6 +249,23 @@ pub(crate) fn keyed<V: ListView>(
                 ),
             )
         })
+}
+
+/// Scrolls to the current row when a key has brought the focus to the list. A click must not:
+/// the rows would move from under the pointer.
+///
+/// This is seen while drawing because GPUI's focus listeners also fire when the window becomes
+/// active again, which would scroll a list that never lost the focus.
+fn show_current_on_arrival<V: ListView>(view: &V, window: &Window) {
+    let state = view.list();
+    let focused = state.focus.is_focused(window);
+    let arrived = !state.focused.replace(focused) && focused;
+    if arrived
+        && window.last_input_was_keyboard()
+        && let Some(current) = view.current()
+    {
+        view.reveal(current);
+    }
 }
 
 /// Goes to the row `to` picks, given the current row and the last.
