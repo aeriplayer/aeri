@@ -2,8 +2,7 @@
 //!
 //! The connection is opened, configured and migrated on the caller's thread, then moved to the
 //! writer, `aeri-library-writer`, which owns every write. While it applies a scan's batches it
-//! does every [`Request`] between two of them; another scan, and a lookup of tracks, wait until
-//! the scan ends. Jobs arrive on an unbounded channel, so
+//! does every [`Request`] between two of them; another scan waits until the scan ends. Jobs arrive on an unbounded channel, so
 //! dropping a handle can always send `Shutdown`, and dropping the last handle joins the thread.
 //! Snapshots go out on a `watch` channel whose only sender is the writer.
 //!
@@ -20,6 +19,11 @@
 //! connection of its own. The drop of the last handle waits for it, which lets a copy under way
 //! finish. The writer does too, but only on a database without a write-ahead log, where no commit
 //! can land until the copy has read it.
+//!
+//! Each call of [`Library::tracks`] has a thread, `aeri-library-add`, which reads the files on a
+//! pool of its own, so that no add waits for another or for the scan's pool. It asks the writer
+//! for the rows, and hands it what it read, as [`tracks`](crate::tracks) tells. The writer never
+//! waits on it but when it closes: it then stops the adds and joins them.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -41,7 +45,7 @@ use crate::schema;
 use crate::session::{self, Edit, Session};
 use crate::snapshot::Snapshot;
 use crate::store::Store;
-use crate::tracks;
+use crate::tracks::{self, Adds};
 use crate::watch::{QUIET, Watcher};
 
 /// What the library tells its owner, on the channel given to [`Library::open`].
@@ -66,7 +70,8 @@ pub(crate) type Notify = Arc<dyn Fn(LibraryEvent) + Send + Sync>;
 /// A cheap, cloneable handle to the library.
 ///
 /// When the last handle is dropped, the library lets a daily copy under way finish, stores every
-/// edit already sent, stops a scan that is running without finishing it, and ends its threads. The drop waits for them. There is no
+/// edit already sent, stops a scan that is running without finishing it, drops the adds that are
+/// still reading, and ends its threads. The drop waits for them. There is no
 /// shutdown method to forget.
 #[derive(Debug, Clone)]
 pub struct Library {
@@ -95,10 +100,6 @@ pub(crate) enum Job {
         /// Present when a caller started the scan.
         stopper: Option<Stopper>,
     },
-    Tracks {
-        paths: Vec<PathBuf>,
-        reply: tracks::Reply,
-    },
     Request(Request),
 }
 
@@ -114,6 +115,13 @@ impl From<Request> for Job {
 #[derive(Debug)]
 pub(crate) enum Request {
     Edit(Edit),
+    /// Starts an add: its files are read on threads of its own.
+    Tracks {
+        paths: Vec<PathBuf>,
+        reply: tracks::Reply,
+    },
+    /// What an add asks of the writer.
+    Add(tracks::Step),
     Reconnect {
         old: PathBuf,
         new: PathBuf,
@@ -285,16 +293,21 @@ impl Library {
             .map_err(LibraryError::Spawn)?;
         let thread = thread::Builder::new()
             .name("aeri-library-writer".into())
-            .spawn(move || {
-                let queue = Queue::new(receiver);
-                write(
-                    store,
-                    Writer {
-                        queue,
-                        watcher,
-                        notify,
-                    },
-                );
+            .spawn({
+                // Weak: the writer's own sender must not be what keeps its channel open.
+                let adds = Adds::new(jobs.downgrade());
+                move || {
+                    let queue = Queue::new(receiver);
+                    write(
+                        store,
+                        Writer {
+                            queue,
+                            watcher,
+                            notify,
+                            adds,
+                        },
+                    );
+                }
             })
             .map_err(LibraryError::Spawn)?;
         let mut inner = Inner {
@@ -318,8 +331,8 @@ impl Library {
     /// Completes when the scan has been committed.
     ///
     /// The library goes on with everything else while it runs: an [`edit`](Self::edit) is stored,
-    /// a track is reconnected and a write reports without waiting for the scan. Another scan,
-    /// and [`tracks`](Self::tracks), wait for it. A result the scan has for a file whose row
+    /// a track is reconnected and a write reports without waiting for the scan. Another scan
+    /// waits for it. A result the scan has for a file whose row
     /// changed meanwhile is dropped, and the file counts as unchanged.
     ///
     /// A scan of the whole tree also reconnects a track whose file is now at another path, as
@@ -362,15 +375,22 @@ impl Library {
     /// A file that a track has moved to is reconnected as [`scan`](Self::scan) would, so that
     /// naming it before any scan gives that track.
     ///
+    /// The files are read away from the writer, so the library goes on with everything else
+    /// meanwhile, a scan and other adds included. What was read of a file is stored by the rule a
+    /// scan keeps: one whose row changed since it was looked at keeps what it has, and one aeri
+    /// wrote or moved meanwhile is stored as it is now. Dropping the library drops an add that has
+    /// not read all of its files.
+    ///
     /// # Errors
     ///
     /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
-    /// library shuts down first.
+    /// library shuts down first, and [`LibraryError::Spawn`] when the operating system refuses
+    /// the threads that read.
     pub async fn tracks(&self, paths: Vec<PathBuf>) -> Result<Vec<Arc<Track>>, LibraryError> {
         let (reply, answer) = oneshot::channel();
         self.inner
             .jobs
-            .send(Job::Tracks { paths, reply })
+            .send(Request::Tracks { paths, reply }.into())
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
@@ -611,12 +631,12 @@ impl Queue {
     }
 
     /// Looks at what is queued for a running scan: a request is handed back to be done now,
-    /// another scan and track lookups wait for this one, a shutdown ends it, and a scan nobody
+    /// another scan waits for this one, a shutdown ends it, and a scan nobody
     /// awaits any more is dropped.
     ///
     /// Every request sent before a shutdown has been handed back by then, so the edits are
-    /// stored. The scans and track lookups still waiting are dropped: they can take long, and
-    /// nobody is left to want them.
+    /// stored. The scans still waiting are dropped: they can take long, and nobody is left to want
+    /// them.
     pub(crate) fn look(&mut self, reply: &scan::Reply) -> scan::Control {
         while let Ok(job) = self.jobs.try_recv() {
             match job {
@@ -626,7 +646,7 @@ impl Queue {
                     return scan::Control::Stop;
                 }
                 Job::Request(request) => return scan::Control::Serve(request),
-                waits @ (Job::Scan { .. } | Job::Tracks { .. }) => self.pending.push_back(waits),
+                waits @ Job::Scan { .. } => self.pending.push_back(waits),
             }
         }
         if reply.is_closed() {
@@ -642,6 +662,7 @@ pub(crate) struct Writer {
     pub(crate) queue: Queue,
     pub(crate) watcher: Watcher,
     pub(crate) notify: Notify,
+    pub(crate) adds: Adds,
 }
 
 /// Tells the apply thread how storing what it moved went.
@@ -673,27 +694,30 @@ fn write(mut store: Store, mut writer: Writer) {
                     (writer.notify)(LibraryEvent::Changed);
                 }
             }
-            Job::Tracks { paths, reply } => {
-                tracks::run(&mut store, &paths, reply, &writer.notify);
-                if store.published() != published {
-                    (writer.notify)(LibraryEvent::Changed);
-                }
-            }
-            // No scan is running, so no older read of any file is waiting to be stored.
+            // No scan is running: only the adds have older reads waiting to be stored.
             Job::Request(request) => {
-                serve(&mut store, request, &writer.notify);
+                serve(&mut store, request, &writer.notify, &mut writer.adds);
             }
         }
     }
     // The watcher may be waiting for an answer from a job still in the queue: dropping the queue
     // drops the job and its reply, which lets the watcher stop.
-    let Writer { queue, watcher, .. } = writer;
+    let Writer {
+        queue,
+        watcher,
+        adds,
+        ..
+    } = writer;
+    // The adds are told first, so that they read no further file, and joined once the queue is
+    // gone: one may be waiting for an answer from it.
+    adds.stop();
     drop(queue);
     drop(watcher);
+    adds.join();
 }
 
-/// What a request did to files that a running scan may have read before it, and that have no
-/// row to show it.
+/// What a request did to files that a running scan or an add may have read before it, and that
+/// have no row to show it.
 #[derive(Debug)]
 pub(crate) enum Overtaken {
     Nothing,
@@ -706,8 +730,19 @@ pub(crate) enum Overtaken {
     },
 }
 
-/// Does one request.
-pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Overtaken {
+/// Does one request, and tells the adds what it did to files.
+pub(crate) fn serve(
+    store: &mut Store,
+    request: Request,
+    notify: &Notify,
+    adds: &mut Adds,
+) -> Overtaken {
+    let overtaken = handle(store, request, notify, adds);
+    adds.hear(&overtaken);
+    overtaken
+}
+
+fn handle(store: &mut Store, request: Request, notify: &Notify, adds: &mut Adds) -> Overtaken {
     let published = store.published();
     let changed = |store: &Store| {
         if store.published() != published {
@@ -745,6 +780,8 @@ pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Ove
                 tracing::debug!("nobody was waiting for the accepted matches");
             }
         }
+        Request::Tracks { paths, reply } => adds.start(paths, reply),
+        Request::Add(step) => tracks::step(store, step, adds, notify),
         Request::Edit(edit) => {
             store_edit(store, &edit);
             changed(store);

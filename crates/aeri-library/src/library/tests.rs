@@ -496,6 +496,63 @@ async fn edits_sent_during_a_rescan_are_stored_when_the_library_closes_before_it
 }
 
 #[test]
+fn closing_during_an_add_reads_no_further_file_and_stores_none() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let world = crate::testing::World::new();
+    let cores = std::thread::available_parallelism().expect("known").get();
+    let paths: Vec<PathBuf> = (0..cores * 4)
+        .map(|number| world.put("id3v24-multi-artist.mp3", &format!("{number}.mp3")))
+        .collect();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (reading, started) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    on_read_under(&world.music(), {
+        let reads = Arc::clone(&reads);
+        move || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            reading.send(()).ok();
+            // Until the test drops its end.
+            let _gone = released.lock().expect("not poisoned").recv();
+        }
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let jobs = world.library.inner.jobs.clone();
+    let library = world.library.clone();
+    let running = runtime.spawn(async move { library.tracks(paths).await });
+    runtime.block_on(tokio::task::yield_now());
+    started.recv_timeout(PATIENCE).expect("the add reads");
+    // What the drop below sends, sent first so that the writer has stopped the add before a
+    // read goes on.
+    jobs.send(Job::Shutdown).expect("the writer is running");
+    while !jobs.is_closed() {
+        std::thread::yield_now();
+    }
+
+    drop(release);
+    let answered = runtime.block_on(running).expect("joined");
+
+    assert!(
+        matches!(answered, Err(LibraryError::Stopped)),
+        "{answered:?}"
+    );
+    assert!(
+        reads.load(Ordering::SeqCst) <= cores,
+        "{reads:?} files read"
+    );
+    assert_eq!(
+        world
+            .raw()
+            .query_row("SELECT count(*) FROM track", [], |row| row.get::<_, i64>(0))
+            .expect("counted"),
+        0
+    );
+}
+
+#[test]
 fn a_clone_keeps_the_writer_running_until_the_last_handle_goes() {
     let tree = Tree::new();
     let library = Library::open(&tree.database(), silent()).expect("a new database opens");
