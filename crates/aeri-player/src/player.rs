@@ -559,8 +559,9 @@ impl Player {
         .await
     }
 
-    /// Adds `root` to the library and scans it. The library then follows changes
-    /// under it.
+    /// Scans `root`, as [`Library::scan`](aeri_library::Library::scan) does. One that is not
+    /// inside a library folder becomes one, in place of those inside it, and the library follows
+    /// changes under it. One inside a library folder adds no folder.
     ///
     /// # Errors
     ///

@@ -396,6 +396,10 @@ impl Library {
     /// are marked missing and kept, and files already read that have not changed are not opened.
     /// Completes when the scan has been committed.
     ///
+    /// Library folders never overlap. A `root` that is not inside one becomes one, in place of
+    /// those inside it, and the library follows changes under it. One inside a library folder
+    /// is scanned as that part of it, adds no folder, and marks nothing missing outside itself.
+    ///
     /// The library goes on with everything else while it runs: an [`edit`](Self::edit) is stored,
     /// a track is reconnected and a write reports without waiting for the scan. Another scan
     /// waits for it. A result the scan has for a file whose row
