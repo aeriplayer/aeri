@@ -1178,3 +1178,38 @@ fn space_pauses_while_the_view_has_the_focus(app: &mut TestAppContext) {
 
     assert_eq!(harness.sent(), [Command::Play]);
 }
+
+#[gpui_kit::test]
+fn the_keys_move_no_row_of_an_autoplaylist(app: &mut TestAppContext) {
+    let files = [("a.flac", "no-tags.flac"), ("b.flac", "no-tags.flac")];
+    let library = Library::new(&files);
+    let query = aeri_player::Query::parse("", &library.player.fallbacks()).expect("parses");
+    block_on(library.player.create_autoplaylist("auto".to_owned(), query)).expect("made");
+    let state = library.player.subscribe().borrow().clone();
+    let auto = state.playlists.last().expect("the autoplaylist");
+    assert_eq!(auto.len(), 2, "there are rows to move");
+    let auto = auto.id();
+    let (harness, cx) = harness(app, state, SETTINGS);
+    harness
+        .viewed
+        .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(auto)));
+    redraw(cx);
+
+    click(cx, row(2));
+    assert_eq!(harness.selected(cx), [1]);
+    cx.simulate_keystrokes("alt-up");
+
+    assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
+fn the_keys_move_no_track_of_the_library(app: &mut TestAppContext) {
+    let (harness, cx) = selection_harness(app);
+
+    click(cx, row(entry_row(1)));
+    assert_eq!(harness.selected(cx), [1]);
+    cx.simulate_keystrokes("alt-up");
+    cx.simulate_keystrokes("alt-down");
+
+    assert_eq!(harness.sent(), []);
+}

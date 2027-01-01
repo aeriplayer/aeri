@@ -1,16 +1,16 @@
-//! Move or rename: a dialog over the chosen tracks, which takes the action, the format and the
-//! folder, and shows the path the first track would get.
+//! Move or rename: a dialog over the chosen tracks, which takes the action, the format, the
+//! folder and for a conversion the profile, and shows the path the first track would get.
 //!
 //! The player plans all the chosen files each time an input changes, so that the example is what
 //! the preview will show. One plan runs at a time, and the inputs as they are then are planned
-//! next. Preview hands the plan to the [`preview`], which is what moves the files.
+//! next. Preview hands the plan to the [`preview`], which is what moves or makes the files.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aeri_core::{Change, ChangeSet};
-use aeri_player::{FileAction, FilePlan, Job, PlayerError, Snapshot};
+use aeri_player::{ConvertSettings, FileAction, FilePlan, Job, PlayerError, Snapshot};
 use aeri_script::{Fallbacks, Format};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
@@ -41,6 +41,8 @@ pub(crate) struct Host<'a> {
     pub(crate) fallbacks: &'a Fallbacks,
     /// The format the dialog starts with.
     pub(crate) format: &'a SharedString,
+    /// The profiles a conversion is offered, the default one chosen.
+    pub(crate) convert: &'a ConvertSettings,
 }
 
 /// Opens the dialog on the files at `paths`, the first of which is the example.
@@ -121,13 +123,15 @@ enum Kind {
     Rename,
     Move,
     Copy,
+    Convert,
 }
 
 /// In the order of the radio buttons.
-const KINDS: [(Kind, &str); 3] = [
+const KINDS: [(Kind, &str); 4] = [
     (Kind::Rename, "Rename"),
     (Kind::Move, "Move"),
     (Kind::Copy, "Copy"),
+    (Kind::Convert, "Convert"),
 ];
 
 /// What the inputs ask the player to plan.
@@ -146,6 +150,9 @@ struct Relocate {
     kind: Kind,
     format: Entity<InputState>,
     folder: Entity<InputState>,
+    convert: ConvertSettings,
+    /// The name of the profile a conversion uses.
+    profile: SharedString,
     /// What the inputs ask for, or why they ask for nothing.
     request: Result<Request, SharedString>,
     /// The last answer, and what it answers.
@@ -182,6 +189,8 @@ impl Relocate {
             kind: Kind::Rename,
             format,
             folder,
+            convert: host.convert.clone(),
+            profile: host.convert.default_profile().to_owned().into(),
             request: Err(SharedString::default()),
             planned: None,
             planning: None,
@@ -208,6 +217,13 @@ impl Relocate {
             Kind::Move => FileAction::Move { to: folder },
             Kind::Copy => FileAction::Copy {
                 to: folder.ok_or("Give the folder to copy to")?,
+            },
+            Kind::Convert => FileAction::Convert {
+                to: folder.ok_or("Give the folder to convert to")?,
+                converter: self
+                    .convert
+                    .converter(Some(&self.profile))
+                    .ok_or("Choose a profile")?,
             },
         };
         Ok(Request { action, format })
@@ -294,6 +310,33 @@ impl Relocate {
             self.no_folder = None;
             self.changed(cx);
         }
+    }
+
+    fn choose_profile(&mut self, index: usize, cx: &mut Context<Self>) {
+        let name = self.convert.profiles().nth(index).map(str::to_owned);
+        if let Some(name) = name {
+            self.profile = name.into();
+            self.changed(cx);
+        }
+    }
+
+    /// The row of radio buttons that names each profile.
+    fn profiles(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let chosen = self
+            .convert
+            .profiles()
+            .position(|name| *name == *self.profile);
+        let names = self
+            .convert
+            .profiles()
+            .map(|name| SharedString::from(one_line(name)));
+        let group = RadioGroup::horizontal("relocate-profile")
+            .children(names)
+            .selected_index(chosen)
+            .on_click(cx.listener(|dialog, &index: &usize, _, cx| {
+                dialog.choose_profile(index, cx);
+            }));
+        field("profile", "Profile").child(group)
     }
 
     /// Asks for a folder with the system's dialog, and puts it in the folder's box.
@@ -400,6 +443,7 @@ impl Render for Relocate {
                         })),
                 )
         });
+        let profiles = (self.kind == Kind::Convert).then(|| self.profiles(cx));
         // A move with no folder takes each track's library folder.
         let note = (self.kind == Kind::Move)
             .then(|| Label::new(NO_FOLDER).text_color(cx.theme().muted_foreground));
@@ -422,6 +466,7 @@ impl Render for Relocate {
             .flex_col()
             .gap(tokens::SPACE_2)
             .child(action)
+            .children(profiles)
             .child(field("format", "Format").child(div().flex_1().child(Input::new(&self.format))))
             .children(folder)
             .children(note)

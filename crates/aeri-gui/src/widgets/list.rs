@@ -42,19 +42,19 @@ pub(crate) enum Layout {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri_list, no_json)]
-struct First;
+pub(crate) struct First;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri_list, no_json)]
-struct Last;
+pub(crate) struct Last;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri_list, no_json)]
-struct PageUp;
+pub(crate) struct PageUp;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri_list, no_json)]
-struct PageDown;
+pub(crate) struct PageDown;
 
 /// The keys every list has, whether or not `keys.toml` names them. Bind them after the keys of
 /// the `global` context and before those of a list's own, so that they win over the first and
