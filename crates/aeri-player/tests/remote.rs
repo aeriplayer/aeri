@@ -4,7 +4,7 @@
 mod tests {
     #[cfg(target_os = "linux")]
     use std::ffi::OsStr;
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
     use std::num::NonZeroUsize;
     #[cfg(target_os = "linux")]
     use std::os::unix::ffi::OsStrExt as _;
@@ -949,6 +949,33 @@ mod tests {
 
         assert!(matches!(reached, Reached::There(())), "{reached:?}");
         server.join().expect("no panic");
+    }
+
+    // macOS fails a write with this while the other end is still closing, which the test
+    // above meets only now and then.
+    #[test]
+    fn a_request_that_finds_the_connection_closing_is_asked_again() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let _held = hold_the_lock(&database);
+        let mut asked = 0;
+
+        let reached = open_or_hand_over(
+            || open_plainly(&database),
+            || {
+                asked += 1;
+                if asked == 1 {
+                    return Err(RemoteError::Socket {
+                        socket: socket(&database),
+                        source: ErrorKind::NotConnected.into(),
+                    });
+                }
+                Ok(())
+            },
+        )
+        .expect("it gets there");
+
+        assert!(matches!(reached, Reached::There(())), "{reached:?}");
     }
 
     #[test]

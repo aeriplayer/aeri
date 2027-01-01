@@ -78,7 +78,11 @@ fn unanswered(error: &RemoteError) -> bool {
         RemoteError::NotRunning(_) => true,
         RemoteError::Socket { source, .. } => matches!(
             source.kind(),
-            ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+            ErrorKind::UnexpectedEof
+                | ErrorKind::BrokenPipe
+                | ErrorKind::ConnectionReset
+                // A write on macOS while the other end is still closing.
+                | ErrorKind::NotConnected
         ),
         _ => false,
     }
