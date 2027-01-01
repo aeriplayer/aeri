@@ -545,7 +545,7 @@ async fn next_key(pressed: &mut Option<mpsc::UnboundedReceiver<KeyEvent>>) -> Op
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader};
-    use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
     use aeri_core::{Source, Transport};
@@ -718,7 +718,6 @@ mod tests {
     struct Playing {
         process: Child,
         directory: tempfile::TempDir,
-        _said: BufReader<ChildStdout>,
     }
 
     impl Playing {
@@ -735,21 +734,26 @@ mod tests {
                 .stdout(Stdio::piped())
                 .spawn()
                 .expect("started");
-            let mut said = BufReader::new(process.stdout.take().expect("piped"));
-            let mut line = String::new();
-            while !line.contains("sine") {
-                line.clear();
-                assert_ne!(
-                    said.read_line(&mut line).expect("read"),
-                    0,
-                    "it ended early"
-                );
-            }
-            Self {
-                process,
-                directory,
-                _said: said,
-            }
+            let said = BufReader::new(process.stdout.take().expect("piped"));
+            let playing = Self { process, directory };
+            // Read on a thread of its own, so that one that says nothing fails the test. It goes
+            // on reading, so that what is said later has somewhere to go.
+            let (lines, said_lines) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("test-reader".into())
+                .spawn(move || {
+                    for line in said.lines().map_while(Result::ok) {
+                        // Nobody listens once it has said what it plays.
+                        let _ = lines.send(line);
+                    }
+                })
+                .expect("the thread starts");
+            while !said_lines
+                .recv_timeout(Duration::from_secs(10))
+                .expect("it says what it plays")
+                .contains("sine")
+            {}
+            playing
         }
 
         fn interrupt(&self) {
