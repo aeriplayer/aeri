@@ -415,6 +415,14 @@ fn play_next_puts_a_nodes_tracks_ahead_of_the_queue_each_time(app: &mut TestAppC
 /// The tree between two buttons, with a `keys.toml` that names none of its keys, and a session
 /// with playlists.
 fn keyboard(app: &TestAppContext) -> (Rig, Entity<LibraryTree>, &mut VisualTestContext) {
+    keyboard_as_high_as(app, 8.0)
+}
+
+/// [`keyboard`], with the tree `rows` rows high.
+fn keyboard_as_high_as(
+    app: &TestAppContext,
+    rows: f32,
+) -> (Rig, Entity<LibraryTree>, &mut VisualTestContext) {
     let rig = browse_rig(app);
     let (state, _) = playlists();
     app.update(|cx| rig.session.update(cx, |session, _| *session = state));
@@ -437,7 +445,7 @@ fn keyboard(app: &TestAppContext) -> (Rig, Entity<LibraryTree>, &mut VisualTestC
             Between {
                 view,
                 focus,
-                height: Rc::new(Cell::new(8.0)),
+                height: Rc::new(Cell::new(rows)),
             }
         })
     });
@@ -502,6 +510,23 @@ fn tab_reaches_the_tree_once_and_the_first_arrow_chooses(app: &TestAppContext) {
     press(cx, "pageup");
     assert_eq!(chosen(cx, &view).expect("one"), ["Cher"]);
     assert_eq!(rig.sent(), [], "moving plays nothing");
+}
+
+#[gpui_kit::test]
+fn the_frame_is_on_the_current_node_and_the_tree_scrolls_to_it(app: &TestAppContext) {
+    let (_, view, cx) = keyboard_as_high_as(app, 2.0);
+    // A list under a button, so its first row is where column titles would be.
+    let (first, second) = (Some(-1.0), Some(0.0));
+
+    press(cx, "tab tab");
+    assert_eq!(marked_row(cx), first);
+    press(cx, "down");
+    assert_eq!(marked_row(cx), second);
+    press(cx, "end");
+    assert_eq!(current(cx, &view), ["Nails"]);
+    assert_eq!(marked_row(cx), second, "scrolled down to it");
+    press(cx, "home");
+    assert_eq!(marked_row(cx), first, "and back up");
 }
 
 #[gpui_kit::test]
