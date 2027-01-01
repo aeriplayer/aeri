@@ -587,18 +587,8 @@ mod control {
         let (sender, mut queue) = queue();
         let (reply, _receiver) = oneshot::channel();
         let (scan, _scan_reply) = scan_job();
-        let (tracks, _tracks_reply) = oneshot::channel();
         let edit = |entry| Request::Edit(Edit::SetQueue(vec![StoredItem::Entry(entry)]));
-        for job in [
-            edit(1).into(),
-            scan,
-            Job::Tracks {
-                paths: Vec::new(),
-                reply: tracks,
-            },
-            edit(2).into(),
-            Job::Shutdown,
-        ] {
+        for job in [edit(1).into(), scan, edit(2).into(), Job::Shutdown] {
             sender.send(job).expect("queued");
         }
 
@@ -1169,69 +1159,11 @@ async fn a_scan_counts_every_file_it_looks_at_once() {
 
 /// What the writer does between two batches of a scan, held part-way.
 mod during {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::mpsc::{Receiver, Sender, channel};
-
-    use aeri_core::{ChangeSet, FieldName, FileChange, Tags};
+    use aeri_core::{ChangeSet, FileChange};
 
     use super::*;
-    use crate::testing::World;
-    use crate::{Edit, read_track};
-
-    const PATIENCE: Duration = Duration::from_secs(30);
-
-    /// A scan held at the second file it reads, with the first read and not yet handed over.
-    struct Held {
-        first: Receiver<PathBuf>,
-        _release: Sender<()>,
-    }
-
-    impl Held {
-        /// Holds with the second file open. To be called before the scan starts.
-        fn under(folder: &Path) -> Self {
-            let (held, watch) = Self::watching();
-            crate::hooks::on_read_under(folder, watch);
-            held
-        }
-
-        /// Holds before the second file is opened. To be called before the scan starts.
-        fn opening(folder: &Path) -> Self {
-            let (held, watch) = Self::watching();
-            crate::testing::on_open_under(folder, watch);
-            held
-        }
-
-        fn watching() -> (Self, impl Fn(&Path) + Send + Sync + 'static) {
-            let (first, at_first) = channel();
-            let (release, released) = channel::<()>();
-            let released = Mutex::new(released);
-            let reads = AtomicUsize::new(0);
-            let read = Mutex::new(PathBuf::new());
-            let watch = move |path: &Path| {
-                match reads.fetch_add(1, Ordering::SeqCst) {
-                    0 => path.clone_into(&mut read.lock().expect("not poisoned")),
-                    1 => {
-                        let read = read.lock().expect("not poisoned").clone();
-                        first.send(read).expect("the test listens");
-                        // Until the test drops its end.
-                        let _gone = released.lock().expect("not poisoned").recv();
-                    }
-                    _ => {}
-                }
-            };
-            let held = Self {
-                first: at_first,
-                _release: release,
-            };
-            (held, watch)
-        }
-
-        /// The file that was read before the scan stopped where it is.
-        fn first(&self) -> PathBuf {
-            self.first.recv_timeout(PATIENCE).expect("the scan reads")
-        }
-    }
+    use crate::Edit;
+    use crate::testing::{Held, PATIENCE, World, move_file, session, title, write_new_title};
 
     /// A scan of the music folder, sent to the writer.
     async fn start(world: &World) -> tokio::task::JoinHandle<Result<ScanReport, LibraryError>> {
@@ -1243,20 +1175,6 @@ mod during {
         running
     }
 
-    /// Everything stored, which the writer answers only once it gets to the question.
-    fn session(world: &World) -> crate::Session {
-        let library = world.library.clone();
-        let (answer, answered) = channel();
-        thread::Builder::new()
-            .name("test-session".into())
-            .spawn(move || answer.send(library.session()))
-            .expect("the thread starts");
-        answered
-            .recv_timeout(PATIENCE)
-            .expect("the writer answers while the scan is held")
-            .expect("it loads")
-    }
-
     async fn finished(
         running: tokio::task::JoinHandle<Result<ScanReport, LibraryError>>,
     ) -> ScanReport {
@@ -1265,33 +1183,6 @@ mod during {
             .expect("the scan ends")
             .expect("joined")
             .expect("it scans")
-    }
-
-    fn title(world: &World, path: &Path) -> Option<String> {
-        world
-            .snapshot()
-            .iter()
-            .find(|track| track.source == aeri_core::Source::File(path.to_owned()))
-            .expect("the track is there")
-            .tags
-            .title()
-            .map(str::to_owned)
-    }
-
-    fn retitled(path: &Path) -> Arc<ChangeSet> {
-        let before = read_track(path).expect("it reads").track.tags;
-        let after: Tags = std::iter::once((FieldName::from("TITLE"), Arc::from("New"))).collect();
-        let stamp = FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("timed");
-        let change = FileChange::tags(path.to_owned(), stamp, before, after).expect("they differ");
-        Arc::new(ChangeSet::new([change]).expect("one change"))
-    }
-
-    async fn write_new_title(world: &World, path: &Path) {
-        let report = tokio::time::timeout(PATIENCE, world.library.apply(retitled(path)))
-            .await
-            .expect("the write reports while the scan is held")
-            .expect("the library runs");
-        assert_eq!(report.applied.len(), 1, "{report:?}");
     }
 
     fn files(world: &World, names: &[&str]) {
@@ -1487,19 +1378,6 @@ mod during {
 
         assert_eq!(title(&world, &moved).as_deref(), Some("New"));
         assert_eq!(world.snapshot().len(), 2);
-    }
-
-    /// Moves `from` to `to` with the scan held.
-    async fn move_file(world: &World, from: &Path, to: &Path) {
-        let stamp = FileStamp::of(&fs_err::metadata(from).expect("it is there")).expect("timed");
-        let change =
-            FileChange::moved(from.to_owned(), stamp, to.to_owned()).expect("another path");
-        let changes = Arc::new(ChangeSet::new([change]).expect("one change"));
-        let applied = tokio::time::timeout(PATIENCE, world.library.apply(changes))
-            .await
-            .expect("the move reports while the scan is held")
-            .expect("the library runs");
-        assert_eq!(applied.applied.len(), 1, "{applied:?}");
     }
 
     #[tokio::test]

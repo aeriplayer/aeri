@@ -392,6 +392,7 @@ pub(crate) fn keyed<V: TrackRows>(
                     jobs: &models.jobs,
                     fallbacks: &models.fallbacks,
                     format: &models.settings.read(cx).running.files_format.clone().into(),
+                    convert: &models.settings.read(cx).running.convert.clone(),
                 };
                 relocate::open(files, &host, window, cx);
             }

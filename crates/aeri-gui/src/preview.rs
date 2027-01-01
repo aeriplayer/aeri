@@ -1,18 +1,21 @@
-//! The preview of a change set: each file and each changed field, before and after, which the
-//! user accepts or cancels. Nothing in the GUI writes to a file by another way. Files the check
-//! says cannot be written block it until the user leaves them out, which checks the rest again.
-//! While the change set is checked and written, the preview says how far along that is, and a write
-//! can be stopped. A file that a move's plan found no destination for is shown with why, and
-//! blocks it in the same way. The preview calls what accepting it does by its [`Action`].
+//! The preview of a change set: each file and each changed field, before and after, or where a
+//! copy of it goes and how it is made, which the user accepts or cancels. Nothing in the GUI writes
+//! to a file by another way. Files the check says cannot be written block it until the user leaves
+//! them out, which checks the rest again. While the change set is checked and written, the preview
+//! says how far along that is, and a write can be stopped. A file that a move's plan found no
+//! destination for is shown with why, and blocks it in the same way. The preview calls what
+//! accepting it does by its [`Action`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use aeri_core::{Change, ChangeSet, FileChange, FolderNote, StayingFile, TagChange, Tally};
+use aeri_core::{
+    Change, ChangeSet, FileChange, FolderNote, StayingFile, StreamSpec, TagChange, Tally,
+};
 use aeri_player::{
     ApplyError, ApplyReport, CheckReport, Checked, FileAction, FilePlan, Job, JobKind, PlayerError,
-    Unplaced,
+    StreamChange, Unplaced,
 };
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
@@ -813,6 +816,14 @@ fn leave_out_label(tally: Tally) -> String {
     format!("Leave out {}", files_and_folders(tally))
 }
 
+/// What a conversion wrote, `copied` of the `files` being ones it took unchanged.
+fn with_copies(files: usize, copied: usize) -> String {
+    match files.saturating_sub(copied) {
+        0 => format!("{} copied", counted(copied, "file")),
+        converted => format!("{} converted, {copied} copied", counted(converted, "file")),
+    }
+}
+
 fn written(action: Action, tally: Tally) -> String {
     let (_, done) = action.verbs();
     let folders = || format!("{} renamed", counted(tally.folders, "folder"));
@@ -822,6 +833,29 @@ fn written(action: Action, tally: Tally) -> String {
         Tally { files: 0, .. } => folders(),
         Tally { .. } => format!("{} and {}", files(), folders()),
     }
+}
+
+/// What a conversion says of the files it could neither convert nor copy.
+fn not_converted(conversions: usize, copies: usize) -> String {
+    let parts: Vec<String> = [(conversions, "converted"), (copies, "copied")]
+        .into_iter()
+        .filter(|&(files, _)| files > 0)
+        .map(|(files, done)| format!("{} could not be {done}", counted(files, "file")))
+        .collect();
+    parts.join(" and ")
+}
+
+/// A converted copy whose sample rate or channels are not the original's.
+fn stream_change(StreamChange { from, to, .. }: StreamChange) -> String {
+    let shape = |spec: StreamSpec| {
+        let channels = counted(spec.channels.get().into(), "channel");
+        format!("{} Hz, {channels}", spec.sample_rate.get())
+    };
+    format!(
+        "the copy has {}; the original has {}",
+        shape(to),
+        shape(from)
+    )
 }
 
 fn warning(other_links: u64) -> String {
@@ -916,16 +950,26 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
     let path = Row::File(one_line(&file.path().display().to_string()).into());
     let rows: Vec<Row> = match file.change() {
         Change::Tags(change) => field_rows(change).collect(),
-        Change::Move { to }
-        | Change::Copy { to }
-        | Change::CopyUnchanged { to }
-        | Change::Convert { to, .. }
-        | Change::FolderName { to, .. } => {
-            vec![Row::To(one_line(&to.display().to_string()).into())]
+        Change::Move { to } | Change::Copy { to } | Change::FolderName { to, .. } => {
+            vec![to_row(to)]
+        }
+        Change::CopyUnchanged { to } => {
+            vec![
+                to_row(to),
+                Row::Note(Tone::Plain, "copied unchanged".into()),
+            ]
+        }
+        Change::Convert { to, conversion } => {
+            let how = format!("converted to {}", conversion.converter.codec().name());
+            vec![to_row(to), Row::Note(Tone::Plain, how.into())]
         }
         Change::Trash => vec![Row::To("Trash".into())],
     };
     std::iter::once(path).chain(rows)
+}
+
+fn to_row(to: &Path) -> Row {
+    Row::To(one_line(&to.display().to_string()).into())
 }
 
 fn field_rows(change: &TagChange) -> impl Iterator<Item = Row> {
@@ -947,18 +991,49 @@ fn field_rows(change: &TagChange) -> impl Iterator<Item = Row> {
 }
 
 /// How far the write got: the count, the file it stopped at, and the files it never reached. A
-/// write that was stopped names the files written too: no failed file marks where it got to.
+/// write that was stopped names the files written too: no failed file marks where it got to. A
+/// conversion goes on past a file that fails, and names each, then each copy that has another
+/// sample rate or channels than its original.
 fn report_rows(action: Action, changes: &ChangeSet, report: &ApplyReport) -> Vec<Row> {
     let path = |path: &Path| Row::File(one_line(&path.display().to_string()).into());
+    // The files a conversion takes as they are, which are told from the converted.
+    let unchanged: HashSet<&Path> = changes
+        .files()
+        .iter()
+        .filter(|file| matches!(file.change(), Change::CopyUnchanged { .. }))
+        .map(FileChange::path)
+        .collect();
     let applied = report.applied.iter().map(|file| &*file.path);
-    let written = written(action, changes.tally_of(applied)).into();
-    let mut rows = vec![Row::Note(Tone::Plain, written)];
+    let copied = applied.clone().filter(|path| unchanged.contains(path));
+    let tally = changes.tally_of(applied);
+    let summary = match copied.count() {
+        0 => written(action, tally),
+        copied => with_copies(tally.files, copied),
+    };
+    let mut rows = vec![Row::Note(Tone::Plain, summary.into())];
     if report.failed.is_none() && !report.not_attempted.is_empty() {
         rows.extend(report.applied.iter().map(|file| path(&file.path)));
     }
     if let Some(failed) = &report.failed {
         rows.push(path(&failed.path));
         rows.extend(reasons(&failed.error));
+    }
+    if !report.unconverted.is_empty() {
+        let failed = report.unconverted.iter();
+        let uncopied = failed.filter(|failed| unchanged.contains(&*failed.path));
+        let uncopied = uncopied.count();
+        let why = not_converted(report.unconverted.len() - uncopied, uncopied);
+        rows.push(Row::Note(Tone::Error, why.into()));
+        for failed in &report.unconverted {
+            rows.push(path(&failed.path));
+            rows.extend(reasons(&failed.error));
+        }
+    }
+    for applied in &report.applied {
+        if let Some(change) = applied.stream_change {
+            rows.push(path(&applied.path));
+            rows.push(Row::Note(Tone::Warning, stream_change(change).into()));
+        }
     }
     if !report.not_attempted.is_empty() {
         rows.push(Row::Note(Tone::Plain, "Not attempted:".into()));

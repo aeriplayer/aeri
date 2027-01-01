@@ -4,6 +4,7 @@
 //! widget asks of it is recorded instead of carried out.
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -118,6 +119,31 @@ impl Library {
     ) -> Self {
         Self::over(files, |sink, database| {
             Player::with_fake_sink_opening(sink, 7, database, open)
+        })
+    }
+
+    /// As [`new`](Self::new), with a player whose conversion profiles are `profiles`, the first
+    /// the default one. Each is a name, an extension, and a shell script that gets the file to
+    /// convert as `$1` and the copy to make as `$2`, in a folder beside the library.
+    pub(crate) fn converting(files: &[(&str, &str)], profiles: &[(&str, &str, String)]) -> Self {
+        Self::over(files, |sink, database| {
+            let beside = database.parent().expect("a folder");
+            let default = profiles.first().expect("a profile").0;
+            let mut text = format!("[convert]\nprofile = {default:?}\n");
+            for (name, extension, script) in profiles {
+                let file = beside.join(format!("{name}.sh"));
+                fs_err::write(&file, script).expect("the script is written");
+                // Writing to a String cannot fail.
+                let _ = write!(
+                    text,
+                    "[convert.profiles.{name:?}]\nextension = {extension:?}\n\
+                     command = [\"sh\", '{}', \"{{in}}\", \"{{out}}\"]\n",
+                    file.display()
+                );
+            }
+            let settings = beside.join("config.toml");
+            fs_err::write(&settings, text).expect("the settings are written");
+            Player::with_fake_sink_and_settings(sink, 7, database, &settings)
         })
     }
 
