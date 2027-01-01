@@ -23,7 +23,7 @@
 //!
 //! Each call of [`Library::tracks`] has a thread, `aeri-library-add`, which reads the files on a
 //! pool of its own, so that no add waits for another or for the scan's pool. It asks the writer
-//! for the rows, and hands it what it read, as [`tracks`](crate::tracks) tells. The writer never
+//! for the rows, and hands it what it read, as [`tracks`] tells. The writer never
 //! waits on it but when it closes: it then stops the adds and joins them.
 
 use std::collections::VecDeque;
