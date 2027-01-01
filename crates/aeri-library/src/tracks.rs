@@ -17,11 +17,12 @@ use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::thread::{self, JoinHandle};
 
-use aeri_core::{Source, Stopper, Track, caught};
+use aeri_core::{Moves, Source, Stopper, Track, caught};
 use rayon::prelude::{
     IntoParallelRefIterator as _, IntoParallelRefMutIterator as _, ParallelIterator as _,
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
+use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::LibraryError;
@@ -393,10 +394,8 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
 /// The files `paths` name, each once, with the rows they have.
 fn look(store: &Store, mut paths: Vec<PathBuf>) -> rusqlite::Result<Lookup> {
     for path in &mut paths {
-        if let Some(to) = reconnect::moved_to(&store.connection, &store.moves, path)?
-            && !path.exists()
-        {
-            *path = to.to_owned();
+        if let Some(to) = since_moved(&store.connection, &store.moves, path)? {
+            *path = to;
         }
     }
     let mut rows = scan::Rows::prepare(&store.connection)?;
@@ -420,6 +419,17 @@ fn look(store: &Store, mut paths: Vec<PathBuf>) -> rusqlite::Result<Lookup> {
         order.push(at);
     }
     Ok(Lookup { files, order })
+}
+
+/// Where the track that was at `path` is now, when it has moved and left no file there.
+fn since_moved(
+    connection: &Connection,
+    moves: &Moves,
+    path: &Path,
+) -> rusqlite::Result<Option<PathBuf>> {
+    Ok(reconnect::moved_to(connection, moves, path)?
+        .filter(|_| !path.exists())
+        .map(Path::to_owned))
 }
 
 /// A track for each file, in order. A file that cannot be read keeps the row it has, as in a
@@ -455,8 +465,10 @@ fn keep(
                 Content::Unread => (None, None),
             };
             let moves = meanwhile.moves.get(since..).unwrap_or_default();
-            // Where the file is now, which is where its track is.
+            // Where the file is now, which is where its track is: aeri moved it, or its track
+            // was reconnected meanwhile.
             let at = scan::followed(&path, opened, moves).unwrap_or_else(|| path.clone());
+            let at = since_moved(&transaction, &store.moves, &at)?.unwrap_or(at);
             let newer = if let Some(found) = found {
                 let mut planned = Planned {
                     path,

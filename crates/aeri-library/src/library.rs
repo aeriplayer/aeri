@@ -2,8 +2,9 @@
 //!
 //! The connection is opened, configured and migrated on the caller's thread, then moved to the
 //! writer, `aeri-library-writer`, which owns every write. While it applies a scan's batches it
-//! does every [`Request`] between two of them; another scan waits until the scan ends. Jobs arrive on an unbounded channel, so
-//! dropping a handle can always send `Shutdown`, and dropping the last handle joins the thread.
+//! does every [`Request`] between two of them; another scan waits until the scan ends. Jobs
+//! arrive on an unbounded channel, so dropping a handle can always send `Shutdown`, and dropping
+//! the last handle joins the thread.
 //! Snapshots go out on a `watch` channel whose only sender is the writer.
 //!
 //! Change sets are checked and written on a second thread, `aeri-library-apply`. It reads each

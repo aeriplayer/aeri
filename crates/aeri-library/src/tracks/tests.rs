@@ -730,4 +730,30 @@ mod during {
         assert_eq!(tracks[0].tags.title(), Some("Duet"));
         assert!(stored_with_its_stamp(&world, &path));
     }
+
+    #[tokio::test]
+    async fn a_track_reconnected_during_an_add_is_the_one_added_by_its_old_path() {
+        let world = World::new();
+        let old = song(&world, "old.mp3");
+        added(add(&world, vec![old.clone()]).await).await;
+        let new = world.music().join("new.mp3");
+        fs_err::rename(&old, &new).expect("renamed");
+        let outside = world.directory.path().join("outside");
+        fs_err::create_dir(&outside).expect("made");
+        let other = fs_err::canonicalize(&outside).expect("there").join("b.mp3");
+        fs_err::copy(&new, &other).expect("copied");
+        let held = Held::at_first_read(other.parent().expect("a folder"));
+        let running = add(&world, vec![old.clone(), other]).await;
+        held.first();
+
+        timeout(PATIENCE, world.library.reconnect(old, new.clone()))
+            .await
+            .expect("it is reconnected while the add is held")
+            .expect("it reconnects");
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(new));
+        assert_eq!(rows(&world), 2);
+    }
 }
