@@ -165,8 +165,8 @@ impl Library<'_> {
                     there.push(row);
                 }
             }
-            // Nothing can match: the tags, a query per row and field, are not read.
-            if gone.is_empty() || there.is_empty() {
+            // Nothing can match, so the tags, a query per row and field, are not read.
+            if gone.is_empty() {
                 continue;
             }
             for (track, file) in pairs(&self.sides(&gone)?, &self.sides(&there)?) {

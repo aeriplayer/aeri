@@ -208,10 +208,19 @@ impl Adds {
         }
     }
 
-    /// Forgets what an add that has ended was told.
-    fn end(&mut self, add: u64) {
+    /// Takes what an add has been told so far, to store by. It is told no more unless this is
+    /// given back.
+    fn take_meanwhile(&mut self, add: u64) -> Meanwhile {
+        self.running
+            .get_mut(&add)
+            .and_then(|adding| adding.meanwhile.take())
+            .unwrap_or_default()
+    }
+
+    /// Gives an add with parts still to store what was taken from it.
+    fn give_back(&mut self, add: u64, meanwhile: Meanwhile) {
         if let Some(adding) = self.running.get_mut(&add) {
-            adding.meanwhile = None;
+            adding.meanwhile = Some(meanwhile);
         }
     }
 
@@ -455,19 +464,13 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
             answer,
         } => {
             let earlier = progress.changed;
-            let mut unheard = Meanwhile::default();
-            let meanwhile = adds
-                .running
-                .get_mut(&add)
-                .and_then(|adding| adding.meanwhile.as_mut())
-                .unwrap_or(&mut unheard);
+            let mut meanwhile = adds.take_meanwhile(add);
             let result =
-                keep(store, files, progress, meanwhile).map_err(|source| store.error(source));
-            if result.is_err() {
-                adds.end(add);
-                if earlier {
-                    show_stored(store, notify);
-                }
+                keep(store, files, progress, &mut meanwhile).map_err(|source| store.error(source));
+            if result.is_ok() {
+                adds.give_back(add, meanwhile);
+            } else if earlier {
+                show_stored(store, notify);
             }
             if answer.send(result).is_err() {
                 tracing::debug!("the add had already ended");
@@ -478,17 +481,11 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
             progress,
             answer,
         } => {
-            let unheard = Meanwhile::default();
-            let meanwhile = adds
-                .running
-                .get(&add)
-                .and_then(|adding| adding.meanwhile.as_ref())
-                .unwrap_or(&unheard);
+            let meanwhile = adds.take_meanwhile(add);
             let published = store.published();
             let changed = progress.changed;
             let result =
-                finish(store, progress, meanwhile, notify).map_err(|source| store.error(source));
-            adds.end(add);
+                finish(store, progress, &meanwhile, notify).map_err(|source| store.error(source));
             if store.published() != published {
                 notify(LibraryEvent::Changed);
             } else if changed && result.is_err() {

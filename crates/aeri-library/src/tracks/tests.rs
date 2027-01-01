@@ -435,10 +435,10 @@ mod during {
     use super::{missing_flag, rows};
     use crate::scan::CHUNK;
     use crate::testing::{
-        Held, PATIENCE, World, move_file, on_open_under, on_read_under, session, title, trash_file,
-        write_new_title,
+        Held, PATIENCE, World, arrived_change, move_file, on_open_under, on_read_under, session,
+        title, trash_file, write_new_title,
     };
-    use crate::{Edit, LibraryError};
+    use crate::{Edit, Library, LibraryError, LibraryEvent};
 
     type Added = JoinHandle<Result<Vec<Arc<Track>>, LibraryError>>;
 
@@ -1074,6 +1074,33 @@ mod during {
             "{result:?}"
         );
         assert_eq!(sources(&world), [Source::File(path)]);
+    }
+
+    #[tokio::test]
+    async fn an_add_that_fails_having_stored_nothing_announces_no_change() {
+        let directory = tempfile::tempdir().expect("the temporary directory is created");
+        let (events, mut heard) = tokio::sync::mpsc::unbounded_channel::<LibraryEvent>();
+        let library =
+            Library::open(&directory.path().join("library.db"), events).expect("it opens");
+        fs_err::create_dir(directory.path().join("music")).expect("made");
+        let world = World { directory, library };
+        let (old, copy) = (song(&world, "old.mp3"), song(&world, "copy.mp3"));
+        added(add(&world, vec![old.clone(), copy.clone()]).await).await;
+        fs_err::remove_file(&old).expect("removed");
+        refuse(&world, "UPDATE OF path ON track");
+        while heard.try_recv().is_ok() {}
+
+        // The copy is stored already: all that is left to do is to reconnect onto it.
+        let result = timeout(PATIENCE, add(&world, vec![copy]).await)
+            .await
+            .expect("the add ends")
+            .expect("joined");
+
+        assert!(
+            matches!(result, Err(LibraryError::Database { .. })),
+            "{result:?}"
+        );
+        assert_eq!(arrived_change(&mut heard), None);
     }
 
     #[tokio::test]
