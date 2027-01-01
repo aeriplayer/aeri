@@ -14,10 +14,10 @@ use crate::actions::{
 use crate::commands::Command;
 use crate::models::{Models, Request, Requests};
 use crate::tag_editor;
-use crate::widgets::list;
 use crate::widgets::playlist;
 use crate::widgets::track_rows::{self, CONTEXT as PLAYLIST_CONTEXT};
 use crate::widgets::transport::play_command;
+use crate::widgets::{library_tree, list};
 
 mod dialog;
 
@@ -122,6 +122,7 @@ pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     // of bindings that match equally deep, GPUI takes the one bound last.
     cx.bind_keys(others.into_iter().map(|(_, bound)| bound));
     cx.bind_keys(list::bindings());
+    cx.bind_keys(library_tree::bindings());
     cx.bind_keys(track_rows::bindings());
     cx.bind_keys(playlist::column_bindings());
     cx.bind_keys(own.into_iter().map(|(_, bound)| bound));

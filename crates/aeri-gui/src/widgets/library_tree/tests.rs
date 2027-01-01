@@ -1,20 +1,25 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aeri_script::Fallbacks;
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-    VisualTestContext, point, px,
+    VisualTestContext, WindowOptions, point, px,
 };
+use serde_json::Value;
 
 use super::{LibraryTree, arrow};
 use crate::browse::Part;
 use crate::commands::Command;
 use crate::testing::{
-    Rig, add_to_playlist, browse_rig, pick_from_menu, playlists, queue_and_one_put_ahead, redraw,
+    Rig, add_to_playlist, browse_rig, click, of_role, opened, pick_from_menu, playlists,
+    queue_and_one_put_ahead, redraw, reported_focus, tree,
 };
 use crate::tokens;
 use crate::widget::Widget as _;
 use crate::widgets::add_to::Destination;
+use crate::widgets::list::tests::{Between, SPARSE_KEYS, button_focused, keys, marked_row};
 
 fn harness(app: &mut TestAppContext) -> (Rig, Entity<LibraryTree>, &mut VisualTestContext) {
     let rig = browse_rig(app);
@@ -403,4 +408,273 @@ fn play_next_puts_a_nodes_tracks_ahead_of_the_queue_each_time(app: &mut TestAppC
         })
         .collect();
     assert_eq!(places, [(1, Some(one[0].id)), (1, Some(two[0].id))]);
+}
+
+/// The tree between two buttons, with a `keys.toml` that names none of its keys, and a session
+/// with playlists.
+fn keyboard(app: &TestAppContext) -> (Rig, Entity<LibraryTree>, &mut VisualTestContext) {
+    keyboard_as_high_as(app, 8.0)
+}
+
+/// [`keyboard`], with the tree `rows` rows high.
+fn keyboard_as_high_as(
+    app: &TestAppContext,
+    rows: f32,
+) -> (Rig, Entity<LibraryTree>, &mut VisualTestContext) {
+    let rig = browse_rig(app);
+    let (state, _) = playlists();
+    app.update(|cx| rig.session.update(cx, |session, _| *session = state));
+    let keymap =
+        aeri_layout::Keymap::parse(SPARSE_KEYS, &crate::actions::ids(), &crate::keys::CONTEXTS)
+            .expect("the keys parse");
+    app.update(|cx| crate::keys::bind(&keymap, cx).expect("they are spelled right"));
+    let view = Rc::new(RefCell::new(None));
+    let (held, models) = (Rc::clone(&view), rig.models.clone());
+    let window = opened(app, WindowOptions::default(), move |window, cx| {
+        let table: toml::Table = "levels = ['{albumartist}', '{album}']"
+            .parse()
+            .expect("TOML");
+        let levels = LibraryTree::settings(&table, &Fallbacks::default()).expect("settings read");
+        let view = cx.new(|cx| LibraryTree::new(levels, &models, window, cx));
+        *held.borrow_mut() = Some(view.clone());
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Between {
+                view,
+                focus,
+                height: Rc::new(Cell::new(rows)),
+            }
+        })
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    redraw(cx);
+    let view = view.borrow().clone().expect("built");
+    (rig, view, cx)
+}
+
+/// Presses `strokes`, letting what each one starts finish.
+fn press(cx: &mut VisualTestContext, strokes: &str) {
+    keys(cx, strokes);
+    cx.run_until_parked();
+    redraw(cx);
+}
+
+fn current(cx: &VisualTestContext, view: &Entity<LibraryTree>) -> Vec<String> {
+    cx.read_entity(view, |view, _| {
+        view.current_node().map_or_else(Vec::new, |node| {
+            node.path.iter().map(ToString::to_string).collect()
+        })
+    })
+}
+
+fn chosen(cx: &VisualTestContext, view: &Entity<LibraryTree>) -> Option<Vec<String>> {
+    cx.read_entity(view, |view, _| {
+        view.chosen
+            .as_ref()
+            .map(|path| path.iter().map(ToString::to_string).collect())
+    })
+}
+
+fn chosen_tracks(cx: &VisualTestContext, rig: &Rig) -> Option<usize> {
+    cx.read_entity(&rig.browse, |browse, _| browse.chosen().map(|t| t.len()))
+}
+
+#[gpui_kit::test]
+fn tab_reaches_the_tree_once_and_the_first_arrow_chooses(app: &TestAppContext) {
+    let (rig, view, cx) = keyboard(app);
+
+    press(cx, "tab tab");
+    assert!(marked_row(cx).is_some(), "the current node shows");
+    assert_eq!(current(cx, &view), ["Cher"]);
+    assert_eq!(chosen(cx, &view), None);
+    assert_eq!(chosen_tracks(cx, &rig), None);
+    press(cx, "tab");
+    assert!(button_focused(cx, "after"), "one stop for all its nodes");
+    press(cx, "shift-tab");
+    assert_eq!(chosen(cx, &view), None);
+
+    press(cx, "down");
+    assert_eq!(chosen(cx, &view).expect("one"), ["Mötley Crüe"]);
+    assert_eq!(chosen_tracks(cx, &rig), Some(2));
+    press(cx, "up");
+    assert_eq!(chosen(cx, &view).expect("one"), ["Cher"]);
+    press(cx, "end");
+    assert_eq!(chosen(cx, &view).expect("one"), ["Nails"]);
+    press(cx, "home");
+    assert_eq!(chosen(cx, &view).expect("one"), ["Cher"]);
+    press(cx, "pagedown");
+    assert_eq!(chosen(cx, &view).expect("one"), ["Nails"]);
+    press(cx, "pageup");
+    assert_eq!(chosen(cx, &view).expect("one"), ["Cher"]);
+    assert_eq!(rig.sent(), [], "moving plays nothing");
+}
+
+#[gpui_kit::test]
+fn the_frame_is_on_the_current_node_and_the_tree_scrolls_to_it(app: &TestAppContext) {
+    let (_, view, cx) = keyboard_as_high_as(app, 2.0);
+    // A list under a button, so its first row is where column titles would be.
+    let (first, second) = (Some(-1.0), Some(0.0));
+
+    press(cx, "tab tab");
+    assert_eq!(marked_row(cx), first);
+    press(cx, "down");
+    assert_eq!(marked_row(cx), second);
+    press(cx, "end");
+    assert_eq!(current(cx, &view), ["Nails"]);
+    assert_eq!(marked_row(cx), second, "scrolled down to it");
+    press(cx, "home");
+    assert_eq!(marked_row(cx), first, "and back up");
+}
+
+#[gpui_kit::test]
+fn right_opens_and_left_closes_and_then_goes_to_the_parent(app: &TestAppContext) {
+    let (_, view, cx) = keyboard(app);
+    press(cx, "tab tab");
+
+    press(cx, "left");
+    assert_eq!(current(cx, &view), ["Cher"], "a root has no parent");
+    press(cx, "right");
+    assert_eq!(shown(cx, &view).len(), 5);
+    assert_eq!(chosen(cx, &view), None, "opening chooses nothing");
+    press(cx, "right");
+    assert_eq!(current(cx, &view), ["Cher"]);
+
+    press(cx, "down down");
+    assert_eq!(current(cx, &view), ["Cher", "Closer"]);
+    press(cx, "right");
+    assert_eq!(shown(cx, &view).len(), 5, "the last level does not open");
+    press(cx, "left");
+    assert_eq!(current(cx, &view), ["Cher"]);
+    assert_eq!(chosen(cx, &view).expect("one"), ["Cher"]);
+    press(cx, "left");
+    assert_eq!(shown(cx, &view).len(), 3);
+    assert_eq!(current(cx, &view), ["Cher"]);
+}
+
+#[gpui_kit::test]
+fn enter_plays_the_current_nodes_own_tracks(app: &TestAppContext) {
+    let (rig, _, cx) = keyboard(app);
+
+    press(cx, "tab tab end enter");
+
+    let sent = rig.sent();
+    let [Command::SendToNewPlaylist { name, tracks, play }] = sent.as_slice() else {
+        panic!("one send, got {sent:?}");
+    };
+    assert_eq!(name, "Nails");
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(*play, Some(0));
+}
+
+#[gpui_kit::test]
+fn every_item_of_a_nodes_menu_is_reached_and_picked_by_keys(app: &TestAppContext) {
+    let (rig, view, cx) = keyboard(app);
+    // Something is queued, so that `Play next` and `Add to queue` differ.
+    let [queue, _] = queue_and_one_put_ahead();
+    rig.session
+        .update(cx, |session, _| session.queue = Arc::clone(&queue));
+    press(cx, "tab tab end");
+
+    press(cx, "shift-f10 down right enter");
+    press(cx, "shift-f10 down right down enter");
+    press(cx, "menu down down enter");
+    press(cx, "shift-f10 down down down enter");
+
+    let sent = rig.sent();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [
+                Command::SendToNewPlaylist { play: None, .. },
+                Command::Append { .. },
+                Command::EnqueueTracks {
+                    before: Some(_),
+                    ..
+                },
+                Command::EnqueueTracks { before: None, .. },
+            ]
+        ),
+        "{sent:?}"
+    );
+    press(cx, "up");
+    assert_eq!(current(cx, &view), ["Mötley Crüe"], "the focus came back");
+}
+
+#[gpui_kit::test]
+fn a_click_makes_a_node_current_and_the_keys_go_on_from_it(app: &TestAppContext) {
+    let (_, view, cx) = keyboard(app);
+    // The second node, under the button.
+    let second = cx.update(|window, cx| {
+        use gpui_kit::test::TestWindowExt as _;
+        window.render_frame(cx);
+        window.find("before").bounds().bottom()
+    }) + tokens::ROW_HEIGHT * 1.5;
+
+    click(cx, point(px(100.0), second));
+    press(cx, "down");
+
+    assert_eq!(current(cx, &view), ["Nails"]);
+}
+
+#[gpui_kit::test]
+fn the_current_node_stays_current_when_the_library_changes(app: &TestAppContext) {
+    let (rig, view, cx) = keyboard(app);
+    press(cx, "tab tab right down down");
+    assert_eq!(current(cx, &view), ["Cher", "Closer"]);
+
+    // Without the first track the nodes are counted again.
+    publish(cx, &rig, crate::testing::catalog().split_off(1));
+    cx.run_until_parked();
+    assert_eq!(current(cx, &view), ["Cher", "Closer"]);
+
+    let mut without = crate::testing::catalog();
+    without.retain(|track| track.tags.album() != Some("Closer"));
+    publish(cx, &rig, without);
+    cx.run_until_parked();
+    assert_eq!(current(cx, &view), ["Cher"], "its parent, when it is gone");
+}
+
+#[gpui_kit::test]
+fn closing_a_node_above_the_current_one_makes_it_current(app: &TestAppContext) {
+    let (_, view, cx) = keyboard(app);
+    press(cx, "tab tab right down");
+
+    view.update(cx, |view, cx| view.toggle(&path(&["Cher"]), cx));
+
+    assert_eq!(current(cx, &view), ["Cher"]);
+}
+
+/// The facts of the tree node called `name`.
+fn node_named<'a>(tree: &'a Value, name: &str) -> &'a Value {
+    of_role(tree, "TreeItem")
+        .into_iter()
+        .find(|aria| aria["label"] == name)
+        .unwrap_or_else(|| panic!("no node called {name:?} in {tree:#}"))
+}
+
+#[gpui_kit::test]
+fn the_tree_and_its_nodes_have_roles_names_levels_and_states(app: &TestAppContext) {
+    let (_, _, cx) = keyboard(app);
+    press(cx, "tab tab right down");
+
+    let tree = tree(cx);
+
+    assert_eq!(of_role(&tree, "Tree")[0]["label"], "Library");
+    let cher = node_named(&tree, "Cher, 3 tracks");
+    assert_eq!(
+        (&cher["level"], &cher["expanded"], &cher["selected"]),
+        (&1.into(), &true.into(), &false.into())
+    );
+    let believe = node_named(&tree, "Believe, 2 tracks");
+    assert_eq!(
+        (&believe["level"], &believe["selected"]),
+        (&2.into(), &true.into())
+    );
+    assert!(
+        believe["expanded"].is_null(),
+        "the last level does not open"
+    );
+    assert_eq!(node_named(&tree, "Nails, 1 track")["expanded"], false);
+    assert_eq!(reported_focus(&tree)["label"], "Believe, 2 tracks");
 }
