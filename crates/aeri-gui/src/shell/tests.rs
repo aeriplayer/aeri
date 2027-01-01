@@ -520,6 +520,34 @@ fn a_change_the_layout_would_not_load_with_is_not_saved_and_says_why(app: &TestA
     assert!(error.contains("not saved"), "{error}");
 }
 
+#[gpui_kit::test]
+fn a_saved_change_takes_back_the_error_of_one_that_was_not(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+    open.change(|file| drop(file.remove("root")));
+    assert!(open.error().is_some());
+
+    drag_divider(&mut open, 300.0);
+
+    assert_ne!(open.text(), ROW);
+    assert_eq!(open.error(), None);
+}
+
+#[gpui_kit::test]
+fn a_saved_change_leaves_the_error_of_a_command(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+    // Said after a save had failed, so that there is an error of a save to take back.
+    open.change(|file| drop(file.remove("root")));
+    open.rig.models.error.update(open.cx, |error, cx| {
+        *error = Some("no such file".into());
+        cx.notify();
+    });
+
+    drag_divider(&mut open, 300.0);
+
+    assert_ne!(open.text(), ROW);
+    assert_eq!(open.error().as_deref(), Some("no such file"));
+}
+
 const TABS: &str = r#"
 [root]
 kind = "tabs"

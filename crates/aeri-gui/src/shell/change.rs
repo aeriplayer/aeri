@@ -98,6 +98,8 @@ pub(super) fn writer(
                                     .to_owned(),
                                 cx,
                             );
+                        } else {
+                            shell.retract(cx);
                         }
                     }
                     Err(error) => shell.report(
