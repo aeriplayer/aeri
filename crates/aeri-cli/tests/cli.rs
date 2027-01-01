@@ -2037,6 +2037,7 @@ mod tests {
         );
     }
 
+    /// Holds unless the tests are themselves run with SIGINT ignored.
     #[test]
     fn ctrl_c_stops_a_conversion_and_names_what_was_not_attempted() {
         let world = World::new();
