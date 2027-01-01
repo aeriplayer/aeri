@@ -99,7 +99,7 @@ struct OpenMenu {
 /// What a list holds of its own.
 pub(crate) struct ListState {
     focus: FocusHandle,
-    /// Whether the list had the focus when it was last drawn.
+    /// Whether the list, or something in it such as a menu, had the focus when it was last drawn.
     focused: Cell<bool>,
     menu: Option<OpenMenu>,
     /// Whether the menu of the current row is to open once that row is drawn, which it may only
@@ -170,7 +170,7 @@ pub(crate) fn keyed<V: ListView>(
     (window, cx): Drawing<'_, '_, V>,
 ) -> Stateful<gpui_kit::Div> {
     let state = view.list();
-    show_current_on_arrival(view, window);
+    show_current_on_arrival(view, window, cx);
     let size = window.viewport_size();
     let menu = state.menu.as_ref().map(|open| (open.menu.clone(), open.at));
     // A pane too small to show a row draws no mark to open the menu. A deferred element is
@@ -256,10 +256,10 @@ pub(crate) fn keyed<V: ListView>(
 ///
 /// This is seen while drawing because GPUI's focus listeners also fire when the window becomes
 /// active again, which would scroll a list that never lost the focus.
-fn show_current_on_arrival<V: ListView>(view: &V, window: &Window) {
+fn show_current_on_arrival<V: ListView>(view: &V, window: &Window, cx: &App) {
     let state = view.list();
-    let focused = state.focus.is_focused(window);
-    let arrived = !state.focused.replace(focused) && focused;
+    let within = state.focus.contains_focused(window, cx);
+    let arrived = !state.focused.replace(within) && state.focus.is_focused(window);
     if arrived
         && window.last_input_was_keyboard()
         && let Some(current) = view.current()

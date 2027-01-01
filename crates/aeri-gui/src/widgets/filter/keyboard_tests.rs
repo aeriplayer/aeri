@@ -459,6 +459,32 @@ fn a_filter_that_has_the_focus_stays_where_the_wheel_takes_it(app: &TestAppConte
 }
 
 #[gpui_kit::test]
+fn closing_a_right_click_menu_leaves_a_scrolled_filter_where_it_is(app: &TestAppContext) {
+    let (harness, cx) = open(app);
+    forty_genres(&harness, cx);
+    keys(cx, "tab tab end");
+    wheel_to_the_top(cx);
+    let top = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("before").bounds().bottom()
+    });
+    let at = point(px(100.0), top + tokens::ROW_HEIGHT * 2.5);
+
+    cx.simulate_mouse_down(at, gpui_kit::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, gpui_kit::MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    assert!(!has_focus(cx, &harness.genre), "the menu has it");
+    keys(cx, "escape");
+
+    assert!(has_focus(cx, &harness.genre), "given back");
+    assert_eq!(
+        frame_top(cx),
+        None,
+        "the current value is still out of view"
+    );
+}
+
+#[gpui_kit::test]
 fn a_click_in_a_scrolled_filter_chooses_the_row_clicked(app: &TestAppContext) {
     let (harness, cx) = open(app);
     scrolled_away_from_the_last_genre(&harness, cx);
