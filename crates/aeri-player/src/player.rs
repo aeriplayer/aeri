@@ -972,6 +972,27 @@ impl Player {
         before: Option<QueueId>,
     ) -> Result<(), PlayerError> {
         let tracks = self.library.tracks(paths).await?;
+        self.enqueue_read(tracks, before).await
+    }
+
+    /// As [`enqueue_files`](Self::enqueue_files), at the end of the queue, unless `give_up`
+    /// resolves while the files are read: then nothing is added, and this is `None`.
+    pub(crate) async fn enqueue_files_unless(
+        &self,
+        paths: Vec<PathBuf>,
+        give_up: impl Future<Output = ()>,
+    ) -> Result<Option<()>, PlayerError> {
+        match self.library.tracks_unless(paths, give_up).await? {
+            Some(tracks) => self.enqueue_read(tracks, None).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn enqueue_read(
+        &self,
+        tracks: Vec<Arc<Track>>,
+        before: Option<QueueId>,
+    ) -> Result<(), PlayerError> {
         self.request(|reply| Command::EnqueueTracks {
             tracks,
             before,
@@ -992,12 +1013,7 @@ impl Player {
         tracks: Vec<Arc<Track>>,
         before: Option<QueueId>,
     ) -> Result<(), PlayerError> {
-        self.request(|reply| Command::EnqueueTracks {
-            tracks,
-            before,
-            reply,
-        })
-        .await
+        self.enqueue_read(tracks, before).await
     }
 
     /// Plays what is queued at `place` now. It leaves the queue, those ahead of it stay, and the

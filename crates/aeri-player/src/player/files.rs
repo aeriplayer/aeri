@@ -1,9 +1,11 @@
 //! Playlists as M3U and M3U8 files, written only when the user asks.
 
+use std::future::Future;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use aeri_core::{PlaybackOrder, ReplayGainMode, Source, Volume};
+use aeri_core::{PlaybackOrder, ReplayGainMode, Source, Track, Volume};
 
 use tokio::sync::oneshot;
 
@@ -87,6 +89,30 @@ impl Player {
         modes: Modes,
     ) -> Result<(), PlayerError> {
         let tracks = self.library.tracks(files).await?;
+        self.open_read(turn, tracks, modes).await
+    }
+
+    /// As [`play_files`](Self::play_files), unless `give_up` resolves while the files are read:
+    /// then nothing is changed, and this is `None`.
+    pub(crate) async fn play_files_unless(
+        &self,
+        turn: OpenTurn,
+        files: Vec<PathBuf>,
+        modes: Modes,
+        give_up: impl Future<Output = ()>,
+    ) -> Result<Option<()>, PlayerError> {
+        match self.library.tracks_unless(files, give_up).await? {
+            Some(tracks) => self.open_read(turn, tracks, modes).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn open_read(
+        &self,
+        turn: OpenTurn,
+        tracks: Vec<Arc<Track>>,
+        modes: Modes,
+    ) -> Result<(), PlayerError> {
         let turn = turn.0.await.map_err(|_| PlayerError::Stopped)?;
         // One command, so that no other can come between emptying the playlist and starting it.
         let open = Open {

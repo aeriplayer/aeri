@@ -1,10 +1,14 @@
+use std::future::{self, Future};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use aeri_core::Source;
+use tokio::sync::oneshot;
 
-use crate::testing::{World, fixture, panic_on_read};
+use crate::testing::{Held, World, fixture, panic_on_read};
 
 fn missing_flag(world: &World, path: &std::path::Path) -> Option<i64> {
     world
@@ -15,6 +19,11 @@ fn missing_flag(world: &World, path: &std::path::Path) -> Option<i64> {
             |row| row.get(0),
         )
         .ok()
+}
+
+/// Polls `future` once, for what it does when polled: nothing is woken.
+fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
 fn rows(world: &World) -> i64 {
@@ -40,6 +49,42 @@ async fn a_file_the_library_has_not_read_is_read_and_stored() {
     assert!(tracks[0].tags.title().is_some());
     assert_eq!(missing_flag(&world, &path), Some(0));
     assert_eq!(world.snapshot().len(), 1);
+}
+
+#[tokio::test]
+async fn an_add_given_up_while_it_reads_stores_nothing() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "a.flac");
+    let held = Held::at_first_read(&world.music());
+    let (cancel, cancelled) = oneshot::channel::<()>();
+    let mut add = pin!(world.library.tracks_unless(vec![path], async {
+        cancelled.await.expect("the test gives it up");
+    }));
+    assert!(poll_once(add.as_mut()).is_pending());
+    held.first();
+    cancel.send(()).expect("the add waits");
+    // Polled once more, so that the add has been told before it goes on.
+    assert!(poll_once(add.as_mut()).is_pending());
+    drop(held);
+
+    let added = add.await.expect("the library runs");
+
+    assert!(added.is_none(), "{added:?}");
+    assert_eq!(rows(&world), 0);
+}
+
+#[tokio::test]
+async fn an_add_not_given_up_answers_with_its_tracks() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "a.flac");
+
+    let added = world
+        .library
+        .tracks_unless(vec![path], future::pending())
+        .await
+        .expect("the library runs");
+
+    assert_eq!(added.map(|tracks| tracks.len()), Some(1));
 }
 
 #[tokio::test]
