@@ -76,7 +76,7 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
 fn destination(file: &FileChange) -> Option<&Path> {
     match file.change() {
         Change::Move { to } | Change::Copy { to } | Change::Convert { to, .. } => Some(to),
-        Change::Tags(_) | Change::FolderName { .. } => None,
+        Change::Tags(_) | Change::FolderName { .. } | Change::Trash => None,
     }
 }
 
@@ -87,7 +87,8 @@ fn moves_to(file: &FileChange) -> Option<&Path> {
         Change::Tags(_)
         | Change::Copy { .. }
         | Change::Convert { .. }
-        | Change::FolderName { .. } => None,
+        | Change::FolderName { .. }
+        | Change::Trash => None,
     }
 }
 
@@ -129,7 +130,8 @@ impl<'a> Plan<'a> {
                 Change::Tags(_)
                 | Change::Move { .. }
                 | Change::Copy { .. }
-                | Change::Convert { .. } => None,
+                | Change::Convert { .. }
+                | Change::Trash => None,
             })
             .collect();
         let holders: Vec<Option<usize>> = files
@@ -256,6 +258,45 @@ pub(super) enum Transfer {
     Copy,
 }
 
+/// What a move, a copy or a trashing needs of the file itself: that it is no link, that it is
+/// as it was planned from, and may be changed, and, when it `leaves` its folder, that it may
+/// be taken out. Returns what the file is and the path it resolves to.
+pub(super) fn as_planned(
+    path: &Path,
+    planned: FileStamp,
+    leaves: bool,
+) -> Result<(Metadata, PathBuf), ApplyError> {
+    let io = |source| {
+        ApplyError::from(WriteError::Io {
+            path: path.to_owned(),
+            source,
+        })
+    };
+    let source = fs_err::symlink_metadata(path).map_err(io)?;
+    if source.is_symlink() {
+        return Err(ApplyError::Symlink {
+            path: path.to_owned(),
+            target: resolved(path),
+        });
+    }
+    if FileStamp::of(&source).map_err(io)? != planned {
+        return Err(WriteError::Changed {
+            path: path.to_owned(),
+        }
+        .into());
+    }
+    let resolved_path = fs_err::canonicalize(path).map_err(io)?;
+    writable(&resolved_path, Access::WRITE_OK, || {
+        ApplyError::ReadOnlyFile {
+            path: path.to_owned(),
+        }
+    })?;
+    if leaves && let Some(from) = resolved_path.parent() {
+        writable_folder(from)?;
+    }
+    Ok((source, resolved_path))
+}
+
 /// What a move or a copy needs of the disk, looked at without changing it.
 pub(super) fn prepare(
     path: &Path,
@@ -275,29 +316,9 @@ pub(super) fn prepare(
             to: to.to_owned(),
         });
     };
-    let source = fs_err::symlink_metadata(path).map_err(io(path))?;
-    if source.is_symlink() {
-        return Err(ApplyError::Symlink {
-            path: path.to_owned(),
-            target: resolved(path),
-        });
-    }
-    if FileStamp::of(&source).map_err(io(path))? != planned {
-        return Err(WriteError::Changed {
-            path: path.to_owned(),
-        }
-        .into());
-    }
-    let resolved_path = fs_err::canonicalize(path).map_err(io(path))?;
-    writable(&resolved_path, Access::WRITE_OK, || {
-        ApplyError::ReadOnlyFile {
-            path: path.to_owned(),
-        }
-    })?;
     // A copy takes nothing out of the folder the file is in.
-    if let (Transfer::Move { .. }, Some(from)) = (transfer, resolved_path.parent()) {
-        writable_folder(from)?;
-    }
+    let leaves = matches!(transfer, Transfer::Move { .. });
+    let (source, resolved_path) = as_planned(path, planned, leaves)?;
 
     // The destination's folders are made as needed, inside the nearest one there is.
     let mut nearest = None;

@@ -101,6 +101,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             )
             .await
         }
+        Command::Trash { query, write } => trash(cli.database, cli.config, query, write).await,
         Command::Rename { files } => {
             relocate(cli.database, cli.config, files, FileAction::Rename).await
         }
@@ -270,6 +271,15 @@ async fn relocate(
 
 /// A player on the library at `database` with the settings at `config`, each at its default place
 /// when not given.
+async fn trash(
+    database: Option<PathBuf>,
+    config: Option<PathBuf>,
+    query: String,
+    write: bool,
+) -> Result<()> {
+    commands::trash(&open(database, config)?, &query, write).await
+}
+
 fn open(database: Option<PathBuf>, config: Option<PathBuf>) -> Result<Player> {
     let named = database.clone();
     let database = database_or_default(database)?;

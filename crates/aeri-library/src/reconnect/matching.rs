@@ -53,7 +53,7 @@ pub(crate) fn after_scan(
         roots,
         arrived,
     };
-    library.reconnect(audios, &listed, None)
+    library.reconnect(audios, &listed, &|_, _| true)
 }
 
 /// Reconnects what naming the files of the rows `named` can, without a scan: `arrived` are the
@@ -64,25 +64,50 @@ pub(crate) fn of_files(
     named: &[i64],
     arrived: &HashSet<i64>,
 ) -> rusqlite::Result<Vec<Moved>> {
-    let mut statement = connection.prepare(
-        "SELECT audio FROM track WHERE id = ?1 AND length(audio) > 0 AND EXISTS \
-         (SELECT 1 FROM track AS other WHERE other.audio = track.audio AND other.id <> ?1)",
-    )?;
-    let mut audios = BTreeSet::new();
-    for id in named {
-        audios.extend(
-            statement
-                .query_row([id], |row| row.get::<_, Vec<u8>>(0))
-                .optional()?,
-        );
-    }
+    let audios = shared_audios(connection, named)?;
     let named: HashSet<i64> = named.iter().copied().collect();
     let library = Library {
         connection,
         roots,
         arrived,
     };
-    library.reconnect(audios, &|_, _| None, Some(&named))
+    library.reconnect(audios, &|_, _| None, &|_, file| named.contains(&file))
+}
+
+/// Reconnects what trashing the files of the rows `trashed` can: a track whose file has just
+/// gone takes a copy that is kept, by the rules a scan goes by.
+pub(crate) fn of_trashed(
+    connection: &Connection,
+    roots: &[PathBuf],
+    trashed: &BTreeSet<i64>,
+) -> rusqlite::Result<Vec<Moved>> {
+    let library = Library {
+        connection,
+        roots,
+        arrived: &HashSet::new(),
+    };
+    let audios = shared_audios(connection, trashed)?;
+    library.reconnect(audios, &|_, _| None, &|track, _| trashed.contains(&track))
+}
+
+/// The audio of each of the rows `ids` that another row has too.
+fn shared_audios<'i>(
+    connection: &Connection,
+    ids: impl IntoIterator<Item = &'i i64>,
+) -> rusqlite::Result<BTreeSet<Vec<u8>>> {
+    let mut statement = connection.prepare(
+        "SELECT audio FROM track WHERE id = ?1 AND length(audio) > 0 AND EXISTS \
+         (SELECT 1 FROM track AS other WHERE other.audio = track.audio AND other.id <> ?1)",
+    )?;
+    let mut audios = BTreeSet::new();
+    for id in ids {
+        audios.extend(
+            statement
+                .query_row([id], |row| row.get::<_, Vec<u8>>(0))
+                .optional()?,
+        );
+    }
+    Ok(audios)
 }
 
 /// A row that shares its audio with another.
@@ -113,13 +138,13 @@ struct Library<'a> {
 
 impl Library<'_> {
     /// Moves each gone track that has one match among the rows of its audio. `listed` says
-    /// whether a scan saw a row's file, or nothing when the disk has to be asked. Only rows in
-    /// `onto` take a track, when it is given.
+    /// whether a scan saw a row's file, or nothing when the disk has to be asked. Only the pairs
+    /// of a track's row and a file's that are `wanted` are joined.
     fn reconnect(
         &self,
         audios: BTreeSet<Vec<u8>>,
         listed: &dyn Fn(i64, &Path) -> Option<bool>,
-        onto: Option<&HashSet<i64>>,
+        wanted: &dyn Fn(i64, i64) -> bool,
     ) -> rusqlite::Result<Vec<Moved>> {
         let mut moved = Vec::new();
         for audio in audios {
@@ -141,7 +166,7 @@ impl Library<'_> {
             let sides = |rows: &[&Row]| rows.iter().map(|row| row.side.clone()).collect::<Vec<_>>();
             for (track, file) in pairs(&sides(&gone), &sides(&there)) {
                 let (track, file) = (gone[track], there[file]);
-                if onto.is_some_and(|onto| !onto.contains(&file.id)) {
+                if !wanted(track.id, file.id) {
                     continue;
                 }
                 move_row(self.connection, track.id, &file.path)?;

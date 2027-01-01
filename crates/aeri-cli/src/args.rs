@@ -274,6 +274,26 @@ pub(crate) enum Command {
         profile: Option<String>,
     },
 
+    /// Move the files of the tracks of the library that a query matches to the system's Trash.
+    /// Shows which files would go; nothing is moved without `--write`.
+    ///
+    /// A query can name one of two copies by its path. The tracks keep their places in the
+    /// playlists and the queue, missing until their files are put back and scanned; where a
+    /// copy with the same audio and tags is kept, it takes them over. Nothing is ever deleted
+    /// for good: a file that is read-only, a link, or changed since it was read is refused, as
+    /// is one on a disk with no Trash.
+    ///
+    /// Works on macOS. Linux is not supported yet.
+    Trash {
+        /// Which tracks, as `aeri search` takes it.
+        #[arg(value_name = "QUERY", allow_hyphen_values = true)]
+        query: String,
+
+        /// Move the files, in place of only showing them.
+        #[arg(long)]
+        write: bool,
+    },
+
     /// Measure how loud the tracks and albums of the library that a query matches are, and show
     /// the `ReplayGain` values each track would get. Nothing is written without `--write`, and a
     /// later run measures again.
@@ -1006,6 +1026,7 @@ mod tests {
             Command::Search { query, .. }
             | Command::Tag { query, .. }
             | Command::Replaygain { query, .. }
+            | Command::Trash { query, .. }
             | Command::Autoplaylist { query, .. }
             | Command::Rename {
                 files: Files { query, .. },
@@ -1027,7 +1048,8 @@ mod tests {
     }
 
     /// Each command that takes a query, up to the query, then an option it may be followed by.
-    const QUERIED: [(&[&str], &str); 8] = [
+    const QUERIED: [(&[&str], &str); 9] = [
+        (&["trash"], "--write"),
         (&["search"], "--format=x"),
         (&["tag", "--remove", "MOOD"], "--write"),
         (&["replaygain"], "--write"),

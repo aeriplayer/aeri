@@ -28,6 +28,7 @@ mod store;
 #[cfg(test)]
 mod testing;
 mod tracks;
+mod trash;
 mod watch;
 mod write;
 

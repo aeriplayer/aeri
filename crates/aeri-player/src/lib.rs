@@ -54,6 +54,7 @@ mod settings;
 mod shuffle;
 mod state;
 mod tag_edit;
+mod trash_plan;
 mod volume;
 
 pub use aeri_analysis::{MeasureError, ScanError};

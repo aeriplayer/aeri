@@ -104,7 +104,8 @@ mod tests {
                 Change::Move { .. }
                 | Change::Copy { .. }
                 | Change::Convert { .. }
-                | Change::FolderName { .. } => {
+                | Change::FolderName { .. }
+                | Change::Trash => {
                     panic!("tag edits move nothing: {file:?}")
                 }
             })

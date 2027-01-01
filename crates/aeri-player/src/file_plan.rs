@@ -261,7 +261,7 @@ pub(crate) fn leave_out(
     // A copy takes nothing along, so there is nothing to plan again.
     let copies = changes.files().iter().any(|file| match file.change() {
         Change::Copy { .. } | Change::Convert { .. } => true,
-        Change::Tags(_) | Change::Move { .. } | Change::FolderName { .. } => false,
+        Change::Tags(_) | Change::Move { .. } | Change::FolderName { .. } | Change::Trash => false,
     });
     if copies {
         return changes.filtered(|file| !left_out.contains(file.path()));

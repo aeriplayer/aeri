@@ -36,10 +36,10 @@ fn crossfading(database: &Path) -> (Player, aeri_engine::FakeSinkObserver) {
     let player = Player::start(
         DatabaseLock::acquire(database).expect("nobody else has it"),
         settings::load(&file).expect("the settings load"),
-        |events| {
+        (open_for_tests, |events| {
             let open = |source: &Source| -> aeri_engine::Opened { Ok(Box::new(decoder(source))) };
             Engine::spawn_with(Box::new(sink), Duration::ZERO, events, Box::new(open))
-        },
+        }),
         Analyzer::with_opener(Arc::new(aeri_engine::fake_open)),
         1,
     )

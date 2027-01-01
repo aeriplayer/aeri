@@ -42,6 +42,7 @@ use crate::session::{self, Edit, Session};
 use crate::snapshot::Snapshot;
 use crate::store::Store;
 use crate::tracks;
+use crate::trash::Trash;
 use crate::watch::{QUIET, Watcher};
 
 /// What the library tells its owner, on the channel given to [`Library::open`].
@@ -143,6 +144,12 @@ pub(crate) enum Request {
         from: PathBuf,
         to: PathBuf,
         done: oneshot::Sender<Result<bool, LibraryError>>,
+    },
+    /// Files the apply thread moved to the Trash: their tracks are missing, or go to a kept
+    /// copy. `done` is answered once that is published.
+    Trashed {
+        paths: Vec<PathBuf>,
+        done: oneshot::Sender<()>,
     },
     /// Publishes the moves stored; `done` is answered once that is done.
     Publish {
@@ -247,6 +254,38 @@ impl Library {
     where
         E: From<LibraryEvent> + Send + 'static,
     {
+        Self::start(path, quiet, daily, Trash::system(), events)
+    }
+
+    /// As [`open`](Self::open), with the folder `trash` in the place of the system's Trash, for
+    /// tests.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open).
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn open_with_trash<E>(
+        path: &Path,
+        trash: PathBuf,
+        events: mpsc::UnboundedSender<E>,
+    ) -> Result<Self, LibraryError>
+    where
+        E: From<LibraryEvent> + Send + 'static,
+    {
+        let daily = Schedule::default();
+        Self::start(path, QUIET, daily, Trash::Folder(trash), events)
+    }
+
+    fn start<E>(
+        path: &Path,
+        quiet: Duration,
+        daily: Schedule,
+        trash: Trash,
+        events: mpsc::UnboundedSender<E>,
+    ) -> Result<Self, LibraryError>
+    where
+        E: From<LibraryEvent> + Send + 'static,
+    {
         let notify: Notify = Arc::new(move |event| {
             if events.send(event.into()).is_err() {
                 tracing::debug!("nobody was listening for a library event");
@@ -271,7 +310,7 @@ impl Library {
             .spawn({
                 let writer = jobs.clone();
                 let notify = Arc::clone(&notify);
-                move || apply::serve(inbox, &writer, &notify)
+                move || apply::serve(inbox, &writer, &notify, &trash)
             })
             .map_err(LibraryError::Spawn)?;
         let (checks, inbox) = std::sync::mpsc::channel();
@@ -494,6 +533,11 @@ impl Library {
     /// A copy is made as a move to another disk makes one, and leaves the original and the
     /// library as they are. It keeps the modification time, permissions and attributes, as far
     /// as its disk holds them.
+    ///
+    /// A trashed file goes to the system's Trash, on macOS; on Linux every one is refused. Its
+    /// track keeps its places and is marked missing once the write ends, however it ends, or
+    /// goes at once to a copy the library keeps, by the rules of a [`scan`](Self::scan), which
+    /// a [`LibraryEvent::Moved`] then says.
     ///
     /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
     /// The files written that the library has are read again, and their new tags are in the
@@ -758,6 +802,15 @@ pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Ove
             let result = reconnect::folder_moved(store, &from, &to, notify);
             answer_move(store, result, done);
             return Overtaken::Moved { from, to };
+        }
+        Request::Trashed { paths, done } => {
+            if let Err(source) = reconnect::trashed(store, &paths, notify) {
+                tracing::warn!(error = %store.error(source), "the trashed files were not stored; a scan marks those in library folders");
+            }
+            changed(store);
+            if done.send(()).is_err() {
+                tracing::debug!("nobody was waiting for the trashed files");
+            }
         }
         Request::Publish { done } => {
             if let Err(source) = store.publish() {

@@ -372,6 +372,68 @@ pub(crate) fn restored(restored: &Restored) -> String {
     }
 }
 
+/// What a change set does to its files, as the lines about it say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Doing {
+    /// Writes, renames, moves or copies them.
+    Writing,
+    /// Moves them to the Trash.
+    Trashing,
+}
+
+impl Doing {
+    /// [`would_change`], or that the files would move to the Trash.
+    pub(crate) fn would(self, tally: Tally) -> String {
+        match (self, tally.files) {
+            (Self::Writing, _) => would_change(tally),
+            (Self::Trashing, 0) => "0 files would move to the Trash".to_owned(),
+            (Self::Trashing, files) => {
+                let them = if files == 1 { "it" } else { "them" };
+                let files = counted_files(files);
+                format!(
+                    "{files} would move to the Trash; nothing was moved. Use --write to move {them}"
+                )
+            }
+        }
+    }
+
+    /// [`wrote`], or how many files moved to the Trash.
+    pub(crate) fn did(self, tally: Tally) -> String {
+        match self {
+            Self::Writing => wrote(tally),
+            Self::Trashing => format!("moved {} to the Trash", counted_files(tally.files)),
+        }
+    }
+
+    /// [`refused`], for either.
+    pub(crate) fn refused(self, refused_part: Tally, all: Tally) -> String {
+        match self {
+            Self::Writing => refused(refused_part, all),
+            Self::Trashing => format!(
+                "{} of {} cannot be moved to the Trash; nothing was moved",
+                refused_part.files,
+                counted_files(all.files)
+            ),
+        }
+    }
+
+    /// How a line starts that says why a file is refused.
+    const fn cannot(self) -> &'static str {
+        match self {
+            Self::Writing => "cannot be written",
+            Self::Trashing => "cannot be moved to the Trash",
+        }
+    }
+
+    /// How a line starts that says where it stopped.
+    const fn stopped_at(self) -> &'static str {
+        match self {
+            Self::Writing => "the write stopped at",
+            Self::Trashing => "moving to the Trash stopped at",
+        }
+    }
+}
+
 /// What `--write` would do.
 pub(crate) fn would_change(tally: Tally) -> String {
     let (changes, them) = match tally {
@@ -405,6 +467,7 @@ pub(crate) fn would_change(tally: Tally) -> String {
 
 /// What the check found for one file, one line each; nothing for a file with nothing to say.
 pub(crate) fn checked(
+    doing: Doing,
     path: &Path,
     other_links: u64,
     result: &Result<Box<[Normalization]>, ApplyError>,
@@ -420,7 +483,7 @@ pub(crate) fn checked(
         .err()
         .into_iter()
         .flat_map(reasons)
-        .map(|reason| format!("cannot be written: {reason}"));
+        .map(|reason| format!("{}: {reason}", doing.cannot()));
     let mut said = String::new();
     for text in normalizations.chain(links).chain(errors) {
         // Writing to a String cannot fail.
@@ -545,8 +608,13 @@ pub(crate) fn wrote(tally: Tally) -> String {
 }
 
 /// Where a write stopped, why, one reason to a line, and which files it left as they were.
-pub(crate) fn stopped(path: &Path, error: &ApplyError, not_attempted: &[PathBuf]) -> String {
-    let start = format!("the write stopped at {}", Quoted(path));
+pub(crate) fn stopped(
+    doing: Doing,
+    path: &Path,
+    error: &ApplyError,
+    not_attempted: &[PathBuf],
+) -> String {
+    let start = format!("{} {}", doing.stopped_at(), Quoted(path));
     let stops = reasons(error)
         .into_iter()
         .map(|reason| format!("{start}: {}", Printable(&reason)));
@@ -998,18 +1066,18 @@ mod tests {
         let passed = Ok(Box::from([Normalization::ReencodedUtf8]));
 
         assert_eq!(
-            checked(path, 0, &passed),
+            checked(Doing::Writing, path, 0, &passed),
             "\"/m/a.mp3\": text re-encoded as UTF-8\n"
         );
         assert_eq!(
-            checked(path, 1, &passed),
+            checked(Doing::Writing, path, 1, &passed),
             "\"/m/a.mp3\": text re-encoded as UTF-8\n\"/m/a.mp3\": 1 other link keeps the old tags\n"
         );
         assert_eq!(
-            checked(path, 2, &Ok(Box::default())),
+            checked(Doing::Writing, path, 2, &Ok(Box::default())),
             "\"/m/a.mp3\": 2 other links keep the old tags\n"
         );
-        assert_eq!(checked(path, 0, &Ok(Box::default())), "");
+        assert_eq!(checked(Doing::Writing, path, 0, &Ok(Box::default())), "");
     }
 
     /// An error with a cause, both holding control characters.
@@ -1026,7 +1094,7 @@ mod tests {
     #[test]
     fn a_file_that_cannot_be_written_is_said_with_every_cause_and_no_control_character() {
         assert_eq!(
-            checked(Path::new("a\x1b\n"), 0, &Err(hostile())),
+            checked(Doing::Writing, Path::new("a\x1b\n"), 0, &Err(hostile())),
             format!("\"a\\u{{1b}}\\n\": cannot be written: {HOSTILE}\n")
         );
     }
@@ -1036,13 +1104,13 @@ mod tests {
         let rest = [PathBuf::from("b\n"), PathBuf::from("c")];
 
         assert_eq!(
-            stopped(Path::new("a"), &hostile(), &rest),
+            stopped(Doing::Writing, Path::new("a"), &hostile(), &rest),
             format!(
                 "the write stopped at \"a\": {HOSTILE}\nnot attempted: \"b\\n\"\nnot attempted: \"c\""
             )
         );
         assert_eq!(
-            stopped(Path::new("a"), &hostile(), &[]),
+            stopped(Doing::Writing, Path::new("a"), &hostile(), &[]),
             format!("the write stopped at \"a\": {HOSTILE}")
         );
     }
@@ -1086,6 +1154,7 @@ mod tests {
         edits.set("TRACKNUMBER".into(), vec!["x\x1b\n".into()]);
 
         let said = stopped(
+            Doing::Writing,
             Path::new("a"),
             &refusal(&edits).await,
             &[PathBuf::from("b")],

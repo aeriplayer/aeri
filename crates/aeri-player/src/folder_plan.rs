@@ -33,7 +33,8 @@ pub(crate) fn with_folders(
             Change::Tags(_)
             | Change::Copy { .. }
             | Change::Convert { .. }
-            | Change::FolderName { .. } => None,
+            | Change::FolderName { .. }
+            | Change::Trash => None,
         })
         .collect();
     let candidates = candidates(snapshot.folders(), &moves);
@@ -104,7 +105,8 @@ pub(crate) fn with_folders(
                 Change::Tags(_)
                 | Change::Copy { .. }
                 | Change::Convert { .. }
-                | Change::FolderName { .. } => None,
+                | Change::FolderName { .. }
+                | Change::Trash => None,
             }),
     );
 

@@ -718,7 +718,10 @@ mod folders {
                 .map(|file| match file.change() {
                     Change::Move { to } => (within(file.path()), within(to)),
                     Change::FolderName { to, .. } => (within(file.path()) + "/", within(to) + "/"),
-                    Change::Tags(_) | Change::Copy { .. } | Change::Convert { .. } => {
+                    Change::Tags(_)
+                    | Change::Copy { .. }
+                    | Change::Convert { .. }
+                    | Change::Trash => {
                         panic!("{file:?} is not a move")
                     }
                 })

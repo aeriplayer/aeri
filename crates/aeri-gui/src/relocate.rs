@@ -356,7 +356,7 @@ fn destination(changes: &ChangeSet, path: &Path) -> PathBuf {
             Change::Move { to } | Change::Copy { to } | Change::Convert { to, .. } => {
                 Some(to.clone())
             }
-            Change::Tags(_) | Change::FolderName { .. } => None,
+            Change::Tags(_) | Change::FolderName { .. } | Change::Trash => None,
         });
     let renamed = || {
         changes
@@ -370,7 +370,8 @@ fn destination(changes: &ChangeSet, path: &Path) -> PathBuf {
                 Change::Tags(_)
                 | Change::Move { .. }
                 | Change::Copy { .. }
-                | Change::Convert { .. } => None,
+                | Change::Convert { .. }
+                | Change::Trash => None,
             })
             // The new name of the deepest folder has those above it too.
             .max_by_key(|&(depth, _)| depth)
