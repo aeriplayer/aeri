@@ -13,6 +13,7 @@ use crate::actions::{
 };
 use crate::commands::Command;
 use crate::models::{Models, Request, Requests};
+use crate::widgets::list;
 use crate::widgets::track_rows::CONTEXT as PLAYLIST_CONTEXT;
 use crate::widgets::transport::play_command;
 
@@ -26,7 +27,7 @@ pub(crate) const ROOT_CONTEXT: &str = "Aeri";
 pub(crate) const CONTROL_CONTEXT: &str = "Control";
 
 /// The context an open menu of the component library has.
-const MENU_CONTEXT: &str = "PopupMenu";
+pub(crate) const MENU_CONTEXT: &str = "PopupMenu";
 
 /// The key contexts `keys.toml` may name.
 pub(crate) const CONTEXTS: [&str; 3] = ["global", "playlist", "text"];
@@ -106,11 +107,19 @@ pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, Bin
         .collect()
 }
 
-/// Binds `keymap`'s keys, has Space pick the item of a menu as Enter does, and gives a dialog
-/// each press of Enter and Escape only once.
+/// Binds `keymap`'s keys and the built-in keys of lists, has Space pick the item of a menu as
+/// Enter does, and gives a dialog each press of Enter and Escape only once.
 pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
-    let bindings = bindings(keymap, cx)?;
-    cx.bind_keys(bindings);
+    let (own, others): (Vec<_>, Vec<_>) = keymap
+        .bindings
+        .iter()
+        .zip(bindings(keymap, cx)?)
+        .partition(|(binding, _)| binding.context == "playlist");
+    // Between the two, so that a list's built-in keys lose to its own and win over `global`'s:
+    // of bindings that match equally deep, GPUI takes the one bound last.
+    cx.bind_keys(others.into_iter().map(|(_, bound)| bound));
+    cx.bind_keys(list::bindings());
+    cx.bind_keys(own.into_iter().map(|(_, bound)| bound));
     // The component library binds Enter alone.
     cx.bind_keys([KeyBinding::new(
         "space",

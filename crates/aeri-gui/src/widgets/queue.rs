@@ -15,13 +15,14 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollStrategy, Stateful, Styled as _, UniformListScrollHandle,
-    Window, div, uniform_list,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    ScrollStrategy, StatefulInteractiveElement, Styled as _, TestSupportExt as _,
+    UniformListScrollHandle, Window, div, uniform_list,
 };
 use serde::Deserialize;
 
-use super::add_to::{self, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
+use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
+use super::list::{self, Drawing, ListState, ListView, RowMenu};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows};
 use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::commands::Command;
@@ -54,12 +55,11 @@ pub(crate) struct Settings {
 pub(crate) struct QueueView {
     settings: Settings,
     models: Models,
-    focus: FocusHandle,
+    list: ListState,
     scroll: UniformListScrollHandle,
     /// The queue the rows were last drawn from, which the selection's positions are of.
     shown: Arc<[Queued]>,
     selection: Selection,
-    scratch: String,
 }
 
 impl Widget for QueueView {
@@ -86,10 +86,9 @@ impl Widget for QueueView {
         Self {
             settings,
             models: models.clone(),
-            focus: cx.focus_handle(),
+            list: ListState::new(cx),
             shown: Arc::from([]),
             selection: Selection::default(),
-            scratch: String::new(),
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -106,7 +105,7 @@ impl QueueView {
 
     fn activate(&mut self, _: &Activate, _: &mut Window, cx: &mut Context<Self>) {
         self.sync(cx);
-        if let Some(focus) = self.selection.focus() {
+        if let Some(focus) = self.current() {
             self.activate_at(focus, cx);
         }
     }
@@ -177,7 +176,11 @@ impl QueueView {
 
     /// `row` as a place where dragged tracks can be dropped, as [`dropped`](Self::dropped)
     /// says.
-    fn drop_zone(row: Stateful<Div>, onto: Option<QueueId>, cx: &Context<Self>) -> Stateful<Div> {
+    fn drop_zone<E: StatefulInteractiveElement>(
+        row: E,
+        onto: Option<QueueId>,
+        cx: &Context<Self>,
+    ) -> E {
         row.drag_over::<DraggedTracks>(|style, _, _, cx| {
             style.border_t_2().border_color(cx.theme().primary)
         })
@@ -185,20 +188,34 @@ impl QueueView {
     }
 
     /// The rows in `range`. The one after the last is empty: a drop there goes to the end.
-    fn rows_in(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn rows_in(
+        &mut self,
+        range: Range<usize>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         self.sync(cx);
         range
             .map(|position| {
                 let Some(queued) = self.shown.get(position).cloned() else {
-                    let row = div().id("queue-end").w_full().h(tokens::ROW_HEIGHT);
+                    let row = div()
+                        .id("queue-end")
+                        .w_full()
+                        .h(tokens::ROW_HEIGHT)
+                        .test_support();
                     return Self::drop_zone(row, None, cx).into_any_element();
                 };
-                self.queued_row(position, &queued, cx)
+                self.queued_row(position, &queued, (window, cx))
             })
             .collect()
     }
 
-    fn queued_row(&mut self, position: usize, queued: &Queued, cx: &Context<Self>) -> AnyElement {
+    fn queued_row(
+        &self,
+        position: usize,
+        queued: &Queued,
+        (window, cx): Drawing<'_, '_, Self>,
+    ) -> AnyElement {
         let state = self.models.session.read(cx);
         let listed = Listed {
             track: state.track(&queued.item).map(Arc::as_ref),
@@ -207,11 +224,11 @@ impl QueueView {
             marked: false,
         };
         let row = track_rows::track_row(
+            self,
             ("queued", position),
             listed,
             &self.settings.columns,
-            &mut self.scratch,
-            cx,
+            (window, cx),
         );
         let view = cx.entity().downgrade();
         let tracks = DraggedTracks {
@@ -220,22 +237,25 @@ impl QueueView {
                 view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
             }),
         };
-        let view = cx.entity();
-        let (add, session) = (Rc::clone(&tracks.add), self.models.session.clone());
+        let (view, menu) = (cx.entity(), self.menu(cx));
         let row = Self::drop_zone(row, Some(queued.id), cx);
         add_to::draggable(row, tracks, move |cx| {
             track_rows::drag_label(view.read(cx).selection.len())
         })
-        .context_menu(move |menu, window, cx| {
-            let add = Rc::clone(&add);
-            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
-            track_rows::menu_items(menu).menu("Remove from queue", Box::new(RemoveSelected))
-        })
+        .context_menu(move |popup, window, cx| menu(popup, window, cx))
         .into_any_element()
     }
 }
 
-impl TrackRows for QueueView {
+impl ListView for QueueView {
+    fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    fn list_mut(&mut self) -> &mut ListState {
+        &mut self.list
+    }
+
     /// Takes the queue as it is now, keeping the selection on the places it was on.
     fn sync(&mut self, cx: &App) {
         let now = &self.models.session.read(cx).queue;
@@ -243,7 +263,7 @@ impl TrackRows for QueueView {
             return;
         }
         let was = std::mem::replace(&mut self.shown, Arc::clone(now));
-        if self.selection.is_empty() {
+        if self.selection.focus().is_none() {
             return;
         }
         let places: HashMap<QueueId, usize> = self
@@ -260,17 +280,49 @@ impl TrackRows for QueueView {
         self.shown.len()
     }
 
-    fn selection(&mut self) -> &mut Selection {
-        &mut self.selection
+    fn current(&self) -> Option<usize> {
+        self.selection.current(ListView::len(self))
     }
 
-    fn focus_handle(&self) -> &FocusHandle {
-        &self.focus
+    fn go_to(&mut self, position: usize, cx: &mut Context<Self>) {
+        track_rows::go_to(self, position, cx);
     }
 
     fn reveal(&self, position: usize) {
         self.scroll
             .scroll_to_item(position, ScrollStrategy::Nearest);
+    }
+
+    fn page_from(&self, from: usize, forward: bool) -> usize {
+        let page = list::rows_per_page(&self.scroll);
+        if forward {
+            from + page
+        } else {
+            from.saturating_sub(page)
+        }
+    }
+
+    fn context_row(&mut self, position: usize) {
+        track_rows::context_row(self, position);
+    }
+
+    fn menu(&self, cx: &Context<Self>) -> RowMenu {
+        let view = cx.entity().downgrade();
+        let add: AddTracks = Rc::new(move |to, cx| {
+            view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
+        });
+        let session = self.models.session.clone();
+        Rc::new(move |menu, window, cx| {
+            let add = Rc::clone(&add);
+            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
+            track_rows::menu_items(menu).menu("Remove from queue", Box::new(RemoveSelected))
+        })
+    }
+}
+
+impl TrackRows for QueueView {
+    fn selection(&mut self) -> &mut Selection {
+        &mut self.selection
     }
 
     fn selected_files(&self, cx: &App) -> Vec<PathBuf> {
@@ -292,7 +344,7 @@ impl TrackRows for QueueView {
 }
 
 impl Render for QueueView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
         let titles = self
             .settings
@@ -305,13 +357,13 @@ impl Render for QueueView {
                 .size_full()
                 .p(tokens::SPACE_2)
                 .text_color(cx.theme().muted_foreground)
-                .child(Label::new(EMPTY))
+                .child(Label::new(EMPTY).id("queue-empty"))
                 .into_any_element()
         } else {
             uniform_list(
                 "queue-rows",
                 self.shown.len() + 1,
-                cx.processor(|this, range, _, cx| this.rows_in(range, cx)),
+                cx.processor(|this, range, window, cx| this.rows_in(range, window, cx)),
             )
             .track_scroll(&self.scroll)
             .size_full()
@@ -333,7 +385,7 @@ impl Render for QueueView {
             })
             .on_drop(cx.listener(|this, drag, _, cx| this.dropped(drag, None, cx)))
             .child(rows);
-        track_rows::keyed(div().id("queue"), &self.focus, cx)
+        track_rows::keyed(div().id("queue"), self, "Queue".into(), (window, cx))
             .size_full()
             .flex()
             .flex_col()
