@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -357,17 +357,24 @@ fn convert_until_quit(app: &TestAppContext, report: &Path) {
     app.quit();
 }
 
-#[gpui_kit::test]
-fn a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote(app: &TestAppContext) {
-    if let Some(report) = std::env::var_os(REPORT) {
-        return convert_until_quit(app, Path::new(&report));
-    }
-    let module = module_path!().split_once("::").expect("in the crate").1;
-    let name = format!("{module}::a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote");
-    for signal in ["INT", "TERM", "HUP"] {
-        // Holds the signaled process's library too, which it does not remove if it is killed.
+/// A process that is converting, and asks itself to quit when a signal does.
+struct Converting {
+    process: Child,
+    /// Where it keeps its library.
+    library: PathBuf,
+    programs: Vec<String>,
+    /// Holds the library too, which the process does not remove if it is killed.
+    _folder: tempfile::TempDir,
+}
+
+impl Converting {
+    /// Starts one from `command`, which runs this test binary.
+    fn start(mut command: Command) -> Self {
+        let module = module_path!().split_once("::").expect("in the crate").1;
+        let name =
+            format!("{module}::a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote");
         let folder = tempfile::tempdir().expect("a folder");
-        let mut signaled = Command::new(std::env::current_exe().expect("this test"))
+        let process = command
             .args(["--exact", &name])
             .env(REPORT, folder.path())
             .env("TMPDIR", folder.path())
@@ -382,16 +389,57 @@ fn a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote(app: &TestAppC
         let library = PathBuf::from(fs_err::read_to_string(report).expect("read"));
         let programs = started(&library);
         assert!(library.join("out").exists());
+        Self {
+            process,
+            library,
+            programs,
+            _folder: folder,
+        }
+    }
 
+    fn signal(&self, signal: &str) {
         let sent = Command::new("kill")
-            .args([format!("-{signal}"), signaled.id().to_string()])
+            .args([format!("-{signal}"), self.process.id().to_string()])
             .status()
             .expect("kill runs");
         assert!(sent.success());
-        let status = signaled.wait().expect("ends");
+    }
 
-        assert!(!library.join("out").exists(), "SIG{signal}: {status}");
-        wait_until_ended(&programs);
+    /// Checks that `signal` makes it quit, leaving nothing of the conversion.
+    fn quits_on(mut self, signal: &str) {
+        self.signal(signal);
+        let status = self.process.wait().expect("ends");
+
+        assert!(!self.library.join("out").exists(), "SIG{signal}: {status}");
+        wait_until_ended(&self.programs);
         assert!(status.success(), "SIG{signal}: {status}");
     }
+}
+
+#[gpui_kit::test]
+fn a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote(app: &TestAppContext) {
+    if let Some(report) = std::env::var_os(REPORT) {
+        return convert_until_quit(app, Path::new(&report));
+    }
+    for signal in ["INT", "TERM", "HUP"] {
+        let test = std::env::current_exe().expect("this test");
+        Converting::start(Command::new(test)).quits_on(signal);
+    }
+}
+
+#[gpui_kit::test]
+fn a_hangup_ignored_at_start_stays_ignored(_: &TestAppContext) {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "trap '' HUP; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().expect("this test"));
+    let mut converting = Converting::start(command);
+
+    converting.signal("HUP");
+    // Long enough for a signal that was listened for to have been acted on.
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(converting.process.try_wait().expect("asked"), None);
+    assert!(converting.library.join("out").exists());
+    converting.quits_on("TERM");
 }

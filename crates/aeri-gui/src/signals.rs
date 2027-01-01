@@ -1,5 +1,5 @@
 //! The signals that ask aeri to quit: SIGINT, as Ctrl-C sends, SIGTERM, as `kill` does, and
-//! SIGHUP, as a closing terminal does.
+//! SIGHUP, as a closing terminal does. A SIGHUP that was ignored when aeri started stays ignored.
 
 use std::io;
 
@@ -7,9 +7,14 @@ use gpui_kit::App;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
-/// Calls `quit` once one of the signals arrives. They no longer end the process once this has
-/// returned, so `quit` is what must.
+/// Calls `quit` once one of the signals arrives. Once this has returned, those it listens for no
+/// longer end the process, so `quit` is what must.
 pub(crate) fn follow(quit: impl FnOnce(&App) + 'static, cx: &App) -> io::Result<()> {
+    // Asked before listening, which would answer for itself.
+    let ignored = aeri_player::hangup_ignored().unwrap_or_else(|error| {
+        tracing::warn!("SIGHUP is left as it was: {error}");
+        true
+    });
     // GPUI's executor drives no signals, so a thread of its own does.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -20,7 +25,9 @@ pub(crate) fn follow(quit: impl FnOnce(&App) + 'static, cx: &App) -> io::Result<
         (
             signal(SignalKind::interrupt())?,
             signal(SignalKind::terminate())?,
-            signal(SignalKind::hangup())?,
+            (!ignored)
+                .then(|| signal(SignalKind::hangup()))
+                .transpose()?,
         )
     };
     let (send, asked) = oneshot::channel();
@@ -31,7 +38,7 @@ pub(crate) fn follow(quit: impl FnOnce(&App) + 'static, cx: &App) -> io::Result<
                 tokio::select! {
                     _ = interrupt.recv() => {}
                     _ = terminate.recv() => {}
-                    _ = hangup.recv() => {}
+                    _ = async { hangup.as_mut()?.recv().await }, if hangup.is_some() => {}
                 }
             });
             // Nobody waits once aeri is quitting.
