@@ -1499,6 +1499,29 @@ mod during {
     }
 
     #[tokio::test]
+    async fn a_dropped_result_for_a_file_already_counted_is_not_counted_again() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3", "c.mp3"]);
+        world.library.scan(world.music()).await.expect("it scans");
+        // As a database from before aeri knew audio by its identity: the next scan reads each
+        // file for it, and counts it as unchanged.
+        world
+            .raw()
+            .execute("UPDATE track SET audio = NULL", [])
+            .expect("cleared");
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+
+        write_new_title(&world, &first).await;
+        drop(held);
+        let report = finished(running).await;
+
+        assert_eq!((report.changed, report.unchanged), (0, 3));
+        assert_eq!(title(&world, &first).as_deref(), Some("New"));
+    }
+
+    #[tokio::test]
     async fn an_entry_added_for_a_file_the_scan_has_yet_to_store_gets_its_tags() {
         let world = World::new();
         files(&world, &["a.mp3", "b.mp3"]);
