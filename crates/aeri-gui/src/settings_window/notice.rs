@@ -10,10 +10,8 @@ pub(super) struct Save(u64);
 #[derive(Debug, Default)]
 pub(super) struct Notice {
     asked: Save,
-    /// The latest save that succeeded.
-    succeeded: Save,
-    /// The latest save that failed, and what to say of it.
-    failed: Option<(Save, SharedString)>,
+    /// The latest save that has been answered, and why it failed if it did.
+    latest: Option<(Save, Option<SharedString>)>,
 }
 
 impl Notice {
@@ -24,21 +22,24 @@ impl Notice {
     }
 
     pub(super) fn succeeded(&mut self, save: Save) {
-        self.succeeded = self.succeeded.max(save);
+        self.answered(save, None);
     }
 
     pub(super) fn failed(&mut self, save: Save, why: SharedString) {
-        if self.failed.as_ref().is_none_or(|(held, _)| *held < save) {
-            self.failed = Some((save, why));
-        }
+        self.answered(save, Some(why));
     }
 
-    /// Why the latest save that failed did, until a save asked for after it succeeds.
+    fn answered(&mut self, save: Save, why: Option<SharedString>) {
+        let held = self.latest.take();
+        self.latest = held
+            .into_iter()
+            .chain([(save, why)])
+            .max_by_key(|(save, _)| *save);
+    }
+
+    /// Why a save failed, until a save asked for after it succeeds.
     pub(super) fn said(&self) -> Option<&SharedString> {
-        self.failed
-            .as_ref()
-            .filter(|(save, _)| *save > self.succeeded)
-            .map(|(_, why)| why)
+        self.latest.as_ref()?.1.as_ref()
     }
 }
 
