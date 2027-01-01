@@ -31,10 +31,9 @@ impl Piece {
         }
     }
 
-    /// With the comments of `lead` above it and those of `after` beside it. Of several after it,
-    /// only the last can stay on its line.
-    pub(super) fn commented(body: String, lead: &str, after: &[&str]) -> Self {
-        let mut lead = comments(split_comments(lead).1);
+    /// Under the comment lines `lead`, with the comments of `after` beside it. Of several after
+    /// it, only the last can stay on its line.
+    pub(super) fn commented(body: String, mut lead: Vec<String>, after: &[&str]) -> Self {
         let mut after: Vec<String> = after.iter().copied().flat_map(comments).collect();
         let comment = after.pop();
         lead.extend(after);
@@ -76,6 +75,8 @@ pub(super) struct Fragment {
     pub(super) piece: Piece,
     /// For a table, each of its `key = value`, to write as lines under a header.
     pub(super) entries: Option<Vec<Piece>>,
+    /// The comment lines under the last of them.
+    pub(super) below: Vec<String>,
 }
 
 impl Fragment {
@@ -83,6 +84,7 @@ impl Fragment {
         Self {
             piece,
             entries: None,
+            below: Vec::new(),
         }
     }
 
@@ -94,6 +96,7 @@ impl Fragment {
         Self {
             piece: Piece::bare(bracketed("{", "}", " ", &entries)),
             entries: Some(entries),
+            below: Vec::new(),
         }
     }
 }
@@ -126,6 +129,27 @@ fn comments(text: &str) -> Vec<String> {
         .filter_map(|line| line.find('#').and_then(|at| line.get(at..)))
         .map(str::to_owned)
         .collect()
+}
+
+/// The comment lines of `lead` that are not set apart by a blank line from what follows.
+pub(super) fn attached(lead: &str) -> Vec<String> {
+    comments(split_comments(lead).1)
+}
+
+/// Every comment line in text that holds nothing but space, commas and comments, with an empty
+/// one where a blank line sets it apart from what follows.
+pub(super) fn loose(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        match line.find('#').and_then(|at| line.get(at..)) {
+            Some(comment) => lines.push(comment.trim_end().to_owned()),
+            None if line.ends_with('\n') && lines.last().is_some_and(|last| !last.is_empty()) => {
+                lines.push(String::new());
+            }
+            None => {}
+        }
+    }
+    lines
 }
 
 /// Whether a value says enough to be known again in another place: a table or a string does, and
@@ -203,9 +227,7 @@ impl<'a> Moves<'a> {
         let moved = |value: &Value| !value.is_str() && followed(value);
         // Still as often in the file: it went elsewhere. Not more often: it came from elsewhere.
         (moved(old) && count_in(self.new, old) >= count_in(self.old, old))
-            || (moved(new)
-                && count_in(self.new, new) > 0
-                && count_in(self.old, new) >= count_in(self.new, new))
+            || (moved(new) && count_in(self.old, new) >= count_in(self.new, new))
     }
 
     /// Picks up `old`, and what is in it, unless `new` in its place is the same.
@@ -252,7 +274,7 @@ impl<'a> Moves<'a> {
         }
         // What is still as often in the file moves whole: its parts go along, and are no one
         // else's to take.
-        if edited.is_none() && followed(old) && count_in(self.new, old) >= count_in(self.old, old) {
+        if followed(old) && count_in(self.new, old) >= count_in(self.old, old) {
             return;
         }
 
@@ -420,7 +442,7 @@ impl<'d> File<'_, 'd> {
             .text
             .get(statement.span.end..line_end(statement.span.end))
             .unwrap_or("");
-        Piece::commented(String::new(), lead, &[after])
+        Piece::commented(String::new(), attached(lead), &[after])
     }
 
     /// The table or array of tables that the statements under `path` make. `commented` says
@@ -495,9 +517,16 @@ fn from_node(
 ) -> Option<Fragment> {
     let mut piece = around.clone();
     text.get(node.span()?)?.clone_into(&mut piece.body);
-    let entries = match (node.as_inline_table(), value) {
-        (Some(node), Value::Table(_)) => Some(list::lines(text, node)?),
-        _ => None,
+    let (entries, below) = match (node.as_inline_table(), value) {
+        (Some(node), Value::Table(_)) => {
+            let (entries, below) = list::lines(text, node)?;
+            (Some(entries), below)
+        }
+        _ => (None, Vec::new()),
     };
-    Some(Fragment { piece, entries })
+    Some(Fragment {
+        piece,
+        entries,
+        below,
+    })
 }

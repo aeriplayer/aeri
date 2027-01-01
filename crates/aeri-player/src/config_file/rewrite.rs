@@ -380,9 +380,7 @@ impl<'d> Edits<'d> {
         for comment in around {
             let _ = writeln!(lines, "{comment}");
         }
-        for entry in fragment.entries.unwrap_or_default() {
-            lines.push_str(&entry.lines(""));
-        }
+        lines.push_str(&under(fragment.entries, &fragment.below));
         lines
     }
 
@@ -394,9 +392,7 @@ impl<'d> Edits<'d> {
             ..fragment.piece
         };
         let mut section = header.lines("");
-        for entry in fragment.entries.unwrap_or_default() {
-            section.push_str(&entry.lines(""));
-        }
+        section.push_str(&under(fragment.entries, &fragment.below));
         section
     }
 
@@ -506,6 +502,18 @@ fn split_comments(lead: &str) -> (&str, &str) {
         }
     }
     lead.split_at(own)
+}
+
+/// What goes under a header: each entry, then the comment lines below the last.
+fn under(entries: Option<Vec<Piece>>, below: &[String]) -> String {
+    let mut out = String::new();
+    for entry in entries.unwrap_or_default() {
+        out.push_str(&entry.lines(""));
+    }
+    for line in below {
+        let _ = writeln!(out, "{line}");
+    }
+    out
 }
 
 fn dotted_keys(path: &[Step]) -> Option<Vec<String>> {

@@ -940,6 +940,107 @@ fn a_new_pane_gets_no_comments_from_inside_one_that_moves_whole() {
     holds(&after, &["# about the key"], 1);
 }
 
+#[test]
+fn a_lifted_pane_keeps_the_comments_in_it_that_belong_to_no_entry() {
+    let before = "[root]\nkind = \"split\"\nchildren = [\n  { # opening\n    w = 'x',\n    # apart\n\n    v = 'y',\n    # closing\n  },\n]\n";
+
+    let after = moved(before, |table| {
+        let pane = children(table).remove(0);
+        table.insert("root".to_owned(), pane);
+    });
+
+    assert_eq!(
+        after,
+        "[root]\n# opening\nw = 'x'\n# apart\n\nv = 'y'\n# closing\n"
+    );
+}
+
+#[test]
+fn a_commented_item_keeps_its_layout_in_the_list_it_goes_to() {
+    let cases = [
+        // Comments above and beside it, into a list of lines.
+        (
+            "a = [\n  # about x\n  { x = 1 }, # end of x\n]\nb = [\n    1,\n]\n",
+            "a = [\n]\nb = [\n    1,\n    # about x\n    { x = 1 }, # end of x\n]\n",
+        ),
+        // Only above it.
+        (
+            "a = [\n  # about x\n  { x = 1 },\n]\nb = [\n    1,\n]\n",
+            "a = [\n]\nb = [\n    1,\n    # about x\n    { x = 1 },\n]\n",
+        ),
+        // Only above it, into a list on one line.
+        (
+            "a = [\n  # about x\n  { x = 1 },\n]\nb = [1]\n",
+            "a = [\n]\nb = [1,\n  # about x\n  { x = 1 }]\n",
+        ),
+        // Only beside it, into a list on one line.
+        (
+            "a = [\n  { x = 1 }, # end of x\n]\nb = [1]\n",
+            "a = [\n]\nb = [1, { x = 1 } # end of x\n]\n",
+        ),
+    ];
+    for (before, expected) in cases {
+        let after = moved(before, |table| {
+            let x = items(table, "a").remove(0);
+            items(table, "b").push(x);
+        });
+
+        assert_eq!(after, expected, "{before:?}");
+    }
+}
+
+#[test]
+fn a_moved_string_keeps_its_comments() {
+    let before = "a = [\n  # about x\n  'x', # end of x\n  'y',\n]\nb = [\n  'z',\n]\n";
+
+    let after = moved(before, |table| {
+        let x = items(table, "a").remove(0);
+        items(table, "b").push(x);
+    });
+
+    assert_eq!(
+        after,
+        "a = [\n  'y',\n]\nb = [\n  'z',\n  # about x\n  'x', # end of x\n]\n"
+    );
+}
+
+#[test]
+fn a_list_of_strings_keeps_its_comments_under_another_key() {
+    let before = "# about a\na = ['x'] # end of a\n";
+
+    let after = moved(before, |table| {
+        let a = table.remove("a").expect("a");
+        table.insert("b".to_owned(), a);
+    });
+
+    assert_eq!(after, "# about a\nb = ['x'] # end of a\n");
+}
+
+#[test]
+fn a_table_moved_over_another_entry_of_an_inline_table_keeps_its_comments() {
+    let before = "a = {\n  p = {\n    # about x\n    x = 1,\n  },\n  q = { y = 2 },\n}\n";
+
+    let after = moved(before, |table| {
+        let a = section(table, "a");
+        let p = a.remove("p").expect("p");
+        a.insert("q".to_owned(), p);
+    });
+
+    holds(&after, &["# about x"], 1);
+}
+
+#[test]
+fn an_edited_pane_keeps_its_comments_where_they_are() {
+    let before = "a = [\n  { # opening\n    w = 'x', # kind\n    # apart\n\n    v = 1,\n  },\n]\n";
+
+    let after = moved(before, |table| {
+        let pane = items(table, "a")[0].as_table_mut().expect("a pane");
+        pane.insert("w".to_owned(), "y".into());
+    });
+
+    assert_eq!(after, before.replace("'x'", "\"y\""));
+}
+
 mod generated {
     use proptest::prelude::*;
     use std::fmt::Write as _;

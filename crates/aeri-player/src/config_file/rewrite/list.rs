@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use toml::{Table, Value};
 
-use super::moves::{Moves, Piece};
+use super::moves::{Moves, Piece, attached, loose};
 use super::{same, split_comments};
 
 /// What happened to an element of the old list, or where a new one comes.
@@ -217,16 +217,27 @@ pub(super) fn entries<'d>(text: &str, table: &'d toml_edit::InlineTable) -> Opti
     )
 }
 
-/// Each `key = value` of an inline table, as it is written.
-pub(super) fn lines(text: &str, table: &toml_edit::InlineTable) -> Option<Vec<Piece>> {
+/// Each `key = value` of an inline table as it is written, to be a line of its own, and the
+/// comment lines under the last. No comment inside the braces is left out.
+pub(super) fn lines(
+    text: &str,
+    table: &toml_edit::InlineTable,
+) -> Option<(Vec<Piece>, Vec<String>)> {
     let nodes: Vec<&toml_edit::Value> = keyed(table).into_iter().map(|(_, node)| node).collect();
     let list = List::of(text, table.span()?, &nodes)?;
-    Some(
-        list.elements
-            .iter()
-            .map(|written| written.piece(written.body.to_owned()))
-            .collect(),
-    )
+    let mut lines: Vec<Piece> = list
+        .elements
+        .iter()
+        .map(|written| written.under(written.body.to_owned(), loose(written.lead)))
+        .collect();
+    if let Some(first) = lines.first_mut() {
+        first.lead.splice(0..0, loose(list.head));
+    }
+    let mut below = loose(list.closing);
+    while below.last().is_some_and(String::is_empty) {
+        below.pop();
+    }
+    Some((lines, below))
 }
 
 /// Each item of an array with the comments around it.
@@ -287,7 +298,12 @@ struct Written<'t> {
 impl Written<'_> {
     /// `body` with the comments around this element.
     fn piece(&self, body: String) -> Piece {
-        Piece::commented(body, self.lead, &[self.gap, self.tail])
+        self.under(body, attached(self.lead))
+    }
+
+    /// `body` under the comment lines `lead`, with the comments after this element.
+    fn under(&self, body: String, lead: Vec<String>) -> Piece {
+        Piece::commented(body, lead, &[self.gap, self.tail])
     }
 }
 
@@ -437,16 +453,13 @@ impl<'t> List<'t> {
                     let body = body.unwrap_or_else(|| old.body.to_owned());
                     (old.lead.into(), body, old.gap, old.tail.into())
                 }
-                Element::New(piece) if piece.commentless() => {
-                    if multiline {
-                        (indent.into(), piece.body, "", "\n".into())
-                    } else {
-                        (next_space.into(), piece.body, "", "".into())
-                    }
-                }
-                // Comments need lines of their own, even in a list on one line.
                 Element::New(piece) => {
-                    let indent = if multiline { indent } else { "  " };
+                    // Comments need lines of their own, even in a list on one line.
+                    let indent = match (multiline, piece.commentless()) {
+                        (true, _) => indent,
+                        (false, true) => next_space,
+                        (false, false) => "  ",
+                    };
                     let mut lead = String::new();
                     if !multiline && !piece.lead.is_empty() {
                         lead.push('\n');
