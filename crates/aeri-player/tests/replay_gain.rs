@@ -484,7 +484,10 @@ mod tests {
                         values.filter(|(name, _)| name.as_str().starts_with("REPLAYGAIN_"));
                     (file.path().to_owned(), values.count())
                 }
-                Change::Move { .. } | Change::Copy { .. } | Change::FolderName { .. } => {
+                Change::Move { .. }
+                | Change::Copy { .. }
+                | Change::Convert { .. }
+                | Change::FolderName { .. } => {
                     panic!("a ReplayGain scan moves nothing: {file:?}")
                 }
             })

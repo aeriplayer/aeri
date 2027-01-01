@@ -50,6 +50,15 @@ impl Codec {
     /// Every codec aeri decodes.
     pub const ALL: [Self; 2] = [Self::Flac, Self::Mp3];
 
+    /// Whether encoding audio in it loses some.
+    #[must_use]
+    pub const fn is_lossy(self) -> bool {
+        match self {
+            Self::Flac => false,
+            Self::Mp3 => true,
+        }
+    }
+
     /// The codec's name as a person writes it: `FLAC`, `MP3`.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -148,6 +157,12 @@ mod tests {
         let source = Source::File(PathBuf::from("music/song.flac"));
 
         assert_eq!(source.file(), Some(Path::new("music/song.flac")));
+    }
+
+    #[test]
+    fn only_an_mp3_is_lossy() {
+        assert!(!Codec::Flac.is_lossy());
+        assert!(Codec::Mp3.is_lossy());
     }
 
     #[test]

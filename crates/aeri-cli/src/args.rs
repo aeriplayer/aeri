@@ -247,6 +247,33 @@ pub(crate) enum Command {
         to: PathBuf,
     },
 
+    /// Make converted copies, such as MP3s of FLACs, of the tracks of the library that a query
+    /// matches, each at the path a format gives it under a folder. Shows what would change;
+    /// nothing is made without `--write`.
+    ///
+    /// The originals, and the library's playlists and queue, stay as they are. A copy is given
+    /// the original's tags; in the format's path, `{codec}` and the extension are the copy's.
+    /// Files are converted one after another, and one that fails does not stop the rest. No
+    /// file is replaced. For now, a file that is lossy or already in the profile's format is
+    /// refused.
+    ///
+    /// An outside program converts, and has to be installed: `ffmpeg` with the default
+    /// profile, from your package manager (`brew install ffmpeg` on macOS). It is looked for on
+    /// the `PATH`, then on macOS in `/opt/homebrew/bin` and `/usr/local/bin`. The `[convert]`
+    /// section of `config.toml` holds the profiles, each an extension and a command.
+    Convert {
+        #[command(flatten)]
+        files: Files,
+
+        /// The folder to make the copies under.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+
+        /// The profile of `config.toml` to convert with, in place of its default one.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+    },
+
     /// Measure how loud the tracks and albums of the library that a query matches are, and show
     /// the `ReplayGain` values each track would get. Nothing is written without `--write`, and a
     /// later run measures again.
@@ -990,13 +1017,17 @@ mod tests {
             | Command::Copy {
                 files: Files { query, .. },
                 ..
+            }
+            | Command::Convert {
+                files: Files { query, .. },
+                ..
             } => query,
             other => panic!("takes no query: {other:?}"),
         }
     }
 
     /// Each command that takes a query, up to the query, then an option it may be followed by.
-    const QUERIED: [(&[&str], &str); 7] = [
+    const QUERIED: [(&[&str], &str); 8] = [
         (&["search"], "--format=x"),
         (&["tag", "--remove", "MOOD"], "--write"),
         (&["replaygain"], "--write"),
@@ -1004,6 +1035,7 @@ mod tests {
         (&["rename"], "--write"),
         (&["move"], "--write"),
         (&["copy", "--to", "/music"], "--write"),
+        (&["convert", "--to", "/music"], "--write"),
     ];
 
     #[test]

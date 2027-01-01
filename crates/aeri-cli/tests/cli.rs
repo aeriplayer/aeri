@@ -1846,4 +1846,150 @@ mod tests {
             "{stderr}"
         );
     }
+
+    /// A settings file whose one profile runs `script` with `{in}` and `{out}` as `$1` and `$2`.
+    fn converts_with(world: &World, script: &str) {
+        let file = world.directory.path().join("encode.sh");
+        fs_err::write(&file, script).expect("the script is written");
+        let text = format!(
+            "[convert]\nprofile = \"mp3\"\n[convert.profiles.mp3]\nextension = \"mp3\"\n\
+             command = [\"sh\", '{}', \"{{in}}\", \"{{out}}\"]\n",
+            file.display()
+        );
+        fs_err::write(world.directory.path().join("config.toml"), text).expect("written");
+    }
+
+    /// Writes an MP3 of the fixtures' length to `{out}`.
+    fn makes_an_mp3() -> String {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aeri-library/tests/fixtures/no-tags.mp3");
+        format!("cp '{}' \"$2\"", fixture.display())
+    }
+
+    #[test]
+    fn a_conversion_is_made_only_with_write() {
+        let world = World::new();
+        converts_with(&world, &makes_an_mp3());
+        world.put("no-tags.flac", "a.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+        let to = out.to_str().expect("UTF-8");
+        let line = [
+            "convert",
+            "",
+            "--to",
+            to,
+            "--format",
+            r"{filename} \[{codec}\]",
+        ];
+
+        let shown = world.stdout(&line);
+
+        assert!(
+            shown.contains("a [MP3].mp3\", converted to MP3\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("1 file would change; nothing was written"),
+            "{shown}"
+        );
+        assert!(!out.exists());
+
+        let mut writing = line.to_vec();
+        writing.extend(["--profile", "mp3", "--write"]);
+        let written = world.stdout(&writing);
+
+        assert!(written.ends_with("wrote 1 file\n"), "{written}");
+        assert!(out.join("a [MP3].mp3").is_file());
+        assert!(world.music().join("a.flac").is_file());
+    }
+
+    #[test]
+    fn a_conversion_that_fails_is_named_without_control_characters_and_the_rest_are_made() {
+        let world = World::new();
+        converts_with(
+            &world,
+            &format!(
+                "case \"$1\" in *a.flac) printf 'bad \\033[31m\\r\\n' >&2; exit 2;; esac\n{}",
+                makes_an_mp3()
+            ),
+        );
+        world.put("no-tags.flac", "a.flac");
+        world.put("no-tags.flac", "b.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+
+        let output = world.aeri(&[
+            "convert",
+            "",
+            "--to",
+            out.to_str().expect("UTF-8"),
+            "--format",
+            "{filename}",
+            "--write",
+        ]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stdout}");
+        assert!(stdout.ends_with("wrote 1 file\n"), "{stdout}");
+        assert!(
+            stderr.contains("not converted: ") && stderr.contains("a.flac"),
+            "{stderr}"
+        );
+        assert!(stderr.contains(r"bad \u{1b}[31m"), "{stderr}");
+        assert!(
+            !stderr.contains('\u{1b}') && !stderr.contains('\r'),
+            "{stderr:?}"
+        );
+        assert!(stderr.contains("1 file could not be converted"), "{stderr}");
+        assert!(out.join("b.mp3").is_file());
+        assert!(!out.join("a.mp3").exists());
+    }
+
+    #[test]
+    fn a_lossy_file_stops_a_conversion_and_an_unknown_profile_is_named() {
+        let world = World::new();
+        converts_with(&world, &makes_an_mp3());
+        world.put("no-tags.mp3", "a.mp3");
+        world.put("no-tags.flac", "b.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+        let to = out.to_str().expect("UTF-8");
+
+        let line = [
+            "convert",
+            "",
+            "--to",
+            to,
+            "--format",
+            "{filename}",
+            "--write",
+        ];
+
+        let lossy = world.stderr_of_failure(&line);
+        let unknown = world.stderr_of_failure(&["convert", "", "--to", to, "--profile", "opus"]);
+
+        assert!(lossy.contains("cannot convert \""), "{lossy}");
+        assert!(lossy.contains("an MP3 file is copied unchanged"), "{lossy}");
+        assert!(
+            lossy.contains("cannot convert 1 file; nothing was written"),
+            "{lossy}"
+        );
+        assert!(
+            unknown.contains("no profile named \"opus\"; there are [\"mp3\"]"),
+            "{unknown}"
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn the_help_of_convert_says_what_to_install() {
+        let output = aeri(&["convert", "--help"]);
+        let help = String::from_utf8_lossy(&output.stdout);
+
+        for needle in ["ffmpeg", "[convert]", "--profile", "--write"] {
+            assert!(help.contains(needle), "{needle} is not in {help}");
+        }
+    }
 }

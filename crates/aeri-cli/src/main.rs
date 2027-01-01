@@ -110,6 +110,10 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Copy { files, to } => {
             relocate(cli.database, cli.config, files, FileAction::Copy { to }).await
         }
+        Command::Convert { files, to, profile } => {
+            let player = open(cli.database, cli.config)?;
+            commands::convert(&player, files, to, profile.as_deref()).await
+        }
         Command::Replaygain {
             query,
             again,

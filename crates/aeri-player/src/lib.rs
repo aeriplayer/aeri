@@ -58,16 +58,16 @@ mod volume;
 
 pub use aeri_analysis::{MeasureError, ScanError};
 pub use aeri_core::{
-    ChangeSet, FileStamp, FolderNote, Job, JobId, JobKind, KeepReason, PlaybackOrder, StayReason,
-    StayingFile, Stopper,
+    ChangeSet, Codec, Converter, ConverterError, FileStamp, FolderNote, Job, JobId, JobKind,
+    KeepReason, PlaybackOrder, StayReason, StayingFile, Stopper,
 };
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};
 pub use aeri_library::{
-    Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyReason,
-    Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, FileProblem, LibraryError,
-    Normalization, OtherTag, RestoreError, Restored, ScanReport, Snapshot, TagProblem, TagsError,
-    TrackId, WriteError, copies,
+    Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyFault,
+    CopyReason, Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, FileProblem, LibraryError,
+    Normalization, OtherTag, RestoreError, Restored, ScanReport, Snapshot, StreamChange,
+    TagProblem, TagsError, TrackId, WriteError, copies,
 };
 pub use aeri_script::{EmptyName, Fallbacks, Format, Query};
 pub use config_file::{ConfigEditError, ConfigFile, ConfigFileError};
@@ -97,7 +97,7 @@ pub use replay_gain::{
 };
 pub use restore::restore;
 pub use sequence::Sequence;
-pub use settings::{Settings, SettingsChange, SettingsError, SettingsState};
+pub use settings::{ConvertSettings, Settings, SettingsChange, SettingsError, SettingsState};
 pub use state::{PlayerState, ResumePoint, Seek, place};
 pub use tag_edit::{FieldState, TagEdits, TagSelection, UnplannableError};
 pub use volume::{VOLUME_STEP_DB, step_volume};

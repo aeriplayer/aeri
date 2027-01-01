@@ -73,7 +73,7 @@ fn settle(copy: &Path, original: &Metadata) -> io::Result<FileStamp> {
 }
 
 /// Flushes the entry of a new file, and those of the folders made for it.
-fn flush_names(folder: &Path, made: &[PathBuf]) -> io::Result<()> {
+pub(super) fn flush_names(folder: &Path, made: &[PathBuf]) -> io::Result<()> {
     let above = made.iter().filter_map(|made| made.parent());
     for folder in above.chain([folder]) {
         flush(&fs_err::File::open(folder)?)?;

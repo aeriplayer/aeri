@@ -470,3 +470,64 @@ fn the_default_settings_are_what_a_new_file_holds() {
 
     assert_eq!(parsed.values, Settings::default());
 }
+
+#[test]
+fn a_convert_section_is_the_whole_truth_and_a_missing_one_is_the_default() {
+    let directory = directory();
+    let path = directory.path().join("config.toml");
+    let parsed = |text: &str| parse(&path, text).expect("it parses").values.convert;
+
+    let missing = parsed("");
+    let written = parsed(
+        "[convert]\nprofile = \"small\"\n[convert.profiles.small]\nextension = \"MP3\"\n\
+         command = [\"lame\", \"{in}\", \"{out}\"]\n",
+    );
+
+    assert_eq!(missing, ConvertSettings::default());
+    assert_eq!(parsed(&default_text()), ConvertSettings::default());
+    let default = missing.converter(None).expect("the default profile");
+    assert_eq!((default.program(), default.extension()), ("ffmpeg", "mp3"));
+    assert_eq!(written.profiles().collect::<Vec<_>>(), ["small"]);
+    assert_eq!(written.converter(Some("mp3")), None);
+    let small = written.converter(None).expect("the default profile");
+    assert_eq!((small.program(), small.extension()), ("lame", "MP3"));
+}
+
+#[test]
+fn a_bad_convert_section_is_an_error_with_its_line() {
+    let directory = directory();
+    let path = directory.path().join("config.toml");
+    let profile = |extension: &str, command: &str| {
+        format!(
+            "[convert]\nprofile = \"mp3\"\n[convert.profiles.mp3]\nextension = {extension}\n\
+             command = {command}\n"
+        )
+    };
+    let good = r#"["enc", "{in}", "{out}"]"#;
+
+    for (text, line, why) in [
+        (profile("\"opus\"", good), 4, "is not an extension"),
+        (profile("\"mp3\"", "[]"), 5, "the program to run"),
+        (profile("\"mp3\"", r#"["enc", "{out}"]"#), 5, "`{in}`"),
+        (profile("\"mp3\"", "\"enc {in} {out}\""), 5, "expected"),
+        (
+            profile("\"mp3\"", good).replace("profile = \"mp3\"", "profile = \"ogg\""),
+            2,
+            "no profile \"ogg\"",
+        ),
+        (
+            format!("{}shell = true\n", profile("\"mp3\"", good)),
+            6,
+            "shell",
+        ),
+        ("[convert]\nprofile = \"mp3\"\n".to_owned(), 1, "profiles"),
+    ] {
+        let error = parse(&path, &text).expect_err(why).to_string();
+
+        assert!(
+            error.contains(&format!("config.toml:{line}: ")),
+            "{text}: {error}"
+        );
+        assert!(error.contains(why), "{text}: {error}");
+    }
+}
