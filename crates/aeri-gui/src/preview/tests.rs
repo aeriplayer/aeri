@@ -9,7 +9,9 @@ use std::time::SystemTime;
 use aeri_core::{
     ChangeSet, FileChange, FileStamp, FolderNote, StayReason, StayingFile, Tags, Tally,
 };
-use aeri_player::{ApplyReport, CheckReport, Job, JobKind, PlayerError, Stopper};
+use aeri_player::{
+    ApplyError, ApplyReport, CheckReport, Job, JobKind, LibraryError, PlayerError, Stopper,
+};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -834,6 +836,30 @@ fn while_writing_stop_takes_the_place_of_cancel_and_asks_the_write_to_stop(app: 
 }
 
 #[gpui_kit::test]
+fn a_write_the_library_did_not_record_says_so(app: &TestAppContext) {
+    let (library, changes, answers) = passing();
+    let mut report = library.apply(&changes);
+    report.trash_not_stored = Some(ApplyError::TrashNotStored {
+        source: Box::new(LibraryError::Stopped),
+    });
+    let answers = Answers {
+        apply: Some(Ok(report)),
+        ..answers
+    };
+    let (_calls, cx) = harness(app, changes, answers);
+
+    click_id(cx, "accept-preview");
+
+    let shown = labels(cx);
+    assert!(
+        shown
+            .iter()
+            .any(|label| label.starts_with("the library did not record what went to the Trash")),
+        "{shown:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_stopped_write_lists_the_files_written_and_those_not_attempted(app: &TestAppContext) {
     let (library, changes, answers) = passing();
     let mut report = library.apply(&changes);
@@ -1342,4 +1368,15 @@ fn quit_waits_for_the_report_of_a_write(app: &TestAppContext) {
     assert_eq!(quit.get(), 1);
     assert!(dialog_is_open(cx));
     drop(report);
+}
+
+#[test]
+fn a_conversion_counts_the_copies_apart() {
+    assert_eq!(super::with_copies(3, 1), "2 files converted, 1 copied");
+    assert_eq!(super::with_copies(2, 2), "2 files copied");
+    assert_eq!(super::not_converted(0, 2), "2 files could not be copied");
+    assert_eq!(
+        super::not_converted(2, 1),
+        "2 files could not be converted and 1 file could not be copied"
+    );
 }
