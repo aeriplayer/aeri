@@ -349,6 +349,73 @@ fn a_disks_own_trash_that_is_a_link_refuses_the_file() {
 }
 
 #[test]
+fn a_second_file_goes_to_a_disks_trash_that_is_there() {
+    let world = World::new();
+    let first = world.file("usb/music/a.flac");
+    let second = world.file("usb/music/b.flac");
+
+    world.trash(&first).expect("trashed");
+    world.trash(&second).expect("trashed");
+
+    assert_eq!(names(&world.own().join("files")), ["a.flac", "b.flac"]);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs_err::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("set");
+}
+
+#[test]
+fn a_disk_that_takes_no_new_folder_is_said_to_have_no_trash() {
+    let world = World::new();
+    let file = world.file("usb/music/a.flac");
+    set_mode(&world.root.join("usb"), 0o500);
+
+    let looked = check(Some(&world.home()), &file);
+    set_mode(&world.root.join("usb"), 0o700);
+
+    assert!(looked.is_err(), "{looked:?}");
+}
+
+#[test]
+fn a_record_that_cannot_be_made_leaves_the_file() {
+    let world = World::new();
+    let info = world.home().join("info");
+    fs_err::create_dir_all(&info).expect("made");
+    set_mode(&info, 0o500);
+    let file = world.file("music/a.flac");
+
+    let moved = world.trash(&file);
+    set_mode(&info, 0o700);
+
+    assert!(moved.is_err() && file.exists());
+}
+
+#[test]
+fn a_taken_name_gets_its_number_before_a_short_extension() {
+    let taken = |name: &str, number| taken_name(OsStr::new(name), number);
+    let short = format!("x.{}", "e".repeat(31));
+    let long = format!("x.{}", "e".repeat(32));
+
+    assert_eq!(taken(".hidden", 2), ".hidden.2");
+    assert_eq!(taken(&short, 2), *format!("x.2.{}", "e".repeat(31)));
+    assert_eq!(taken(&long, 2), *format!("{long}.2"));
+}
+
+#[test]
+fn a_name_too_long_for_its_record_is_cut_between_characters() {
+    let flac = format!("{}.flac", "a".repeat(300));
+
+    assert_eq!(
+        taken_name(OsStr::new(&flac), 2).len(),
+        NAME_MAX - SUFFIX.len()
+    );
+    assert_eq!(
+        taken_name(OsStr::new(&"é".repeat(200)), 1),
+        *"é".repeat(122)
+    );
+}
+
+#[test]
 fn the_home_trash_is_in_the_data_folder_of_the_xdg_specification() {
     let path = |text: &str| Some(PathBuf::from(text));
 

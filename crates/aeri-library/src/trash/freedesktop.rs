@@ -200,10 +200,13 @@ fn disk_trash(trash: &Path, user: u32, purpose: Purpose) -> io::Result<()> {
                     folder.display()
                 )));
             }
-            Err(error) if error.kind() == ErrorKind::NotFound && purpose == Purpose::Look => {
+            Err(error) => {
+                if error.kind() != ErrorKind::NotFound {
+                    return Err(error);
+                }
+                // Only looking finds one absent: filling has just made it.
                 fillable(nearest(&folder))?;
             }
-            Err(error) => return Err(error),
         }
     }
     Ok(())
@@ -257,13 +260,18 @@ fn taken_name(name: &OsStr, number: u32) -> OsString {
     } else {
         format!(".{number}")
     };
-    let mut end = stem
-        .len()
-        .min(NAME_MAX - SUFFIX.len() - number.len() - extension.len());
-    // Not inside a UTF-8 character: some disks take no name that is not UTF-8.
-    while end > 0 && stem.get(end).is_some_and(|byte| byte & 0xC0 == 0x80) {
-        end -= 1;
-    }
+    let room = NAME_MAX - SUFFIX.len() - number.len() - extension.len();
+    let end = if stem.len() <= room {
+        stem.len()
+    } else {
+        // Not inside a UTF-8 character, which starts at most three bytes back: some disks take
+        // no name that is not UTF-8.
+        (0..=room)
+            .rev()
+            .take(4)
+            .find(|&at| stem.get(at).is_some_and(|byte| byte & 0xC0 != 0x80))
+            .unwrap_or(room)
+    };
     let (stem, _) = stem.split_at(end);
     OsString::from_vec([stem, number.as_bytes(), extension].concat())
 }

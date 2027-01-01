@@ -117,3 +117,13 @@ fn the_systems_trash_says_so_when_it_cannot_take_a_path() {
 
     assert!(Trash::System.put(&nothing).is_err());
 }
+
+#[test]
+fn the_systems_trash_can_be_asked_about_a_file_without_moving_it() {
+    let world = World::new();
+    let file = world.put("no-tags.flac", "a.flac");
+
+    Trash::System.check(&file).expect("there is a Trash for it");
+    assert!(Trash::System.check(Path::new("")).is_err());
+    assert!(file.exists());
+}
