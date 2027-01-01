@@ -95,6 +95,20 @@ impl Widget for QueueView {
 }
 
 impl QueueView {
+    /// The menu of a row, for a right click and for the keys alike.
+    fn row_menu(&self, cx: &Context<Self>) -> RowMenu {
+        let view = cx.entity().downgrade();
+        let add: AddTracks = Rc::new(move |to, cx| {
+            view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
+        });
+        let session = self.models.session.clone();
+        Rc::new(move |menu, window, cx| {
+            let add = Rc::clone(&add);
+            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
+            track_rows::menu_items(menu).menu("Remove from queue", Box::new(RemoveSelected))
+        })
+    }
+
     /// The tracks of the selected rows, in queue order.
     fn selected_tracks<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Arc<Track>> {
         let state = self.models.session.read(cx);
@@ -237,7 +251,7 @@ impl QueueView {
                 view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
             }),
         };
-        let (view, menu) = (cx.entity(), self.menu(cx));
+        let (view, menu) = (cx.entity(), self.row_menu(cx));
         let row = Self::drop_zone(row, Some(queued.id), cx);
         add_to::draggable(row, tracks, move |cx| {
             track_rows::drag_label(view.read(cx).selection.len())
@@ -306,17 +320,8 @@ impl ListView for QueueView {
         track_rows::context_row(self, position);
     }
 
-    fn menu(&self, cx: &Context<Self>) -> RowMenu {
-        let view = cx.entity().downgrade();
-        let add: AddTracks = Rc::new(move |to, cx| {
-            view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
-        });
-        let session = self.models.session.clone();
-        Rc::new(move |menu, window, cx| {
-            let add = Rc::clone(&add);
-            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
-            track_rows::menu_items(menu).menu("Remove from queue", Box::new(RemoveSelected))
-        })
+    fn menu(&self, cx: &Context<Self>) -> Option<RowMenu> {
+        Some(self.row_menu(cx))
     }
 }
 

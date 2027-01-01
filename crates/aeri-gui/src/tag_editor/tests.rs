@@ -20,8 +20,8 @@ use crate::browse::Part;
 use crate::commands::{Commands, Review};
 use crate::models::Viewed;
 use crate::testing::{
-    Library, Rig, Rooted, bind_default_keys, click, hold_enter, key_down, key_up, press, redraw,
-    release_enter, rig_with_library, seed, tap, track,
+    Library, Rig, Rooted, bind_default_keys, click, hold_enter, key_down, key_up, labels, of_role,
+    press, redraw, release_enter, rig_with_library, seed, tab_round, tap, track, tree,
 };
 use crate::widget::Widget as _;
 use crate::widgets::playlist::PlaylistView;
@@ -138,19 +138,6 @@ fn key(cx: &mut VisualTestContext, key: &str) {
 
 fn dialog_is_open(cx: &mut VisualTestContext) -> bool {
     cx.update(WindowExt::has_active_dialog)
-}
-
-/// Every piece of text the labels show, in the order it is drawn; what is clipped away is left
-/// out.
-fn labels(cx: &mut VisualTestContext) -> Vec<String> {
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
-            .iter()
-            .filter(|text| text.visible())
-            .map(|text| text.text().to_owned())
-            .collect()
-    })
 }
 
 /// [`labels`], with what each text area shows after its field's name: its lines, or else its
@@ -647,13 +634,13 @@ fn emptying_a_field_removes_it_and_keeps_its_text_area(app: &TestAppContext) {
 fn remove_then_undo_leaves_a_field_as_it_was(app: &TestAppContext) {
     let (_rig, cx) = harness(app, read());
     open_on(cx, 0, 0);
-    assert_eq!(button(cx, "TITLE").as_deref(), Some("Remove"));
+    assert_eq!(button(cx, "TITLE").as_deref(), Some("Remove TITLE"));
 
     click_button(cx, "TITLE");
 
     assert_eq!(edits(cx), removed("TITLE"));
     assert_eq!(values_of(&drawn(cx), "TITLE", "ARTIST"), ["removed"]);
-    assert_eq!(button(cx, "TITLE").as_deref(), Some("Undo"));
+    assert_eq!(button(cx, "TITLE").as_deref(), Some("Undo TITLE"));
 
     click_button(cx, "TITLE");
 
@@ -872,7 +859,7 @@ fn enter_in_the_box_adds_a_field_at_the_end_and_focuses_it(app: &TestAppContext)
     type_text(cx, "calm");
 
     assert_eq!(edits(cx), set("MOOD", "calm"));
-    assert_eq!(button(cx, "MOOD").as_deref(), Some("Undo"));
+    assert_eq!(button(cx, "MOOD").as_deref(), Some("Undo MOOD"));
 }
 
 #[gpui_kit::test]
@@ -1237,4 +1224,87 @@ fn close_after_a_write_that_wrote_nothing_keeps_the_editor(app: &TestAppContext)
 
     assert!(dialog_is_open(cx));
     assert_eq!(edits(cx), set("TITLE", "xc"));
+}
+
+#[gpui_kit::test]
+fn tab_goes_through_the_whole_editor_and_back_and_changes_nothing(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 1);
+    let before = drawn(cx);
+
+    let stops = tab_round(cx);
+
+    let names: Vec<&str> = stops.iter().map(|(_, name)| name.as_str()).collect();
+    for name in [
+        "ALBUM",
+        "Remove ALBUM",
+        "TITLE",
+        "Remove TRACKNUMBER",
+        "New field name",
+        "Add field",
+        "Close",
+        "Save",
+    ] {
+        assert!(names.contains(&name), "{name:?} in {names:?}");
+    }
+    assert!(names.iter().all(|name| !name.is_empty()), "{stops:?}");
+    assert_eq!(drawn(cx), before);
+    assert!(cx.read_entity(&editor(), |editor, _| editor.edits.is_empty()));
+}
+
+#[gpui_kit::test]
+fn the_editor_its_fields_and_their_buttons_are_named(app: &TestAppContext) {
+    let (_rig, cx) = harness(app, read());
+    open_on(cx, 0, 1);
+
+    let tree = tree(cx);
+
+    let names = |role: &str| -> Vec<&str> {
+        let mut names: Vec<&str> = of_role(&tree, role)
+            .into_iter()
+            .map(|aria| aria["label"].as_str().unwrap_or_default())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(names("Dialog"), ["Edit tags of 2 tracks"]);
+    let fields = [
+        "ALBUM",
+        "ALBUMARTIST",
+        "ARTIST",
+        "COMMENT",
+        "COMPOSER",
+        "DATE",
+        "DISCNUMBER",
+        "DISCSUBTITLE",
+        "GENRE",
+        "PERFORMER",
+        "TITLE",
+        "TOTALDISCS",
+        "TOTALTRACKS",
+        "TRACKNUMBER",
+    ];
+    assert_eq!(names("Group"), fields);
+    assert_eq!(names("MultilineTextInput"), fields);
+    assert_eq!(names("TextInput"), ["New field name"]);
+    let buttons = names("Button");
+    for name in ["Remove ALBUM", "Remove TITLE", "Remove TRACKNUMBER"] {
+        assert_eq!(buttons.iter().filter(|&&button| button == name).count(), 1);
+    }
+    assert!(buttons.iter().all(|name| !name.is_empty()), "{buttons:?}");
+}
+
+#[gpui_kit::test]
+fn tab_in_a_preview_over_the_editor_never_reaches_the_editor(app: &TestAppContext) {
+    let (_library, check, _) = reports(false);
+    let (_calls, cx) = reviewing(app, check, None);
+    open_on(cx, 0, 0);
+    type_text(cx, "x");
+    click_id(cx, "save-tags");
+    assert!(previewing(cx));
+
+    let stops = tab_round(cx);
+
+    let roles: Vec<&str> = stops.iter().map(|(role, _)| role.as_str()).collect();
+    assert_eq!(roles, ["Row", "Button", "Button", "Button"], "{stops:?}");
 }
