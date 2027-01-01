@@ -1,6 +1,10 @@
 //! Two filters in a headless window, driven by keys: what they choose and send, and what a
 //! screen reader is told of them.
 
+use std::sync::Arc;
+
+use aeri_core::{FieldName, Source, Track};
+use aeri_player::Snapshot;
 use aeri_script::{Fallbacks, Query};
 use gpui_kit::component::button::Button;
 use gpui_kit::test::TestWindowExt as _;
@@ -372,4 +376,44 @@ fn a_right_click_leaves_the_current_value_and_the_choice(app: &TestAppContext) {
     assert_eq!(harness.chosen(cx), 1);
     assert_eq!(current_name(cx), "Metal, 1");
     assert!(has_focus(cx, &harness.genre));
+}
+
+/// Where the current row's frame is drawn, if the row is drawn at all.
+fn frame_top(cx: &mut VisualTestContext) -> Option<gpui_kit::Pixels> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find("current-row")
+            .map(|mark| mark.bounds().top())
+    })
+}
+
+#[gpui_kit::test]
+fn a_key_scrolls_to_the_value_it_goes_to(app: &TestAppContext) {
+    let (harness, cx) = open(app);
+    // More genres than the pane shows.
+    let tracks = (0..40)
+        .map(|at| {
+            let mut track = Track::new(Source::File(format!("/m/{at}.flac").into()));
+            let genre = Arc::<str>::from(format!("g{at:02}"));
+            track.tags = std::iter::once((FieldName::from("GENRE"), genre)).collect();
+            Arc::new(track)
+        })
+        .collect();
+    harness.rig.library.update(cx, |library, cx| {
+        *library = Arc::new(Snapshot::from_tracks(tracks));
+        cx.notify();
+    });
+    redraw(cx);
+    keys(cx, "tab tab");
+    let first = frame_top(cx).expect("`(all)` is framed");
+
+    keys(cx, "end");
+
+    assert!(
+        frame_top(cx).is_some_and(|top| top > first),
+        "in view, below"
+    );
+    keys(cx, "home");
+    assert_eq!(frame_top(cx), Some(first));
 }
