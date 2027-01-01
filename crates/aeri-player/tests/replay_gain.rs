@@ -489,7 +489,8 @@ mod tests {
                 | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
                 | Change::FolderName { .. }
-                | Change::Trash => {
+                | Change::Trash
+                | Change::TrashFolder { .. } => {
                     panic!("a ReplayGain scan moves nothing: {file:?}")
                 }
             })

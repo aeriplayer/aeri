@@ -1604,6 +1604,38 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_folder_is_shown_with_its_files_and_goes_as_one() {
+        let (world, [flac, _]) = loose();
+        let album = flac.with_file_name("album");
+        fs_err::create_dir(&album).expect("made");
+        fs_err::rename(&flac, album.join("track.flac")).expect("moved");
+        fs_err::write(album.join("cover.jpg"), "cover").expect("written");
+        world.stdout(&[
+            "scan",
+            flac.parent().expect("a folder").to_str().expect("text"),
+        ]);
+
+        let shown = world.stdout(&["trash", "ext:flac"]);
+
+        let change = format!(
+            "{album:?}\n  → Trash, with everything in it:\n    \"cover.jpg\"\n    \"track.flac\"\n"
+        );
+        assert!(shown.contains(&change), "{shown}");
+        assert!(
+            shown.contains("1 folder would move to the Trash; nothing was moved"),
+            "{shown}"
+        );
+
+        let written = world.stdout(&["trash", "ext:flac", "--write"]);
+
+        assert!(
+            written.ends_with("moved 1 folder to the Trash\n"),
+            "{written}"
+        );
+        assert!(!album.exists() && world.trash().join("album/cover.jpg").exists());
+    }
+
+    #[test]
     fn a_read_only_file_is_not_trashed_and_the_command_says_why() {
         let (world, [flac, _]) = loose();
         let mut permissions = fs_err::metadata(&flac).expect("there").permissions();

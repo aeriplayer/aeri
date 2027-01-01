@@ -13,7 +13,7 @@
 //! of name is one step on the disk, so all its tracks are stored and published together, before
 //! any file moves.
 //!
-//! Trashed files are stored together, after the last of them: only then can the matching see that
+//! Trashed files and folders are stored together, after the last of them: only then can the matching see that
 //! both of two copies went.
 //!
 //! Each check and write is a job its owner is told of, from here. The thread looks at the job's
@@ -23,7 +23,7 @@
 //! A parser that panics on one file makes that file's error, [`ApplyError::Panicked`], and the
 //! thread goes on.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::iter;
 use std::os::unix::fs::MetadataExt as _;
@@ -51,6 +51,7 @@ use crate::library::{self, Notify};
 use crate::read;
 use crate::running::Running;
 use crate::scan::{self, Rewrite};
+use crate::tracks;
 use crate::trash::Trash;
 use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, stage};
 
@@ -61,6 +62,8 @@ mod conversion;
 mod convert;
 mod copy;
 pub(crate) mod relocate;
+
+pub use relocate::is_finders;
 
 /// What a check found: one result per file it looked at, in the change set's order.
 #[derive(Debug)]
@@ -433,13 +436,14 @@ pub enum ApplyError {
         source: Box<LibraryError>,
     },
 
-    /// The file could not be moved to the Trash, as on a disk with none. It is where it was.
+    /// The file or folder could not be moved to the Trash, as on a disk with none. It is where
+    /// it was.
     #[error(
-        "cannot move {} to the Trash; if its disk has no Trash, remove the file yourself",
+        "cannot move {} to the Trash; if its disk has no Trash, remove it yourself",
         .path.display()
     )]
     Trash {
-        /// The file.
+        /// The file or folder.
         path: PathBuf,
         /// Why not.
         source: io::Error,
@@ -685,6 +689,10 @@ fn check_all(
                 prepare_trash(trash, file, file.path(), &mut seen)?;
                 Ok(Box::default())
             }
+            Change::TrashFolder { files } => {
+                prepare_trash_folder(trash, file.path(), files, &mut seen)?;
+                Ok(Box::default())
+            }
         });
         checked.push(Checked {
             path: file.path().to_owned(),
@@ -695,7 +703,8 @@ fn check_all(
                 | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
                 | Change::FolderName { .. }
-                | Change::Trash => 0,
+                | Change::Trash
+                | Change::TrashFolder { .. } => 0,
             },
             result,
         });
@@ -816,9 +825,9 @@ fn apply_all(
             Change::FolderName { to, tracks } => {
                 change_folder(&plan, &path, (to, tracks), &mut unpublished, writer)
             }
-            Change::Trash => {
-                let from = plan.after_renames(&path);
-                trash_file(trash, file, from, &mut seen, &mut trashed)
+            Change::Trash => trash_file(trash, &plan, file, &mut seen, &mut trashed),
+            Change::TrashFolder { files } => {
+                trash_folder(trash, &path, files, &mut seen, &mut trashed)
             }
         };
         match written {
@@ -1102,21 +1111,41 @@ fn publish(rewrites: Vec<Rewrite>, writer: &mpsc::UnboundedSender<library::Job>)
     }
 }
 
-/// Moves the file that is now at `from` to the Trash, and adds it to `trashed`.
+/// Moves the file to the Trash, and adds it to `trashed`.
 fn trash_file<'a>(
     trash: &Trash,
+    plan: &Plan<'_>,
     file: &'a FileChange,
-    from: PathBuf,
     seen: &mut Seen<'a>,
     trashed: &mut Vec<PathBuf>,
 ) -> Result<Box<[Normalization]>, ApplyError> {
+    let from = plan.after_renames(file.path());
     prepare_trash(trash, file, &from, seen)?;
-    trash.put(&from).map_err(|source| ApplyError::Trash {
-        path: file.path().to_owned(),
-        source,
-    })?;
+    put_in_trash(trash, file.path(), &from)?;
     trashed.push(from);
     Ok(Box::default())
+}
+
+/// As [`trash_file`], for the folder at `path` with the `files` in it, which all go at once.
+fn trash_folder<'a>(
+    trash: &Trash,
+    path: &Path,
+    files: &'a BTreeMap<PathBuf, FileStamp>,
+    seen: &mut Seen<'a>,
+    trashed: &mut Vec<PathBuf>,
+) -> Result<Box<[Normalization]>, ApplyError> {
+    prepare_trash_folder(trash, path, files, seen)?;
+    put_in_trash(trash, path, path)?;
+    trashed.extend(files.keys().cloned());
+    Ok(Box::default())
+}
+
+/// Moves what is at `from`, which the change set names `path`, to the Trash.
+fn put_in_trash(trash: &Trash, path: &Path, from: &Path) -> Result<(), ApplyError> {
+    trash.put(from).map_err(|source| ApplyError::Trash {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 /// Has the writer mark the tracks of the trashed files missing, or give them to a kept copy,
@@ -1135,6 +1164,54 @@ fn store_trashed(
     .map_err(|source| ApplyError::TrashNotStored {
         source: Box::new(source),
     })
+}
+
+/// What is looked at before the folder at `path` goes to the Trash whole, in the same order for
+/// a check and a write. `files` are those it was planned with: each must be as it was, and there
+/// must be no other.
+fn prepare_trash_folder<'a>(
+    trash: &Trash,
+    path: &Path,
+    files: &'a BTreeMap<PathBuf, FileStamp>,
+    seen: &mut Seen<'a>,
+) -> Result<(), ApplyError> {
+    let io = |source| {
+        ApplyError::from(WriteError::Io {
+            path: path.to_owned(),
+            source,
+        })
+    };
+    let folder = fs_err::symlink_metadata(path).map_err(io)?;
+    if folder.is_symlink() {
+        return Err(ApplyError::Symlink {
+            path: path.to_owned(),
+            target: tracks::resolved(path),
+        });
+    }
+    if !folder.is_dir() {
+        return Err(ApplyError::NotAFolder {
+            path: path.to_owned(),
+        });
+    }
+    if let Some(parent) = fs_err::canonicalize(path).map_err(io)?.parent() {
+        relocate::writable_folder(parent)?;
+    }
+    trash.check(path).map_err(|source| ApplyError::Trash {
+        path: path.to_owned(),
+        source,
+    })?;
+    for (within, &stamp) in files {
+        let (_, resolved) = relocate::as_planned(within, stamp, true)?;
+        first_time(&resolved, within, seen)?;
+        seen.insert(resolved, within);
+    }
+    if let Some(file) = relocate::unplanned_file(path, files).map_err(io)? {
+        return Err(ApplyError::FolderHasMore {
+            folder: path.to_owned(),
+            file,
+        });
+    }
+    Ok(())
 }
 
 /// What is looked at before the file that is now at `path` goes to the Trash, in the same order
@@ -1232,11 +1309,13 @@ fn prepare_transfer<'a>(
         Change::Copy { .. } | Change::CopyUnchanged { .. } | Change::Convert { .. } => {
             Transfer::Copy
         }
-        Change::Move { .. } | Change::Tags(_) | Change::FolderName { .. } | Change::Trash => {
-            Transfer::Move {
-                freed: plan.holder(index).is_some(),
-            }
-        }
+        Change::Move { .. }
+        | Change::Tags(_)
+        | Change::FolderName { .. }
+        | Change::Trash
+        | Change::TrashFolder { .. } => Transfer::Move {
+            freed: plan.holder(index).is_some(),
+        },
     };
     relocate::prepare(path, file.stamp(), to, transfer)?;
     if let Some(resolved) = resolved {

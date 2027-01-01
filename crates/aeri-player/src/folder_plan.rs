@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use aeri_core::{Change, ChangeSet, FileChange, FileStamp, FolderNote, StayReason, StayingFile};
@@ -35,7 +36,8 @@ pub(crate) fn with_folders(
             | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
             | Change::FolderName { .. }
-            | Change::Trash => None,
+            | Change::Trash
+            | Change::TrashFolder { .. } => None,
         })
         .collect();
     let candidates = candidates(snapshot.folders(), &moves);
@@ -108,7 +110,8 @@ pub(crate) fn with_folders(
                 | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
                 | Change::FolderName { .. }
-                | Change::Trash => None,
+                | Change::Trash
+                | Change::TrashFolder { .. } => None,
             }),
     );
 
@@ -230,16 +233,30 @@ impl Disk {
                 .any(|other| other.starts_with(folder))
     }
 
-    /// The files in `folder` and below it that `is_audio` says are audio.
-    pub(crate) fn audio_below<'a>(
+    /// Whether a file, or a link, was found at `path`.
+    pub(crate) fn has_file(&self, path: &Path) -> bool {
+        self.files.contains(path)
+    }
+
+    /// The folders that could not be listed, and why.
+    pub(crate) fn unreadable(&self) -> impl Iterator<Item = (&Path, io::ErrorKind)> {
+        self.unreadable
+            .iter()
+            .map(|(folder, &error)| (folder.as_path(), error))
+    }
+
+    /// The files in `folder` and below it that `wanted` accepts.
+    pub(crate) fn files_below<'a>(
         &'a self,
         folder: &'a Path,
-        is_audio: impl Fn(&Path) -> bool + 'a,
+        wanted: impl Fn(&Path) -> bool + 'a,
     ) -> impl Iterator<Item = &'a Path> {
+        // Path order puts what is below a folder right after it, so nothing else is looked at.
         self.files
-            .iter()
+            .range::<Path, _>((Bound::Excluded(folder), Bound::Unbounded))
             .map(PathBuf::as_path)
-            .filter(move |file| file.starts_with(folder) && is_audio(file))
+            .take_while(move |file| file.starts_with(folder))
+            .filter(move |file| wanted(file))
     }
 
     /// The folders that were read above `path`, innermost first.

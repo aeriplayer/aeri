@@ -270,12 +270,17 @@ pub(crate) fn leave_out(
     left_out: Vec<PathBuf>,
 ) -> ChangeSet {
     let left_out: HashSet<PathBuf> = left_out.into_iter().collect();
-    // A copy takes nothing along, so there is nothing to plan again.
-    let copies = changes.files().iter().any(|file| match file.change() {
-        Change::Copy { .. } | Change::CopyUnchanged { .. } | Change::Convert { .. } => true,
-        Change::Tags(_) | Change::Move { .. } | Change::FolderName { .. } | Change::Trash => false,
+    // A copy takes nothing along, so there is nothing to plan again, and what goes to the Trash
+    // is no move to plan.
+    let as_they_are = changes.files().iter().any(|file| match file.change() {
+        Change::Copy { .. }
+        | Change::CopyUnchanged { .. }
+        | Change::Convert { .. }
+        | Change::Trash
+        | Change::TrashFolder { .. } => true,
+        Change::Tags(_) | Change::Move { .. } | Change::FolderName { .. } => false,
     });
-    if copies {
+    if as_they_are {
         return changes.filtered(|file| !left_out.contains(file.path()));
     }
     let mut intents = intents_of(snapshot, changes);

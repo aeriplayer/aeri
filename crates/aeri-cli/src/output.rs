@@ -384,14 +384,14 @@ pub(crate) enum Doing {
 impl Doing {
     /// [`would_change`], or that the files would move to the Trash.
     pub(crate) fn would(self, tally: Tally) -> String {
-        match (self, tally.files) {
+        match (self, tally.files + tally.folders) {
             (Self::Writing, _) => would_change(tally),
             (Self::Trashing, 0) => "0 files would move to the Trash".to_owned(),
-            (Self::Trashing, files) => {
-                let them = if files == 1 { "it" } else { "them" };
-                let files = counted_files(files);
+            (Self::Trashing, items) => {
+                let them = if items == 1 { "it" } else { "them" };
+                let items = files_and_folders(tally);
                 format!(
-                    "{files} would move to the Trash; nothing was moved. Use --write to move {them}"
+                    "{items} would move to the Trash; nothing was moved. Use --write to move {them}"
                 )
             }
         }
@@ -401,7 +401,7 @@ impl Doing {
     pub(crate) fn did(self, tally: Tally, copied: usize) -> String {
         match self {
             Self::Writing => wrote(tally, copied),
-            Self::Trashing => format!("moved {} to the Trash", counted_files(tally.files)),
+            Self::Trashing => format!("moved {} to the Trash", files_and_folders(tally)),
         }
     }
 
@@ -410,9 +410,8 @@ impl Doing {
         match self {
             Self::Writing => refused(refused_part, all),
             Self::Trashing => format!(
-                "{} of {} cannot be moved to the Trash; nothing was moved",
-                refused_part.files,
-                counted_files(all.files)
+                "{} cannot be moved to the Trash; nothing was moved",
+                parts_of(refused_part, all)
             ),
         }
     }
@@ -770,6 +769,31 @@ fn counted_files(count: usize) -> String {
     } else {
         format!("{count} files")
     }
+}
+
+/// The files and folders of `tally`, naming only what there is.
+fn files_and_folders(tally: Tally) -> String {
+    match tally {
+        Tally { files, folders: 0 } => counted_files(files),
+        Tally { files: 0, folders } => counted_folders(folders),
+        Tally { files, folders } => {
+            format!("{} and {}", counted_files(files), counted_folders(folders))
+        }
+    }
+}
+
+/// How many of all the files, and of all the folders, `part` is.
+fn parts_of(part: Tally, all: Tally) -> String {
+    let files = (part.files > 0).then(|| {
+        let all = counted_files(all.files);
+        format!("{} of {all}", part.files)
+    });
+    let folders = (part.folders > 0).then(|| {
+        let all = counted_folders(all.folders);
+        format!("{} of {all}", part.folders)
+    });
+    let parts: Vec<_> = files.into_iter().chain(folders).collect();
+    parts.join(" and ")
 }
 
 fn counted_folders(count: usize) -> String {
@@ -1441,6 +1465,35 @@ mod tests {
         assert_eq!(
             Doing::Trashing.refused(tally(1), tally(3)),
             "1 of 3 files cannot be moved to the Trash; nothing was moved"
+        );
+    }
+
+    #[test]
+    fn moving_to_the_trash_counts_a_whole_folder_as_one() {
+        let folder = Tally {
+            files: 0,
+            folders: 1,
+        };
+        let both = Tally {
+            files: 2,
+            folders: 1,
+        };
+
+        assert_eq!(
+            Doing::Trashing.would(folder),
+            "1 folder would move to the Trash; nothing was moved. Use --write to move it"
+        );
+        assert_eq!(
+            Doing::Trashing.would(both),
+            "2 files and 1 folder would move to the Trash; nothing was moved. Use --write to move them"
+        );
+        assert_eq!(
+            Doing::Trashing.did(both, 0),
+            "moved 2 files and 1 folder to the Trash"
+        );
+        assert_eq!(
+            Doing::Trashing.refused(folder, both),
+            "1 of 1 folder cannot be moved to the Trash; nothing was moved"
         );
     }
 }

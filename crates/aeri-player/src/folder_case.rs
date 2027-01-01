@@ -299,7 +299,8 @@ pub(crate) fn intents_of(snapshot: &Snapshot, changes: &ChangeSet) -> BTreeMap<P
             | Change::Copy { .. }
             | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
-            | Change::Trash => None,
+            | Change::Trash
+            | Change::TrashFolder { .. } => None,
         })
         .collect();
     let new_names: BTreeMap<PathBuf, PathBuf> = renames
@@ -332,7 +333,8 @@ pub(crate) fn intents_of(snapshot: &Snapshot, changes: &ChangeSet) -> BTreeMap<P
             | Change::Copy { .. }
             | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
-            | Change::Trash => None,
+            | Change::Trash
+            | Change::TrashFolder { .. } => None,
         });
     for track in tracks.flatten() {
         // A file the folder's change names alone only takes the folder's new name.
@@ -422,7 +424,7 @@ fn folder_names(
         let first = votes.next();
         let agreed = first.filter(|first| votes.all(|vote| vote == *first));
         let all_move = disk
-            .audio_below(folder, |file| {
+            .files_below(folder, |file| {
                 snapshot.get(file).is_some() || is_audio_on_disk(&disk, file)
             })
             .all(|file| intents.contains_key(file));

@@ -1,7 +1,7 @@
 //! Planned changes to files, as plain values: what would change is built and shown in full
 //! before anything is written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt;
@@ -110,6 +110,25 @@ impl FileChange {
             path,
             stamp,
             change: Change::Trash,
+            along: false,
+        }
+    }
+
+    /// Moves the folder at `path` to the system's Trash, as one item. `files` are all there is
+    /// in it and below it, each with its stamp, but for what the Finder keeps: they must still
+    /// be all there is, each as it was, when the folder moves.
+    #[must_use]
+    pub fn trashed_folder(
+        path: PathBuf,
+        stamp: FileStamp,
+        files: impl IntoIterator<Item = (PathBuf, FileStamp)>,
+    ) -> Self {
+        Self {
+            path,
+            stamp,
+            change: Change::TrashFolder {
+                files: files.into_iter().collect(),
+            },
             along: false,
         }
     }
@@ -226,6 +245,12 @@ pub enum Change {
     },
     /// Moves the file to the system's Trash, where it stays until the user empties it.
     Trash,
+    /// Moves a whole folder to the system's Trash, as one item. Made by
+    /// [`FileChange::trashed_folder`].
+    TrashFolder {
+        /// Every file in it and below it but what the Finder keeps, with its stamp.
+        files: BTreeMap<PathBuf, FileStamp>,
+    },
     /// Changes the case or Unicode form of a folder's name, on a disk that has one folder for
     /// both. Made by [`FileChange::folder_name`], and written before any [`Move`](Self::Move)
     /// of its set.
@@ -297,12 +322,13 @@ pub struct FieldChange<'a> {
     pub after: &'a [Arc<str>],
 }
 
-/// How many of some changes are to files, and how many rename a folder, which is not a file.
+/// How many of some changes are to files, and how many are to a folder, which is not a file:
+/// a new name, or the move of a whole one to the Trash.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tally {
     /// The changes to files.
     pub files: usize,
-    /// The folders renamed.
+    /// The folders changed.
     pub folders: usize,
 }
 
@@ -464,7 +490,7 @@ impl ChangeSet {
         &self.files
     }
 
-    /// How many of the changes are to files, and how many rename a folder.
+    /// How many of the changes are to files, and how many to a folder.
     #[must_use]
     pub fn tally(&self) -> Tally {
         self.tally_of(self.files.iter().map(FileChange::path))
@@ -478,7 +504,7 @@ impl ChangeSet {
             .files
             .iter()
             .filter(|file| match file.change {
-                Change::FolderName { .. } => true,
+                Change::FolderName { .. } | Change::TrashFolder { .. } => true,
                 Change::Tags(_)
                 | Change::Move { .. }
                 | Change::Copy { .. }
@@ -567,6 +593,14 @@ impl fmt::Display for ChangeSet {
                     f.write_str("\n")?;
                 }
                 Change::Trash => f.write_str("  → Trash\n")?,
+                Change::TrashFolder { files } => {
+                    f.write_str("  → Trash, with everything in it:\n")?;
+                    for within in files.keys() {
+                        f.write_str("    ")?;
+                        fmt::Debug::fmt(within.strip_prefix(&file.path).unwrap_or(within), f)?;
+                        f.write_str("\n")?;
+                    }
+                }
                 Change::CopyUnchanged { to } => {
                     f.write_str("  → ")?;
                     fmt::Debug::fmt(to, f)?;
@@ -678,7 +712,8 @@ mod tests {
             | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
             | Change::FolderName { .. }
-            | Change::Trash => {
+            | Change::Trash
+            | Change::TrashFolder { .. } => {
                 panic!("{file:?} moves")
             }
         }
