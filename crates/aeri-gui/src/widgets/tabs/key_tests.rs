@@ -497,3 +497,33 @@ fn opening_a_name_box_answers_the_delete_question_with_keeping(app: &TestAppCont
         "{tree:#}"
     );
 }
+
+#[gpui_kit::test]
+fn a_change_elsewhere_leaves_the_box_and_the_menu_their_focus(app: &TestAppContext) {
+    let (harness, cx) = open(app, &["second"]);
+    keys(cx, "tab tab enter");
+
+    harness.publish(cx);
+    assert_eq!(on(cx).0, "TextInput");
+
+    keys(cx, "escape shift-f10 down");
+    harness.publish(cx);
+    keys(cx, "enter");
+    assert_eq!(on(cx).0, "TextInput", "the menu was still there to rename");
+}
+
+#[gpui_kit::test]
+fn a_playlist_deleted_while_it_is_asked_about_takes_the_focus_from_nothing_else(
+    app: &TestAppContext,
+) {
+    let (harness, cx) = open(app, &["second"]);
+    keys(cx, "tab tab right");
+    choose(cx, "shift-f10", DELETE);
+    keys(cx, "shift-tab");
+    assert_eq!(on(cx), ("Button".to_owned(), "Before".to_owned()));
+
+    block_on(harness.seed.player.delete_playlist(harness.ids()[1])).expect("deleted");
+    harness.publish(cx);
+
+    assert_eq!(on(cx), ("Button".to_owned(), "Before".to_owned()));
+}

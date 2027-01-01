@@ -266,9 +266,7 @@ impl PlaylistTabs {
         } else {
             current.saturating_sub(1)
         };
-        if to < self.order.len() {
-            self.go_to(to, cx);
-        }
+        self.go_to(to, cx);
     }
 
     fn rename_current(&mut self, _: &Activate, window: &mut Window, cx: &mut Context<Self>) {
