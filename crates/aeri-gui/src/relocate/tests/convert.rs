@@ -1,9 +1,11 @@
 //! Convert in the dialog, through its preview to the report, with programs that stand in for an
 //! encoder.
 
+use std::cell::Cell;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -14,6 +16,7 @@ use super::{
     window_over_models,
 };
 use crate::models::Models;
+use crate::signals;
 use crate::testing::{Library, button, click_id, labels, redraw};
 
 /// A script that makes the fixture at `fixture`, a path from the crates' folder, its copy.
@@ -321,4 +324,122 @@ fn wait_until_ended(programs: &[String]) {
         assert!(Instant::now() < deadline, "{programs:?} still run");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Names the folder the process a signal is sent to reports in, and marks it as that process.
+const REPORT: &str = "AERI_SIGNALED_REPORT";
+
+/// What the signaled process does: converts until it is asked to quit, then quits.
+fn convert_until_quit(app: &TestAppContext, report: &Path) {
+    let (library, models, _) = hanging(app);
+    let asked = Rc::new(Cell::new(false));
+    app.update(|cx| {
+        models.commands.release_on_quit(cx);
+        let asked = Rc::clone(&asked);
+        signals::follow(move |_| asked.set(true), cx).expect("listened for");
+    });
+    let Library {
+        directory, player, ..
+    } = library;
+    // The window's is then the last handle, as it is outside tests.
+    drop(player);
+    // Renamed into place, so that it is never read half written.
+    let written = report.join("written");
+    fs_err::write(&written, shown(directory.path())).expect("written");
+    fs_err::rename(written, report.join("library")).expect("renamed");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !asked.get() {
+        assert!(Instant::now() < deadline, "not asked to quit");
+        app.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The test platform's `App::quit` does nothing, so quit as that does elsewhere.
+    app.quit();
+}
+
+/// A process that is converting, and asks itself to quit when a signal does.
+struct Converting {
+    process: Child,
+    /// Where it keeps its library.
+    library: PathBuf,
+    programs: Vec<String>,
+    /// Holds the library too, which the process does not remove if it is killed.
+    _folder: tempfile::TempDir,
+}
+
+impl Converting {
+    /// Starts one from `command`, which runs this test binary.
+    fn start(mut command: Command) -> Self {
+        let module = module_path!().split_once("::").expect("in the crate").1;
+        let name =
+            format!("{module}::a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote");
+        let folder = tempfile::tempdir().expect("a folder");
+        let process = command
+            .args(["--exact", &name])
+            .env(REPORT, folder.path())
+            .env("TMPDIR", folder.path())
+            .spawn()
+            .expect("started");
+        let report = folder.path().join("library");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !report.exists() {
+            assert!(Instant::now() < deadline, "nothing is converting");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let library = PathBuf::from(fs_err::read_to_string(report).expect("read"));
+        let programs = started(&library);
+        assert!(library.join("out").exists());
+        Self {
+            process,
+            library,
+            programs,
+            _folder: folder,
+        }
+    }
+
+    fn signal(&self, signal: &str) {
+        let sent = Command::new("kill")
+            .args([format!("-{signal}"), self.process.id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(sent.success());
+    }
+
+    /// Checks that `signal` makes it quit, leaving nothing of the conversion.
+    fn quits_on(mut self, signal: &str) {
+        self.signal(signal);
+        let status = self.process.wait().expect("ends");
+
+        assert!(!self.library.join("out").exists(), "SIG{signal}: {status}");
+        wait_until_ended(&self.programs);
+        assert!(status.success(), "SIG{signal}: {status}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote(app: &TestAppContext) {
+    if let Some(report) = std::env::var_os(REPORT) {
+        return convert_until_quit(app, Path::new(&report));
+    }
+    for signal in ["INT", "TERM", "HUP"] {
+        let test = std::env::current_exe().expect("this test");
+        Converting::start(Command::new(test)).quits_on(signal);
+    }
+}
+
+#[gpui_kit::test]
+fn a_hangup_ignored_at_start_stays_ignored(_: &TestAppContext) {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "trap '' HUP; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().expect("this test"));
+    let mut converting = Converting::start(command);
+
+    converting.signal("HUP");
+    // Long enough for a signal that was listened for to have been acted on.
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(converting.process.try_wait().expect("asked"), None);
+    assert!(converting.library.join("out").exists());
+    converting.quits_on("TERM");
 }
