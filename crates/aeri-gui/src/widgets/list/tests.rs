@@ -21,7 +21,7 @@ use super::ListView;
 use crate::commands::Command;
 use crate::models::Models;
 use crate::testing::{
-    Rig, Seed, block_on, click, of_role, opened, redraw, reported_focus, rig, seed, tree,
+    Rig, Seed, block_on, click, of_role, opened, redraw, reported_focus, rig, row_named, seed, tree,
 };
 use crate::widget::Widget;
 use crate::widgets::playlist::PlaylistView;
@@ -236,14 +236,6 @@ pub(crate) fn marked_row(cx: &mut VisualTestContext) -> Option<f32> {
         let row = crate::tokens::ROW_HEIGHT;
         Some((mark.bounds().top() - before - row) / row)
     })
-}
-
-/// The facts of the row called `name`.
-fn row_named<'a>(tree: &'a Value, name: &str) -> &'a Value {
-    of_role(tree, "Row")
-        .into_iter()
-        .find(|aria| aria["label"] == name)
-        .unwrap_or_else(|| panic!("no row called {name:?} in {tree:#}"))
 }
 
 fn tab_passes_through<V: Tested>(app: &TestAppContext) {

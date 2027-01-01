@@ -158,6 +158,8 @@ In the library tree, moving to a node chooses it, as a click does, and `enter` p
 
 **Column titles** have keys of their own, described under [`playlist`](#playlist), and the keys of `playlist` do not reach them.
 
+**A filter** is a list too, and its rows are `(all)` and the values. There `up`, `down`, `home`, `end`, `pageup` and `pagedown` choose the value they go to, and going to `(all)` takes the choice back. `enter` plays the current value's tracks, as a double click does.
+
 **Which key wins.** A key bound to `playlist` wins over a built-in one, and a built-in one wins over the same key bound to `global`.
 
 The rows of the write preview are a list too. The arrows, Home, End, Page Up and Page Down move in it, the whole text of the current row is shown below, and Enter writes nothing: it accepts the preview only before the focus has moved. In the tag editor, Tab and Shift-Tab leave a text box.

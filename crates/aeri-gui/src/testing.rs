@@ -424,6 +424,14 @@ pub(crate) fn pick_from_menu(cx: &mut VisualTestContext, at: Point<Pixels>, down
     }
 }
 
+/// The facts of the row called `name`.
+pub(crate) fn row_named<'a>(tree: &'a Value, name: &str) -> &'a Value {
+    of_role(tree, "Row")
+        .into_iter()
+        .find(|aria| aria["label"] == name)
+        .unwrap_or_else(|| panic!("no row called {name:?} in {tree:#}"))
+}
+
 /// A state with the playlists `list`, one filled by a query, and `other`, in that tab order, and
 /// the id of `other`.
 pub(crate) fn playlists() -> (PlayerState, PlaylistId) {
