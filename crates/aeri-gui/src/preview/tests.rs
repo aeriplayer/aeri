@@ -14,7 +14,9 @@ use aeri_player::{
 };
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+};
 
 use crate::actions::Quit;
 use crate::commands::{Commands, Review};
@@ -1533,6 +1535,38 @@ fn page_keys_move_by_the_rows_in_view(app: &TestAppContext) {
     assert_ne!(whole(cx), once);
     key(cx, "pageup");
     assert_eq!(whole(cx), once);
+}
+
+#[gpui_kit::test]
+fn coming_back_to_the_rows_by_tab_shows_the_current_one(app: &TestAppContext) {
+    for (away, back) in [("tab", "shift-tab"), ("shift-tab", "tab")] {
+        let (_calls, cx) = harness(app, fifty_files(), Answers::default());
+        crate::testing::settle(cx);
+        key(cx, "tab");
+        key(cx, "end");
+        key(cx, away);
+        assert_eq!(whole(cx), None, "{back}: the rows lost the focus");
+        let at = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(("preview-row", 99_usize)).bounds().center()
+        });
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(100_000.0))),
+            ..ScrollEvent::default()
+        });
+        redraw(cx);
+        assert!(labels(cx).contains(&"/m/00.flac".to_owned()), "{back}");
+
+        key(cx, back);
+
+        assert_eq!(whole(cx).as_deref(), Some("TITLE: none → x49"), "{back}");
+        let framed = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("current-row").is_some()
+        });
+        assert!(framed, "{back}: in view");
+    }
 }
 
 #[gpui_kit::test]

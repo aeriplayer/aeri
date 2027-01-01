@@ -23,6 +23,8 @@ pub(super) enum Row {
 pub(super) struct Listed {
     pub(super) finding: Finding,
     pub(super) label: SharedString,
+    /// What a screen reader calls it: the label and the kind it is listed under.
+    pub(super) name: SharedString,
     /// The label and every path, for the tooltip.
     pub(super) whole: SharedString,
     /// The files of the finding that are tracks of the library, if any is.
@@ -56,15 +58,15 @@ pub(super) fn listing<'a>(
             .chain(paths)
             .collect::<Vec<_>>()
             .join("\n");
-        kinds
-            .entry(heading(&finding.kind))
-            .or_default()
-            .push(Listed {
-                finding: finding.clone(),
-                label: label.into(),
-                whole: whole.into(),
-                files: (!files.is_empty()).then(|| Arc::new(files)),
-            });
+        let (rank, title) = heading(&finding.kind);
+        let name = format!("{label}, {title}");
+        kinds.entry((rank, title)).or_default().push(Listed {
+            finding: finding.clone(),
+            name: name.into(),
+            label: label.into(),
+            whole: whole.into(),
+            files: (!files.is_empty()).then(|| Arc::new(files)),
+        });
     }
     kinds
         .into_iter()
