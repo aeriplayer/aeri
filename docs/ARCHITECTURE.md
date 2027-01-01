@@ -36,7 +36,7 @@ flowchart TD
     paths["path reader, one per read<br/>files, folders, M3U"]
     analysis["analysis threads, while a scan runs<br/>decode → loudness, half the cores"]
     engine["engine thread<br/>decode → DSP → sink.write"]
-    library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · health · daily copy"]
+    library["library threads<br/>SQLite writer · scanner · watcher · cover reader · apply · convert · health · daily copy"]
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
     frontend -->|"commands: mpsc + oneshot reply"| player
     frontend -->|"setting changes and reloads: oneshot reply"| settings
