@@ -112,14 +112,18 @@ async fn a_read_only_or_changed_file_is_refused() {
 
 #[test]
 fn the_systems_trash_says_so_when_it_cannot_take_a_path() {
-    // Nothing is there, so nothing can end up in the tester's own Trash.
-    let nothing = World::new().music().join("nothing.flac");
+    // Not even its folder is there, so the tester's own Trash is not so much as made.
+    let nothing = World::new().music().join("nothing/nothing.flac");
 
     assert!(Trash::System.put(&nothing).is_err());
 }
 
 #[test]
-fn a_system_with_no_trash_of_its_own_refuses_every_file() {
-    assert_eq!(Trash::System.supported(), cfg!(target_os = "macos"));
-    assert!(Trash::Folder("/anywhere".into()).supported());
+fn the_systems_trash_can_be_asked_about_a_file_without_moving_it() {
+    let world = World::new();
+    let file = world.put("no-tags.flac", "a.flac");
+
+    Trash::System.check(&file).expect("there is a Trash for it");
+    assert!(Trash::System.check(Path::new("")).is_err());
+    assert!(file.exists());
 }

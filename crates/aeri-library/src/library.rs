@@ -577,7 +577,8 @@ impl Library {
     /// library as they are. It keeps the modification time, permissions and attributes, as far
     /// as its disk holds them.
     ///
-    /// A trashed file goes to the system's Trash, on macOS; on Linux every one is refused. Its
+    /// A trashed file goes to the system's Trash, on Linux that of the freedesktop.org
+    /// specification. Its
     /// track keeps its places and is marked missing once the write ends, however it ends, or
     /// goes at once to a copy the library keeps, by the rules of a [`scan`](Self::scan), which
     /// a [`LibraryEvent::Moved`] then says.
