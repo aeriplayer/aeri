@@ -10,8 +10,8 @@ use gpui_kit::component::button::Button;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers,
-    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-    WindowOptions, div, point, px,
+    ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
+    VisualTestContext, Window, WindowOptions, div, point, px,
 };
 use serde_json::Value;
 
@@ -389,10 +389,8 @@ fn frame_top(cx: &mut VisualTestContext) -> Option<gpui_kit::Pixels> {
     })
 }
 
-#[gpui_kit::test]
-fn a_key_scrolls_to_the_value_it_goes_to(app: &TestAppContext) {
-    let (harness, cx) = open(app);
-    // More genres than the pane shows.
+/// More genres than the pane shows, `g00` to `g39`.
+fn forty_genres(harness: &Harness, cx: &mut VisualTestContext) {
     let tracks = (0..40)
         .map(|at| {
             let mut track = Track::new(Source::File(format!("/m/{at}.flac").into()));
@@ -406,6 +404,102 @@ fn a_key_scrolls_to_the_value_it_goes_to(app: &TestAppContext) {
         cx.notify();
     });
     redraw(cx);
+}
+
+/// Turns the wheel over the genre filter until its first row is in view.
+fn wheel_to_the_top(cx: &mut VisualTestContext) {
+    let top = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("before").bounds().bottom()
+    });
+    cx.simulate_event(ScrollEvent {
+        position: point(px(100.0), top + tokens::ROW_HEIGHT * 2.0),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(10_000.0))),
+        ..ScrollEvent::default()
+    });
+    redraw(cx);
+}
+
+/// Leaves the genre filter on its last value, scrolled back to its top, with the focus on the
+/// artist filter after it.
+fn scrolled_away_from_the_last_genre(harness: &Harness, cx: &mut VisualTestContext) {
+    forty_genres(harness, cx);
+    keys(cx, "tab tab end tab");
+    wheel_to_the_top(cx);
+}
+
+#[gpui_kit::test]
+fn coming_to_a_filter_by_tab_shows_its_current_value(app: &TestAppContext) {
+    // Backwards from the filter after it, and forwards from the button before it.
+    for there in ["shift-tab", "shift-tab shift-tab tab"] {
+        let (harness, cx) = open(app);
+        scrolled_away_from_the_last_genre(&harness, cx);
+        let chosen = harness.chosen(cx);
+
+        keys(cx, there);
+
+        assert!(has_focus(cx, &harness.genre), "{there}");
+        assert!(frame_top(cx).is_some(), "{there}: framed, so in view");
+        assert_eq!(current_name(cx), "g39, 1", "{there}");
+        assert_eq!(harness.chosen(cx), chosen, "{there}: chooses nothing");
+        assert_eq!(harness.rig.sent(), [], "{there}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_filter_that_has_the_focus_stays_where_the_wheel_takes_it(app: &TestAppContext) {
+    let (harness, cx) = open(app);
+    forty_genres(&harness, cx);
+    keys(cx, "tab tab end");
+
+    wheel_to_the_top(cx);
+    redraw(cx);
+
+    assert_eq!(frame_top(cx), None, "the current value is out of view");
+}
+
+#[gpui_kit::test]
+fn closing_a_right_click_menu_leaves_a_scrolled_filter_where_it_is(app: &TestAppContext) {
+    let (harness, cx) = open(app);
+    forty_genres(&harness, cx);
+    keys(cx, "tab tab end");
+    wheel_to_the_top(cx);
+    let top = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("before").bounds().bottom()
+    });
+    let at = point(px(100.0), top + tokens::ROW_HEIGHT * 2.5);
+
+    cx.simulate_mouse_down(at, gpui_kit::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, gpui_kit::MouseButton::Right, Modifiers::none());
+    redraw(cx);
+    assert!(!has_focus(cx, &harness.genre), "the menu has it");
+    keys(cx, "escape");
+
+    assert!(has_focus(cx, &harness.genre), "given back");
+    assert_eq!(
+        frame_top(cx),
+        None,
+        "the current value is still out of view"
+    );
+}
+
+#[gpui_kit::test]
+fn a_click_in_a_scrolled_filter_chooses_the_row_clicked(app: &TestAppContext) {
+    let (harness, cx) = open(app);
+    scrolled_away_from_the_last_genre(&harness, cx);
+
+    // The key pressed last was a Tab, and it is the click that brings the focus.
+    click_genre(cx, 2.0);
+
+    assert_eq!(current_name(cx), "g01, 1");
+    assert!(has_focus(cx, &harness.genre));
+}
+
+#[gpui_kit::test]
+fn a_key_scrolls_to_the_value_it_goes_to(app: &TestAppContext) {
+    let (harness, cx) = open(app);
+    forty_genres(&harness, cx);
     keys(cx, "tab tab");
     let first = frame_top(cx).expect("`(all)` is framed");
 
