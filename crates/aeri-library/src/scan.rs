@@ -150,8 +150,8 @@ fn moved_by(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 /// Where a scan's answer goes.
 pub(crate) type Reply = oneshot::Sender<Result<ScanReport, LibraryError>>;
 
-/// Files read and compared per message to the writer.
-const CHUNK: usize = 256;
+/// Files read and compared per message to the writer, and files of an add it stores at a time.
+pub(crate) const CHUNK: usize = 256;
 
 /// Messages the scanner may have queued before it waits for the writer.
 const IN_FLIGHT: usize = 2;
@@ -790,13 +790,20 @@ pub(crate) fn followed(
     {
         return None;
     }
-    let mut to_path = path.to_owned();
+    let to_path = carried(path, moves);
+    (to_path != path).then_some(to_path)
+}
+
+/// Where `moves`, each in turn, take what is at `path`. Unlike [`followed`] it does not ask the
+/// disk: for a path known to have held the file before the first of them, such as a stored row's.
+pub(crate) fn carried(path: &Path, moves: &[(PathBuf, PathBuf)]) -> PathBuf {
+    let mut at = path.to_owned();
     for (from, to) in moves {
-        if let Some(next) = moved_by(&to_path, from, to) {
-            to_path = next;
+        if let Some(next) = moved_by(&at, from, to) {
+            at = next;
         }
     }
-    (to_path != path).then_some(to_path)
+    at
 }
 
 impl Planned {

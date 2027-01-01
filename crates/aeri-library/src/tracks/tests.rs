@@ -433,8 +433,9 @@ mod during {
     use tokio::time::timeout;
 
     use super::{missing_flag, rows};
+    use crate::scan::CHUNK;
     use crate::testing::{
-        Held, PATIENCE, World, move_file, on_open_under, on_read_under, session, title,
+        Held, PATIENCE, World, move_file, on_open_under, on_read_under, session, title, trash_file,
         write_new_title,
     };
     use crate::{Edit, LibraryError};
@@ -462,14 +463,19 @@ mod during {
         world.put("id3v24-multi-artist.mp3", name)
     }
 
-    /// Gives the file at `path` another title of the same length, and another time.
+    /// Gives the file at `path` another title, and another time.
     fn retag_outside(path: &Path) {
+        retitle_outside(path, "Duet");
+    }
+
+    /// As [`retag_outside`], with the title `to`, as long as the one the fixture has.
+    fn retitle_outside(path: &Path, to: &str) {
         let mut bytes = fs_err::read(path).expect("it reads");
         let at = bytes
             .windows(4)
             .position(|window| window == b"Trio")
             .expect("the fixture has its title");
-        bytes[at..at + 4].copy_from_slice(b"Duet");
+        bytes[at..at + 4].copy_from_slice(to.as_bytes());
         fs_err::write(path, bytes).expect("it is written");
         set_time(path, 1_000_000);
     }
@@ -802,5 +808,303 @@ mod during {
 
         assert_eq!(tracks[0].tags.title(), Some("New"));
         assert_eq!(title(&world, &moved).as_deref(), Some("New"));
+    }
+
+    /// Paths with no files, each of which an add gives a row: a large add without the disk.
+    fn absent(world: &World, count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|number| world.music().join(format!("absent-{number}.mp3")))
+            .collect()
+    }
+
+    /// `first` and enough paths with no files to fill its part, then `later` in the next one.
+    fn in_two_parts(world: &World, first: Vec<PathBuf>, later: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut paths = first;
+        paths.extend(absent(world, CHUNK - paths.len()));
+        paths.extend(later);
+        paths
+    }
+
+    #[tokio::test]
+    async fn an_edit_sent_while_a_large_add_is_stored_is_stored_before_the_add_ends() {
+        let world = World::new();
+        let held = Held::after_first_part(&world.music());
+        let running = add(&world, absent(&world, CHUNK + 1)).await;
+        held.first();
+
+        world
+            .library
+            .edit(Edit::CreatePlaylist {
+                id: 1,
+                name: "during".into(),
+            })
+            .expect("queued");
+        let stored = session(&world);
+
+        assert!(!running.is_finished());
+        assert_eq!(stored.playlists.len(), 1);
+        assert_eq!(rows(&world), i64::try_from(CHUNK).expect("small"));
+        drop(held);
+        assert_eq!(added(running).await.len(), CHUNK + 1);
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_between_two_parts_is_not_replaced_by_what_was_read_before_it() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let held = Held::after_first_part(&world.music());
+        let running = add(&world, in_two_parts(&world, Vec::new(), vec![path.clone()])).await;
+        held.first();
+
+        write_new_title(&world, &path).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[CHUNK].tags.title(), Some("New"));
+        assert_eq!(title(&world, &path).as_deref(), Some("New"));
+    }
+
+    #[tokio::test]
+    async fn a_file_moved_once_its_part_is_stored_is_answered_where_it_went() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let moved = world.music().join("moved.mp3");
+        let held = Held::after_first_part(&world.music());
+        let paths = in_two_parts(
+            &world,
+            vec![path.clone()],
+            vec![world.music().join("later.mp3")],
+        );
+        let running = add(&world, paths).await;
+        held.first();
+
+        move_file(&world, &path, &moved).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(moved.clone()));
+        assert_eq!(sources(&world), [Source::File(moved.clone())]);
+        assert_eq!(missing_flag(&world, &path), None);
+    }
+
+    #[tokio::test]
+    async fn a_track_reconnected_onto_a_stored_part_is_the_one_answered() {
+        let world = World::new();
+        let old = song(&world, "old.mp3");
+        added(add(&world, vec![old.clone()]).await).await;
+        let new = world.music().join("new.mp3");
+        fs_err::rename(&old, &new).expect("renamed");
+        retag_outside(&new);
+        let held = Held::after_first_part(&world.music());
+        let running = add(
+            &world,
+            in_two_parts(&world, vec![new.clone()], vec![new.clone()]),
+        )
+        .await;
+        held.first();
+
+        // The row the add has just made joins the old track, and goes.
+        timeout(PATIENCE, world.library.reconnect(old, new.clone()))
+            .await
+            .expect("it is reconnected while the add is held")
+            .expect("it reconnects");
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(new.clone()));
+        assert_eq!(tracks[0].tags.title(), Some("Duet"));
+        assert!(Arc::ptr_eq(&tracks[0], &tracks[CHUNK]));
+        assert_eq!(sources(&world), [Source::File(new)]);
+    }
+
+    #[tokio::test]
+    async fn a_moved_file_is_matched_once_every_part_is_stored() {
+        let world = World::new();
+        let old = song(&world, "old/a.mp3");
+        added(add(&world, vec![old.clone()]).await).await;
+        fs_err::create_dir(world.music().join("new")).expect("made");
+        // Two files it may be: only the one of its name, in the second part, is the track's.
+        let copy = world.music().join("new/copy.mp3");
+        let moved = world.music().join("new/a.mp3");
+        fs_err::copy(&old, &copy).expect("copied");
+        fs_err::rename(&old, &moved).expect("renamed");
+        fs_err::write(world.music().join("old/other"), b"").expect("the folder is not empty");
+        let id = track_id(&world, &old);
+
+        let tracks = added(
+            add(
+                &world,
+                in_two_parts(&world, vec![copy], vec![moved.clone()]),
+            )
+            .await,
+        )
+        .await;
+
+        assert_eq!(tracks[CHUNK].source, Source::File(moved.clone()));
+        assert_eq!(track_id(&world, &moved), id);
+    }
+
+    #[tokio::test]
+    async fn a_file_trashed_once_its_part_is_stored_gives_its_track_to_a_copy_in_a_later_one() {
+        let world = World::trashing();
+        let (path, copy) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
+        let held = Held::after_first_part(&world.music());
+        let running = add(
+            &world,
+            in_two_parts(&world, vec![path.clone()], vec![copy.clone()]),
+        )
+        .await;
+        held.first();
+        let id = track_id(&world, &path);
+
+        trash_file(&world, &path).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(copy.clone()));
+        assert_eq!(track_id(&world, &copy), id);
+    }
+
+    #[tokio::test]
+    async fn a_library_closed_between_two_parts_keeps_what_is_stored() {
+        let world = World::new();
+        let held = Held::after_first_part(&world.music());
+        let running = add(&world, absent(&world, CHUNK + 1)).await;
+        held.first();
+        let World { directory, library } = world;
+
+        // The caller gives up, which drops its handle: ours is the last.
+        running.abort();
+        assert!(running.await.is_err_and(|ended| ended.is_cancelled()));
+        let closing = std::thread::Builder::new()
+            .name("test-closing".into())
+            .spawn(move || drop(library))
+            .expect("the thread starts");
+        drop(held);
+        closing.join().expect("the library closes");
+
+        let stored: i64 = rusqlite::Connection::open(directory.path().join("library.db"))
+            .expect("opens")
+            .query_row("SELECT COUNT(*) FROM track", [], |row| row.get(0))
+            .expect("counted");
+        assert!(stored >= i64::try_from(CHUNK).expect("small"));
+    }
+
+    #[tokio::test]
+    async fn a_name_another_file_takes_once_its_part_is_stored_is_answered_with_its_own_track() {
+        let world = World::new();
+        let (first, second) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
+        retag_outside(&second);
+        let moved = world.music().join("c.mp3");
+        let held = Held::after_first_part(&world.music());
+        let later = vec![world.music().join("later.mp3")];
+        let running = add(&world, in_two_parts(&world, vec![second.clone()], later)).await;
+        held.first();
+
+        move_file(&world, &second, &moved).await;
+        move_file(&world, &first, &second).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(moved));
+        assert_eq!(tracks[0].tags.title(), Some("Duet"));
+    }
+
+    #[tokio::test]
+    async fn a_track_reconnected_onto_a_stored_part_stays_where_it_was_put() {
+        let world = World::new();
+        let chosen = song(&world, "old/chosen.mp3");
+        let other = song(&world, "old/other.mp3");
+        retag_outside(&other);
+        added(add(&world, vec![chosen.clone(), other.clone()]).await).await;
+        // Its tags are those of neither track: only a new file can be taken for the other one.
+        let new = world.music().join("new.mp3");
+        fs_err::rename(&chosen, &new).expect("renamed");
+        retitle_outside(&new, "Solo");
+        fs_err::remove_file(&other).expect("removed");
+        fs_err::write(world.music().join("old/kept"), b"").expect("the folder is not empty");
+        let id = track_id(&world, &chosen);
+        let held = Held::after_first_part(&world.music());
+        let later = vec![world.music().join("later.mp3")];
+        let running = add(&world, in_two_parts(&world, vec![new.clone()], later)).await;
+        held.first();
+
+        timeout(PATIENCE, world.library.reconnect(chosen, new.clone()))
+            .await
+            .expect("it is reconnected while the add is held")
+            .expect("it reconnects");
+        drop(held);
+        added(running).await;
+
+        assert_eq!(track_id(&world, &new), id);
+    }
+
+    /// Has the database refuse the statements that `when` names, as a failing disk would.
+    fn refuse(world: &World, when: &str) {
+        world
+            .raw()
+            .execute_batch(&format!(
+                "CREATE TRIGGER refused BEFORE {when} BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            ))
+            .expect("the trigger is made");
+    }
+
+    #[tokio::test]
+    async fn a_part_that_cannot_be_stored_ends_the_add_and_shows_the_parts_before_it() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        // Refuses the first row of the second part.
+        refuse(
+            &world,
+            &format!("INSERT ON track WHEN (SELECT COUNT(*) FROM track) = {CHUNK}"),
+        );
+        let paths = in_two_parts(
+            &world,
+            vec![path.clone()],
+            vec![world.music().join("later.mp3")],
+        );
+
+        let result = timeout(PATIENCE, add(&world, paths).await)
+            .await
+            .expect("the add ends")
+            .expect("joined");
+
+        assert!(
+            matches!(result, Err(LibraryError::Database { .. })),
+            "{result:?}"
+        );
+        assert_eq!(sources(&world), [Source::File(path)]);
+    }
+
+    #[tokio::test]
+    async fn an_add_that_cannot_reconnect_shows_what_it_stored() {
+        let world = World::new();
+        let old = song(&world, "old.mp3");
+        added(add(&world, vec![old.clone()]).await).await;
+        let new = world.music().join("new.mp3");
+        fs_err::rename(&old, &new).expect("renamed");
+        refuse(&world, "UPDATE OF path ON track");
+
+        let result = timeout(PATIENCE, add(&world, vec![new.clone()]).await)
+            .await
+            .expect("the add ends")
+            .expect("joined");
+
+        assert!(
+            matches!(result, Err(LibraryError::Database { .. })),
+            "{result:?}"
+        );
+        assert!(sources(&world).contains(&Source::File(new)));
+    }
+
+    fn track_id(world: &World, path: &Path) -> i64 {
+        world
+            .raw()
+            .query_row(
+                "SELECT id FROM track WHERE path = ?1",
+                [std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str())],
+                |row| row.get(0),
+            )
+            .expect("the track is there")
     }
 }

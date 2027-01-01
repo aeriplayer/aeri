@@ -224,6 +224,24 @@ pub(crate) fn watch_copy(mut connection: Connection, database: &Path) -> Connect
     connection
 }
 
+/// What to run between two parts of an add of files under a folder.
+static PARTS: Mutex<Vec<(PathBuf, OpenWatch)>> = Mutex::new(Vec::new());
+
+/// Called by an add's thread once a part of its files is stored, with the last of them.
+pub(crate) fn part_stored(last: &Path) {
+    // The lock is released before a watch runs.
+    let watching: Vec<OpenWatch> = PARTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(folder, _)| last.starts_with(folder))
+        .map(|(_, watch)| Arc::clone(watch))
+        .collect();
+    for watch in watching {
+        watch(last);
+    }
+}
+
 /// A database and a music directory, both removed when it goes out of scope.
 pub(crate) struct World {
     pub(crate) directory: TempDir,
@@ -352,6 +370,17 @@ impl Held {
         held
     }
 
+    /// Holds an add of files under `folder` once its first part is stored, with the writer
+    /// free.
+    pub(crate) fn after_first_part(folder: &Path) -> Self {
+        let (held, watch) = Self::watching(0);
+        PARTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((folder.to_owned(), Arc::new(watch)));
+        held
+    }
+
     /// Holds at the read numbered `at`, counting from 0, and reports the first one's path.
     fn watching(at: usize) -> (Self, impl Fn(&Path) + Send + Sync + 'static) {
         let (first, at_first) = channel();
@@ -423,6 +452,18 @@ pub(crate) async fn write_new_title(world: &World, path: &Path) {
         .expect("the write reports while the read is held")
         .expect("the library runs");
     assert_eq!(report.applied.len(), 1, "{report:?}");
+}
+
+/// Moves the file at `path` to the Trash with a read held.
+pub(crate) async fn trash_file(world: &World, path: &Path) {
+    let stamp = FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("timed");
+    let change = FileChange::trashed(path.to_owned(), stamp);
+    let changes = Arc::new(ChangeSet::new([change]).expect("one change"));
+    let applied = tokio::time::timeout(PATIENCE, world.library.apply(changes))
+        .await
+        .expect("the write reports while the read is held")
+        .expect("the library runs");
+    assert_eq!(applied.applied.len(), 1, "{applied:?}");
 }
 
 /// Moves `from` to `to` with a read held.
