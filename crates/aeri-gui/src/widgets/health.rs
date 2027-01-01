@@ -35,6 +35,9 @@ use crate::widgets::list::{self, Drawing, ListState, ListView, RowFacts};
 
 mod listing;
 
+/// The rows of findings that stay in view however long the current one's whole text is.
+const LEAST_ROWS: f32 = 3.0;
+
 /// How often the line that says when the files were checked is drawn again.
 const AGE_EVERY: Duration = Duration::from_secs(60);
 
@@ -439,7 +442,11 @@ impl Render for Health {
         )
         .track_scroll(&self.scroll)
         .size_full();
-        let findings = div().id("findings").flex_1().min_h_0().child(rows);
+        let findings = div()
+            .id("findings")
+            .flex_1()
+            .min_h(tokens::ROW_HEIGHT * LEAST_ROWS)
+            .child(rows);
         let findings = list::keyed(findings, self, "Health", "Findings".into(), (window, cx))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -453,8 +460,10 @@ impl Render for Health {
             .then(|| self.listed(self.current))
             .flatten()
             .map(|listed| {
+                // Cut off rather than push the findings out of the tab.
                 whole_row(listed.whole.clone(), cx)
-                    .flex_none()
+                    .min_h_0()
+                    .overflow_hidden()
                     .px(tokens::SPACE_2)
             });
         div()

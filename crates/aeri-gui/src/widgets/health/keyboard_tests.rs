@@ -253,6 +253,38 @@ fn the_list_scrolls_to_the_current_finding_and_home_brings_back_the_first_headin
 }
 
 #[gpui_kit::test]
+fn a_whole_text_taller_than_the_tab_leaves_the_current_finding_in_view(app: &mut TestAppContext) {
+    // One recording in twelve folders: one finding, which names twelve paths.
+    let names: Vec<String> = (0..12).map(|at| format!("{at}/a.flac")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), FIXTURE)).collect();
+    let library = Library::new(&files);
+    let all: Vec<&str> = names.iter().map(String::as_str).collect();
+    library.apply(&library.edit(
+        &all,
+        &[
+            ("TITLE", "Song"),
+            ("ARTIST", "Artist"),
+            ("ALBUM", "Album"),
+            ("TRACKNUMBER", "1"),
+            ("DATE", "1999"),
+        ],
+    ));
+    let (harness, cx) = open_in(app, &library, 8.0, |commands| commands);
+
+    keys(cx, "tab tab tab");
+
+    assert!(harness.has_focus(cx));
+    let shown = cx.read_entity(&harness.view, |view, _| {
+        view.scroll.0.borrow().base_handle.bounds().size.height
+    });
+    assert!(
+        shown >= crate::tokens::ROW_HEIGHT * 3.0,
+        "{shown:?} {:?}",
+        labels(cx)
+    );
+}
+
+#[gpui_kit::test]
 fn the_current_finding_stays_current_when_the_findings_are_listed_again(app: &mut TestAppContext) {
     let library = three_findings();
     let (harness, cx) = open(app, &library, |commands| commands);
