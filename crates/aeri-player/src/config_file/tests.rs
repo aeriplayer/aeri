@@ -942,7 +942,7 @@ fn a_new_pane_gets_no_comments_from_inside_one_that_moves_whole() {
 
 #[test]
 fn a_lifted_pane_keeps_the_comments_in_it_that_belong_to_no_entry() {
-    let before = "[root]\nkind = \"split\"\nchildren = [\n  { # opening\n    w = 'x',\n    # apart\n\n    v = 'y',\n    # closing\n  },\n]\n";
+    let before = "[root]\nkind = \"split\"\nchildren = [\n  { # opening\n    w = 'x',\n    # apart\n\n    v = 'y',\n    # above u\n    u = 'z',\n    # closing\n  },\n]\n";
 
     let after = moved(before, |table| {
         let pane = children(table).remove(0);
@@ -951,7 +951,7 @@ fn a_lifted_pane_keeps_the_comments_in_it_that_belong_to_no_entry() {
 
     assert_eq!(
         after,
-        "[root]\n# opening\nw = 'x'\n# apart\n\nv = 'y'\n# closing\n"
+        "[root]\n# opening\nw = 'x'\n# apart\n\nv = 'y'\n# above u\nu = 'z'\n# closing\n"
     );
 }
 
@@ -1039,6 +1039,74 @@ fn an_edited_pane_keeps_its_comments_where_they_are() {
     });
 
     assert_eq!(after, before.replace("'x'", "\"y\""));
+}
+
+/// Takes what `from` names and puts it under `to`.
+fn rename(table: &mut toml::Table, from: &str, to: &str) {
+    let value = table.remove(from).expect("there to rename");
+    table.insert(to.to_owned(), value);
+}
+
+#[test]
+fn a_section_under_another_name_takes_its_own_comments() {
+    let before = "# about a\n[a] # a\nx = 1\n\n# about b\n[b] # b\ny = 2\n";
+
+    let after = moved(before, |table| rename(table, "b", "c"));
+
+    assert_eq!(
+        after,
+        "# about a\n[a] # a\nx = 1\n\n# about b\n[c] # b\ny = 2\n"
+    );
+}
+
+#[test]
+fn the_elements_of_an_array_of_tables_take_their_comments_to_another_name() {
+    let before = "# one\n[[k]] # first\nv = 1\n\n# two\n[[k]]\nv = 2\n";
+
+    let after = moved(before, |table| rename(table, "k", "j"));
+
+    assert_eq!(
+        after,
+        "# one\n[[j]] # first\nv = 1\n\n# two\n[[j]]\nv = 2\n"
+    );
+}
+
+#[test]
+fn a_number_or_a_string_under_a_key_leaves_its_comments_behind() {
+    let before = "a = [\n  # one\n  1,\n]\nb = []\n# about w\nw = 'x'\n";
+
+    let after = moved(before, |table| {
+        items(table, "a").clear();
+        items(table, "b").push(1.into());
+        remove(table, "w");
+        items(table, "b").push("x".into());
+    });
+
+    holds(&after, &["# one", "# about w"], 0);
+}
+
+#[test]
+fn of_two_panes_alike_the_one_that_moves_takes_only_its_own_comments() {
+    let before =
+        "a = [\n  # about first\n  { w = 'x' },\n  # about second\n  { w = 'x' },\n]\nb = [\n]\n";
+
+    let after = moved(before, |table| {
+        let second = items(table, "a").remove(1);
+        items(table, "b").push(second);
+        let first = items(table, "a")[0].as_table_mut().expect("a pane");
+        first.insert("w".to_owned(), "y".into());
+    });
+
+    holds(&after, &["# about first", "# about second"], 1);
+}
+
+#[test]
+fn an_edited_list_of_numbers_keeps_its_comments_though_another_is_like_it() {
+    let before = "a = [\n  1, # one\n]\nb = [1]\n";
+
+    let after = moved(before, |table| items(table, "a")[0] = 2.into());
+
+    assert_eq!(after, before.replacen("1,", "2,", 1));
 }
 
 mod generated {

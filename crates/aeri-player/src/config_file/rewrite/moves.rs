@@ -273,8 +273,10 @@ impl<'a> Moves<'a> {
             }
         }
         // What is still as often in the file moves whole: its parts go along, and are no one
-        // else's to take.
-        if followed(old) && count_in(self.new, old) >= count_in(self.old, old) {
+        // else's to take. An array of tables is the exception: under its new name each element gets
+        // a header of its own, and so is taken by itself.
+        let headers = matches!((source, old), (Source::Statements, Value::Array(_)));
+        if !headers && followed(old) && count_in(self.new, old) >= count_in(self.old, old) {
             return;
         }
 
@@ -424,24 +426,29 @@ impl<'d> File<'_, 'd> {
 
     /// The comments above a statement and on its line.
     fn around(self, index: usize) -> Piece {
-        let line_end = |at: usize| {
+        let line_after = |at: usize| {
             self.text
                 .get(at..)
-                .and_then(|rest| rest.find('\n'))
-                .map_or(self.text.len(), |to| at + to + 1)
+                .and_then(|rest| rest.split('\n').next())
+                .unwrap_or("")
         };
         let Some(statement) = self.statements.get(index) else {
             return Piece::default();
         };
         let above = index
             .checked_sub(1)
-            .and_then(|above| self.statements.get(above))
-            .map_or(0, |above| line_end(above.span.end));
-        let lead = self.text.get(above..statement.span.start).unwrap_or("");
-        let after = self
-            .text
-            .get(statement.span.end..line_end(statement.span.end))
+            .and_then(|above| self.statements.get(above));
+        // What is between the statements, less the end of the line the one above is on.
+        let lead = above
+            .map_or_else(
+                || self.text.get(..statement.span.start),
+                |above| {
+                    let between = self.text.get(above.span.end..statement.span.start)?;
+                    Some(between.split_once('\n')?.1)
+                },
+            )
             .unwrap_or("");
+        let after = line_after(statement.span.end);
         Piece::commented(String::new(), attached(lead), &[after])
     }
 

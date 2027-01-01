@@ -259,10 +259,8 @@ impl<'d> Edits<'d> {
         for change in list::align(&self.moves, old, new) {
             match change {
                 list::Change::Kept(index) => next = index + 1,
-                list::Change::Removed(index) => {
-                    self.delete(&step(path, Step::Index(index)));
-                    next = index + 1;
-                }
+                // What follows it is one that stays or goes, or one that takes its place.
+                list::Change::Removed(index) => self.delete(&step(path, Step::Index(index))),
                 list::Change::Changed(index, to) => {
                     let element = step(path, Step::Index(index));
                     let (Value::Table(old), Value::Table(new)) = (old.get(index)?, new.get(to)?)
