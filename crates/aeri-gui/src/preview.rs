@@ -385,8 +385,7 @@ impl ListView for Preview {
     }
 
     fn current(&self) -> Option<usize> {
-        let last = self.rows.len().checked_sub(1)?;
-        Some(self.current.min(last))
+        (!self.rows.is_empty()).then_some(self.current)
     }
 
     fn go_to(&mut self, position: usize, cx: &mut Context<Self>) {

@@ -1395,6 +1395,12 @@ fn the_last_row_of_a_long_preview_is_reached_with_keys(app: &TestAppContext) {
     let drawn = labels(cx);
     assert!(drawn.contains(&"/m/49.flac".to_owned()), "{drawn:?}");
     assert_eq!(heard(cx), "TITLE: before none, after x49");
+    key(cx, "down");
+    assert_eq!(
+        whole(cx).as_deref(),
+        Some("TITLE: none → x49"),
+        "no further"
+    );
     key(cx, "home");
     assert_eq!(whole(cx).as_deref(), Some("/m/00.flac"));
     assert!(labels(cx).contains(&"/m/00.flac".to_owned()));
@@ -1404,9 +1410,13 @@ fn the_last_row_of_a_long_preview_is_reached_with_keys(app: &TestAppContext) {
 fn page_keys_move_by_the_rows_in_view(app: &TestAppContext) {
     let (_calls, cx) = harness(app, fifty_files(), Answers::default());
     key(cx, "tab");
+    key(cx, "down");
+    let one_row_down = whole(cx);
+    key(cx, "up");
 
     key(cx, "pagedown");
     let once = whole(cx);
+    assert_ne!(once, one_row_down);
     assert_ne!(once.as_deref(), Some("/m/00.flac"));
     assert_ne!(once.as_deref(), Some("TITLE: none → x49"));
     key(cx, "pagedown");
