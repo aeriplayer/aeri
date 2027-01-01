@@ -434,7 +434,8 @@ mod during {
 
     use super::{missing_flag, rows};
     use crate::testing::{
-        Held, PATIENCE, World, move_file, on_open_under, session, title, write_new_title,
+        Held, PATIENCE, World, move_file, on_open_under, on_read_under, session, title,
+        write_new_title,
     };
     use crate::{Edit, LibraryError};
 
@@ -639,6 +640,13 @@ mod during {
         let path = song(&world, "a.mp3");
         let moved = world.music().join("moved.mp3");
         let held = Held::at_first_read(&world.music());
+        let again = Arc::new(AtomicUsize::new(0));
+        on_read_under(&moved, {
+            let again = Arc::clone(&again);
+            move || {
+                again.fetch_add(1, Ordering::SeqCst);
+            }
+        });
         let running = add(&world, vec![path.clone()]).await;
         held.first();
 
@@ -650,6 +658,7 @@ mod during {
         assert_eq!(sources(&world), [Source::File(moved.clone())]);
         assert!(stored_with_its_stamp(&world, &moved));
         assert_eq!(rows(&world), 1);
+        assert_eq!(again.load(Ordering::SeqCst), 0, "what was read is kept");
     }
 
     #[tokio::test]
@@ -755,5 +764,43 @@ mod during {
 
         assert_eq!(tracks[0].source, Source::File(new));
         assert_eq!(rows(&world), 2);
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_is_kept_by_an_add_that_another_started_after() {
+        let world = World::new();
+        let (path, other) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
+        let held = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        held.first();
+
+        added(add(&world, vec![other]).await).await;
+        write_new_title(&world, &path).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].tags.title(), Some("New"));
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_while_a_moved_file_is_read_again_keeps_its_new_tags() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let moved = world.music().join("moved.mp3");
+        let opening = Held::at_first_open(&world.music());
+        // The open of the old path fails, so the first read is the one where the file went.
+        let reading = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        opening.first();
+        move_file(&world, &path, &moved).await;
+        drop(opening);
+        reading.first();
+
+        write_new_title(&world, &moved).await;
+        drop(reading);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].tags.title(), Some("New"));
+        assert_eq!(title(&world, &moved).as_deref(), Some("New"));
     }
 }

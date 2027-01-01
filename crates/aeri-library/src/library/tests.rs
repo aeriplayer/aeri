@@ -553,6 +553,43 @@ fn closing_during_an_add_reads_no_further_file_and_stores_none() {
 }
 
 #[test]
+fn closing_waits_for_the_read_an_add_has_under_way() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let world = crate::testing::World::new();
+    let path = world.put("id3v24-multi-artist.mp3", "a.mp3");
+    let read = Arc::new(AtomicBool::new(false));
+    let (reading, started) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    on_read_under(&world.music(), {
+        let read = Arc::clone(&read);
+        move || {
+            reading.send(()).ok();
+            // Until the test drops its end.
+            let _gone = released.lock().expect("not poisoned").recv();
+            // Long enough that a close that did not wait would be done first.
+            thread::sleep(Duration::from_millis(200));
+            read.store(true, Ordering::SeqCst);
+        }
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let library = world.library.clone();
+    runtime.spawn(async move { library.tracks(vec![path]).await });
+    runtime.block_on(tokio::task::yield_now());
+    started.recv_timeout(PATIENCE).expect("the add reads");
+
+    drop(release);
+    // Drops the add's handle, so that the world's is the last.
+    drop(runtime);
+    drop(world.library);
+
+    assert!(read.load(Ordering::SeqCst));
+}
+
+#[test]
 fn a_clone_keeps_the_writer_running_until_the_last_handle_goes() {
     let tree = Tree::new();
     let library = Library::open(&tree.database(), silent()).expect("a new database opens");
