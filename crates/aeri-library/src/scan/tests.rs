@@ -1522,6 +1522,45 @@ mod during {
     }
 
     #[tokio::test]
+    async fn a_folder_respelled_before_the_scan_stored_its_files_stores_them_under_the_new_name() {
+        let world = World::new();
+        files(&world, &["album/a.mp3", "album/b.mp3"]);
+        let (old, new) = (world.music().join("album"), world.music().join("Album"));
+        let tracks = ["a.mp3", "b.mp3"].map(|name| old.join(name));
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        let stamp = FileStamp::of(&fs_err::metadata(&old).expect("it is there")).expect("timed");
+        let change =
+            FileChange::folder_name(old.clone(), stamp, new.clone(), tracks).expect("another case");
+        let changes = Arc::new(ChangeSet::new([change]).expect("one change"));
+
+        let applied = tokio::time::timeout(PATIENCE, world.library.apply(changes))
+            .await
+            .expect("the rename reports while the scan is held")
+            .expect("the library runs");
+        assert_eq!(applied.applied.len(), 1, "{applied:?}");
+        drop(held);
+        finished(running).await;
+
+        // The file not yet read is there too where the disk still answers to its old name.
+        let stored: Vec<PathBuf> = world
+            .snapshot()
+            .iter()
+            .filter_map(|track| match &track.source {
+                aeri_core::Source::File(path) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let first = new.join(first.file_name().expect("a file"));
+        assert!(stored.contains(&first), "{stored:?}");
+        assert!(
+            stored.iter().all(|path| path.starts_with(&new)),
+            "{stored:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn an_entry_added_for_a_file_the_scan_has_yet_to_store_gets_its_tags() {
         let world = World::new();
         files(&world, &["a.mp3", "b.mp3"]);

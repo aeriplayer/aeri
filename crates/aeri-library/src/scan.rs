@@ -707,14 +707,18 @@ impl Planned {
         else {
             return;
         };
-        if moves.is_empty() || stat(&self.path) == Some((*size, *mtime_ns)) {
+        // The scan's paths are spelled as the disk spells them, so a file that answers to one
+        // under another spelling has moved: a change of case alone, on a disk that ignores it.
+        if moves.is_empty()
+            || stat(&self.path) == Some((*size, *mtime_ns))
+                && fs_err::canonicalize(&self.path).is_ok_and(|real| real == self.path)
+        {
             return;
         }
         for (from, to) in moves {
-            if self.path == *from {
-                self.path.clone_from(to);
-            } else if let Ok(within) = self.path.strip_prefix(from) {
-                self.path = to.join(within);
+            if let Ok(within) = self.path.strip_prefix(from) {
+                // Not `join`, which ends the path of the moved file itself in a separator.
+                self.path = to.components().chain(within.components()).collect();
             }
         }
         *path = self.path.as_os_str().as_bytes().to_vec();
