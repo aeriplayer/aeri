@@ -1,9 +1,10 @@
 //! The preview of a change set: each file and each changed field, before and after, or where a
-//! copy of it goes and how it is made, which the user accepts or cancels. Nothing in the GUI writes to a file by another way. Files the check
-//! says cannot be written block it until the user leaves them out, which checks the rest again.
-//! While the change set is checked and written, the preview says how far along that is, and a write
-//! can be stopped. A file that a move's plan found no destination for is shown with why, and
-//! blocks it in the same way. The preview calls what accepting it does by its [`Action`].
+//! copy of it goes and how it is made, which the user accepts or cancels. Nothing in the GUI writes
+//! to a file by another way. Files the check says cannot be written block it until the user leaves
+//! them out, which checks the rest again. While the change set is checked and written, the preview
+//! says how far along that is, and a write can be stopped. A file that a move's plan found no
+//! destination for is shown with why, and blocks it in the same way. The preview calls what
+//! accepting it does by its [`Action`].
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;

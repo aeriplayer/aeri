@@ -1,6 +1,7 @@
 //! Convert in the dialog, through its preview to the report, with programs that stand in for an
 //! encoder.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -168,18 +169,26 @@ fn the_preview_tells_converted_from_copied_and_nothing_is_written_before_accepti
 
 #[gpui_kit::test]
 fn the_report_lists_the_failures_and_the_copies_of_another_shape(app: &TestAppContext) {
-    let files = [("a.flac", "no-tags.flac"), ("b.flac", "no-tags.flac")];
+    let files = [
+        ("a.flac", "no-tags.flac"),
+        ("b.flac", "no-tags.flac"),
+        ("c.mp3", "no-tags.mp3"),
+    ];
     let script = format!(
         "case \"$1\" in *b.flac) echo broken >&2; exit 1;; esac\n{}",
         makes("aeri-player/tests/convert_audio/mono-48k.mp3")
     );
     let (library, cx) = harness(app, &files, &[("mp3", "mp3", script)]);
-    ask(cx, 2, &out(&library));
+    ask(cx, 3, &out(&library));
     click_id(cx, "preview-relocate");
+    // After the check, so that the copy fails and does not block the conversion.
+    let unreadable = std::fs::Permissions::from_mode(0o000);
+    fs_err::set_permissions(library.path("c.mp3"), unreadable).expect("permissions");
 
     click_id(cx, "accept-preview");
 
     let drawn = labels(cx);
+    assert!(drawn.contains(&shown(&library.path("c.mp3"))), "{drawn:?}");
     let failed = shown(&library.path("b.flac"));
     let reason = format!("\"sh\" failed on {failed} (exit status: 1): broken");
     let reshaped = shown(&library.path("a.flac"));
@@ -188,9 +197,17 @@ fn the_report_lists_the_failures_and_the_copies_of_another_shape(app: &TestAppCo
             &drawn,
             &[
                 "1 file converted",
-                "1 file could not be converted",
+                "1 file could not be converted and 1 file could not be copied",
                 &failed,
                 &reason,
+            ]
+        ),
+        "{drawn:?}"
+    );
+    assert!(
+        drawn_together(
+            &drawn,
+            &[
                 &reshaped,
                 "the copy has 48000 Hz, 1 channel; the original has 44100 Hz, 2 channels",
             ]
@@ -257,6 +274,9 @@ fn the_window_stays_while_converting_and_stop_ends_the_programs(app: &TestAppCon
     let programs = started(library.directory.path());
 
     assert!(!cx.simulate_close());
+    wait_until(cx, |cx| {
+        labels(cx).contains(&"Converting: 0 of 1".to_owned())
+    });
     wait_until(cx, |cx| {
         let drawn = labels(cx);
         if drawn.contains(&"Not attempted:".to_owned()) {
