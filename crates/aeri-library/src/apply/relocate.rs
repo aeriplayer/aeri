@@ -770,7 +770,7 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
 
 /// Renames on one disk, replacing nothing. To another disk it is
 /// [`CrossesDevices`](ErrorKind::CrossesDevices).
-pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(test)]
     if crate::testing::crosses_disks(from, to) {
         return Err(Errno::XDEV.into());

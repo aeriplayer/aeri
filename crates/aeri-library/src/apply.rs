@@ -61,7 +61,7 @@ mod tests;
 mod conversion;
 mod convert;
 mod copy;
-mod relocate;
+pub(crate) mod relocate;
 
 pub use relocate::is_finders;
 
@@ -131,6 +131,9 @@ pub struct ApplyReport {
     /// The files after those, which are as they were. Empty unless the write stopped at a file
     /// that failed, or, with `failed` unset, because it was asked to stop.
     pub not_attempted: Box<[PathBuf]>,
+    /// [`ApplyError::TrashNotStored`], when files went to the Trash and the library could not
+    /// record it. Those files are among [`applied`](Self::applied).
+    pub trash_not_stored: Option<ApplyError>,
 }
 
 /// A file that was written.
@@ -422,18 +425,19 @@ pub enum ApplyError {
         source: Box<LibraryError>,
     },
 
-    /// This system has no Trash that aeri can use.
+    /// Files went to the Trash, and the library could not record it. A scan finds that out only
+    /// for those in library folders.
     #[error(
-        "{} stays: moving files to the Trash is not supported on Linux yet",
-        .path.display()
+        "the library did not record what went to the Trash; scan the library folders, and for \
+         a file outside them, put it back and move it to the Trash again"
     )]
-    TrashUnsupported {
-        /// The file.
-        path: PathBuf,
+    TrashNotStored {
+        /// Why it was not recorded.
+        source: Box<LibraryError>,
     },
 
-    /// The system refused to move the file or folder to the Trash, which it does on a disk with
-    /// none. It is where it was.
+    /// The file or folder could not be moved to the Trash, as on a disk with none. It is where
+    /// it was.
     #[error(
         "cannot move {} to the Trash; if its disk has no Trash, remove it yourself",
         .path.display()
@@ -441,7 +445,7 @@ pub enum ApplyError {
     Trash {
         /// The file or folder.
         path: PathBuf,
-        /// What the system reported.
+        /// Why not.
         source: io::Error,
     },
 
@@ -848,7 +852,7 @@ fn apply_all(
     }
     relocate::remove_emptied(&plan, changes.folders(), &applied);
     // Even when nobody awaits the report: the files are written all the same.
-    store_written(unpublished, rewrites, trashed, writer);
+    let trash_not_stored = store_written(unpublished, rewrites, trashed, writer);
     let not_attempted = interrupted
         .into_iter()
         .chain(files.map(|(_, file)| file.path().to_owned()))
@@ -860,6 +864,7 @@ fn apply_all(
             failed,
             unconverted: unconverted.into(),
             not_attempted,
+            trash_not_stored,
         },
     );
 }
@@ -871,13 +876,13 @@ fn store_written(
     rewrites: Vec<Rewrite>,
     trashed: Vec<PathBuf>,
     writer: &mpsc::UnboundedSender<library::Job>,
-) {
+) -> Option<ApplyError> {
     if unpublished {
         publish_moves(writer);
     }
     publish(rewrites, writer);
     // After the written files, so that a copy is matched by the tags it has now.
-    store_trashed(trashed, writer);
+    store_trashed(trashed, writer).err()
 }
 
 /// Sends the report of a write to whoever awaits it.
@@ -1145,17 +1150,20 @@ fn put_in_trash(trash: &Trash, path: &Path, from: &Path) -> Result<(), ApplyErro
 
 /// Has the writer mark the tracks of the trashed files missing, or give them to a kept copy,
 /// all at once, and waits until that is in the snapshot.
-fn store_trashed(paths: Vec<PathBuf>, writer: &mpsc::UnboundedSender<library::Job>) {
+fn store_trashed(
+    paths: Vec<PathBuf>,
+    writer: &mpsc::UnboundedSender<library::Job>,
+) -> Result<(), ApplyError> {
     if paths.is_empty() {
-        return;
+        return Ok(());
     }
-    if ask(writer, |done| {
+    ask(writer, |done| {
         library::Request::Trashed { paths, done }.into()
     })
-    .is_none()
-    {
-        tracing::debug!("the library writer stopped before it stored the trashed files");
-    }
+    .unwrap_or(Err(LibraryError::Stopped))
+    .map_err(|source| ApplyError::TrashNotStored {
+        source: Box::new(source),
+    })
 }
 
 /// What is looked at before the folder at `path` goes to the Trash whole, in the same order for
@@ -1167,11 +1175,6 @@ fn prepare_trash_folder<'a>(
     files: &'a BTreeMap<PathBuf, FileStamp>,
     seen: &mut Seen<'a>,
 ) -> Result<(), ApplyError> {
-    if !trash.supported() {
-        return Err(ApplyError::TrashUnsupported {
-            path: path.to_owned(),
-        });
-    }
     let io = |source| {
         ApplyError::from(WriteError::Io {
             path: path.to_owned(),
@@ -1193,6 +1196,10 @@ fn prepare_trash_folder<'a>(
     if let Some(parent) = fs_err::canonicalize(path).map_err(io)?.parent() {
         relocate::writable_folder(parent)?;
     }
+    trash.check(path).map_err(|source| ApplyError::Trash {
+        path: path.to_owned(),
+        source,
+    })?;
     for (within, &stamp) in files {
         let (_, resolved) = relocate::as_planned(within, stamp, true)?;
         first_time(&resolved, within, seen)?;
@@ -1215,12 +1222,11 @@ fn prepare_trash<'a>(
     path: &Path,
     seen: &mut Seen<'a>,
 ) -> Result<(), ApplyError> {
-    if !trash.supported() {
-        return Err(ApplyError::TrashUnsupported {
-            path: file.path().to_owned(),
-        });
-    }
     let (_, resolved) = relocate::as_planned(path, file.stamp(), true)?;
+    trash.check(path).map_err(|source| ApplyError::Trash {
+        path: file.path().to_owned(),
+        source,
+    })?;
     first_time(&resolved, file.path(), seen)?;
     seen.insert(resolved, file.path());
     Ok(())

@@ -1664,7 +1664,8 @@ mod tests {
         let help = String::from_utf8_lossy(&output.stdout);
 
         assert!(help.contains("--write"), "{help}");
-        assert!(help.contains("Linux is not supported yet"), "{help}");
+        assert!(help.contains("On Linux"), "{help}");
+        assert!(!help.contains("not supported"), "{help}");
     }
 
     #[test]

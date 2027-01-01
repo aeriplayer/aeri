@@ -289,7 +289,8 @@ pub(crate) enum Command {
     /// for good: a file that is read-only, a link, or changed since it was read is refused, as
     /// is one on a disk with no Trash.
     ///
-    /// Works on macOS. Linux is not supported yet.
+    /// On Linux a file goes to the Trash your file manager shows, or to its own disk's, from
+    /// which the file manager can restore it.
     Trash {
         /// Which tracks, as `aeri search` takes it.
         #[arg(value_name = "QUERY", allow_hyphen_values = true)]

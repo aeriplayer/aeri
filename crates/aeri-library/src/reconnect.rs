@@ -306,8 +306,11 @@ pub(crate) fn trashed(
     for id in gone {
         store.gone(id);
     }
-    announce(store, &moved, notify)?;
-    store.publish()
+    // It is recorded from here on: an error of the publishing must not say otherwise.
+    if let Err(source) = announce(store, &moved, notify).and_then(|()| store.publish()) {
+        tracing::warn!(error = %store.error(source), "the trashed files are stored but not shown yet");
+    }
+    Ok(())
 }
 
 /// The rows of the files in `folder` and below it.

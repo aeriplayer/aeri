@@ -1,6 +1,6 @@
 //! `playlist`: the playlist on screen, as rows of columns under group headers. Files dropped
 //! on an ordinary playlist are added where they land. Rows can be dragged onto a playlist's tab,
-//! and an ordinary playlist's also among themselves, which moves them.
+//! and an ordinary playlist's also among themselves, which moves them, as its keys do.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -24,14 +24,20 @@ use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
 use super::list::{self, Drawing, ListState, ListView, RowMenu};
-use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, cell, drag_label, script};
-use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
+use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, drag_label, script};
+use crate::actions::{
+    Activate, AddToQueue, MoveSelectedDown, MoveSelectedUp, PlayNext, RemoveSelected,
+};
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
 use crate::file_drop::{self, Onto};
 use crate::models::{Models, Viewed, shown_playlist};
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
+
+mod columns;
+
+pub(crate) use columns::bindings as column_bindings;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,6 +151,9 @@ pub(crate) struct PlaylistView {
     found_in: Option<Arc<Snapshot>>,
     selection: Selection,
     sorted: Option<(usize, Direction)>,
+    titles: columns::Titles,
+    /// Whether a key has moved rows, so that the list scrolls to where they land.
+    follow_move: bool,
     scratch: String,
 }
 
@@ -169,7 +178,10 @@ impl Widget for PlaylistView {
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.viewed, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.browse, |_, _, cx| cx.notify()).detach();
+        let titles = columns::Titles::new(settings.columns.len(), cx);
         Self {
+            titles,
+            follow_move: false,
             settings,
             session: models.session.clone(),
             viewed: models.viewed.clone(),
@@ -398,6 +410,11 @@ impl PlaylistView {
             let rows = self.rows_of(&source);
             Shown { source, rows }
         });
+        if std::mem::take(&mut self.follow_move)
+            && let Some(current) = self.current()
+        {
+            self.reveal(current);
+        }
     }
 
     fn rows_of(&self, source: &Source) -> Vec<Row> {
@@ -525,17 +542,31 @@ impl PlaylistView {
         cx.notify();
     }
 
-    /// The selection dropped just before the entry at `at`, which is the length for the end.
-    fn dropped(&mut self, drag: &DraggedTracks, at: usize, cx: &mut Context<Self>) {
+    fn move_selected_up(&mut self, _: &MoveSelectedUp, _: &mut Window, cx: &mut Context<Self>) {
         self.sync(cx);
-        let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist) else {
-            return;
+        let to = self.selection.drop_up();
+        self.follow_move = self.move_selected(to, cx);
+    }
+
+    fn move_selected_down(&mut self, _: &MoveSelectedDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let to = self.selection.drop_down(ListView::len(self));
+        self.follow_move = self.move_selected(to, cx);
+    }
+
+    /// Moves the selected entries of an ordinary playlist `to`, as one edit, and says whether
+    /// that was asked of the player.
+    fn move_selected(&mut self, to: Drop, cx: &mut Context<Self>) -> bool {
+        let Some(playlist) = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.source.is_editable())
+            .and_then(Shown::playlist)
+        else {
+            return false;
         };
-        if !drag.moves_within(Rearranged::Playlist(playlist.id())) {
-            return;
-        }
-        let before = match self.selection.drop_before(at, playlist.len()) {
-            Drop::Nothing => return,
+        let before = match to {
+            Drop::Nothing => return false,
             Drop::Before(at) => Some(playlist.entries()[at].id),
             Drop::End => None,
         };
@@ -547,6 +578,20 @@ impl PlaylistView {
             before,
         };
         self.commands.send(command, cx);
+        true
+    }
+
+    /// The selection dropped just before the entry at `at`, which is the length for the end.
+    fn dropped(&mut self, drag: &DraggedTracks, at: usize, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let Some(playlist) = self.shown.as_ref().and_then(Shown::playlist) else {
+            return;
+        };
+        if !drag.moves_within(Rearranged::Playlist(playlist.id())) {
+            return;
+        }
+        let to = self.selection.drop_before(at, playlist.len());
+        self.move_selected(to, cx);
     }
 
     /// `row` as a place where the dragged selection of an ordinary playlist, or files, can be
@@ -584,25 +629,6 @@ impl PlaylistView {
         let element =
             element.drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target));
         file_drop::target(element, onto, &self.commands)
-    }
-
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let sortable = self.is_editable();
-        let cells = self
-            .settings
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| {
-                let title = header_title(&column.title, index, self.sorted);
-                let cell = cell(column).id(("column", index)).child(title);
-                if can_sort(sortable, column.sort.is_some()) {
-                    cell.on_click(cx.listener(move |this, _, _, cx| this.sort_by(index, cx)))
-                } else {
-                    cell
-                }
-            });
-        track_rows::header(cells, cx)
     }
 
     fn rows_in(
@@ -777,16 +803,27 @@ impl Render for PlaylistView {
             Some(Source::Selection(_)) => SharedString::from("Library tracks"),
             None => SharedString::from("Playlist"),
         };
-        let view = track_rows::keyed(div().id("playlist"), self, name, (window, cx))
-            .size_full()
+        let rows = track_rows::keyed(div().id("playlist"), self, name, (window, cx))
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .on_action(cx.listener(Self::activate))
             .on_action(cx.listener(Self::remove_selected))
             .on_action(cx.listener(Self::add_to_queue))
             .on_action(cx.listener(Self::play_next))
-            .child(self.header(cx))
+            .on_action(cx.listener(Self::move_selected_up))
+            .on_action(cx.listener(Self::move_selected_down))
             .child(list);
+        // The titles are beside the list and not in it, so that the keys of rows stop at them.
+        let view = div()
+            .id("playlist-view")
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.header(window, cx))
+            .child(rows);
         if nowhere {
             self.files_target(view, Onto::NewPlaylists)
         } else {

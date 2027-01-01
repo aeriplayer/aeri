@@ -164,7 +164,7 @@ pub(crate) enum Request {
     /// copy. `done` is answered once that is published.
     Trashed {
         paths: Vec<PathBuf>,
-        done: oneshot::Sender<()>,
+        done: oneshot::Sender<Result<(), LibraryError>>,
     },
     /// Publishes the moves stored; `done` is answered once that is done.
     Publish {
@@ -577,10 +577,12 @@ impl Library {
     /// library as they are. It keeps the modification time, permissions and attributes, as far
     /// as its disk holds them.
     ///
-    /// A trashed file goes to the system's Trash, on macOS; on Linux every one is refused. Its
+    /// A trashed file goes to the system's Trash, on Linux that of the freedesktop.org
+    /// specification. Its
     /// track keeps its places and is marked missing once the write ends, however it ends, or
     /// goes at once to a copy the library keeps, by the rules of a [`scan`](Self::scan), which
-    /// a [`LibraryEvent::Moved`] then says.
+    /// a [`LibraryEvent::Moved`] then says. When the library cannot record that, the files are in
+    /// the Trash all the same, and [`ApplyReport::trash_not_stored`] says why.
     ///
     /// Each file is looked at as [`check`](Self::check) looks at it just before it is written.
     /// The files written that the library has are read again, and their new tags are in the
@@ -879,11 +881,12 @@ fn handle(store: &mut Store, request: Request, notify: &Notify, adds: &mut Adds)
             return Overtaken::Moved { from, to };
         }
         Request::Trashed { paths, done } => {
-            if let Err(source) = reconnect::trashed(store, &paths, notify) {
-                tracing::warn!(error = %store.error(source), "the trashed files were not stored; a scan marks those in library folders");
-            }
+            let result = reconnect::trashed(store, &paths, notify);
             changed(store);
-            if done.send(()).is_err() {
+            if done
+                .send(result.map_err(|source| store.error(source)))
+                .is_err()
+            {
                 tracing::debug!("nobody was waiting for the trashed files");
             }
             return Overtaken::Trashed(paths);
