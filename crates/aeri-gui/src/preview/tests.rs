@@ -1754,7 +1754,11 @@ fn the_end_of_a_text_taller_than_the_window_is_reached_with_keys(app: &TestAppCo
 #[gpui_kit::test]
 fn another_row_shows_its_text_from_the_start(app: &TestAppContext) {
     let lyrics = "la ".repeat(4_000);
-    let song = changes([change("/m/a.flac", &[], &[("LYRICS", &lyrics)])]);
+    let song = changes([change(
+        "/m/a.flac",
+        &[],
+        &[("LYRICS", &lyrics), ("UNSYNCEDLYRICS", &lyrics)],
+    )]);
     let (_calls, cx) = harness(app, song, Answers::default());
     key(cx, "tab");
     key(cx, "down");
@@ -1762,8 +1766,28 @@ fn another_row_shows_its_text_from_the_start(app: &TestAppContext) {
 
     key(cx, "shift-pagedown");
     assert!(bounds(cx, "whole-row").top() < start.top());
-    key(cx, "up");
+    // Straight to another long text: a short one in between would end the scroll by itself.
     key(cx, "down");
 
-    assert_eq!(bounds(cx, "whole-row"), start);
+    assert_eq!(bounds(cx, "whole-row").top(), start.top());
+}
+
+#[gpui_kit::test]
+fn a_page_of_a_long_text_keeps_a_line_to_read_on_from(app: &TestAppContext) {
+    let lyrics = "la ".repeat(4_000);
+    let song = changes([change("/m/a.flac", &[], &[("LYRICS", &lyrics)])]);
+    let (_calls, cx) = harness(app, song, Answers::default());
+    key(cx, "tab");
+    key(cx, "down");
+    let start = bounds(cx, "whole-row");
+
+    key(cx, "shift-pagedown");
+
+    let moved = start.top() - bounds(cx, "whole-row").top();
+    // The text has at most a fifth of the window, and a page is less than it shows.
+    let most = cx.update(|window, _| window.viewport_size().height * 0.2);
+    assert!(
+        moved > most * 0.5 && moved < most - tokens::SPACE_2,
+        "{moved:?} {most:?}"
+    );
 }
