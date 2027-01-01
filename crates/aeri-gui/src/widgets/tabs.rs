@@ -4,23 +4,31 @@
 //! one whose order plays next, alone. `+` opens a menu of the playlists that can be made or
 //! imported, and a tab's menu can export its playlist. Files and dragged tracks dropped on a tab
 //! are added to its playlist; files on `+` or the empty part of the strip make new ones.
+//!
+//! The tabs are the [`list`] laid out sideways: Left and Right show a playlist, Enter renames it
+//! and the menu keys open its tab's menu. Escape abandons what is being typed or asked.
+
+use std::rc::Rc;
 
 use aeri_layout::{Drop, Selection};
 use aeri_player::{PlayerState, PlaylistId};
 use aeri_script::{Fallbacks, Query};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths,
-    InteractiveElement, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement as _, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 
 use super::add_to::{Destination, DraggedTracks};
+use super::list::{self, Drawing, Layout, ListState, ListView, RowFacts, RowMenu};
 use super::{DragPreview, control};
+use crate::actions::{Activate, SelectNext, SelectPrevious};
 use crate::browse::Browse;
 use crate::commands::{Command, Commands, LastError, NEW_AUTOPLAYLIST, NEW_PLAYLIST};
 use crate::file_drop::{self, Onto};
@@ -28,6 +36,19 @@ use crate::models::{Models, Request, Viewed, shown_playlist};
 use crate::playlist_files;
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
+
+/// The keymap context of the whole strip.
+const CONTEXT: &str = "PlaylistTabs";
+
+/// Ends what is being typed into a tab, or asked in one, with nothing changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri_tabs, no_json)]
+struct Abandon;
+
+/// The tabs' own built-in keys.
+pub(crate) fn bindings() -> [KeyBinding; 1] {
+    [KeyBinding::new("escape", Abandon, Some(CONTEXT))]
+}
 
 /// What is being typed into a tab.
 struct Editing {
@@ -74,6 +95,11 @@ pub(crate) struct PlaylistTabs {
     confirming: Option<PlaylistId>,
     /// A playlist that was made, until the state has it and its name can be edited.
     unnamed: Option<PlaylistId>,
+    list: ListState,
+    /// The playlists in tab order, as last synced.
+    order: Vec<PlaylistId>,
+    /// The playlist shown, whose tab is the current one, as last synced.
+    shown: Option<PlaylistId>,
 }
 
 impl Widget for PlaylistTabs {
@@ -111,13 +137,16 @@ impl Widget for PlaylistTabs {
             editing: None,
             confirming: None,
             unnamed: None,
+            list: ListState::new(cx),
+            order: Vec::new(),
+            shown: None,
         }
     }
 }
 
 impl PlaylistTabs {
     /// The playlist ids, in tab order.
-    fn ids(&self, cx: &gpui_kit::App) -> Vec<PlaylistId> {
+    fn ids(&self, cx: &App) -> Vec<PlaylistId> {
         self.session
             .read(cx)
             .playlists
@@ -139,6 +168,8 @@ impl PlaylistTabs {
     /// Drops what was being done to a playlist that is gone, and names one that has arrived.
     fn session_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.ids(cx);
+        let held = self.list.focus_handle().contains_focused(window, cx);
+        let was_busy = self.editing.is_some() || self.confirming.is_some();
         if self
             .editing
             .as_ref()
@@ -149,6 +180,10 @@ impl PlaylistTabs {
         }
         if self.confirming.is_some_and(|id| !ids.contains(&id)) {
             self.confirming = None;
+        }
+        // The box or the button that had the focus is gone with its playlist.
+        if held && was_busy && self.editing.is_none() && self.confirming.is_none() {
+            self.focus_tabs(window, cx);
         }
         self.name_made(window, cx);
         cx.notify();
@@ -169,8 +204,13 @@ impl PlaylistTabs {
         cx.subscribe_in(
             &input,
             window,
-            move |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::PressEnter { .. } => this.commit(cx),
+            move |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.commit(cx);
+                    if this.editing.is_none() {
+                        this.focus_tabs(window, cx);
+                    }
+                }
                 InputEvent::Blur => this.cancel(target, cx),
                 _ => {}
             },
@@ -180,6 +220,7 @@ impl PlaylistTabs {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
+        self.confirming = None;
         self.editing = Some(Editing {
             target,
             input,
@@ -192,6 +233,73 @@ impl PlaylistTabs {
         if self.editing.as_ref().is_some_and(|e| e.target == target) {
             self.editing = None;
             cx.notify();
+        }
+    }
+
+    fn focus_tabs(&self, window: &mut Window, cx: &mut App) {
+        self.list.focus_handle().focus(window, cx);
+    }
+
+    fn abandon(&mut self, _: &Abandon, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_none() && self.confirming.is_none() {
+            cx.propagate();
+            return;
+        }
+        self.editing = None;
+        self.confirming = None;
+        self.focus_tabs(window, cx);
+        cx.notify();
+    }
+
+    /// Shows the tab after the current one, or before it when `forward` is not set.
+    fn step(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
+        if !self.list.focus_handle().is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        self.sync(cx);
+        let Some(current) = self.current() else {
+            return;
+        };
+        let to = if forward {
+            current + 1
+        } else {
+            current.saturating_sub(1)
+        };
+        self.go_to(to, cx);
+    }
+
+    fn rename_current(&mut self, _: &Activate, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.list.focus_handle().is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        self.sync(cx);
+        if let Some(shown) = self.shown {
+            self.start_editing(Target::Name(shown), window, cx);
+        }
+    }
+
+    fn show(&mut self, playlist: PlaylistId, cx: &mut Context<Self>) {
+        self.viewed
+            .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(playlist)));
+        self.browse.update(cx, |browse, _| browse.keep_view());
+        self.shown = Some(playlist);
+        cx.notify();
+    }
+
+    /// Moves the tab of `playlist` one place, as a drag would.
+    fn move_one(&self, playlist: PlaylistId, forward: bool, cx: &mut Context<Self>) {
+        let Some(at) = self.ids(cx).iter().position(|id| *id == playlist) else {
+            return;
+        };
+        let onto = if forward {
+            Some(at + 2)
+        } else {
+            at.checked_sub(1)
+        };
+        if let Some(onto) = onto.filter(|&onto| onto <= self.ids(cx).len()) {
+            self.dropped(&DragTab { playlist }, onto, cx);
         }
     }
 
@@ -293,13 +401,16 @@ impl PlaylistTabs {
         if event.click_count() == 2 {
             self.start_editing(Target::Name(playlist), window, cx);
         } else {
-            self.viewed
-                .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(playlist)));
-            self.browse.update(cx, |browse, _| browse.keep_view());
+            self.show(playlist, cx);
         }
     }
 
-    fn tab(&self, tab: Tab, playlist: &aeri_player::Playlist, cx: &Context<Self>) -> AnyElement {
+    fn tab(
+        &self,
+        tab: Tab,
+        playlist: &aeri_player::Playlist,
+        (window, cx): Drawing<'_, '_, Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (accent, tint) = (theme.primary, theme.list_active);
         let base = div()
@@ -318,6 +429,12 @@ impl PlaylistTabs {
             .when(tab.shown, |tab| tab.bg(tint));
         #[cfg(test)]
         let base = base.debug_selector(|| format!("tab-{}", tab.index));
+        let facts = RowFacts {
+            name: tab.spoken(playlist),
+            position: tab.index,
+            selected: tab.shown,
+        };
+        let base = list::row(base, self, facts, window, cx);
         let id = playlist.id();
         let base = if playlist.is_autoplaylist() {
             base
@@ -337,7 +454,7 @@ impl PlaylistTabs {
         } else if self.confirming == Some(id) {
             Self::confirming_tab(base, tab.index, playlist.name(), cx)
         } else {
-            Self::plain_tab(base, tab, playlist, cx)
+            self.plain_tab(base, tab, playlist, cx)
         }
     }
 
@@ -350,16 +467,33 @@ impl PlaylistTabs {
 
     fn editing_tab(base: Stateful<Div>, editing: &Editing, cx: &Context<Self>) -> AnyElement {
         let danger = cx.theme().danger;
-        base.child(div().w(px(160.0)).child(Input::new(&editing.input)))
-            .when_some(editing.error.clone(), |tab, error| {
-                tab.child(
-                    div()
-                        .text_color(danger)
-                        .text_size(tokens::TEXT_SMALL)
-                        .child(error),
-                )
-            })
-            .into_any_element()
+        let name = match editing.target {
+            Target::Name(_) => "Playlist name",
+            Target::Query(_) => "Query of the autoplaylist",
+            Target::NewQuery => "Query of the new autoplaylist",
+        };
+        // A box has no description a screen reader would read, so its name carries the error.
+        let name = editing.error.as_ref().map_or_else(
+            || SharedString::from(name),
+            |error| format!("{name}: {error}").into(),
+        );
+        base.child(
+            div()
+                .w(px(160.0))
+                .child(Input::new(&editing.input).aria_label(name)),
+        )
+        .when_some(editing.error.clone(), |tab, error| {
+            tab.child(
+                div()
+                    .id("tab-error")
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .text_color(danger)
+                    .text_size(tokens::TEXT_SMALL)
+                    .child(error),
+            )
+        })
+        .into_any_element()
     }
 
     fn confirming_tab(
@@ -369,29 +503,36 @@ impl PlaylistTabs {
         cx: &Context<Self>,
     ) -> AnyElement {
         let danger = cx.theme().danger;
-        base.child(format!("Delete “{name}”?"))
-            .child(
-                div()
-                    .id(("delete", index))
-                    .px(tokens::SPACE_2)
+        base.child(Label::new(format!("Delete “{name}”?")).id(("delete-question", index)))
+            .child(control(
+                Button::new(("delete", index))
+                    .label("Delete")
+                    .accessibility_label(format!("Delete “{name}”"))
+                    .ghost()
+                    .small()
                     .text_color(danger)
-                    .child("Delete")
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(cx))),
-            )
-            .child(
-                div()
-                    .id(("keep", index))
-                    .px(tokens::SPACE_2)
-                    .child("Keep")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.confirm_delete(cx);
+                        this.focus_tabs(window, cx);
+                    })),
+            ))
+            .child(control(
+                Button::new(("keep", index))
+                    .label("Keep")
+                    .accessibility_label(format!("Keep “{name}”"))
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.confirming = None;
+                        this.focus_tabs(window, cx);
                         cx.notify();
                     })),
-            )
+            ))
             .into_any_element()
     }
 
     fn plain_tab(
+        &self,
         base: Stateful<Div>,
         tab: Tab,
         playlist: &aeri_player::Playlist,
@@ -404,6 +545,10 @@ impl PlaylistTabs {
         let (accent, muted) = (theme.primary, theme.muted_foreground);
         let view = cx.entity().downgrade();
         let index = tab.index;
+        let place = Place {
+            first: index == 0,
+            last: index + 1 == self.order.len(),
+        };
         let dragged = name.clone();
         base.when(tab.active, |tab| {
             tab.child(div().text_color(accent).child("●"))
@@ -428,7 +573,7 @@ impl PlaylistTabs {
         .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| {
             this.dropped(drag, index, cx);
         }))
-        .context_menu(move |menu, _, _| tab_menu(menu, &view, id, auto))
+        .context_menu(move |menu, _, _| tab_menu(menu, &view, id, auto, place))
         .into_any_element()
     }
 }
@@ -452,6 +597,27 @@ struct Tab {
     active: bool,
 }
 
+impl Tab {
+    /// What a screen reader calls this tab of `playlist`; that it is shown, it is told apart.
+    fn spoken(self, playlist: &aeri_player::Playlist) -> SharedString {
+        let mut name = playlist.name().to_owned();
+        if playlist.is_autoplaylist() {
+            name.push_str(", autoplaylist");
+        }
+        if self.active {
+            name.push_str(", plays next");
+        }
+        name.into()
+    }
+}
+
+/// Which ways a tab cannot move.
+#[derive(Clone, Copy)]
+struct Place {
+    first: bool,
+    last: bool,
+}
+
 /// How each playlist's tab stands: which one the playlist view shows, and which one plays next.
 fn tab_states(state: &PlayerState, shown: Option<PlaylistId>) -> Vec<Tab> {
     state
@@ -472,6 +638,7 @@ fn tab_menu(
     view: &WeakEntity<PlaylistTabs>,
     playlist: PlaylistId,
     auto: bool,
+    place: Place,
 ) -> PopupMenu {
     let item =
         |label: &'static str,
@@ -497,7 +664,11 @@ fn tab_menu(
     } else {
         menu
     };
-    menu.item(item("Export playlist…", |this, id, _, cx| {
+    menu.item(
+        item("Move left", |this, id, _, cx| this.move_one(id, false, cx)).disabled(place.first),
+    )
+    .item(item("Move right", |this, id, _, cx| this.move_one(id, true, cx)).disabled(place.last))
+    .item(item("Export playlist…", |this, id, _, cx| {
         this.export(id, cx);
     }))
 }
@@ -521,15 +692,73 @@ fn add_menu(menu: PopupMenu, view: &WeakEntity<PlaylistTabs>) -> PopupMenu {
         }))
 }
 
+impl ListView for PlaylistTabs {
+    const LAYOUT: Layout = Layout::Tabs;
+
+    fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    fn list_mut(&mut self) -> &mut ListState {
+        &mut self.list
+    }
+
+    fn sync(&mut self, cx: &App) {
+        let state = self.session.read(cx);
+        self.shown = shown_playlist(state, *self.viewed.read(cx));
+        self.order = self.ids(cx);
+    }
+
+    fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    fn current(&self) -> Option<usize> {
+        self.order.iter().position(|id| Some(*id) == self.shown)
+    }
+
+    fn go_to(&mut self, position: usize, cx: &mut Context<Self>) {
+        if let Some(&playlist) = self.order.get(position) {
+            self.show(playlist, cx);
+        }
+    }
+
+    /// The strip does not scroll.
+    fn reveal(&self, _: usize) {}
+
+    /// All the tabs are one page.
+    fn page_from(&self, _: usize, forward: bool) -> usize {
+        if forward { usize::MAX } else { 0 }
+    }
+
+    fn menu(&self, cx: &Context<Self>) -> Option<RowMenu> {
+        let view = cx.entity().downgrade();
+        let playlists = &self.session.read(cx).playlists;
+        let shown = playlists
+            .iter()
+            .enumerate()
+            .find(|(_, list)| Some(list.id()) == self.shown);
+        shown.map(|(at, list)| {
+            let (id, auto) = (list.id(), list.is_autoplaylist());
+            let place = Place {
+                first: at == 0,
+                last: at + 1 == playlists.len(),
+            };
+            let menu: RowMenu = Rc::new(move |menu, _, _| tab_menu(menu, &view, id, auto, place));
+            menu
+        })
+    }
+}
+
 impl Render for PlaylistTabs {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync(cx);
         let state = self.session.read(cx).clone();
-        let shown = shown_playlist(&state, *self.viewed.read(cx));
         let tabs: Vec<_> = state
             .playlists
             .iter()
-            .zip(tab_states(&state, shown))
-            .map(|(playlist, tab)| self.tab(tab, playlist, cx))
+            .zip(tab_states(&state, self.shown))
+            .map(|(playlist, tab)| self.tab(tab, playlist, (window, cx)))
             .collect();
         let new_query = self
             .editing
@@ -552,11 +781,30 @@ impl Render for PlaylistTabs {
         let menu = self.files_target(menu, Onto::NewPlaylists).child(control(
             Button::new("add-menu")
                 .label("+")
+                .accessibility_label("Add playlist")
                 .ghost()
                 .dropdown_menu(move |menu, _, _| add_menu(menu, &view)),
         ));
+        let tabs = list::keyed(
+            div().id("playlists"),
+            self,
+            "Tabs",
+            "Playlists".into(),
+            (window, cx),
+        )
+        .h_full()
+        .flex()
+        .items_center()
+        .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+            this.step(false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+            this.step(true, window, cx);
+        }))
+        .on_action(cx.listener(Self::rename_current))
+        .children(tabs);
         let theme = cx.theme();
-        let count = tabs.len();
+        let count = self.order.len();
         let add = div().id("add-playlist");
         #[cfg(test)]
         let add = add.debug_selector(|| "add-playlist".to_owned());
@@ -567,7 +815,9 @@ impl Render for PlaylistTabs {
             .bg(theme.table_head)
             .border_b_1()
             .border_color(theme.border)
-            .children(tabs)
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::abandon))
+            .child(tabs)
             .children(new_query)
             .child(menu)
             .child(
@@ -586,5 +836,7 @@ impl Render for PlaylistTabs {
 
 #[cfg(test)]
 mod drag_tests;
+#[cfg(test)]
+mod key_tests;
 #[cfg(test)]
 mod tests;

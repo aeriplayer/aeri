@@ -156,6 +156,8 @@ The playlist view, the queue and the library tree are each one Tab stop with a c
 
 In the library tree, moving to a node chooses it, as a click does, and `enter` plays its tracks, as a double-click does. `right` opens the current node, and `left` closes it, or goes to its parent when there is nothing to close. The tree has no selection of rows, so `shift-space` and `secondary-shift-up` and `secondary-shift-down` do nothing there.
 
+The playlist tabs are one Tab stop too, side by side: `left` and `right` show a playlist, `home`, `end`, `pageup` and `pagedown` show the first or the last, `enter` renames it and the menu keys open its tab's menu. `escape` ends a rename or a query box, and keeps a playlist that a tab asks about deleting.
+
 **Column titles** have keys of their own, described under [`playlist`](#playlist), and the keys of `playlist` do not reach them.
 
 **A filter** is a list too, and its rows are `(all)` and the values. There `up`, `down`, `home`, `end`, `pageup` and `pagedown` choose the value they go to, and going to `(all)` takes the choice back. `enter` plays the current value's tracks, as a double click does.
