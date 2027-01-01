@@ -7,8 +7,9 @@
 //! read again where it is. The writer does other jobs between two parts. Once all are stored, it
 //! reconnects what has moved and answers ([`Step::Finish`]).
 //!
-//! Nothing is stored for an add until all of its files are read, so one the library drops while
-//! it reads leaves nothing behind. What it has stored when the library drops it stays.
+//! Nothing is stored for an add until all of its files are read, so one that is given up, or that
+//! the library drops, while it reads leaves nothing behind. Once its first part is stored, an add
+//! can no longer be given up, and what it has stored when the library drops it stays.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -36,8 +37,8 @@ use crate::scan::{self, CHUNK, Found, Known, Meanwhile, Opened, Planned, Stateme
 use crate::session;
 use crate::store::Store;
 
-/// Where the answer goes.
-pub(crate) type Reply = oneshot::Sender<Result<Vec<Arc<Track>>, LibraryError>>;
+/// Where the answer goes: `None` when the add was given up, with nothing stored.
+pub(crate) type Reply = oneshot::Sender<Result<Option<Vec<Arc<Track>>>, LibraryError>>;
 
 /// Where the writer answers a step of an add.
 type Answer<T> = oneshot::Sender<Result<T, LibraryError>>;
@@ -87,6 +88,8 @@ pub(crate) enum Stored {
         files: Vec<AddedFile>,
         progress: Progress,
     },
+    /// Nothing is stored: the add was given up.
+    GivenUp,
 }
 
 /// What the parts of an add have stored so far. It goes to the writer with each step and comes
@@ -148,6 +151,8 @@ pub(crate) struct Adds {
 
 struct Adding {
     thread: JoinHandle<()>,
+    /// Set by who asked for the add, who no longer wants it.
+    given_up: Stopper,
     /// From the add's look at the rows until it ends.
     meanwhile: Option<Meanwhile>,
 }
@@ -163,7 +168,7 @@ impl Adds {
     }
 
     /// Starts reading `paths` on a thread that answers `reply`.
-    pub(crate) fn start(&mut self, paths: Vec<PathBuf>, reply: Reply) {
+    pub(crate) fn start(&mut self, paths: Vec<PathBuf>, given_up: Stopper, reply: Reply) {
         self.running
             .retain(|_, adding| !adding.thread.is_finished());
         // Every handle is gone, so nobody waits for the answer.
@@ -172,7 +177,10 @@ impl Adds {
         };
         self.next += 1;
         let add = self.next;
-        let halt = self.halt.clone();
+        let halt = Halt {
+            closing: self.halt.clone(),
+            given_up: given_up.clone(),
+        };
         // Handed over once the thread runs, so that a refused thread leaves `reply` to say so.
         let (hand_over, work) = sync_channel::<(Vec<PathBuf>, Reply)>(1);
         let thread = thread::Builder::new()
@@ -196,6 +204,7 @@ impl Adds {
                     add,
                     Adding {
                         thread,
+                        given_up,
                         meanwhile: None,
                     },
                 );
@@ -250,23 +259,38 @@ impl Adds {
     }
 }
 
+/// What has an add read no further file.
+struct Halt {
+    closing: Stopper,
+    given_up: Stopper,
+}
+
+impl Halt {
+    fn requested(&self) -> bool {
+        self.closing.stop_requested() || self.given_up.stop_requested()
+    }
+}
+
 /// An add's thread. `None` when the library closes first.
 fn read_and_store(
     add: u64,
     paths: &[PathBuf],
     writer: &mpsc::UnboundedSender<Job>,
-    halt: &Stopper,
-) -> Option<Result<Vec<Arc<Track>>, LibraryError>> {
+    halt: &Halt,
+) -> Option<Result<Option<Vec<Arc<Track>>>, LibraryError>> {
     let pool = match pool_for(paths.len()) {
         Ok(pool) => pool,
         Err(error) => return Some(Err(LibraryError::Spawn(io::Error::other(error)))),
     };
-    let named: Vec<PathBuf> = pool.install(|| {
+    let named: Option<Vec<PathBuf>> = pool.install(|| {
         paths
             .par_iter()
-            .map(|path| (!halt.stop_requested()).then(|| resolved(path)))
-            .collect::<Option<_>>()
-    })?;
+            .map(|path| (!halt.requested()).then(|| resolved(path)))
+            .collect()
+    });
+    let Some(named) = named else {
+        return Some(Ok(None));
+    };
     let lookup = ask(writer, |answer| Step::Look {
         add,
         paths: named,
@@ -276,7 +300,9 @@ fn read_and_store(
         Ok(lookup) => lookup,
         Err(error) => return Some(Err(error)),
     };
-    read_files(&pool, &mut files, halt)?;
+    if read_files(&pool, &mut files, || halt.requested()).is_none() {
+        return Some(Ok(None));
+    }
     let mut progress = Progress::default();
     let mut rest = files.into_iter();
     loop {
@@ -304,8 +330,16 @@ fn read_and_store(
                     progress: so_far,
                 }) => {
                     (part, progress) = (files, so_far);
-                    read_files(&pool, &mut part, halt)?;
+                    // With a part stored, the add is no longer given up: only closing ends it.
+                    if progress.placed.is_empty() {
+                        if read_files(&pool, &mut part, || halt.requested()).is_none() {
+                            return Some(Ok(None));
+                        }
+                    } else {
+                        read_files(&pool, &mut part, || halt.closing.stop_requested())?;
+                    }
                 }
+                Ok(Stored::GivenUp) => return Some(Ok(None)),
                 Err(error) => return Some(Err(error)),
             }
         };
@@ -316,20 +350,26 @@ fn read_and_store(
         answer,
     })?;
     Some(tracks.map(|tracks| {
-        order
-            .into_iter()
-            .map(|at| Arc::clone(&tracks[at]))
-            .collect()
+        Some(
+            order
+                .into_iter()
+                .map(|at| Arc::clone(&tracks[at]))
+                .collect(),
+        )
     }))
 }
 
-/// Reads each of `files` that is yet to be read. `None` when the library closes first.
-fn read_files(pool: &ThreadPool, files: &mut [AddedFile], halt: &Stopper) -> Option<()> {
+/// Reads each of `files` that is yet to be read. `None` once `halted`, without reading the rest.
+fn read_files(
+    pool: &ThreadPool,
+    files: &mut [AddedFile],
+    halted: impl Fn() -> bool + Sync,
+) -> Option<()> {
     pool.install(|| {
         files
             .par_iter_mut()
             .try_for_each_init(Interner::default, |interner, file| {
-                if halt.stop_requested() {
+                if halted() {
                     return None;
                 }
                 if matches!(file.content, Content::Unread) {
@@ -464,9 +504,19 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
             answer,
         } => {
             let earlier = progress.changed;
+            // Looked at here, so that the add's one answer says whether anything was stored, and
+            // only before the first part: after it, something was.
+            let given_up = progress.placed.is_empty()
+                && adds
+                    .running
+                    .get(&add)
+                    .is_some_and(|adding| adding.given_up.stop_requested());
             let mut meanwhile = adds.take_meanwhile(add);
-            let result =
-                keep(store, files, progress, &mut meanwhile).map_err(|source| store.error(source));
+            let result = if given_up {
+                Ok(Stored::GivenUp)
+            } else {
+                keep(store, files, progress, &mut meanwhile).map_err(|source| store.error(source))
+            };
             if result.is_ok() {
                 adds.give_back(add, meanwhile);
             } else if earlier {

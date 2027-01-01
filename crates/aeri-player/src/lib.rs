@@ -52,6 +52,7 @@ mod searcher;
 mod sequence;
 mod settings;
 mod shuffle;
+mod signals;
 mod state;
 mod tag_edit;
 mod trash_plan;
@@ -99,6 +100,7 @@ pub use replay_gain::{
 pub use restore::restore;
 pub use sequence::Sequence;
 pub use settings::{ConvertSettings, Settings, SettingsChange, SettingsError, SettingsState};
+pub use signals::hangup_ignored;
 pub use state::{PlayerState, ResumePoint, Seek, place};
 pub use tag_edit::{FieldState, TagEdits, TagSelection, UnplannableError};
 pub use volume::{VOLUME_STEP_DB, step_volume};

@@ -14,7 +14,8 @@ mod tests {
     use aeri_core::Volume;
     use aeri_engine::FakeSink;
     use aeri_player::{
-        Listener, Player, RemoteCommand, RemoteOpened, RemotePlay, remote_play, send_command,
+        Listener, Player, RemoteCommand, RemoteOpened, RemotePlay, remote_play, remote_queue,
+        send_command,
     };
     use tokio::task::JoinHandle;
 
@@ -67,6 +68,33 @@ mod tests {
         drop(held);
         let opened = opening.join().expect("no panic").expect("answered");
         assert_eq!(opened.outcome, Ok(Some("<song>".to_owned())));
+    }
+
+    #[test]
+    fn quitting_does_not_wait_for_what_another_aeri_sent_to_be_listed() {
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let database = directory.path().join("library.db");
+        let pipe = pipe(directory.path());
+        let listener = Listener::start(open(directory.path())).expect("the player listens");
+        let paths = vec![pipe.clone()];
+        let sender = thread::Builder::new()
+            .name("test-sender".into())
+            .spawn(move || remote_queue(&database, &paths))
+            .expect("the thread starts");
+        // Never written to: the listing is still under way when the listener goes.
+        let held = fs_err::OpenOptions::new()
+            .write(true)
+            .open(&pipe)
+            .expect("it is being read");
+
+        drop(listener);
+
+        let answer = sender.join().expect("no panic").expect("answered");
+        assert_eq!(
+            answer.outcome,
+            Err("cannot queue: aeri was closed, so nothing was added".to_owned())
+        );
+        drop(held);
     }
 
     #[tokio::test]

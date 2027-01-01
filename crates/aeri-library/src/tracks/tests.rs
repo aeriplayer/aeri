@@ -1,10 +1,14 @@
+use std::future::{self, Future};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use aeri_core::Source;
+use tokio::sync::oneshot;
 
-use crate::testing::{World, fixture, panic_on_read};
+use crate::testing::{Held, World, fixture, panic_on_read};
 
 fn missing_flag(world: &World, path: &std::path::Path) -> Option<i64> {
     world
@@ -15,6 +19,11 @@ fn missing_flag(world: &World, path: &std::path::Path) -> Option<i64> {
             |row| row.get(0),
         )
         .ok()
+}
+
+/// Polls `future` once, for what it does when polled: nothing is woken.
+fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
 fn rows(world: &World) -> i64 {
@@ -40,6 +49,42 @@ async fn a_file_the_library_has_not_read_is_read_and_stored() {
     assert!(tracks[0].tags.title().is_some());
     assert_eq!(missing_flag(&world, &path), Some(0));
     assert_eq!(world.snapshot().len(), 1);
+}
+
+#[tokio::test]
+async fn an_add_given_up_while_it_reads_stores_nothing() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "a.flac");
+    let held = Held::at_first_read(&world.music());
+    let (cancel, cancelled) = oneshot::channel::<()>();
+    let mut add = pin!(world.library.tracks_unless(vec![path], async {
+        cancelled.await.expect("the test gives it up");
+    }));
+    assert!(poll_once(add.as_mut()).is_pending());
+    held.first();
+    cancel.send(()).expect("the add waits");
+    // Polled once more, so that the add has been told before it goes on.
+    assert!(poll_once(add.as_mut()).is_pending());
+    drop(held);
+
+    let added = add.await.expect("the library runs");
+
+    assert!(added.is_none(), "{added:?}");
+    assert_eq!(rows(&world), 0);
+}
+
+#[tokio::test]
+async fn an_add_not_given_up_answers_with_its_tracks() {
+    let world = World::new();
+    let path = world.put("no-tags.flac", "a.flac");
+
+    let added = world
+        .library
+        .tracks_unless(vec![path], future::pending())
+        .await
+        .expect("the library runs");
+
+    assert_eq!(added.map(|tracks| tracks.len()), Some(1));
 }
 
 #[tokio::test]
@@ -423,16 +468,18 @@ async fn a_file_that_could_not_be_read_is_read_when_it_is_added_again() {
 /// What the library does while it reads the files of an add.
 mod during {
     use std::path::{Path, PathBuf};
+    use std::pin::pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::channel;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};
 
     use aeri_core::{Source, Track};
+    use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
     use tokio::time::timeout;
 
-    use super::{missing_flag, rows};
+    use super::{missing_flag, poll_once, rows};
     use crate::scan::CHUNK;
     use crate::testing::{
         Held, PATIENCE, World, arrived_change, move_file, on_open_under, on_read_under, session,
@@ -1037,6 +1084,71 @@ mod during {
         added(running).await;
 
         assert_eq!(track_id(&world, &new), id);
+    }
+
+    /// Adds `paths`, gives the add up while `held` holds it, and lets it go on.
+    async fn given_up_while_held(
+        world: &World,
+        paths: Vec<PathBuf>,
+        held: Held,
+    ) -> Option<Vec<Arc<Track>>> {
+        let (cancel, cancelled) = oneshot::channel::<()>();
+        let mut adding = pin!(world.library.tracks_unless(paths, async {
+            cancelled.await.expect("the test gives it up");
+        }));
+        assert!(poll_once(adding.as_mut()).is_pending());
+        held.first();
+        cancel.send(()).expect("the add waits");
+        // Polled once more, so that the add has been told before it goes on.
+        assert!(poll_once(adding.as_mut()).is_pending());
+        drop(held);
+        timeout(PATIENCE, adding)
+            .await
+            .expect("the add ends")
+            .expect("the library runs")
+    }
+
+    #[tokio::test]
+    async fn an_add_given_up_once_a_part_is_stored_stores_the_rest_and_answers_with_tracks() {
+        let world = World::new();
+        let held = Held::after_first_part(&world.music());
+
+        let tracks = given_up_while_held(&world, absent(&world, CHUNK + 1), held).await;
+
+        assert_eq!(tracks.map(|tracks| tracks.len()), Some(CHUNK + 1));
+        assert_eq!(rows(&world), i64::try_from(CHUNK + 1).expect("small"));
+    }
+
+    #[tokio::test]
+    async fn a_moved_file_of_a_later_part_is_still_read_when_the_add_is_given_up_too_late() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let moved = world.music().join("moved.mp3");
+        // The file is not there when it is opened, so its part asks for it to be read again.
+        let opening = Held::at_first_open(&world.music());
+        let stored = Held::after_first_part(&world.music());
+        let (cancel, cancelled) = oneshot::channel::<()>();
+        let paths = in_two_parts(&world, Vec::new(), vec![path.clone()]);
+        let mut adding = pin!(world.library.tracks_unless(paths, async {
+            cancelled.await.expect("the test gives it up");
+        }));
+        assert!(poll_once(adding.as_mut()).is_pending());
+        opening.first();
+        move_file(&world, &path, &moved).await;
+        drop(opening);
+        stored.first();
+        cancel.send(()).expect("the add waits");
+        assert!(poll_once(adding.as_mut()).is_pending());
+        drop(stored);
+
+        let tracks = timeout(PATIENCE, adding)
+            .await
+            .expect("the add ends")
+            .expect("the library runs")
+            .expect("a part was stored, so it was not given up");
+
+        assert_eq!(tracks[CHUNK].source, Source::File(moved));
+        assert!(tracks[CHUNK].tags.title().is_some());
     }
 
     /// Has the database refuse the statements that `when` names, as a failing disk would.

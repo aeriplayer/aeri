@@ -23,7 +23,7 @@ fs-err.workspace             = true
 gpui-kit.workspace           = true
 serde.workspace              = true
 thiserror.workspace          = true
-tokio.workspace              = true
+tokio                        = { workspace = true, features = ["macros", "rt", "signal"] }
 toml.workspace               = true
 tracing.workspace            = true
 tracing-subscriber.workspace = true

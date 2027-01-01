@@ -2253,21 +2253,18 @@ mod tests {
 
     #[test]
     fn a_failed_copy_is_named_and_the_rest_are_made() {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let world = World::new();
         let out = world.directory.path().join("out");
-        // Takes the destination of the next file, after the check has passed.
-        converts_with(
-            &world,
-            &format!(
-                "echo mine > '{}'\n{}",
-                out.join("b.mp3").display(),
-                makes_an_mp3()
-            ),
-        );
+        converts_with(&world, &makes_an_mp3());
         world.put("no-tags.flac", "a.flac");
         world.put("no-tags.mp3", "b.mp3");
         world.put("no-tags.mp3", "c.mp3");
         world.stdout(&["scan", &world.music().display().to_string()]);
+        // Passes the check, which opens no file, and fails the copy, whenever it is made.
+        let unreadable = std::fs::Permissions::from_mode(0o200);
+        fs_err::set_permissions(world.music().join("b.mp3"), unreadable).expect("set");
 
         let output = world.aeri(&[
             "convert",
@@ -2291,7 +2288,7 @@ mod tests {
             "{stderr}"
         );
         assert!(stderr.contains("1 file could not be copied"), "{stderr}");
-        assert_eq!(fs_err::read(out.join("b.mp3")).expect("kept"), b"mine\n");
+        assert!(!out.join("b.mp3").exists());
         assert!(out.join("c.mp3").is_file());
     }
 

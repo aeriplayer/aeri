@@ -11,7 +11,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Barrier};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, mpsc};
+    use std::thread;
     use std::time::Duration;
 
     use aeri_core::{
@@ -19,11 +21,12 @@ mod tests {
         Volume,
     };
     use aeri_engine::{FakeSink, FakeSinkObserver};
+    use aeri_library::on_read_under;
     use aeri_player::{
         BringForward, Front, HandOverError, Item, Listener, Player, PlayerConfig, PlayerError,
-        Reached, RemoteCommand, RemoteError, RemotePlay, RemoteStatus, Seek, VOLUME_STEP_DB,
-        VolumeChange, open_or_hand_over, read_request, remote_bring_forward, remote_play,
-        remote_queue, remote_reach, remote_status, send_command,
+        Reached, RemoteCommand, RemoteError, RemoteOpened, RemotePlay, RemoteStatus, Seek,
+        VOLUME_STEP_DB, VolumeChange, open_or_hand_over, read_request, remote_bring_forward,
+        remote_play, remote_queue, remote_reach, remote_status, send_command,
     };
     use tokio::time::timeout;
 
@@ -241,7 +244,7 @@ mod tests {
             .expect("volume is answered");
 
             let start = Barrier::new(usize::from(STEPS));
-            std::thread::scope(|senders| {
+            thread::scope(|senders| {
                 for _ in 0..STEPS {
                     senders.spawn(|| {
                         let database = rig.directory.path().join("library.db");
@@ -657,6 +660,74 @@ mod tests {
         }
     }
 
+    /// Sends a folder of many files with `send`, quits once the first is being read, and checks
+    /// that no more of them is read than was already under way, and that none is stored.
+    fn quit_during(send: impl FnOnce(&Path, PathBuf) -> RemoteOpened + Send + 'static) -> String {
+        const FILES: usize = 400;
+        let Opening {
+            directory,
+            player,
+            _listener: listener,
+        } = Opening::new();
+        let music = directory.path().join("music");
+        fs_err::create_dir(&music).expect("the folder is made");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aeri-library/tests/fixtures/no-tags.flac");
+        for number in 0..FILES {
+            fs_err::copy(&fixture, music.join(format!("{number}.flac"))).expect("copied");
+        }
+        let music = fs_err::canonicalize(music).expect("it is there");
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (reading, read) = mpsc::channel();
+        on_read_under(&music, {
+            let reads = Arc::clone(&reads);
+            move |_| {
+                reads.fetch_add(1, Ordering::SeqCst);
+                // Nobody waits past the first.
+                let _first_only = reading.send(());
+                // Paces the add, so that reading every file takes far longer than quitting.
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let database = directory.path().join("library.db");
+        let sender = thread::Builder::new()
+            .name("test-sender".into())
+            .spawn(move || send(&database, music))
+            .expect("the thread starts");
+        read.recv_timeout(PATIENCE).expect("the add reads");
+
+        drop(listener);
+
+        let read = reads.load(Ordering::SeqCst);
+        assert!(read < FILES / 2, "{read} of {FILES} files were read");
+        let stored: i64 = rusqlite::Connection::open(directory.path().join("library.db"))
+            .expect("it opens")
+            .query_row("SELECT COUNT(*) FROM track", [], |row| row.get(0))
+            .expect("it counts");
+        assert_eq!(stored, 0);
+        assert!(player.subscribe().borrow().queue.is_empty());
+        let answer = sender.join().expect("the sender does not panic");
+        answer.outcome.expect_err("nothing was added")
+    }
+
+    #[test]
+    fn quitting_drops_the_files_another_aeri_is_queuing() {
+        let why = quit_during(|database, music| {
+            remote_queue(database, &[music]).expect("it is answered")
+        });
+
+        assert_eq!(why, "cannot queue: aeri was closed, so nothing was added");
+    }
+
+    #[test]
+    fn quitting_drops_the_files_another_aeri_is_playing() {
+        let why = quit_during(|database, music| {
+            remote_play(database, &to_play(vec![music])).expect("it is answered")
+        });
+
+        assert_eq!(why, "cannot play: aeri was closed, so nothing was added");
+    }
+
     #[test]
     fn what_is_sent_to_play_starts_with_what_was_asked_and_is_named() {
         let rig = Opening::new();
@@ -930,7 +1001,7 @@ mod tests {
         let _held = hold_the_lock(&database);
         // As a listener that quits does: it takes the connection and closes it unanswered.
         let quitting = UnixListener::bind(socket(&database)).expect("bound");
-        let server = std::thread::Builder::new()
+        let server = thread::Builder::new()
             .name("test-quitter".into())
             .spawn(move || {
                 drop(quitting.accept().expect("the first try"));
