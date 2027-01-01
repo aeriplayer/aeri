@@ -762,11 +762,10 @@ impl<'c> Rows<'c> {
 
 impl Planned {
     /// Takes a file that had no row to where `moves` took it, unless the file that was read is
-    /// still at its path. Whether it is where this leaves it: where it is not, what was read
-    /// says nothing of the file that is.
-    fn follow(&mut self, moves: &[(PathBuf, PathBuf)]) -> bool {
+    /// still at its path.
+    fn follow(&mut self, moves: &[(PathBuf, PathBuf)]) {
         let (None, Some(opened)) = (self.row, self.opened) else {
-            return true;
+            return;
         };
         // The scan's paths are spelled as the disk spells them, so a file that answers to one
         // under another spelling has moved: a change of case alone, on a disk that ignores it.
@@ -774,14 +773,13 @@ impl Planned {
             || opened.is_at(&self.path)
                 && fs_err::canonicalize(&self.path).is_ok_and(|real| real == self.path)
         {
-            return true;
+            return;
         }
         for (from, to) in moves {
             if let Some(path) = moved_by(&self.path, from, to) {
                 self.path = path;
             }
         }
-        opened.is_at(&self.path)
     }
 
     /// What to write now that the row at the path is `now`, or nothing when a newer write has
@@ -849,13 +847,11 @@ fn apply(store: &mut Store, batch: Batch, tally: &mut Tally) -> rusqlite::Result
         let mut rows = Rows::prepare(&transaction)?;
         for mut planned in batch.files {
             let (had_no_row, counted) = (planned.row.is_none(), planned.counted);
-            let there = planned.follow(moves);
+            planned.follow(moves);
             let newer = written.remove(&planned.path);
             let now = rows.at(&planned.path)?;
-            // What aeri read back of a written file stands for it, wherever the first read was.
-            let stale = !there && newer.is_none();
-            let taken = !stale && had_no_row && !unrowed.insert(planned.path.clone());
-            match planned.still(now, newer).filter(|_| !stale && !taken) {
+            let taken = had_no_row && !unrowed.insert(planned.path.clone());
+            match planned.still(now, newer).filter(|_| !taken) {
                 Some(found) => {
                     files.push(found);
                     added.push(had_no_row);

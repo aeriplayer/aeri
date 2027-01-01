@@ -1704,6 +1704,31 @@ mod during {
         assert_eq!(titles(&world), stored);
     }
 
+    /// A write or a move the writer has yet to hear of looks to it like any other change.
+    #[tokio::test]
+    async fn a_file_changed_after_it_was_read_while_another_moved_is_still_stored() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        let second = world.music().join(if first.ends_with("a.mp3") {
+            "b.mp3"
+        } else {
+            "a.mp3"
+        });
+
+        move_file(&world, &second, &world.music().join("moved.mp3")).await;
+        set_time(&first, 1);
+        drop(held);
+        finished(running).await;
+
+        assert!(titles(&world).iter().any(|(path, _)| *path == first));
+        // Its time differs from the one stored, so the next scan reads it again.
+        let report = world.library.scan(world.music()).await.expect("it scans");
+        assert_eq!(report.changed, 1);
+    }
+
     #[tokio::test]
     async fn a_dropped_result_for_a_file_already_counted_is_not_counted_again() {
         let world = World::new();

@@ -108,7 +108,7 @@ static OPENS: Mutex<Vec<(PathBuf, OpenWatch)>> = Mutex::new(Vec::new());
 type OpenWatch = Arc<dyn Fn(&Path) + Send + Sync>;
 
 /// Runs `watch` as each file under `folder` is about to be opened to be read, with its path.
-/// Unlike [`on_read_under`], whose reader already holds the file it will read.
+/// With [`on_read_under`], the reader already holds the file it will read.
 pub(crate) fn on_open_under(folder: &Path, watch: impl Fn(&Path) + Send + Sync + 'static) {
     OPENS
         .lock()
