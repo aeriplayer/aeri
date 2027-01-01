@@ -553,4 +553,15 @@ fn the_column_titles_have_a_role_and_a_name(app: &mut TestAppContext) {
         ["Column 2", "Title"]
     );
     assert!(crate::testing::names(&tree, "Row").contains(&"Column titles".to_owned()));
+    let mut places: Vec<_> = crate::testing::of_role(&tree, "ColumnHeader")
+        .into_iter()
+        .map(|title| {
+            (
+                title["position_in_set"].as_u64(),
+                title["size_of_set"].as_u64(),
+            )
+        })
+        .collect();
+    places.sort_unstable();
+    assert_eq!(places, [(Some(1), Some(2)), (Some(2), Some(2))]);
 }

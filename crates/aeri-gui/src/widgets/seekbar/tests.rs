@@ -193,3 +193,16 @@ fn a_key_moves_a_two_hundredth_of_a_long_track_in_whole_seconds(app: &mut TestAp
 
     assert!((step - 18.0).abs() < 1e-6, "{step}");
 }
+
+#[gpui_kit::test]
+fn a_track_of_no_length_leaves_the_slider_at_the_start_of_a_range(app: &mut TestAppContext) {
+    let (_, view, cx) = harness(app, playing(0, 0));
+
+    let (end, at) = cx.read_entity(&view, |view, cx| {
+        let slider = view.slider.read(cx);
+        (slider.max_value(), slider.value().end())
+    });
+
+    assert!((end - 1.0).abs() < 1e-6, "{end}");
+    assert!(at.abs() < 1e-6, "{at}");
+}
