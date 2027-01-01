@@ -30,6 +30,7 @@ use gpui_kit::{
     MouseUpEvent, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowOptions,
     open_window,
 };
+use serde_json::Value;
 
 /// The format a widget test's settings give moved files.
 pub(crate) const FILES_FORMAT: &str = "{album}/{title}";
@@ -395,6 +396,54 @@ pub(crate) fn pick_from_menu(cx: &mut VisualTestContext, at: Point<Pixels>, down
         cx.simulate_keystrokes(key);
         redraw(cx);
     }
+}
+
+/// Presses each of `strokes`, drawing a frame after each.
+pub(crate) fn keys(cx: &mut VisualTestContext, strokes: &str) {
+    for stroke in strokes.split(' ') {
+        cx.simulate_keystrokes(stroke);
+        redraw(cx);
+    }
+}
+
+/// The accessibility tree of the window's last frame.
+pub(crate) fn tree(cx: &mut VisualTestContext) -> Value {
+    cx.simulate_accessibility_activation();
+    redraw(cx);
+    cx.update(|window, _| window.refresh());
+    redraw(cx);
+    let json = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("a tree");
+    serde_json::from_str(&json).expect("the tree is JSON")
+}
+
+/// The accessibility facts of every node with `role`.
+pub(crate) fn of_role<'a>(tree: &'a Value, role: &str) -> Vec<&'a Value> {
+    tree["nodes"]
+        .as_object()
+        .expect("nodes")
+        .values()
+        .map(|node| &node["aria"])
+        .filter(|aria| aria["role"] == role)
+        .collect()
+}
+
+/// The facts of the row called `name`.
+pub(crate) fn row_named<'a>(tree: &'a Value, name: &str) -> &'a Value {
+    of_role(tree, "Row")
+        .into_iter()
+        .find(|aria| aria["label"] == name)
+        .unwrap_or_else(|| panic!("no row called {name:?} in {tree:#}"))
+}
+
+/// The facts of the node a screen reader is told has the focus.
+pub(crate) fn reported_focus(tree: &Value) -> &Value {
+    let id = tree["active_descendant_focus"]
+        .as_str()
+        .or_else(|| tree["gpui_focus"].as_str())
+        .expect("something has the focus");
+    &tree["nodes"][id]["aria"]
 }
 
 /// A state with the playlists `list`, one filled by a query, and `other`, in that tab order, and
