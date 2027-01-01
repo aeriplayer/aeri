@@ -2148,6 +2148,38 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_states_no_length_stops_a_conversion() {
+        let world = World::new();
+        converts_with(&world, &makes_an_mp3());
+        world.put("no-tags.flac", "a.flac");
+        let path = world.music().join("a.flac");
+        let mut bytes = fs_err::read(&path).expect("read");
+        // The 36 bits of STREAMINFO that count the samples; zero is "unknown".
+        bytes[21] &= 0xF0;
+        bytes[22..26].fill(0);
+        fs_err::write(&path, bytes).expect("written");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+
+        let stderr = world.stderr_of_failure(&[
+            "convert",
+            "",
+            "--to",
+            out.to_str().expect("UTF-8"),
+            "--format",
+            "{filename}",
+            "--write",
+        ]);
+
+        assert!(stderr.contains("cannot convert \""), "{stderr}");
+        assert!(
+            stderr.contains("cannot convert 1 file; nothing was written"),
+            "{stderr}"
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
     fn an_unknown_profile_is_named() {
         let world = World::new();
         converts_with(&world, &makes_an_mp3());

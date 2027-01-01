@@ -389,7 +389,8 @@ impl fmt::Display for StayReason {
 /// for folders.
 ///
 /// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, or the
-/// path it moves or is copied to, then each file that stays and why, and then each folder and
+/// path it moves or is copied to, saying of a conversion's files whether each is converted or
+/// copied unchanged, then each file that stays and why, and then each folder and
 /// what happens to it, one line each, with every line ended. Paths, names and values come from
 /// outside aeri, so they are escaped and can send no control character to a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

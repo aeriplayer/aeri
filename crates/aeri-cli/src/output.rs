@@ -1137,6 +1137,16 @@ mod tests {
         assert_eq!(wrote(tally(0, 1), 0), "renamed 1 folder");
         assert_eq!(wrote(tally(1, 2), 0), "wrote 1 file and renamed 2 folders");
         assert_eq!(
+            wrote(tally(3, 0), 1),
+            "wrote 3 files: 2 converted, 1 copied"
+        );
+        assert_eq!(not_converted(1, 0), "1 file could not be converted");
+        assert_eq!(not_converted(0, 2), "2 files could not be copied");
+        assert_eq!(
+            not_converted(2, 1),
+            "2 files could not be converted and 1 file could not be copied"
+        );
+        assert_eq!(
             refused(tally(1, 0), tally(3, 0)),
             "1 of 3 files cannot be written; nothing was written"
         );
