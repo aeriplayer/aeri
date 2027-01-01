@@ -51,6 +51,14 @@ pub(crate) fn crosses_disks(from: &Path, to: &Path) -> bool {
         .any(|(disk, _)| from.starts_with(disk) != to.starts_with(disk))
 }
 
+/// The number a test gave the disk `path` is on, if it made one of it: none a real disk has.
+pub(crate) fn disk_of(path: &Path) -> Option<u64> {
+    let index = disks()
+        .iter()
+        .position(|(disk, _)| path.starts_with(disk))?;
+    Some(u64::MAX - u64::try_from(index).expect("tests make few disks"))
+}
+
 /// Whether a test says that `path` is on another disk, which planning takes to be one without
 /// attributes of its own.
 pub(crate) fn is_another_disk(path: &Path) -> bool {
