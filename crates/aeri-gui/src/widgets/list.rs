@@ -364,4 +364,4 @@ fn open_menu<V: ListView>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

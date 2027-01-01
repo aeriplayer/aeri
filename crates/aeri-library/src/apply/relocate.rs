@@ -2,7 +2,7 @@
 //! rename that replaces nothing. The same for a folder whose name changes in case or Unicode
 //! form, which goes before every file. Across disks, a copy and a delete take the rename's place.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, ErrorKind};
@@ -80,7 +80,10 @@ fn destination(file: &FileChange) -> Option<&Path> {
         | Change::Copy { to }
         | Change::CopyUnchanged { to }
         | Change::Convert { to, .. } => Some(to),
-        Change::Tags(_) | Change::FolderName { .. } | Change::Trash => None,
+        Change::Tags(_)
+        | Change::FolderName { .. }
+        | Change::Trash
+        | Change::TrashFolder { .. } => None,
     }
 }
 
@@ -93,7 +96,8 @@ fn moves_to(file: &FileChange) -> Option<&Path> {
         | Change::CopyUnchanged { .. }
         | Change::Convert { .. }
         | Change::FolderName { .. }
-        | Change::Trash => None,
+        | Change::Trash
+        | Change::TrashFolder { .. } => None,
     }
 }
 
@@ -137,7 +141,8 @@ impl<'a> Plan<'a> {
                 | Change::Copy { .. }
                 | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
-                | Change::Trash => None,
+                | Change::Trash
+                | Change::TrashFolder { .. } => None,
             })
             .collect();
         let holders: Vec<Option<usize>> = files
@@ -416,14 +421,30 @@ pub(super) fn prepare_folder(
 /// An audio file in `folder` or below it that `takes` does not. The `._` companion macOS keeps
 /// beside a file is not one.
 fn other_audio(folder: &Path, takes: &impl Fn(&Path) -> bool) -> io::Result<Option<PathBuf>> {
+    find_file(folder, &|file| is_audio(file) && !takes(file))
+}
+
+/// A file in `folder` or below it that is not one of `planned`, links included, which are not
+/// followed. The Finder's own files are none.
+pub(super) fn unplanned_file(
+    folder: &Path,
+    planned: &BTreeMap<PathBuf, FileStamp>,
+) -> io::Result<Option<PathBuf>> {
+    find_file(folder, &|file| {
+        !planned.contains_key(file) && !file.file_name().is_some_and(is_finders)
+    })
+}
+
+/// A file in `folder` or below it that `wanted` takes. Fails when not all of it can be listed.
+fn find_file(folder: &Path, wanted: &impl Fn(&Path) -> bool) -> io::Result<Option<PathBuf>> {
     for entry in fs_err::read_dir(folder)? {
         let entry = entry?;
         let path = entry.path();
         if entry.file_type()?.is_dir() {
-            if let Some(found) = other_audio(&path, takes)? {
+            if let Some(found) = find_file(&path, wanted)? {
                 return Ok(Some(found));
             }
-        } else if is_audio(&path) && !takes(&path) {
+        } else if wanted(&path) {
             return Ok(Some(path));
         }
     }
@@ -701,8 +722,12 @@ pub(super) fn remove_emptied(plan: &Plan<'_>, notes: &[FolderNote], moved: &[App
     }
 }
 
-/// The Finder's file, and the companion macOS keeps of it on a disk without attributes.
-fn is_finders(name: &OsStr) -> bool {
+/// Whether `name` is the Finder's file, or the companion macOS keeps of it.
+///
+/// The Finder writes them as it likes, so they count as nothing: they keep
+/// no folder, and one that appears or changes after a preview refuses nothing.
+#[must_use]
+pub fn is_finders(name: &OsStr) -> bool {
     name == ".DS_Store" || name == "._.DS_Store"
 }
 
