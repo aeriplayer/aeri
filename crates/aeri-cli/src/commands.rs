@@ -475,7 +475,7 @@ async fn apply_until_asked_to_stop(
 
 /// Whether to leave the signal `name` alone, given whether it was ignored at start. One that
 /// cannot be told is left as it was: overriding what the caller may have set is the worse error.
-fn left_ignored(name: &str, ignored: io::Result<bool>) -> bool {
+pub(crate) fn left_ignored(name: &str, ignored: io::Result<bool>) -> bool {
     ignored.unwrap_or_else(|error| {
         tracing::warn!("{name} is left as it was: {error}");
         true
@@ -483,7 +483,7 @@ fn left_ignored(name: &str, ignored: io::Result<bool>) -> bool {
 }
 
 /// The next arrival of the signal listened for, or never when it is not.
-async fn arrival(signal: &mut Option<Signal>) {
+pub(crate) async fn arrival(signal: &mut Option<Signal>) {
     match signal {
         Some(signal) => {
             signal.recv().await;

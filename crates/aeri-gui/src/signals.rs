@@ -1,5 +1,6 @@
 //! The signals that ask aeri to quit: SIGINT, as Ctrl-C sends, SIGTERM, as `kill` does, and
-//! SIGHUP, as a closing terminal does. A SIGHUP that was ignored when aeri started stays ignored.
+//! SIGHUP, as a closing terminal does. A SIGINT or SIGHUP that was ignored when aeri started stays
+//! ignored.
 
 use std::io;
 
@@ -11,10 +12,8 @@ use tokio::sync::oneshot;
 /// longer end the process, so `quit` is what must.
 pub(crate) fn follow(quit: impl FnOnce(&App) + 'static, cx: &App) -> io::Result<()> {
     // Asked before listening, which would answer for itself.
-    let ignored = aeri_player::hangup_ignored().unwrap_or_else(|error| {
-        tracing::warn!("SIGHUP is left as it was: {error}");
-        true
-    });
+    let interrupt_ignored = left_ignored("SIGINT", aeri_player::interrupt_ignored());
+    let hangup_ignored = left_ignored("SIGHUP", aeri_player::hangup_ignored());
     // GPUI's executor drives no signals, so a thread of its own does.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -23,9 +22,11 @@ pub(crate) fn follow(quit: impl FnOnce(&App) + 'static, cx: &App) -> io::Result<
     let (mut interrupt, mut terminate, mut hangup) = {
         let _entered = runtime.enter();
         (
-            signal(SignalKind::interrupt())?,
+            (!interrupt_ignored)
+                .then(|| signal(SignalKind::interrupt()))
+                .transpose()?,
             signal(SignalKind::terminate())?,
-            (!ignored)
+            (!hangup_ignored)
                 .then(|| signal(SignalKind::hangup()))
                 .transpose()?,
         )
@@ -36,7 +37,7 @@ pub(crate) fn follow(quit: impl FnOnce(&App) + 'static, cx: &App) -> io::Result<
         .spawn(move || {
             runtime.block_on(async {
                 tokio::select! {
-                    _ = interrupt.recv() => {}
+                    _ = async { interrupt.as_mut()?.recv().await }, if interrupt.is_some() => {}
                     _ = terminate.recv() => {}
                     _ = async { hangup.as_mut()?.recv().await }, if hangup.is_some() => {}
                 }
@@ -51,4 +52,13 @@ pub(crate) fn follow(quit: impl FnOnce(&App) + 'static, cx: &App) -> io::Result<
     })
     .detach();
     Ok(())
+}
+
+/// Whether to leave the signal `name` alone, given whether it was ignored at start. One that
+/// cannot be told is left as it was: overriding what the caller may have set is the worse error.
+fn left_ignored(name: &str, ignored: io::Result<bool>) -> bool {
+    ignored.unwrap_or_else(|error| {
+        tracing::warn!("{name} is left as it was: {error}");
+        true
+    })
 }

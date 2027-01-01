@@ -22,6 +22,7 @@ use aeri_player::{
 use anyhow::{Context as _, Result};
 use clap::Parser as _;
 use crossterm::event::KeyEvent;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
@@ -420,6 +421,13 @@ async fn play(
     let _listener = listen(player);
     start(player, turn, files, flags).await?;
 
+    // Before the keyboard is taken, so that a Ctrl-C ignored at start stays ignored. In raw mode
+    // Ctrl-C is a key instead.
+    let mut interrupt = (!commands::left_ignored("SIGINT", aeri_player::interrupt_ignored()))
+        .then(|| signal(SignalKind::interrupt()))
+        .transpose()
+        .context("cannot listen for Ctrl-C")?;
+
     // Keys only when a person is typing: with input piped in there is no keyboard to read.
     let (keys, mut pressed) = if io::stdin().is_terminal() {
         let (keys, pressed) = Keys::start().context("cannot read the keyboard")?;
@@ -488,10 +496,7 @@ async fn play(
                     None => {}
                 }
             }
-            interrupted = tokio::signal::ctrl_c() => {
-                interrupted.context("cannot listen for Ctrl-C")?;
-                break;
-            }
+            () = commands::arrival(&mut interrupt) => break,
         }
     }
     output::finish(&mut stdout, style)?;
@@ -539,7 +544,9 @@ async fn next_key(pressed: &mut Option<mpsc::UnboundedReceiver<KeyEvent>>) -> Op
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::io::{BufRead as _, BufReader};
+    use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+    use std::time::{Duration, Instant};
 
     use aeri_core::{Source, Transport};
     use aeri_player::send_command;
@@ -655,7 +662,7 @@ mod tests {
             .name("test-sender".into())
             .spawn(move || {
                 // It listens before it plays, so a stop sent too soon would be played over.
-                let started = std::time::Instant::now();
+                let started = Instant::now();
                 while !aeri_player::remote_status(&database, "", false)
                     .is_ok_and(|status| status.heard.is_some())
                 {
@@ -682,6 +689,132 @@ mod tests {
         .expect("it plays");
 
         stopper.join().expect("the sender did not panic");
+    }
+
+    /// Names the folder a process started to play keeps its library in, and marks it as that
+    /// process.
+    const PLAY_IN: &str = "AERI_TEST_PLAY_IN";
+
+    /// What that process does: plays a track that cannot end by itself, to no device.
+    async fn play_until_ended(directory: &Path) {
+        let sink =
+            aeri_player::FakeSink::new(std::num::NonZeroUsize::new(4_096).expect("non-zero"));
+        sink.observer().hold();
+        let player = Player::with_fake_sink(sink, 1, &directory.join("library.db"))
+            .expect("the player opens");
+        let flags = Flags {
+            order: None,
+            volume: None,
+            replaygain: None,
+        };
+        let format =
+            script::format(script::DEFAULT_FORMAT, &player.fallbacks()).expect("it parses");
+        play(&player, vec![PathBuf::from("sine.flac")], flags, &format)
+            .await
+            .expect("it plays");
+    }
+
+    /// A process running [`play_until_ended`], which has said what it plays.
+    struct Playing {
+        process: Child,
+        directory: tempfile::TempDir,
+        _said: BufReader<ChildStdout>,
+    }
+
+    impl Playing {
+        /// Starts one with `shell` run first, by a shell that then becomes this test binary.
+        fn start(shell: &str) -> Self {
+            let module = module_path!().split_once("::").expect("in the crate").1;
+            let directory = tempfile::tempdir().expect("a temporary directory");
+            let mut process = Command::new("/bin/sh")
+                .args(["-c", &format!("{shell} exec \"$0\" \"$@\"")])
+                .arg(std::env::current_exe().expect("this test"))
+                .args(["--exact", &format!("{module}::an_interrupt_ends_playing")])
+                .env(PLAY_IN, directory.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("started");
+            let mut said = BufReader::new(process.stdout.take().expect("piped"));
+            let mut line = String::new();
+            while !line.contains("sine") {
+                line.clear();
+                assert_ne!(
+                    said.read_line(&mut line).expect("read"),
+                    0,
+                    "it ended early"
+                );
+            }
+            Self {
+                process,
+                directory,
+                _said: said,
+            }
+        }
+
+        fn interrupt(&self) {
+            // Time to be listening, were it to listen only once it has said what it plays.
+            std::thread::sleep(Duration::from_millis(200));
+            let sent = Command::new("kill")
+                .args(["-INT", &self.process.id().to_string()])
+                .status()
+                .expect("kill runs");
+            assert!(sent.success());
+        }
+
+        fn ends(&mut self) -> ExitStatus {
+            let started = Instant::now();
+            loop {
+                if let Some(status) = self.process.try_wait().expect("asked") {
+                    return status;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "it still plays"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for Playing {
+        fn drop(&mut self) {
+            // One that has ended cannot be killed.
+            self.process.kill().ok();
+            self.process.wait().ok();
+        }
+    }
+
+    /// Holds unless the tests are themselves run with SIGINT ignored.
+    #[tokio::test]
+    async fn an_interrupt_ends_playing() {
+        if let Some(directory) = std::env::var_os(PLAY_IN) {
+            return play_until_ended(Path::new(&directory)).await;
+        }
+        let mut playing = Playing::start("");
+
+        playing.interrupt();
+
+        let status = playing.ends();
+        assert!(status.success(), "{status}");
+    }
+
+    #[test]
+    fn playing_goes_on_after_an_interrupt_that_was_ignored_at_start() {
+        let mut playing = Playing::start("trap '' INT;");
+
+        playing.interrupt();
+
+        // Long enough for a signal that was listened for to have been acted on.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(playing.process.try_wait().expect("asked"), None);
+        send_command(
+            &playing.directory.path().join("library.db"),
+            RemoteCommand::Stop,
+        )
+        .expect("it is stopped");
+        let status = playing.ends();
+        assert!(status.success(), "{status}");
     }
 
     /// What `status` prints for the player in `directory`.

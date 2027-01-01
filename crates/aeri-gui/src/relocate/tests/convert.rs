@@ -416,6 +416,7 @@ impl Converting {
     }
 }
 
+/// Holds unless the tests are themselves run with SIGHUP or SIGINT ignored.
 #[gpui_kit::test]
 fn a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote(app: &TestAppContext) {
     if let Some(report) = std::env::var_os(REPORT) {
@@ -428,18 +429,24 @@ fn a_signal_to_quit_ends_the_programs_and_removes_what_they_wrote(app: &TestAppC
 }
 
 #[gpui_kit::test]
-fn a_hangup_ignored_at_start_stays_ignored(_: &TestAppContext) {
-    let mut command = Command::new("/bin/sh");
-    command
-        .args(["-c", "trap '' HUP; exec \"$0\" \"$@\""])
-        .arg(std::env::current_exe().expect("this test"));
-    let mut converting = Converting::start(command);
+fn a_signal_ignored_at_start_stays_ignored(_: &TestAppContext) {
+    for ignored in ["HUP", "INT"] {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &format!("trap '' {ignored}; exec \"$0\" \"$@\"")])
+            .arg(std::env::current_exe().expect("this test"));
+        let mut converting = Converting::start(command);
 
-    converting.signal("HUP");
-    // Long enough for a signal that was listened for to have been acted on.
-    std::thread::sleep(Duration::from_millis(500));
+        converting.signal(ignored);
+        // Long enough for a signal that was listened for to have been acted on.
+        std::thread::sleep(Duration::from_millis(500));
 
-    assert_eq!(converting.process.try_wait().expect("asked"), None);
-    assert!(converting.library.join("out").exists());
-    converting.quits_on("TERM");
+        assert_eq!(
+            converting.process.try_wait().expect("asked"),
+            None,
+            "SIG{ignored}"
+        );
+        assert!(converting.library.join("out").exists(), "SIG{ignored}");
+        converting.quits_on("TERM");
+    }
 }
