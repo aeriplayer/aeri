@@ -135,6 +135,14 @@ fn titles(tree: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Whether a column title has the current one's mark.
+fn title_marked(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find("current-column").is_some()
+    })
+}
+
 fn sorts(harness: &Harness<PlaylistView>) -> Vec<String> {
     harness
         .rig
@@ -154,7 +162,20 @@ fn the_column_titles_are_one_stop_that_changes_nothing(app: &TestAppContext) {
     keys(cx, "tab tab");
 
     assert!(!harness.has_focus(cx), "the titles come before the rows");
-    assert_eq!(reported_focus(&tree(cx))["label"], "Title");
+    assert!(title_marked(cx), "the current title shows");
+    let first = tree(cx);
+    let places: Vec<_> = of_role(&first, "ColumnHeader")
+        .into_iter()
+        .map(|aria| {
+            (
+                aria["position_in_set"].as_u64(),
+                aria["size_of_set"].as_u64(),
+            )
+        })
+        .collect();
+    assert!(places.contains(&(Some(1), Some(2))), "{places:?}");
+    assert!(places.contains(&(Some(2), Some(2))), "{places:?}");
+    assert_eq!(reported_focus(&first)["label"], "Title");
     keys(cx, "right left left");
     assert_eq!(reported_focus(&tree(cx))["label"], "Title", "no further");
     keys(cx, "end");
@@ -166,6 +187,7 @@ fn the_column_titles_are_one_stop_that_changes_nothing(app: &TestAppContext) {
     assert_eq!(harness.rig.sent(), [], "the rows' keys are not theirs");
     keys(cx, "tab");
     assert!(harness.has_focus(cx));
+    assert!(!title_marked(cx), "shown only with the focus");
     keys(cx, "shift-tab shift-tab");
     assert!(button_focused(cx, "before"));
 }
