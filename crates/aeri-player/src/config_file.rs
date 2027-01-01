@@ -131,6 +131,10 @@ impl ConfigFile {
     /// its keys in the order `change` inserted them. Keys of an existing table that `change` only
     /// puts in another order stay where they are.
     ///
+    /// A table, a string or a list of them that `change` moves unchanged, deeper, shallower or to
+    /// another list, is written with the text and comments it had. One that is altered on the way
+    /// is written afresh around the parts of it that did not change, which keep theirs.
+    ///
     /// `check` is the parser that reads this file at start: nothing is saved that it refuses. A
     /// change that changes nothing writes nothing.
     ///
@@ -149,6 +153,25 @@ impl ConfigFile {
         check: impl FnOnce(&str) -> Result<(), E>,
     ) -> Result<(), ConfigEditError<E>> {
         self.edit_with(change, check, |_| Ok(()))
+    }
+
+    /// Puts `text` in the file's place, exactly as it is: an earlier [`text`](Self::text) of this
+    /// file, or another one whole. It is refused, checked and written as an [`edit`](Self::edit)
+    /// is. The text the file already holds writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigEditError`], naming the file, which is left as it was.
+    pub fn replace<E: std::error::Error + 'static>(
+        &mut self,
+        text: &str,
+        check: impl FnOnce(&str) -> Result<(), E>,
+    ) -> Result<(), ConfigEditError<E>> {
+        self.unchanged()?;
+        if text == self.text {
+            return Ok(());
+        }
+        self.save(text.to_owned(), check, |_| Ok(()))
     }
 
     /// Reads the file again, taking in what has changed in it since.
@@ -172,17 +195,9 @@ impl ConfigFile {
         check: impl FnOnce(&str) -> Result<(), E>,
         written: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<(), ConfigEditError<E>> {
-        let path = || self.path.clone();
-        let unchanged = || match fs_err::read(&self.path) {
-            Ok(bytes) if bytes == self.text.as_bytes() => Ok(()),
-            Ok(_) => Err(ConfigEditError::Changed { path: path() }),
-            Err(source) => Err(ConfigEditError::Read {
-                path: path(),
-                source,
-            }),
-        };
-        unchanged()?;
+        self.unchanged()?;
 
+        let path = || self.path.clone();
         let text = self.text.strip_prefix('\u{feff}').unwrap_or(&self.text);
         let before: toml::Table =
             toml::from_str(text).map_err(|source| ConfigEditError::Invalid {
@@ -196,13 +211,38 @@ impl ConfigFile {
         }
         let after = rewrite::rewrite(&self.text, &wanted)
             .ok_or_else(|| ConfigEditError::Unwritable { path: path() })?;
+        self.save(after, check, written)
+    }
+
+    /// An error if the file no longer holds what was last read or saved.
+    fn unchanged<E>(&self) -> Result<(), ConfigEditError<E>> {
+        match fs_err::read(&self.path) {
+            Ok(bytes) if bytes == self.text.as_bytes() => Ok(()),
+            Ok(_) => Err(ConfigEditError::Changed {
+                path: self.path.clone(),
+            }),
+            Err(source) => Err(ConfigEditError::Read {
+                path: self.path.clone(),
+                source,
+            }),
+        }
+    }
+
+    /// Puts `after` in the file's place in one step, if `check` accepts it and the file is still
+    /// unchanged.
+    fn save<E: std::error::Error + 'static>(
+        &mut self,
+        after: String,
+        check: impl FnOnce(&str) -> Result<(), E>,
+        written: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), ConfigEditError<E>> {
         check(&after).map_err(|source| ConfigEditError::Rejected {
-            path: path(),
+            path: self.path.clone(),
             source,
         })?;
 
         let write = |source| ConfigEditError::Write {
-            path: path(),
+            path: self.path.clone(),
             source,
         };
         let target = fs_err::canonicalize(&self.path).map_err(write)?;
@@ -213,7 +253,7 @@ impl ConfigFile {
         file.as_file().sync_all().map_err(write)?;
         written(&target).map_err(write)?;
         // Again, as near to the swap as can be: whatever was written meanwhile must not be lost.
-        unchanged()?;
+        self.unchanged()?;
         file.persist(&target).map_err(|error| write(error.error))?;
         self.text = after;
         Ok(())

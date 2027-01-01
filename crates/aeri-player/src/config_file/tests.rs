@@ -681,6 +681,455 @@ fn a_symbolic_link_stays_and_its_target_keeps_its_permissions() {
     assert_eq!(mode & 0o777, 0o604);
 }
 
+/// A layout with a comment in every place a pane can have one.
+const PANES: &str = r#"# about the window
+[window]
+width = 1 # narrow
+
+# about the root
+[root]
+kind = "split"
+children = [
+    # about the library
+    { kind = "widget", widget = "library" }, # end of library
+    # about the filter
+    {
+        kind = "widget", # inside the filter
+        # above the key
+        settings = { key = '{genre}' },
+    }, # end of filter
+    { kind = "split", children = [
+        # about search
+        { kind = "widget", widget = "search" }, # end of search
+    ] },
+]
+"#;
+
+/// The text of the filter's braces.
+const FILTER: &str = r#"{
+        kind = "widget", # inside the filter
+        # above the key
+        settings = { key = '{genre}' },
+    }"#;
+
+const INSIDE: [&str; 2] = ["# inside the filter", "# above the key"];
+const AROUND: [&str; 2] = ["# about the filter", "# end of filter"];
+const NEIGHBORS: [&str; 7] = [
+    "# about the window",
+    "# narrow",
+    "# about the root",
+    "# about the library",
+    "# end of library",
+    "# about search",
+    "# end of search",
+];
+
+/// Each of `comments` is in `text` that many `times`.
+fn holds(text: &str, comments: &[&str], times: usize) {
+    for comment in comments {
+        assert_eq!(text.matches(comment).count(), times, "{comment}:\n{text}");
+    }
+}
+
+fn pane(entries: &str) -> toml::Value {
+    toml::Value::Table(toml::from_str(entries).expect("a pane"))
+}
+
+fn split(children: Vec<toml::Value>) -> toml::Value {
+    let mut split = toml::Table::new();
+    split.insert("kind".to_owned(), "split".into());
+    split.insert("children".to_owned(), children.into());
+    split.into()
+}
+
+fn children(table: &mut toml::Table) -> &mut Vec<toml::Value> {
+    items(section(table, "root"), "children")
+}
+
+/// What [`PANES`] holds after `change`, which must read back as the table it asks for.
+fn moved(before: &str, change: impl Fn(&mut toml::Table)) -> String {
+    let mut wanted: toml::Table = toml::from_str(before).expect("the file is TOML");
+    change(&mut wanted);
+
+    let after = edited(before, &change);
+
+    let read: toml::Table = toml::from_str(&after).expect("the result is TOML");
+    assert_eq!(read, wanted, "{after}");
+    after
+}
+
+#[test]
+fn a_wrapped_pane_keeps_its_text_and_comments() {
+    let after = moved(PANES, |table| {
+        let filter = children(table).remove(1);
+        let status = pane("kind = 'widget'\nwidget = 'status'");
+        children(table).insert(1, split(vec![filter, status]));
+    });
+
+    assert!(after.contains(FILTER), "{after}");
+    holds(&after, &INSIDE, 1);
+    holds(&after, &AROUND, 1);
+    holds(&after, &NEIGHBORS, 1);
+}
+
+#[test]
+fn a_pane_lifted_to_the_root_keeps_its_comments() {
+    let after = moved(PANES, |table| {
+        let filter = children(table).remove(1);
+        table.insert("root".to_owned(), filter);
+    });
+
+    assert!(after.contains("# about the root\n[root]\n"), "{after}");
+    holds(&after, &INSIDE, 1);
+    holds(&after, &AROUND, 1);
+    holds(
+        &after,
+        &["# about the window", "# narrow", "# about the root"],
+        1,
+    );
+    holds(&after, &["# about the library", "# about search"], 0);
+}
+
+#[test]
+fn a_pane_moved_to_another_list_keeps_its_text_and_comments() {
+    let after = moved(PANES, |table| {
+        let filter = children(table).remove(1);
+        let inner = children(table)[1].as_table_mut().expect("a split");
+        items(inner, "children").push(filter);
+    });
+
+    assert!(after.contains(FILTER), "{after}");
+    holds(&after, &INSIDE, 1);
+    holds(&after, &AROUND, 1);
+    holds(&after, &NEIGHBORS, 1);
+}
+
+#[test]
+fn a_wrapped_root_keeps_its_comments_in_the_child() {
+    let before = "# about the root\n[root] # header\n# about the kind\nkind = \"widget\" # end of kind\nwidget = \"queue\"\n";
+
+    let after = moved(before, |table| {
+        let old = table.remove("root").expect("a root");
+        let new = pane("kind = 'widget'\nwidget = 'status'");
+        table.insert("root".to_owned(), split(vec![old, new]));
+    });
+
+    assert!(
+        after.starts_with("# about the root\n[root] # header\n"),
+        "{after}"
+    );
+    holds(&after, &["# about the kind", "# end of kind"], 1);
+    let kind = after.find("# about the kind").expect("kept");
+    let children = after.find("children").expect("written");
+    assert!(children < kind, "the comment went with the pane:\n{after}");
+}
+
+#[test]
+fn a_moved_commented_pane_opens_up_a_list_on_one_line() {
+    let before = "a = [\n  # about x\n  { x = 1 }, # end of x\n]\nb = [{ y = 1 }]\n";
+
+    let after = moved(before, |table| {
+        let x = items(table, "a").remove(0);
+        items(table, "b").insert(0, x);
+    });
+
+    holds(&after, &["# about x", "# end of x"], 1);
+}
+
+#[test]
+fn a_second_pane_like_one_that_stays_gets_none_of_its_comments() {
+    let before = "a = [\n  # about x\n  { x = 1 }, # end of x\n]\n";
+
+    let after = moved(before, |table| {
+        let x = items(table, "a")[0].clone();
+        items(table, "a").push(x);
+    });
+
+    assert_eq!(
+        after,
+        "a = [\n  # about x\n  { x = 1 }, # end of x\n  { x = 1 },\n]\n"
+    );
+}
+
+#[test]
+fn text_put_in_place_is_saved_as_it_is() {
+    let directory = directory();
+    let target = directory.path().join("dotfiles.toml");
+    fs_err::write(&target, "a = 1\n").expect("the file is written");
+    fs_err::set_permissions(&target, Permissions::from_mode(0o604)).expect("permissions");
+    let path = directory.path().join("config.toml");
+    std::os::unix::fs::symlink(&target, &path).expect("a symbolic link");
+    let mut file = ConfigFile::open(&path, "").expect("it opens");
+    let other = "\u{feff}# theirs\r\nb  =  2\r\n";
+
+    file.replace(other, anything!()).expect("it is saved");
+
+    assert_eq!(read(&target), other);
+    assert_eq!(file.text(), other);
+    let link = fs_err::symlink_metadata(&path).expect("it is there");
+    assert!(link.file_type().is_symlink());
+    let mode = fs_err::metadata(&target)
+        .expect("it is there")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o604);
+}
+
+#[test]
+fn text_the_check_refuses_is_not_put_in_place() {
+    let directory = directory();
+    let path = directory.path().join("config.toml");
+    let mut file = file_holding(&path, "a = 1\n");
+
+    let error = file
+        .replace("b = 2\n", |text| {
+            Err(io::Error::other(format!("no: {text}")))
+        })
+        .expect_err("refused");
+
+    assert!(
+        matches!(error, ConfigEditError::Rejected { .. }),
+        "{error:?}"
+    );
+    assert_eq!(read(&path), "a = 1\n");
+    assert_eq!(file.text(), "a = 1\n");
+}
+
+#[test]
+fn text_is_not_put_over_a_change_made_outside_aeri() {
+    let directory = directory();
+    let path = directory.path().join("config.toml");
+    let mut file = file_holding(&path, "a = 1\n");
+    fs_err::write(&path, "theirs = 1\n").expect("the user saves");
+
+    let error = file
+        .replace("b = 2\n", anything!())
+        .expect_err("it changed");
+
+    assert!(
+        matches!(error, ConfigEditError::Changed { .. }),
+        "{error:?}"
+    );
+    assert_eq!(read(&path), "theirs = 1\n");
+    assert_eq!(file.text(), "a = 1\n");
+}
+
+#[test]
+fn a_table_that_dotted_keys_make_inside_a_pane_can_move_by_itself() {
+    let before = "a = [{ w = 'x', settings.key = 'k' }]\n";
+
+    moved(before, |table| {
+        let pane = items(table, "a")[0].as_table_mut().expect("a pane");
+        let settings = pane.remove("settings").expect("settings");
+        table.insert("b".to_owned(), settings);
+    });
+}
+
+#[test]
+fn a_new_pane_gets_no_comments_from_inside_one_that_moves_whole() {
+    let before =
+        "a = [\n  { w = 'x', settings = {\n    # about the key\n    key = 'k',\n  } },\n]\n";
+
+    let after = moved(before, |table| {
+        let old = items(table, "a").remove(0);
+        let mut new = old.as_table().expect("a pane").clone();
+        new.insert("w".to_owned(), "y".into());
+        items(table, "a").push(split(vec![new.into(), old]));
+    });
+
+    holds(&after, &["# about the key"], 1);
+}
+
+#[test]
+fn a_lifted_pane_keeps_the_comments_in_it_that_belong_to_no_entry() {
+    let before = "[root]\nkind = \"split\"\nchildren = [\n  { # opening\n    w = 'x',\n    # apart\n\n    v = 'y',\n    # above u\n    u = 'z',\n    # closing\n  },\n]\n";
+
+    let after = moved(before, |table| {
+        let pane = children(table).remove(0);
+        table.insert("root".to_owned(), pane);
+    });
+
+    assert_eq!(
+        after,
+        "[root]\n# opening\nw = 'x'\n# apart\n\nv = 'y'\n# above u\nu = 'z'\n# closing\n"
+    );
+}
+
+#[test]
+fn a_commented_item_keeps_its_layout_in_the_list_it_goes_to() {
+    let cases = [
+        // Comments above and beside it, into a list of lines.
+        (
+            "a = [\n  # about x\n  { x = 1 }, # end of x\n]\nb = [\n    1,\n]\n",
+            "a = [\n]\nb = [\n    1,\n    # about x\n    { x = 1 }, # end of x\n]\n",
+        ),
+        // Only above it.
+        (
+            "a = [\n  # about x\n  { x = 1 },\n]\nb = [\n    1,\n]\n",
+            "a = [\n]\nb = [\n    1,\n    # about x\n    { x = 1 },\n]\n",
+        ),
+        // Only above it, into a list on one line.
+        (
+            "a = [\n  # about x\n  { x = 1 },\n]\nb = [1]\n",
+            "a = [\n]\nb = [1,\n  # about x\n  { x = 1 }]\n",
+        ),
+        // Only beside it, into a list on one line.
+        (
+            "a = [\n  { x = 1 }, # end of x\n]\nb = [1]\n",
+            "a = [\n]\nb = [1, { x = 1 } # end of x\n]\n",
+        ),
+    ];
+    for (before, expected) in cases {
+        let after = moved(before, |table| {
+            let x = items(table, "a").remove(0);
+            items(table, "b").push(x);
+        });
+
+        assert_eq!(after, expected, "{before:?}");
+    }
+}
+
+#[test]
+fn a_moved_string_keeps_its_comments() {
+    let before = "a = [\n  # about x\n  'x', # end of x\n  'y',\n]\nb = [\n  'z',\n]\n";
+
+    let after = moved(before, |table| {
+        let x = items(table, "a").remove(0);
+        items(table, "b").push(x);
+    });
+
+    assert_eq!(
+        after,
+        "a = [\n  'y',\n]\nb = [\n  'z',\n  # about x\n  'x', # end of x\n]\n"
+    );
+}
+
+#[test]
+fn a_list_of_strings_keeps_its_comments_under_another_key() {
+    let before = "# about a\na = ['x'] # end of a\n";
+
+    let after = moved(before, |table| {
+        let a = table.remove("a").expect("a");
+        table.insert("b".to_owned(), a);
+    });
+
+    assert_eq!(after, "# about a\nb = ['x'] # end of a\n");
+}
+
+#[test]
+fn a_table_moved_over_another_entry_of_an_inline_table_keeps_its_comments() {
+    let before = "a = {\n  p = {\n    # about x\n    x = 1,\n  },\n  q = { y = 2 },\n}\n";
+
+    let after = moved(before, |table| {
+        let a = section(table, "a");
+        let p = a.remove("p").expect("p");
+        a.insert("q".to_owned(), p);
+    });
+
+    holds(&after, &["# about x"], 1);
+}
+
+#[test]
+fn an_edited_pane_keeps_its_comments_where_they_are() {
+    let before = "a = [\n  { # opening\n    w = 'x', # kind\n    # apart\n\n    v = 1,\n  },\n]\n";
+
+    let after = moved(before, |table| {
+        let pane = items(table, "a")[0].as_table_mut().expect("a pane");
+        pane.insert("w".to_owned(), "y".into());
+    });
+
+    assert_eq!(after, before.replace("'x'", "\"y\""));
+}
+
+/// Takes what `from` names and puts it under `to`.
+fn rename(table: &mut toml::Table, from: &str, to: &str) {
+    let value = table.remove(from).expect("there to rename");
+    table.insert(to.to_owned(), value);
+}
+
+#[test]
+fn a_section_under_another_name_takes_its_own_comments() {
+    let before = "# about a\n[a] # a\nx = 1\n\n# about b\n[b] # b\ny = 2\n";
+
+    let after = moved(before, |table| rename(table, "b", "c"));
+
+    assert_eq!(
+        after,
+        "# about a\n[a] # a\nx = 1\n\n# about b\n[c] # b\ny = 2\n"
+    );
+}
+
+#[test]
+fn the_elements_of_an_array_of_tables_take_their_comments_to_another_name() {
+    let before = "# one\n[[k]] # first\nv = 1\n\n# two\n[[k]]\nv = 2\n";
+
+    let after = moved(before, |table| rename(table, "k", "j"));
+
+    assert_eq!(
+        after,
+        "# one\n[[j]] # first\nv = 1\n\n# two\n[[j]]\nv = 2\n"
+    );
+}
+
+#[test]
+fn a_number_or_a_string_under_a_key_leaves_its_comments_behind() {
+    let before = "a = [\n  # one\n  1,\n]\nb = []\n# about w\nw = 'x'\n";
+
+    let after = moved(before, |table| {
+        items(table, "a").clear();
+        items(table, "b").push(1.into());
+        remove(table, "w");
+        items(table, "b").push("x".into());
+    });
+
+    holds(&after, &["# one", "# about w"], 0);
+}
+
+#[test]
+fn of_two_panes_alike_the_one_that_moves_takes_only_its_own_comments() {
+    let before =
+        "a = [\n  # about first\n  { w = 'x' },\n  # about second\n  { w = 'x' },\n]\nb = [\n]\n";
+
+    let after = moved(before, |table| {
+        let second = items(table, "a").remove(1);
+        items(table, "b").push(second);
+        let first = items(table, "a")[0].as_table_mut().expect("a pane");
+        first.insert("w".to_owned(), "y".into());
+    });
+
+    holds(&after, &["# about first", "# about second"], 1);
+}
+
+#[test]
+fn an_edited_list_of_numbers_keeps_its_comments_though_another_is_like_it() {
+    let before = "a = [\n  1, # one\n]\nb = [1]\n";
+
+    let after = moved(before, |table| items(table, "a")[0] = 2.into());
+
+    assert_eq!(after, before.replacen("1,", "2,", 1));
+}
+
+#[test]
+fn a_changed_number_keeps_its_comment_though_the_old_one_turns_up_elsewhere() {
+    let before = "a = [\n  1, # one\n]\n";
+
+    let after = moved(before, |table| {
+        items(table, "a")[0] = 2.into();
+        table.insert("b".to_owned(), 1.into());
+    });
+
+    assert_eq!(after, "a = [\n  2, # one\n]\nb = 1\n");
+}
+
+#[test]
+fn a_section_that_holds_an_array_of_tables_takes_all_their_comments() {
+    let before = "[t]\n# about x\nx = 1\n\n# about the first\n[[t.k]]\nv = 1 # its v\n";
+
+    let after = moved(before, |table| rename(table, "t", "u"));
+
+    holds(&after, &["# about x", "# about the first", "# its v"], 1);
+}
+
 mod generated {
     use proptest::prelude::*;
     use std::fmt::Write as _;
@@ -978,6 +1427,288 @@ mod generated {
                     prop_assert!(
                         !unchanged || after.contains(comment.as_str()),
                         "lost {comment}:\n{text}\n---\n{after}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Takes the value some keys lead to out of `table`.
+    fn take(table: &mut Table, choices: &mut impl Iterator<Item = u8>) -> Option<Value> {
+        let choice = usize::from(choices.next()?);
+        let name = table.keys().nth(choice % table.len().max(1))?.clone();
+        match table.get_mut(&name)? {
+            Value::Table(inner) if choice % 2 == 0 && !inner.is_empty() => take(inner, choices),
+            Value::Array(items) if choice % 2 == 0 && !items.is_empty() => {
+                let at = usize::from(choices.next()?) % items.len();
+                Some(items.remove(at))
+            }
+            _ => table.remove(&name),
+        }
+    }
+
+    /// Puts `value` somewhere in `table`, maybe inside a new list or table.
+    fn put(table: &mut Table, value: Value, choices: &mut impl Iterator<Item = u8>) {
+        let choice = choices.next().unwrap_or(0);
+        let name = table
+            .keys()
+            .nth(usize::from(choice) % table.len().max(1))
+            .cloned();
+        if let Some(inner) = name.as_ref().and_then(|name| table.get_mut(name)) {
+            match inner {
+                Value::Table(inner) if choice.is_multiple_of(3) => {
+                    return put(inner, value, choices);
+                }
+                Value::Array(items) if choice.is_multiple_of(3) => {
+                    let at = usize::from(choices.next().unwrap_or(0)) % (items.len() + 1);
+                    return items.insert(at, value);
+                }
+                _ => {}
+            }
+        }
+        let value = match choice % 5 {
+            0 => Value::Array(vec![value]),
+            1 => Value::Table(std::iter::once(("c".to_owned(), value)).collect()),
+            _ => value,
+        };
+        let name = ["a", "b", "moved"][usize::from(choice) % 3];
+        table.insert(name.to_owned(), value);
+    }
+
+    /// A tree of panes, each leaf with a number of its own.
+    #[derive(Debug, Clone)]
+    enum Pane {
+        Leaf(usize),
+        Split(Vec<Self>),
+    }
+
+    fn pane() -> impl Strategy<Value = Pane> {
+        Just(Pane::Leaf(0)).prop_recursive(3, 12, 4, |inner| {
+            prop::collection::vec(inner, 1..4).prop_map(Pane::Split)
+        })
+    }
+
+    fn number(pane: &mut Pane, next: &mut usize) {
+        match pane {
+            Pane::Leaf(leaf) => {
+                *leaf = *next;
+                *next += 1;
+            }
+            Pane::Split(children) => children.iter_mut().for_each(|child| number(child, next)),
+        }
+    }
+
+    impl Pane {
+        fn entries(&self) -> Table {
+            let mut table = Table::new();
+            match self {
+                Self::Leaf(leaf) => {
+                    table.insert("widget".to_owned(), format!("w{leaf}").into());
+                    table.insert("width".to_owned(), 1.into());
+                }
+                Self::Split(children) => {
+                    table.insert("kind".to_owned(), "split".into());
+                    let children = children.iter().map(|child| child.entries().into());
+                    table.insert("children".to_owned(), Value::Array(children.collect()));
+                }
+            }
+            table
+        }
+
+        /// The pane as a value, with comments inside it if it is a leaf.
+        fn text(&self) -> String {
+            match self {
+                Self::Leaf(leaf) => format!(
+                    "{{\n# above {leaf}.\nwidget = \"w{leaf}\", # in {leaf}.\nwidth = 1,\n}}"
+                ),
+                Self::Split(children) => {
+                    format!("{{ kind = \"split\", children = {} }}", list(children))
+                }
+            }
+        }
+
+        fn leaves(&self, out: &mut Vec<usize>) {
+            match self {
+                Self::Leaf(leaf) => out.push(*leaf),
+                Self::Split(children) => children.iter().for_each(|child| child.leaves(out)),
+            }
+        }
+
+        /// How many panes there are below this one.
+        fn below(&self) -> usize {
+            match self {
+                Self::Leaf(_) => 0,
+                Self::Split(children) => children.iter().map(|child| 1 + child.below()).sum(),
+            }
+        }
+
+        /// The pane `at` places below this one, taken out. A split left with one becomes it.
+        fn detach(&mut self, mut at: usize) -> Option<Self> {
+            let Self::Split(children) = self else {
+                return None;
+            };
+            for index in 0..children.len() {
+                if at == 0 {
+                    if children.len() == 1 {
+                        return None;
+                    }
+                    let taken = children.remove(index);
+                    if children.len() == 1 {
+                        *self = children.remove(0);
+                    }
+                    return Some(taken);
+                }
+                at -= 1;
+                let below = children[index].below();
+                if at < below {
+                    return children[index].detach(at);
+                }
+                at -= below;
+            }
+            None
+        }
+
+        /// The pane `at` places down, counting this one.
+        fn find(&mut self, at: usize) -> Option<&mut Self> {
+            let Some(mut at) = at.checked_sub(1) else {
+                return Some(self);
+            };
+            let Self::Split(children) = self else {
+                return None;
+            };
+            for child in children {
+                let size = 1 + child.below();
+                if at < size {
+                    return child.find(at);
+                }
+                at -= size;
+            }
+            None
+        }
+    }
+
+    fn list(children: &[Pane]) -> String {
+        let mut out = "[\n".to_owned();
+        for child in children {
+            let text = child.text();
+            match child {
+                Pane::Leaf(leaf) => {
+                    let _ = writeln!(out, "# about {leaf}.\n{text}, # end of {leaf}.");
+                }
+                Pane::Split(_) => {
+                    let _ = writeln!(out, "{text},");
+                }
+            }
+        }
+        out + "]"
+    }
+
+    /// Edit mode's changes: a pane removed, wrapped, moved beside another, or a split reversed.
+    fn change(root: &mut Pane, [kind, from, to]: [usize; 3]) {
+        let count = root.below() + 1;
+        match kind % 4 {
+            0 => drop(root.detach(from % count)),
+            1 => {
+                if let Some(pane) = root.find(from % count) {
+                    let old = std::mem::replace(pane, Pane::Leaf(0));
+                    *pane = Pane::Split(vec![old, Pane::Leaf(1000 + to)]);
+                }
+            }
+            2 => {
+                if let Some(taken) = root.detach(from % count)
+                    && let Some(pane) = root.find(to % (root.below() + 1))
+                {
+                    match pane {
+                        Pane::Split(children) => {
+                            children.insert(from % (children.len() + 1), taken);
+                        }
+                        leaf @ Pane::Leaf(_) => *leaf = Pane::Split(vec![taken, leaf.clone()]),
+                    }
+                }
+            }
+            _ => {
+                if let Some(Pane::Split(children)) = root.find(from % count) {
+                    children.reverse();
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
+
+        #[test]
+        fn a_value_put_elsewhere_reads_back_as_asked(
+            before in table(),
+            choices in prop::collection::vec(any::<u8>(), 1..48),
+        ) {
+            let mut writer = Writer {
+                choices: choices.clone(),
+                next: 0,
+                out: String::new(),
+                comments: Vec::new(),
+            };
+            writer.table(&[], &before);
+            let text = writer.out;
+            let mut choices = choices.into_iter().cycle();
+            let mut wanted = before.clone();
+            for _ in 0..2 {
+                let Some(value) = take(&mut wanted, &mut choices) else {
+                    break;
+                };
+                put(&mut wanted, value, &mut choices);
+            }
+
+            let after = rewrite(&text, &wanted);
+
+            prop_assert!(after.is_some(), "no text for {wanted:?} from:\n{text}");
+            let after = after.unwrap_or_default();
+            let read: Table = toml::from_str(&after).expect("the result is TOML");
+            prop_assert!(same_table(&read, &wanted), "{text}\n---\n{after}");
+        }
+
+        #[test]
+        fn a_pane_that_stays_in_the_layout_keeps_its_comments(
+            mut root in pane(),
+            changes in prop::collection::vec(any::<[u8; 3]>(), 1..3),
+        ) {
+            number(&mut root, &mut 0);
+            let mut text = "[root]\n".to_owned();
+            match &root {
+                Pane::Leaf(leaf) => {
+                    let _ = writeln!(
+                        text,
+                        "# above {leaf}.\nwidget = \"w{leaf}\" # in {leaf}.\nwidth = 1"
+                    );
+                }
+                Pane::Split(children) => {
+                    let _ = writeln!(text, "kind = \"split\"\nchildren = {}", list(children));
+                }
+            }
+            let mut wanted = root.clone();
+            for step in changes {
+                change(&mut wanted, step.map(usize::from));
+            }
+            let mut table = Table::new();
+            table.insert("root".to_owned(), wanted.entries().into());
+
+            let after = rewrite(&text, &table);
+
+            prop_assert!(after.is_some(), "no text for {wanted:?} from:\n{text}");
+            let after = after.unwrap_or_default();
+            let read: Table = toml::from_str(&after).expect("the result is TOML");
+            prop_assert!(same_table(&read, &table), "{text}\n---\n{after}");
+            let (mut before, mut stay) = (Vec::new(), Vec::new());
+            root.leaves(&mut before);
+            wanted.leaves(&mut stay);
+            for leaf in before {
+                for comment in [format!("# above {leaf}."), format!("# in {leaf}.")] {
+                    let found = after.matches(&comment).count();
+                    // The pane that takes a gone one's place can be an edit of it, which keeps
+                    // its comments.
+                    prop_assert!(
+                        found == 1 || (found == 0 && !stay.contains(&leaf)),
+                        "{found} of {comment}:\n{text}\n---\n{after}"
                     );
                 }
             }
