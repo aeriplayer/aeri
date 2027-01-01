@@ -8,8 +8,9 @@
 //! reconnects what has moved and answers ([`Step::Finish`]).
 //!
 //! Nothing is stored for an add until all of its files are read, so one that is given up, or that
-//! the library drops, while it reads leaves nothing behind. Once its first part is stored, an add
-//! can no longer be given up, and what it has stored when the library drops it stays.
+//! the library drops, while it reads leaves nothing behind. The writer looks for a give-up before
+//! each part and before the last step. What an add has stored by the time it is given up, or
+//! dropped, stays.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -37,7 +38,8 @@ use crate::scan::{self, CHUNK, Found, Known, Meanwhile, Opened, Planned, Stateme
 use crate::session;
 use crate::store::Store;
 
-/// Where the answer goes: `None` when the add was given up, with nothing stored.
+/// Where the answer goes: `None` when the add was given up before it finished. The parts it had
+/// stored by then stay.
 pub(crate) type Reply = oneshot::Sender<Result<Option<Vec<Arc<Track>>>, LibraryError>>;
 
 /// Where the writer answers a step of an add.
@@ -64,7 +66,7 @@ pub(crate) enum Step {
     Finish {
         add: u64,
         progress: Progress,
-        answer: Answer<Vec<Arc<Track>>>,
+        answer: Answer<Option<Vec<Arc<Track>>>>,
     },
 }
 
@@ -88,7 +90,7 @@ pub(crate) enum Stored {
         files: Vec<AddedFile>,
         progress: Progress,
     },
-    /// Nothing is stored: the add was given up.
+    /// Nothing of the part is stored: the add was given up.
     GivenUp,
 }
 
@@ -217,6 +219,13 @@ impl Adds {
         }
     }
 
+    /// Whether who asked for the add no longer wants it.
+    fn given_up(&self, add: u64) -> bool {
+        self.running
+            .get(&add)
+            .is_some_and(|adding| adding.given_up.stop_requested())
+    }
+
     /// Takes what an add has been told so far, to store by. It is told no more unless this is
     /// given back.
     fn take_meanwhile(&mut self, add: u64) -> Meanwhile {
@@ -330,14 +339,8 @@ fn read_and_store(
                     progress: so_far,
                 }) => {
                     (part, progress) = (files, so_far);
-                    // With a part stored, the add is no longer given up: only closing ends it.
-                    if progress.placed.is_empty() {
-                        if read_files(&pool, &mut part, || halt.requested()).is_none() {
-                            return Some(Ok(None));
-                        }
-                    } else {
-                        read_files(&pool, &mut part, || halt.closing.stop_requested())?;
-                    }
+                    // Cut short or not: the writer looks for a give-up before it stores.
+                    read_files(&pool, &mut part, || halt.requested());
                 }
                 Ok(Stored::GivenUp) => return Some(Ok(None)),
                 Err(error) => return Some(Err(error)),
@@ -350,12 +353,12 @@ fn read_and_store(
         answer,
     })?;
     Some(tracks.map(|tracks| {
-        Some(
+        tracks.map(|tracks| {
             order
                 .into_iter()
                 .map(|at| Arc::clone(&tracks[at]))
-                .collect(),
-        )
+                .collect()
+        })
     }))
 }
 
@@ -504,20 +507,14 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
             answer,
         } => {
             let earlier = progress.changed;
-            // Looked at here, so that the add's one answer says whether anything was stored, and
-            // only before the first part: after it, something was.
-            let given_up = progress.placed.is_empty()
-                && adds
-                    .running
-                    .get(&add)
-                    .is_some_and(|adding| adding.given_up.stop_requested());
             let mut meanwhile = adds.take_meanwhile(add);
-            let result = if given_up {
+            // Looked at here, so that the add's one answer says how far it got.
+            let result = if adds.given_up(add) {
                 Ok(Stored::GivenUp)
             } else {
                 keep(store, files, progress, &mut meanwhile).map_err(|source| store.error(source))
             };
-            if result.is_ok() {
+            if matches!(result, Ok(Stored::Part(_) | Stored::Again { .. })) {
                 adds.give_back(add, meanwhile);
             } else if earlier {
                 show_stored(store, notify);
@@ -534,11 +531,16 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
             let meanwhile = adds.take_meanwhile(add);
             let published = store.published();
             let changed = progress.changed;
-            let result =
-                finish(store, progress, &meanwhile, notify).map_err(|source| store.error(source));
+            let result = if adds.given_up(add) {
+                Ok(None)
+            } else {
+                finish(store, progress, &meanwhile, notify)
+                    .map(Some)
+                    .map_err(|source| store.error(source))
+            };
             if store.published() != published {
                 notify(LibraryEvent::Changed);
-            } else if changed && result.is_err() {
+            } else if changed && !matches!(result, Ok(Some(_))) {
                 show_stored(store, notify);
             }
             // After the events, so that the owner has them before the caller has its answer.
@@ -549,7 +551,7 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
     }
 }
 
-/// Shows the parts an add has stored, when it fails after them.
+/// Shows the parts an add has stored, when it fails or is given up after them.
 fn show_stored(store: &mut Store, notify: &Notify) {
     match store.publish() {
         Ok(()) => notify(LibraryEvent::Changed),

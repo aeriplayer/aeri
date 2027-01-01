@@ -463,9 +463,9 @@ impl Library {
     }
 
     /// As [`tracks`](Self::tracks), giving the add up once `give_up` resolves: it then reads no
-    /// further file, stores none and answers `None`. An add with a part already stored by then
-    /// stores the rest and answers with its tracks, so the answer always says which of the two
-    /// happened.
+    /// further file, stores no further part and answers `None`. The parts of a large add that
+    /// were stored by then stay. An add whose last step has begun answers with its tracks, so
+    /// `None` always means that the add was not finished.
     ///
     /// # Errors
     ///

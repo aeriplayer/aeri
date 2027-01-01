@@ -1109,46 +1109,33 @@ mod during {
     }
 
     #[tokio::test]
-    async fn an_add_given_up_once_a_part_is_stored_stores_the_rest_and_answers_with_tracks() {
+    async fn an_add_given_up_once_a_part_is_stored_stores_no_further_part() {
         let world = World::new();
+        let path = song(&world, "a.mp3");
+        let paths = in_two_parts(
+            &world,
+            vec![path.clone()],
+            vec![world.music().join("later.mp3")],
+        );
         let held = Held::after_first_part(&world.music());
 
-        let tracks = given_up_while_held(&world, absent(&world, CHUNK + 1), held).await;
+        let tracks = given_up_while_held(&world, paths, held).await;
 
-        assert_eq!(tracks.map(|tracks| tracks.len()), Some(CHUNK + 1));
-        assert_eq!(rows(&world), i64::try_from(CHUNK + 1).expect("small"));
+        assert!(tracks.is_none(), "{tracks:?}");
+        assert_eq!(rows(&world), i64::try_from(CHUNK).expect("small"));
+        assert_eq!(sources(&world), [Source::File(path)]);
     }
 
     #[tokio::test]
-    async fn a_moved_file_of_a_later_part_is_still_read_when_the_add_is_given_up_too_late() {
+    async fn an_add_given_up_before_its_last_step_answers_none_and_shows_what_it_stored() {
         let world = World::new();
         let path = song(&world, "a.mp3");
-        let moved = world.music().join("moved.mp3");
-        // The file is not there when it is opened, so its part asks for it to be read again.
-        let opening = Held::at_first_open(&world.music());
-        let stored = Held::after_first_part(&world.music());
-        let (cancel, cancelled) = oneshot::channel::<()>();
-        let paths = in_two_parts(&world, Vec::new(), vec![path.clone()]);
-        let mut adding = pin!(world.library.tracks_unless(paths, async {
-            cancelled.await.expect("the test gives it up");
-        }));
-        assert!(poll_once(adding.as_mut()).is_pending());
-        opening.first();
-        move_file(&world, &path, &moved).await;
-        drop(opening);
-        stored.first();
-        cancel.send(()).expect("the add waits");
-        assert!(poll_once(adding.as_mut()).is_pending());
-        drop(stored);
+        let held = Held::after_first_part(&world.music());
 
-        let tracks = timeout(PATIENCE, adding)
-            .await
-            .expect("the add ends")
-            .expect("the library runs")
-            .expect("a part was stored, so it was not given up");
+        let tracks = given_up_while_held(&world, vec![path.clone()], held).await;
 
-        assert_eq!(tracks[CHUNK].source, Source::File(moved));
-        assert!(tracks[CHUNK].tags.title().is_some());
+        assert!(tracks.is_none(), "{tracks:?}");
+        assert_eq!(sources(&world), [Source::File(path)]);
     }
 
     /// Has the database refuse the statements that `when` names, as a failing disk would.

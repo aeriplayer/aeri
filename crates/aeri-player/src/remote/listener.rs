@@ -117,8 +117,9 @@ enum Message {
 /// the socket's file is gone or is no longer this listener's, which is then left alone.
 ///
 /// Files that a request under way is still adding, to play or to queue, are dropped rather than
-/// waited for: no further one is read, none is stored, and the sender is told that nothing was
-/// added. An add that the library is already storing is finished.
+/// waited for: no further one is read or stored, and the sender is told that nothing was queued,
+/// or played. What the library had stored of a large add stays in it. An add that the library is
+/// finishing is finished.
 #[derive(Debug)]
 pub struct Listener {
     socket: PathBuf,
@@ -397,7 +398,7 @@ async fn play(
 ) -> Response {
     // With no paths there is nothing to read.
     let Some(Opening { left_out, outcome }) = closing.list(asked.paths.clone()).await else {
-        return dropped("play");
+        return dropped(Asked::Play);
     };
     // What is named is read first, so that a wrong path changes nothing.
     let done = match outcome {
@@ -411,16 +412,16 @@ async fn play(
             .collect(),
         outcome: match done {
             Ok(()) => Ok(heard(player, format, asked.escape_values)),
-            Err(error) => Err(why_not("play", &error)),
+            Err(error) => Err(why_not(Asked::Play, &error)),
         },
     }
 }
 
 /// The answer to a request that was dropped before it was known what it named.
-fn dropped(verb: &str) -> Response {
+fn dropped(asked: Asked) -> Response {
     Response::Opened {
         left_out: Vec::new(),
-        outcome: Err(why_not(verb, &Unopened::Closed)),
+        outcome: Err(why_not(asked, &Unopened::Closed)),
     }
 }
 
@@ -451,7 +452,7 @@ async fn start(
 
 async fn queue(paths: Vec<PathBuf>, player: &Player, closing: &Closing) -> Response {
     let Some(Opening { left_out, outcome }) = closing.list(paths).await else {
-        return dropped("queue");
+        return dropped(Asked::Queue);
     };
     let done = match outcome {
         Ok(files) => match player
@@ -471,15 +472,26 @@ async fn queue(paths: Vec<PathBuf>, player: &Player, closing: &Closing) -> Respo
             .collect(),
         outcome: done
             .map(|()| None)
-            .map_err(|error| why_not("queue", &error)),
+            .map_err(|error| why_not(Asked::Queue, &error)),
     }
 }
 
+/// What a sender asked to have done with its files.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    Play,
+    Queue,
+}
+
 /// Why nothing was done, as `aeri play` says it of its own player.
-fn why_not(verb: &str, error: &Unopened) -> String {
+fn why_not(asked: Asked, error: &Unopened) -> String {
+    let (verb, done) = match asked {
+        Asked::Play => ("play", "played"),
+        Asked::Queue => ("queue", "queued"),
+    };
     let error = match error {
         Unopened::Closed => {
-            return format!("cannot {verb}: aeri was closed, so nothing was added");
+            return format!("cannot {verb}: aeri was closed, so nothing was {done}");
         }
         Unopened::Failed(error) => error,
     };

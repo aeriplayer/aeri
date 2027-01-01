@@ -976,7 +976,8 @@ impl Player {
     }
 
     /// As [`enqueue_files`](Self::enqueue_files), at the end of the queue, unless `give_up`
-    /// resolves while the files are read: then nothing is added, and this is `None`.
+    /// resolves before the library has added the files: then nothing is queued, and this is
+    /// `None`. The library may keep the part of them it has stored.
     pub(crate) async fn enqueue_files_unless(
         &self,
         paths: Vec<PathBuf>,

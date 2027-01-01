@@ -92,8 +92,9 @@ impl Player {
         self.open_read(turn, tracks, modes).await
     }
 
-    /// As [`play_files`](Self::play_files), unless `give_up` resolves while the files are read:
-    /// then nothing is changed, and this is `None`.
+    /// As [`play_files`](Self::play_files), unless `give_up` resolves before the library has
+    /// added the files: then nothing is played or changed, and this is `None`. The library may
+    /// keep the part of them it has stored.
     pub(crate) async fn play_files_unless(
         &self,
         turn: OpenTurn,
