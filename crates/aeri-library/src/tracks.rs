@@ -9,7 +9,6 @@ use aeri_core::{Source, Track, caught};
 use rayon::prelude::{
     IndexedParallelIterator as _, IntoParallelRefIterator as _, ParallelIterator as _,
 };
-use rusqlite::OptionalExtension as _;
 use tokio::sync::oneshot;
 
 use crate::error::LibraryError;
@@ -148,27 +147,8 @@ fn resolve(
 }
 
 fn known_rows(store: &Store, paths: &[&Path]) -> rusqlite::Result<Vec<Option<Known>>> {
-    let mut statement = store.connection.prepare(
-        "SELECT id, size, mtime_ns, missing, codec IS NOT NULL, \
-         codec IS NOT NULL AND audio IS NULL FROM track WHERE path = ?1",
-    )?;
-    paths
-        .iter()
-        .map(|path| {
-            statement
-                .query_row([path.as_os_str().as_bytes()], |row| {
-                    Ok(Known {
-                        id: row.get(0)?,
-                        size: row.get(1)?,
-                        mtime_ns: row.get(2)?,
-                        missing: row.get::<_, i64>(3)? != 0,
-                        was_read: row.get(4)?,
-                        unidentified: row.get(5)?,
-                    })
-                })
-                .optional()
-        })
-        .collect()
+    let mut rows = scan::Rows::prepare(&store.connection)?;
+    paths.iter().map(|path| rows.at(path)).collect()
 }
 
 fn plan(path: &Path, row: Option<&Known>, interner: &mut Interner) -> Plan {

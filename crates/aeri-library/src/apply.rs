@@ -716,10 +716,12 @@ fn store_move(
     to: PathBuf,
     writer: &mpsc::UnboundedSender<library::Job>,
 ) -> Result<bool, ApplyError> {
-    let answer = ask(writer, |done| library::Job::Moved {
-        from: from.to_owned(),
-        to: to.clone(),
-        done,
+    let answer = ask(writer, |done| {
+        library::Job::Request(library::Request::Moved {
+            from: from.to_owned(),
+            to: to.clone(),
+            done,
+        })
     });
     answer
         .unwrap_or(Err(LibraryError::Stopped))
@@ -736,10 +738,12 @@ fn store_folder(
     to: PathBuf,
     writer: &mpsc::UnboundedSender<library::Job>,
 ) -> Result<bool, ApplyError> {
-    let answer = ask(writer, |done| library::Job::FolderMoved {
-        from: from.clone(),
-        to: to.clone(),
-        done,
+    let answer = ask(writer, |done| {
+        library::Job::Request(library::Request::FolderMoved {
+            from: from.clone(),
+            to: to.clone(),
+            done,
+        })
     });
     answer
         .unwrap_or(Err(LibraryError::Stopped))
@@ -752,7 +756,7 @@ fn store_folder(
 
 /// Has the writer publish the moves it has stored, and waits until it has.
 fn publish_moves(writer: &mpsc::UnboundedSender<library::Job>) {
-    if ask(writer, |done| library::Job::Publish { done }).is_none() {
+    if ask(writer, |done| library::Request::Publish { done }.into()).is_none() {
         tracing::debug!("the library writer stopped before it published the moved files");
     }
 }
@@ -790,7 +794,11 @@ fn publish(rewrites: Vec<Rewrite>, writer: &mpsc::UnboundedSender<library::Job>)
     if rewrites.is_empty() {
         return;
     }
-    if ask(writer, |done| library::Job::Rewritten { rewrites, done }).is_none() {
+    if ask(writer, |done| {
+        library::Request::Rewritten { rewrites, done }.into()
+    })
+    .is_none()
+    {
         tracing::debug!("the library writer stopped before it stored the written files");
     }
 }

@@ -3,7 +3,9 @@
 //!
 //! The writer applies each batch in one transaction and publishes a snapshot after it. The channel
 //! between them is short, so a fast scanner waits for a slow disk instead of filling memory, and
-//! between batches the writer checks its own queue, so a shutdown or an abandoned scan ends it.
+//! between batches the writer does the [`Request`]s that have arrived, so they wait for a batch
+//! and not for the scan. A shutdown or an abandoned scan ends it. Another scan, and a lookup of
+//! tracks, wait until it ends.
 //! The scanner looks at the scan's [`Stopper`] between two entries of the listing and between two
 //! files, and the writer sets it to end the scanner too. A scan its caller stopped still writes
 //! what was read, and marks nothing missing.
@@ -24,6 +26,12 @@
 //!   [`matching`] says which those are.
 //! - A file read before aeri knew audio by its identity is read once more for it, and counts as
 //!   unchanged.
+//! - An older read never replaces a newer one. What was read of a file is stored only if its row
+//!   is as it was when the scan looked at the rows: the same path, stamp and state, or still no
+//!   row. A row that was never read only holds a place, and is filled in. Any other result is
+//!   dropped and its file counts as unchanged, since something stored since knows better. A
+//!   track is marked missing only under the same condition. Where aeri wrote a file that has no
+//!   row yet, what it read back stands in for what the scan read.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -42,7 +50,7 @@ use tokio::sync::oneshot;
 
 use crate::error::LibraryError;
 use crate::intern::Interner;
-use crate::library::{Notify, Writer};
+use crate::library::{Notify, Request, Writer, serve};
 use crate::read::identity::AudioId;
 use crate::read::{self, TrackRead};
 use crate::reconnect::{self, matching};
@@ -58,8 +66,8 @@ pub struct ScanReport {
     /// Files with a row, read again: their size or modification time differs from the stored
     /// ones, or they had never been read.
     pub changed: u64,
-    /// Files already read whose size and modification time both equal the stored ones: never
-    /// opened.
+    /// Files already read whose size and modification time both equal the stored ones, never
+    /// opened, and files whose row changed while the scan ran, which keeps what it has.
     pub unchanged: u64,
     /// Rows newly marked missing: their file was not in the tree.
     pub missing: u64,
@@ -79,6 +87,9 @@ pub struct ScanReport {
 struct Tally {
     report: ScanReport,
     arrived: HashSet<i64>,
+    /// What aeri read back of files it wrote while they had no row: newer than what the scan may
+    /// have read of them.
+    written: HashMap<PathBuf, Rewrite>,
 }
 
 /// Where a scan's answer goes.
@@ -90,11 +101,12 @@ const CHUNK: usize = 256;
 /// Messages the scanner may have queued before it waits for the writer.
 const IN_FLIGHT: usize = 2;
 
-/// How often the writer looks at its own queue while it waits for the scanner.
-const LOOK_UP_EVERY: Duration = Duration::from_millis(100);
+/// How often the writer looks at its own queue while it waits for the scanner, and so the
+/// longest a request waits for a scanner that is slow.
+const LOOK_UP_EVERY: Duration = Duration::from_millis(10);
 
-/// A row the database already holds under the root.
-#[derive(Debug, Clone, Copy)]
+/// A row as the database held it when it was looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Known {
     pub(crate) id: i64,
     pub(crate) size: i64,
@@ -132,7 +144,7 @@ enum Message {
 struct Batch {
     /// The files looked at: the counts beside it overlap, so they do not add up to this.
     examined: u64,
-    files: Vec<Found>,
+    files: Vec<Planned>,
     unchanged: u64,
     unreadable: u64,
 }
@@ -162,18 +174,29 @@ pub(crate) enum Found {
     },
 }
 
+/// Something to write for a file, and what it was planned from.
+struct Planned {
+    path: PathBuf,
+    /// The row at `path` when the scan looked, if there was one.
+    row: Option<Known>,
+    found: Found,
+    /// Whether the batch already counts this file, as unchanged or unreadable.
+    counted: bool,
+}
+
 struct Finished {
-    /// Rows under the root that the walk did not see, and whether each was marked missing
-    /// already.
-    unseen: HashMap<i64, bool>,
+    /// Rows under the root that the walk did not see.
+    unseen: Vec<(PathBuf, Known)>,
     /// Whether the walk could read the whole tree.
     complete: bool,
 }
 
 /// The writer's own queue says what a running scan should do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Control {
     Continue,
+    /// A request to do before the next batch.
+    Serve(Request),
     /// Nobody waits for the answer any more: end the scan, keep serving.
     Abandon,
     /// The library is shutting down.
@@ -247,16 +270,25 @@ fn scan(
     let outcome = loop {
         match writer.queue.look(reply) {
             Control::Continue => {}
+            Control::Serve(request) => {
+                for rewrite in serve(store, request, &writer.notify) {
+                    if let aeri_core::Source::File(path) = &rewrite.read.track.source {
+                        tally.written.insert(path.clone(), rewrite);
+                    }
+                }
+                continue;
+            }
             Control::Abandon => break None,
             Control::Stop => break Some(Err(LibraryError::Stopped)),
         }
         match receiver.recv_timeout(LOOK_UP_EVERY) {
             Ok(Message::Listed(total)) => running.has_total(total),
             Ok(Message::Batch(batch)) => {
-                if let Err(source) = apply(store, &batch, &mut tally) {
+                let examined = batch.examined;
+                if let Err(source) = apply(store, batch, &mut tally) {
                     break Some(Err(LibraryError::database(&canonical, source)));
                 }
-                running.advance(batch.examined);
+                running.advance(examined);
             }
             Ok(Message::Finished(finished)) => {
                 break Some(finish(
@@ -473,7 +505,7 @@ fn scan_tree(
     let unseen = known
         .iter()
         .filter(|(path, _)| !seen.contains(path.as_slice()))
-        .map(|(_, row)| (row.id, row.missing))
+        .map(|(path, row)| (PathBuf::from(OsStr::from_bytes(path)), *row))
         .collect();
 
     let count = |files: usize| u64::try_from(files).unwrap_or(u64::MAX);
@@ -522,13 +554,21 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
         return;
     };
     let row = known.get(path.as_os_str().as_bytes());
+    let planned = |found, counted| Planned {
+        path: path.to_owned(),
+        row: row.copied(),
+        found,
+        counted,
+    };
     let same = row.filter(|row| row.size == size && row.mtime_ns == mtime_ns);
     if let Some(row) = same
         && row.was_read
         && !row.unidentified
     {
         if row.missing {
-            batch.files.push(Found::Returned { id: row.id });
+            batch
+                .files
+                .push(planned(Found::Returned { id: row.id }, false));
         } else {
             batch.unchanged += 1;
         }
@@ -543,37 +583,44 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
         Ok(read) if same.is_some_and(|row| row.was_read) => {
             if let Some(row) = same {
                 if row.missing {
-                    batch.files.push(Found::Returned { id: row.id });
+                    batch
+                        .files
+                        .push(planned(Found::Returned { id: row.id }, false));
                 } else {
                     batch.unchanged += 1;
                 }
-                batch.files.push(Found::Identified {
+                let identified = Found::Identified {
                     id: row.id,
                     audio: read.audio,
-                });
+                };
+                batch.files.push(planned(identified, true));
             }
         }
-        Ok(read) => batch.files.push(match row {
-            Some(row) => Found::Rewritten {
-                id: row.id,
-                size,
-                mtime_ns,
-                read,
-                was_missing: row.missing,
-            },
-            None => Found::New {
-                path: path.as_os_str().as_bytes().to_vec(),
-                size,
-                mtime_ns,
-                read,
-            },
-        }),
+        Ok(read) => {
+            let found = match row {
+                Some(row) => Found::Rewritten {
+                    id: row.id,
+                    size,
+                    mtime_ns,
+                    read,
+                    was_missing: row.missing,
+                },
+                None => Found::New {
+                    path: path.as_os_str().as_bytes().to_vec(),
+                    size,
+                    mtime_ns,
+                    read,
+                },
+            };
+            batch.files.push(planned(found, false));
+        }
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "cannot read the file");
             batch.unreadable += 1;
+            let returned = row.and_then(|row| row.unreadable(size, mtime_ns));
             batch
                 .files
-                .extend(row.and_then(|row| row.unreadable(size, mtime_ns)));
+                .extend(returned.map(|found| planned(found, true)));
         }
     }
 }
@@ -601,48 +648,148 @@ pub(crate) fn stamp_of(size: i64, mtime_ns: i64) -> Option<FileStamp> {
     })
 }
 
-/// Writes one batch in one transaction, shows it in the catalog, publishes, and counts it.
-fn apply(store: &mut Store, batch: &Batch, tally: &mut Tally) -> rusqlite::Result<()> {
-    let Tally { report, arrived } = tally;
-    if !batch.files.is_empty() {
-        let transaction = store.connection.transaction()?;
-        let mut ids = Vec::with_capacity(batch.files.len());
-        {
-            let mut statements = Statements::prepare(&transaction)?;
-            for found in &batch.files {
-                ids.push(statements.store(found)?);
+/// Looks rows up by their paths, with one statement for all of them.
+pub(crate) struct Rows<'c>(Statement<'c>);
+
+impl<'c> Rows<'c> {
+    pub(crate) fn prepare(connection: &'c Connection) -> rusqlite::Result<Self> {
+        connection
+            .prepare(
+                "SELECT id, size, mtime_ns, missing, codec IS NOT NULL, \
+                 codec IS NOT NULL AND audio IS NULL FROM track WHERE path = ?1",
+            )
+            .map(Self)
+    }
+
+    /// The row at `path` as it is now.
+    pub(crate) fn at(&mut self, path: &Path) -> rusqlite::Result<Option<Known>> {
+        self.0
+            .query_row([path.as_os_str().as_bytes()], |row| {
+                Ok(Known {
+                    id: row.get(0)?,
+                    size: row.get(1)?,
+                    mtime_ns: row.get(2)?,
+                    missing: row.get::<_, i64>(3)? != 0,
+                    was_read: row.get(4)?,
+                    unidentified: row.get(5)?,
+                })
+            })
+            .optional()
+    }
+}
+
+impl Planned {
+    /// What to write now that the row at the path is `now`, or nothing when a newer write has
+    /// overtaken what this was planned from. `written` is what aeri read of the file since, if it
+    /// wrote it while it had no row.
+    fn still(self, now: Option<Known>, written: Option<Rewrite>) -> Option<Found> {
+        if self.row.is_some() {
+            return (self.row == now).then_some(self.found);
+        }
+        let Found::New {
+            path,
+            mut size,
+            mut mtime_ns,
+            mut read,
+        } = self.found
+        else {
+            return None;
+        };
+        if let Some(newer) = written {
+            (size, mtime_ns, read) = (newer.size, newer.mtime_ns, newer.read);
+        }
+        match now {
+            None => Some(Found::New {
+                path,
+                size,
+                mtime_ns,
+                read,
+            }),
+            Some(place) if !place.was_read => Some(Found::Rewritten {
+                id: place.id,
+                size,
+                mtime_ns,
+                read,
+                was_missing: place.missing,
+            }),
+            Some(_) => None,
+        }
+    }
+}
+
+/// Writes what of one batch is not older than what is stored, and counts the batch.
+fn apply(store: &mut Store, batch: Batch, tally: &mut Tally) -> rusqlite::Result<()> {
+    let Tally {
+        report,
+        arrived,
+        written,
+    } = tally;
+    // Every row is looked at before any is written: two writes can be for one file.
+    let mut files = Vec::with_capacity(batch.files.len());
+    let mut added = Vec::with_capacity(batch.files.len());
+    let mut rows = Rows::prepare(&store.connection)?;
+    for planned in batch.files {
+        let now = rows.at(&planned.path)?;
+        let newer = written.remove(&planned.path);
+        let (had_no_row, counted) = (planned.row.is_none(), planned.counted);
+        match planned.still(now, newer) {
+            Some(found) => {
+                files.push(found);
+                added.push(had_no_row);
             }
+            None if !counted => report.unchanged += 1,
+            None => {}
         }
-        transaction.commit()?;
-        if let Err(error) = remember(store, &batch.files, &ids) {
-            store.distrust();
-            return Err(error);
-        }
-        // An identity is not part of the snapshot.
-        if batch
-            .files
-            .iter()
-            .any(|found| !matches!(found, Found::Identified { .. }))
-        {
-            store.publish()?;
-        }
-        for (found, id) in batch.files.iter().zip(ids) {
-            match found {
-                Found::Identified { .. } => {}
-                Found::Rewritten {
-                    was_missing: false, ..
-                } => report.changed += 1,
-                Found::New { .. } => {
-                    report.added += 1;
-                    arrived.insert(id);
-                }
-                Found::Rewritten { .. } | Found::Returned { .. } => report.added += 1,
+    }
+    drop(rows);
+    let ids = commit(store, &files)?;
+    for ((found, id), had_no_row) in files.iter().zip(ids).zip(added) {
+        match found {
+            Found::Identified { .. } => {}
+            _ if had_no_row => {
+                report.added += 1;
+                arrived.insert(id);
+            }
+            Found::Rewritten {
+                was_missing: false, ..
+            } => report.changed += 1,
+            Found::New { .. } | Found::Rewritten { .. } | Found::Returned { .. } => {
+                report.added += 1;
             }
         }
     }
     report.unchanged += batch.unchanged;
     report.unreadable += batch.unreadable;
     Ok(())
+}
+
+/// Writes `files` in one transaction, shows them in the catalog and publishes. Returns their
+/// rows, in order.
+fn commit(store: &mut Store, files: &[Found]) -> rusqlite::Result<Vec<i64>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let transaction = store.connection.transaction()?;
+    let mut ids = Vec::with_capacity(files.len());
+    {
+        let mut statements = Statements::prepare(&transaction)?;
+        for found in files {
+            ids.push(statements.store(found)?);
+        }
+    }
+    transaction.commit()?;
+    if let Err(error) = remember(store, files, &ids) {
+        store.distrust();
+        return Err(error);
+    }
+    // An identity is not part of the snapshot.
+    if files
+        .iter()
+        .any(|found| !matches!(found, Found::Identified { .. }))
+    {
+        store.publish()?;
+    }
+    Ok(ids)
 }
 
 /// A file aeri has written, as read back from the path `read` names.
@@ -654,37 +801,32 @@ pub(crate) struct Rewrite {
 }
 
 /// Stores what was read of written files as one batch of a scan would, and publishes once. A
-/// file without a row is one the library does not have, and is left out.
-pub(crate) fn store_rewrites(store: &mut Store, rewrites: Vec<Rewrite>) -> rusqlite::Result<()> {
-    let mut batch = Batch::default();
-    {
-        let mut row = store
-            .connection
-            .prepare("SELECT id FROM track WHERE path = ?1")?;
-        for Rewrite {
-            size,
-            mtime_ns,
-            read,
-        } in rewrites
-        {
-            let aeri_core::Source::File(path) = &read.track.source else {
-                continue;
-            };
-            let id = row
-                .query_row([path.as_os_str().as_bytes()], |row| row.get(0))
-                .optional()?;
-            if let Some(id) = id {
-                batch.files.push(Found::Rewritten {
-                    id,
-                    size,
-                    mtime_ns,
-                    read,
-                    was_missing: false,
-                });
-            }
+/// file without a row is one the library does not have: it is not stored, and is handed back.
+pub(crate) fn store_rewrites(
+    store: &mut Store,
+    rewrites: Vec<Rewrite>,
+) -> rusqlite::Result<Vec<Rewrite>> {
+    let mut files = Vec::new();
+    let mut unstored = Vec::new();
+    let mut rows = Rows::prepare(&store.connection)?;
+    for rewrite in rewrites {
+        let aeri_core::Source::File(path) = &rewrite.read.track.source else {
+            continue;
+        };
+        match rows.at(path)? {
+            Some(row) => files.push(Found::Rewritten {
+                id: row.id,
+                size: rewrite.size,
+                mtime_ns: rewrite.mtime_ns,
+                read: rewrite.read,
+                was_missing: false,
+            }),
+            None => unstored.push(rewrite),
         }
     }
-    apply(store, &batch, &mut Tally::default())
+    drop(rows);
+    commit(store, &files)?;
+    Ok(unstored)
 }
 
 /// Shows what a committed batch wrote in the catalog; `ids` are its rows, in order.
@@ -893,26 +1035,37 @@ fn finish(
     notify: &Notify,
     tally: &mut Tally,
 ) -> Result<ScanReport, LibraryError> {
-    let Tally { report, arrived } = tally;
+    let Tally {
+        report, arrived, ..
+    } = tally;
     if !finished.complete {
         return Ok(*report);
     }
     let database = |source| LibraryError::database(root, source);
     let roots = store.roots().map_err(database)?;
-    let vanished: Vec<i64> = finished
-        .unseen
+    let transaction = store.connection.transaction().map_err(database)?;
+    // A row that changed since the scan looked says nothing about a file it did not see.
+    let mut unseen = HashMap::new();
+    {
+        let mut rows = Rows::prepare(&transaction).map_err(database)?;
+        for (path, row) in &finished.unseen {
+            if rows.at(path).map_err(database)? == Some(*row) {
+                unseen.insert(row.id, row.missing);
+            }
+        }
+    }
+    let vanished: Vec<i64> = unseen
         .iter()
         .filter_map(|(id, was_missing)| (!was_missing).then_some(*id))
         .collect();
-    let transaction = store.connection.transaction().map_err(database)?;
     for id in &vanished {
         transaction
             .execute("UPDATE track SET missing = 1 WHERE id = ?1", [id])
             .map_err(database)?;
     }
-    let moved = matching::after_scan(&transaction, &roots, root, &finished.unseen, arrived)
-        .map_err(database)?;
-    let found = found_again(&transaction, root, &finished.unseen).map_err(database)?;
+    let moved =
+        matching::after_scan(&transaction, &roots, root, &unseen, arrived).map_err(database)?;
+    let found = found_again(&transaction, root, &unseen).map_err(database)?;
     // Dropped uncommitted otherwise: a scan with nothing to do writes nothing.
     if vanished.is_empty() && moved.is_empty() && found == 0 {
         return Ok(*report);

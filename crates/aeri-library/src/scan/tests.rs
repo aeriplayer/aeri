@@ -3,6 +3,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aeri_core::FileStamp;
@@ -510,7 +511,7 @@ async fn a_root_whose_own_name_starts_with_a_dot_is_scanned() {
 
 mod control {
     use super::*;
-    use crate::library::{Job, Queue};
+    use crate::library::{Job, Queue, Request};
     use crate::session::Edit;
 
     fn queue() -> (mpsc::UnboundedSender<Job>, Queue) {
@@ -533,7 +534,7 @@ mod control {
         let (_sender, mut queue) = queue();
         let (reply, _receiver) = oneshot::channel();
 
-        assert_eq!(queue.look(&reply), Control::Continue);
+        assert!(matches!(queue.look(&reply), Control::Continue));
     }
 
     #[test]
@@ -542,7 +543,7 @@ mod control {
         let (reply, _receiver) = oneshot::channel();
         sender.send(Job::Shutdown).expect("queued");
 
-        assert_eq!(queue.look(&reply), Control::Stop);
+        assert!(matches!(queue.look(&reply), Control::Stop));
     }
 
     #[test]
@@ -551,7 +552,7 @@ mod control {
         let (reply, receiver) = oneshot::channel();
         drop(receiver);
 
-        assert_eq!(queue.look(&reply), Control::Abandon);
+        assert!(matches!(queue.look(&reply), Control::Abandon));
     }
 
     #[test]
@@ -563,7 +564,7 @@ mod control {
         sender.send(first).expect("queued");
         sender.send(second).expect("queued");
 
-        assert_eq!(queue.look(&reply), Control::Continue);
+        assert!(matches!(queue.look(&reply), Control::Continue));
         drop(sender);
         assert!(matches!(queue.next(), Some(Job::Scan { .. })));
         assert!(matches!(queue.next(), Some(Job::Scan { .. })));
@@ -578,43 +579,45 @@ mod control {
         sender.send(first).expect("queued");
         sender.send(Job::Shutdown).expect("queued");
 
-        assert_eq!(queue.look(&reply), Control::Stop);
+        assert!(matches!(queue.look(&reply), Control::Stop));
     }
 
     #[test]
-    fn a_shutdown_leaves_the_edits_before_it_and_no_work_nobody_awaits() {
+    fn a_shutdown_hands_back_the_edits_before_it_and_drops_work_nobody_awaits() {
         let (sender, mut queue) = queue();
         let (reply, _receiver) = oneshot::channel();
         let (scan, _scan_reply) = scan_job();
         let (tracks, _tracks_reply) = oneshot::channel();
+        let edit = |entry| Request::Edit(Edit::SetQueue(vec![StoredItem::Entry(entry)]));
         for job in [
-            Job::Edit(Edit::SetQueue(vec![StoredItem::Entry(1)])),
+            edit(1).into(),
             scan,
             Job::Tracks {
                 paths: Vec::new(),
                 reply: tracks,
             },
-            Job::Edit(Edit::SetQueue(vec![StoredItem::Entry(2)])),
+            edit(2).into(),
             Job::Shutdown,
         ] {
             sender.send(job).expect("queued");
         }
 
-        assert_eq!(queue.look(&reply), Control::Stop);
+        for wanted in [1, 2] {
+            let served = queue.look(&reply);
+            assert!(
+                matches!(
+                    &served,
+                    Control::Serve(Request::Edit(Edit::SetQueue(items)))
+                        if *items == [StoredItem::Entry(wanted)]
+                ),
+                "{served:?}"
+            );
+        }
+        assert!(matches!(queue.look(&reply), Control::Stop));
 
         drop(sender);
-        let left: Vec<Job> = std::iter::from_fn(|| queue.next()).collect();
-        assert!(
-            matches!(
-                left.as_slice(),
-                [
-                    Job::Edit(Edit::SetQueue(first)),
-                    Job::Edit(Edit::SetQueue(second)),
-                    Job::Shutdown,
-                ] if *first == [StoredItem::Entry(1)] && *second == [StoredItem::Entry(2)]
-            ),
-            "{left:?}"
-        );
+        assert!(matches!(queue.next(), Some(Job::Shutdown)));
+        assert!(queue.next().is_none());
     }
 
     #[test]
@@ -1162,4 +1165,290 @@ async fn a_scan_counts_every_file_it_looks_at_once() {
     assert_eq!(done.len(), 4, "one step for each batch: {done:?}");
     assert_eq!(done.last(), Some(&files));
     assert!(done.is_sorted());
+}
+
+/// What the writer does between two batches of a scan, held part-way.
+mod during {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    use aeri_core::{ChangeSet, FieldName, FileChange, Tags};
+
+    use super::*;
+    use crate::testing::World;
+    use crate::{Edit, read_track};
+
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// A scan held at the second file it reads, with the first read and not yet handed over.
+    struct Held {
+        first: Receiver<PathBuf>,
+        _release: Sender<()>,
+    }
+
+    impl Held {
+        /// To be called before the scan starts.
+        fn under(folder: &Path) -> Self {
+            let (first, at_first) = channel();
+            let (release, released) = channel::<()>();
+            let released = Mutex::new(released);
+            let reads = AtomicUsize::new(0);
+            let read = Mutex::new(PathBuf::new());
+            crate::hooks::on_read_under(folder, move |path| {
+                match reads.fetch_add(1, Ordering::SeqCst) {
+                    0 => path.clone_into(&mut read.lock().expect("not poisoned")),
+                    1 => {
+                        let read = read.lock().expect("not poisoned").clone();
+                        first.send(read).expect("the test listens");
+                        // Until the test drops its end.
+                        let _gone = released.lock().expect("not poisoned").recv();
+                    }
+                    _ => {}
+                }
+            });
+            Self {
+                first: at_first,
+                _release: release,
+            }
+        }
+
+        /// The file that was read before the scan stopped where it is.
+        fn first(&self) -> PathBuf {
+            self.first.recv_timeout(PATIENCE).expect("the scan reads")
+        }
+    }
+
+    /// A scan of the music folder, sent to the writer.
+    async fn start(world: &World) -> tokio::task::JoinHandle<Result<ScanReport, LibraryError>> {
+        let library = world.library.clone();
+        let music = world.music();
+        let running = tokio::spawn(async move { library.scan(music).await });
+        // The runtime has one thread: without this, the scan is not sent while the test waits.
+        tokio::task::yield_now().await;
+        running
+    }
+
+    /// Everything stored, which the writer answers only once it gets to the question.
+    fn session(world: &World) -> crate::Session {
+        let library = world.library.clone();
+        let (answer, answered) = channel();
+        thread::Builder::new()
+            .name("test-session".into())
+            .spawn(move || answer.send(library.session()))
+            .expect("the thread starts");
+        answered
+            .recv_timeout(PATIENCE)
+            .expect("the writer answers while the scan is held")
+            .expect("it loads")
+    }
+
+    async fn finished(
+        running: tokio::task::JoinHandle<Result<ScanReport, LibraryError>>,
+    ) -> ScanReport {
+        tokio::time::timeout(PATIENCE, running)
+            .await
+            .expect("the scan ends")
+            .expect("joined")
+            .expect("it scans")
+    }
+
+    fn title(world: &World, path: &Path) -> Option<String> {
+        world
+            .snapshot()
+            .iter()
+            .find(|track| track.source == aeri_core::Source::File(path.to_owned()))
+            .expect("the track is there")
+            .tags
+            .title()
+            .map(str::to_owned)
+    }
+
+    fn retitled(path: &Path) -> Arc<ChangeSet> {
+        let before = read_track(path).expect("it reads").track.tags;
+        let after: Tags = std::iter::once((FieldName::from("TITLE"), Arc::from("New"))).collect();
+        let stamp = FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("timed");
+        let change = FileChange::tags(path.to_owned(), stamp, before, after).expect("they differ");
+        Arc::new(ChangeSet::new([change]).expect("one change"))
+    }
+
+    async fn write_new_title(world: &World, path: &Path) {
+        let report = tokio::time::timeout(PATIENCE, world.library.apply(retitled(path)))
+            .await
+            .expect("the write reports while the scan is held")
+            .expect("the library runs");
+        assert_eq!(report.applied.len(), 1, "{report:?}");
+    }
+
+    fn files(world: &World, names: &[&str]) {
+        for name in names {
+            world.put("id3v24-multi-artist.mp3", name);
+        }
+    }
+
+    /// Gives every file a new time, so that the next scan reads it again.
+    fn touch(world: &World, names: &[&str]) {
+        for name in names {
+            let file = fs_err::OpenOptions::new()
+                .write(true)
+                .open(world.music().join(name))
+                .expect("it opens");
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000))
+                .expect("the time is set");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_stored_before_the_scan_ends() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        held.first();
+
+        world
+            .library
+            .edit(Edit::CreatePlaylist {
+                id: 1,
+                name: "during".into(),
+            })
+            .expect("queued");
+        let stored = session(&world);
+
+        assert!(!running.is_finished());
+        assert_eq!(stored.playlists.len(), 1);
+        drop(held);
+        assert_eq!(finished(running).await.added, 2);
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_of_a_file_the_scan_read_and_has_yet_to_store_keeps_its_new_tags() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3", "c.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+
+        write_new_title(&world, &first).await;
+        assert!(!running.is_finished());
+        drop(held);
+        let report = finished(running).await;
+
+        assert_eq!(title(&world, &first).as_deref(), Some("New"));
+        assert_eq!((report.added, report.unchanged), (3, 0));
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_of_a_track_the_scan_read_before_it_keeps_its_new_tags() {
+        let world = World::new();
+        let names = ["a.mp3", "b.mp3", "c.mp3"];
+        files(&world, &names);
+        world.library.scan(world.music()).await.expect("it scans");
+        touch(&world, &names);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+
+        write_new_title(&world, &first).await;
+        assert_eq!(title(&world, &first).as_deref(), Some("New"));
+        drop(held);
+        let report = finished(running).await;
+
+        assert_eq!(title(&world, &first).as_deref(), Some("New"));
+        assert_eq!((report.changed, report.unchanged), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn a_track_reconnected_during_a_scan_is_not_marked_missing_by_it() {
+        let world = World::new();
+        files(&world, &["old.mp3"]);
+        world.library.scan(world.music()).await.expect("it scans");
+        let (old, new) = (world.music().join("old.mp3"), world.music().join("new.mp3"));
+        fs_err::rename(&old, &new).expect("renamed");
+        world.put("no-tags.flac", "a.flac");
+        world.put("no-tags.flac", "b.flac");
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        held.first();
+
+        tokio::time::timeout(PATIENCE, world.library.reconnect(old, new.clone()))
+            .await
+            .expect("it is reconnected while the scan is held")
+            .expect("it reconnects");
+        drop(held);
+        let report = finished(running).await;
+
+        assert_eq!(
+            report,
+            ScanReport {
+                added: 2,
+                unchanged: 1,
+                ..ScanReport::default()
+            }
+        );
+        assert_eq!(world.snapshot().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_result_for_a_row_that_went_meanwhile_is_dropped() {
+        let world = World::new();
+        files(&world, &["old.mp3", "new.mp3"]);
+        world.library.scan(world.music()).await.expect("it scans");
+        let (old, new) = (world.music().join("old.mp3"), world.music().join("new.mp3"));
+        touch(&world, &["new.mp3"]);
+        fs_err::remove_file(&old).expect("removed");
+        world.put("no-tags.flac", "a.flac");
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        held.first();
+
+        tokio::time::timeout(PATIENCE, world.library.reconnect(old, new.clone()))
+            .await
+            .expect("it is reconnected while the scan is held")
+            .expect("it reconnects");
+        drop(held);
+        let report = finished(running).await;
+
+        assert_eq!(
+            report,
+            ScanReport {
+                added: 1,
+                unchanged: 1,
+                ..ScanReport::default()
+            }
+        );
+        assert_eq!(world.snapshot().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_entry_added_for_a_file_the_scan_has_yet_to_store_gets_its_tags() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        for edit in [
+            Edit::CreatePlaylist {
+                id: 1,
+                name: "during".into(),
+            },
+            Edit::Insert {
+                playlist: 1,
+                before: None,
+                entries: vec![(1, first.clone())],
+            },
+        ] {
+            world.library.edit(edit).expect("queued");
+        }
+        session(&world);
+
+        drop(held);
+        let report = finished(running).await;
+
+        assert_eq!((report.added, report.unchanged), (2, 0));
+        let stored = session(&world);
+        let track = &stored.playlists[0].entries[0].track;
+        assert!(track.tags.title().is_some(), "{track:?}");
+        assert_eq!(world.snapshot().len(), 2);
+    }
 }
