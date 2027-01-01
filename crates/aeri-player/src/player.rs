@@ -710,7 +710,8 @@ impl Player {
 
     /// Carries out `changes`, stopping at the first file that fails, as [`Library::apply`]
     /// does. A moved file's entries keep their ids and take its new path, in the playlists, the
-    /// queue and where playback is, and what is playing plays on.
+    /// queue and where playback is, and what is playing plays on. A trashed file's entries stay,
+    /// or go to a copy the library keeps.
     ///
     /// # Errors
     ///

@@ -416,7 +416,10 @@ pub enum ApplyError {
 
     /// The system refused to move the file to the Trash, which it does on a disk with none.
     /// The file is where it was.
-    #[error("cannot move {} to the Trash", .path.display())]
+    #[error(
+        "cannot move {} to the Trash; if its disk has no Trash, remove the file yourself",
+        .path.display()
+    )]
     Trash {
         /// The file.
         path: PathBuf,
