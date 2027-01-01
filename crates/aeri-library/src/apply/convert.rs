@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::io::{self, ErrorKind, Read as _};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
@@ -233,25 +233,29 @@ fn run(mut command: Command) -> io::Result<(ExitStatus, String)> {
     let mut child = command.spawn()?;
     // It holds the writing end, which has to close for the reading to end.
     drop(command);
-    let mut kept = VecDeque::with_capacity(KEPT_OUTPUT);
-    let mut chunk = [0; 4096];
-    let read = loop {
-        match printed.read(&mut chunk) {
-            Ok(0) => break Ok(()),
-            Ok(count) => {
-                kept.extend(&chunk[..count]);
-                kept.drain(..kept.len().saturating_sub(KEPT_OUTPUT));
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => break Err(error),
-        }
-    };
+    let mut kept = Tail(VecDeque::with_capacity(KEPT_OUTPUT));
+    let read = io::copy(&mut printed, &mut kept);
     // So that a program that still prints ends, rather than waits to be read.
     drop(printed);
     let status = child.wait()?;
     read?;
-    let said = String::from_utf8_lossy(kept.make_contiguous());
+    let said = String::from_utf8_lossy(kept.0.make_contiguous());
     Ok((status, said.trim().to_owned()))
+}
+
+/// The last [`KEPT_OUTPUT`] bytes written to it.
+struct Tail(VecDeque<u8>);
+
+impl io::Write for Tail {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.extend(bytes);
+        self.0.drain(..self.0.len().saturating_sub(KEPT_OUTPUT));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The program `named` is: a path as it is, and a name in the folders of `path`, then in `also`.

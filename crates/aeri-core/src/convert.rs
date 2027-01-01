@@ -117,15 +117,12 @@ fn parts(mut text: &str) -> Argument {
         .filter_map(|(placeholder, part)| Some((text.find(placeholder)?, placeholder, part)))
         .min_by_key(|&(at, ..)| at)
     {
-        if at > 0 {
-            parts.push(Part::Literal(text[..at].to_owned()));
-        }
+        // An empty piece adds nothing to the argument.
+        parts.push(Part::Literal(text[..at].to_owned()));
         parts.push(part);
         text = &text[at + placeholder.len()..];
     }
-    if !text.is_empty() || parts.is_empty() {
-        parts.push(Part::Literal(text.to_owned()));
-    }
+    parts.push(Part::Literal(text.to_owned()));
     parts.into()
 }
 

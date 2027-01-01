@@ -487,6 +487,9 @@ fn a_convert_section_is_the_whole_truth_and_a_missing_one_is_the_default() {
     assert_eq!(parsed(&default_text()), ConvertSettings::default());
     let default = missing.converter(None).expect("the default profile");
     assert_eq!((default.program(), default.extension()), ("ffmpeg", "mp3"));
+    assert!(default_text().contains("[convert.profiles.mp3]\n"));
+    assert_eq!(missing.default_profile(), "mp3");
+    assert_eq!(written.default_profile(), "small");
     assert_eq!(written.profiles().collect::<Vec<_>>(), ["small"]);
     assert_eq!(written.converter(Some("mp3")), None);
     let small = written.converter(None).expect("the default profile");

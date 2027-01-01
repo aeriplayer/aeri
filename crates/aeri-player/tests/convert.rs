@@ -9,8 +9,8 @@ mod tests {
 
     use aeri_engine::FakeSink;
     use aeri_player::{
-        ApplyError, ApplyReport, ChangeSet, Codec, CopyFault, FileAction, FilePlan, Normalization,
-        PlaceError, Player, WriteError,
+        ApplyError, ApplyReport, ChangeSet, Codec, Converter, CopyFault, FileAction, FilePlan,
+        Normalization, PlaceError, Player, WriteError,
     };
     use aeri_script::Format;
     use tempfile::TempDir;
@@ -259,6 +259,37 @@ mod tests {
             panic!("{plan:?}");
         };
         assert_eq!(unplaced.reason, PlaceError::CopiedUnchanged(Codec::Mp3));
+    }
+
+    #[tokio::test]
+    async fn neither_a_lossy_file_nor_one_already_in_the_format_is_converted() {
+        let world = World::new("true");
+        let flac = world.put("no-tags.flac", "a.flac");
+        let mp3 = world.put("no-tags.mp3", "b.mp3");
+        world.scan(world.root().join("music")).await;
+        let command = ["enc", "{in}", "{out}"].map(str::to_owned);
+        let action = FileAction::Convert {
+            to: world.root().join("out"),
+            converter: Arc::new(Converter::new("flac", &command).expect("a command")),
+        };
+        let format = Format::parse("{filename}", &world.player.fallbacks()).expect("parses");
+        let snapshot = world.player.library().borrow().clone();
+
+        let plan = world
+            .player
+            .plan_files(snapshot, vec![flac, mp3], action, format)
+            .await
+            .expect("plans");
+
+        assert!(plan.changes.is_empty());
+        let reasons: Vec<&PlaceError> = plan.unplaced.iter().map(|file| &file.reason).collect();
+        assert_eq!(
+            reasons,
+            [
+                &PlaceError::CopiedUnchanged(Codec::Flac),
+                &PlaceError::CopiedUnchanged(Codec::Mp3),
+            ]
+        );
     }
 
     #[tokio::test]

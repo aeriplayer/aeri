@@ -570,6 +570,8 @@ mod tests {
 
     use proptest::prelude::*;
 
+    use crate::convert::Converter;
+
     use super::*;
 
     const STAMP: FileStamp = FileStamp {
@@ -943,6 +945,26 @@ mod tests {
         assert_eq!(
             ChangeSet::new([file]).expect("one path").to_string(),
             "\"/m/a\"\n  → \"/n/a\"\n"
+        );
+    }
+
+    #[test]
+    fn a_converted_copy_is_another_path_for_the_same_file() {
+        let command = ["enc", "{in}", "{out}"].map(str::to_owned);
+        let conversion = Conversion {
+            tags: iter::empty::<(FieldName, Arc<str>)>().collect(),
+            length: Duration::ZERO,
+            sound: None,
+            converter: Arc::new(Converter::new("mp3", &command).expect("a command")),
+        };
+        let converted =
+            |to: &str| FileChange::converted("/m/a".into(), STAMP, to.into(), conversion.clone());
+        assert_eq!(converted("/m/a"), None);
+        let file = converted("/n/a").expect("another path");
+
+        assert_eq!(
+            ChangeSet::new([file]).expect("one path").to_string(),
+            "\"/m/a\"\n  → \"/n/a\", converted to MP3\n"
         );
     }
 

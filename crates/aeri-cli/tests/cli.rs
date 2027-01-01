@@ -1905,6 +1905,39 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_with_another_sample_rate_or_channels_is_said_so() {
+        let world = World::new();
+        let mono = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aeri-player/tests/convert_audio/mono-48k.mp3");
+        converts_with(&world, &format!("cp '{}' \"$2\"", mono.display()));
+        world.put("no-tags.flac", "a.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+        let to = out.to_str().expect("UTF-8");
+
+        let output = world.aeri(&[
+            "convert",
+            "",
+            "--to",
+            to,
+            "--format",
+            "{filename}",
+            "--write",
+        ]);
+
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{said}");
+        assert!(
+            said.contains("has 48000 Hz, 1 channel; the original has 44100 Hz, 2 channels"),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn a_conversion_that_fails_is_named_without_control_characters_and_the_rest_are_made() {
         let world = World::new();
         converts_with(
