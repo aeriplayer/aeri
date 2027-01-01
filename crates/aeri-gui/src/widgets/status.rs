@@ -30,7 +30,7 @@ use crate::preview::with_tooltip;
 use crate::replay_gain::{self, Scan};
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
-use crate::widgets::control;
+use crate::widgets::{control, reading};
 
 /// How long a job runs before it is shown: aeri's own writes can set off a rescan, and each
 /// edit would flash a message.
@@ -191,14 +191,23 @@ impl Render for Status {
             .when(moved > 0, |bar| bar.child(self.draw_moved(moved)))
             .children(scanned)
             .when_some(self.error.read(cx).clone(), |bar, message| {
-                // What a command left out can be long: the rest is in the tooltip.
+                // What a command left out can be long: the tooltip shows the rest to the
+                // pointer, and the button to anyone.
                 let line = apart(div().id("last-error"))
                     .role(Role::Alert)
                     // Only the color says that it is one.
                     .aria_label("Error")
                     .min_w_0()
                     .text_color(danger);
-                bar.child(with_tooltip(line, message.clone()).child(Label::new(message).truncate()))
+                let line = with_tooltip(line, message.clone())
+                    .child(Label::new(message.clone()).truncate());
+                let read = Button::new("read-error")
+                    .label("Full error")
+                    .xsmall()
+                    .on_click(move |_, window, cx| {
+                        reading::open("Error", message.clone(), window, cx);
+                    });
+                bar.child(line).child(control(read).pl(tokens::SPACE_2))
             })
     }
 }
@@ -225,8 +234,17 @@ impl Status {
     fn draw_scanned(&self, said: &Scanned, reviewable: bool) -> impl IntoElement + use<> {
         let summary = SharedString::from(said.summary.clone());
         let line = div().id("replay-gain-summary").min_w_0();
+        let read = said.detail.as_ref().map(|detail| {
+            // The summary is cut off too where there is more to say.
+            let whole = SharedString::from(format!("{summary}\n\n{detail}"));
+            Button::new("read-replay-gain")
+                .label("Details")
+                .xsmall()
+                .on_click(move |_, window, cx| {
+                    reading::open("ReplayGain scan", whole.clone(), window, cx);
+                })
+        });
         let line = match &said.detail {
-            // The tooltip shows the detail to the pointer alone.
             Some(detail) => with_tooltip(line, detail.clone().into())
                 .role(Role::Group)
                 .aria_label(detail.clone()),
@@ -250,6 +268,7 @@ impl Status {
             .items_center()
             .gap(tokens::SPACE_2)
             .child(line.child(Label::new(summary).truncate()))
+            .children(read.map(control))
             .children(review.map(control))
             .child(control(dismiss))
     }

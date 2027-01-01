@@ -5,11 +5,15 @@ use aeri_player::{Job, JobKind, Stopper};
 use aeri_script::{Fallbacks, Format};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
+    AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, WindowOptions, px,
+    size,
 };
 
 use super::Status;
-use crate::testing::{Rig, click, playing, redraw, rig, seed};
+use crate::testing::{
+    Rig, Rooted, assert_read_to_its_end_by_key, bind_default_keys, click, names, opened, playing,
+    redraw, reported_focus, rig, seed, settle, tap, tree,
+};
 use crate::widget::Widget as _;
 
 fn harness(
@@ -339,12 +343,50 @@ fn the_bar_its_jobs_and_its_error_have_roles_and_names(app: &mut TestAppContext)
     });
     wait(cx, 1_000);
 
-    let tree = crate::testing::tree(cx);
+    let tree = tree(cx);
 
-    assert_eq!(crate::testing::names(&tree, "Status"), ["Status"]);
-    assert_eq!(crate::testing::names(&tree, "Alert"), ["Error"]);
+    assert_eq!(names(&tree, "Status"), ["Status"]);
+    assert_eq!(names(&tree, "Alert"), ["Error"]);
     assert_eq!(
-        crate::testing::names(&tree, "Label"),
+        names(&tree, "Label"),
         ["/music", "Scanning ", "Stopped", "no such file"]
     );
+}
+
+/// The bar in a window dialogs open over, with the default keys bound.
+fn rooted<'a>(app: &'a TestAppContext, rig: &Rig) -> &'a mut VisualTestContext {
+    bind_default_keys(app);
+    let models = rig.models.clone();
+    let format = Format::parse("{codec}", &Fallbacks::default()).expect("a format");
+    let window = opened(app, WindowOptions::default(), move |window, cx| {
+        let status = cx.new(|cx| Status::new(format, &models, window, cx));
+        cx.new(|cx| Rooted::new(status.into(), window, cx))
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    redraw(cx);
+    cx
+}
+
+#[gpui_kit::test]
+fn a_status_error_longer_than_the_line_is_read_to_its_end_by_key(app: &TestAppContext) {
+    let rig = rig(app, seed().state, PlaybackState::Stopped);
+    let cx = rooted(app, &rig);
+    let message = format!("{}the end of it", "a file could not be read. ".repeat(600));
+    rig.models.error.update(cx, |error, cx| {
+        *error = Some(message.clone().into());
+        cx.notify();
+    });
+    redraw(cx);
+
+    tap(cx, "tab");
+    assert_eq!(reported_focus(&tree(cx))["label"], "Full error");
+    tap(cx, "enter");
+    settle(cx);
+
+    assert_read_to_its_end_by_key(cx, "reading", "reading-text");
+    assert_eq!(reported_focus(&tree(cx))["label"], "Error");
+    assert!(names(&tree(cx), "Label").contains(&message));
+    tap(cx, "escape");
+    settle(cx);
+    assert_eq!(reported_focus(&tree(cx))["label"], "Full error");
 }

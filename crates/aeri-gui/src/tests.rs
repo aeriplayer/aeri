@@ -190,6 +190,20 @@ fn a_failure_is_shown_in_a_window_titled_after_it(cx: &TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_long_reason_why_aeri_cannot_start_is_read_to_its_end_by_key(cx: &TestAppContext) {
+    cx.update(gpui_kit::init);
+    let detail = "a file could not be read\n".repeat(300);
+
+    cx.update(|cx| open_failure(Failure::new("headline", detail), cx));
+    cx.run_until_parked();
+
+    let window = cx.update(|cx| cx.windows())[0];
+    let cx = VisualTestContext::from_window(window, cx).into_mut();
+    crate::testing::redraw(cx);
+    crate::testing::assert_read_to_its_end_by_key(cx, "failure", "failure-detail");
+}
+
+#[gpui_kit::test]
 fn the_files_aeri_was_started_with_are_played(cx: &TestAppContext) {
     // The answer comes from the player's threads, which the test scheduler does not run.
     cx.executor().allow_parking();
@@ -489,8 +503,9 @@ fn the_row_of_menus_is_drawn_above_the_layout(cx: &TestAppContext) {
 #[gpui_kit::test]
 fn why_aeri_cannot_start_has_roles_and_names(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (_, cx) =
-        cx.add_window_view(|_, _| crate::failure::FailureView(Failure::new("headline", "detail")));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        crate::failure::FailureView::new(Failure::new("headline", "detail"), window, cx)
+    });
     crate::testing::redraw(cx);
 
     let tree = crate::testing::tree(cx);

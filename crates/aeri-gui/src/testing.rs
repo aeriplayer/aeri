@@ -692,6 +692,43 @@ pub(crate) fn click_id(cx: &mut VisualTestContext, id: &'static str) {
     redraw(cx);
 }
 
+/// Checks that the text `text`, longer than the area `view` that shows it, starts at its top and
+/// that the keys reach its end and come back.
+pub(crate) fn assert_read_to_its_end_by_key(
+    cx: &mut VisualTestContext,
+    view: &'static str,
+    text: &'static str,
+) {
+    let bounds = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        })
+    };
+    let area = bounds(cx, view);
+    let start = bounds(cx, text);
+    assert!(start.bottom() > area.bottom(), "{start:?} fits {area:?}");
+
+    tap(cx, "down");
+    let line = start.top() - bounds(cx, text).top();
+    assert!(line > gpui_kit::px(0.0), "down moves nothing");
+    tap(cx, "up");
+    assert_eq!(bounds(cx, text), start);
+    tap(cx, "pagedown");
+    let page = start.top() - bounds(cx, text).top();
+    assert!(
+        page > line && page < area.size.height,
+        "{page:?} of {area:?}"
+    );
+    tap(cx, "pageup");
+    assert_eq!(bounds(cx, text), start);
+    tap(cx, "end");
+    let end = bounds(cx, text);
+    assert!(end.bottom() <= area.bottom(), "{end:?} in {area:?}");
+    tap(cx, "home");
+    assert_eq!(bounds(cx, text), start);
+}
+
 /// The accessibility tree of the window's last frame.
 pub(crate) fn tree(cx: &mut VisualTestContext) -> Value {
     cx.simulate_accessibility_activation();
