@@ -10,7 +10,7 @@ use aeri_script::{Fallbacks, Query};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use super::listing::listing;
-use super::{AGE_EVERY, Health, Row, is_chosen};
+use super::{AGE_EVERY, Health, Row, is_chosen, page_over};
 use crate::browse::Part;
 use crate::commands::Commands;
 use crate::models::Viewed;
@@ -19,7 +19,7 @@ use crate::testing::{
 };
 use crate::widget::Widget as _;
 
-const FIXTURE: &str = "cover-embedded.flac";
+pub(super) const FIXTURE: &str = "cover-embedded.flac";
 
 /// A health tab over what `library` holds now.
 fn harness<'a>(
@@ -37,7 +37,7 @@ fn harness<'a>(
 }
 
 /// Makes the rig's library what `library`'s player now holds.
-fn publish(app: &mut TestAppContext, rig: &Rig, library: &Library) {
+pub(super) fn publish(app: &mut TestAppContext, rig: &Rig, library: &Library) {
     let snapshot = library.player.library().borrow().clone();
     rig.library.update(app, |held, cx| {
         *held = snapshot;
@@ -75,7 +75,7 @@ fn choose(cx: &mut VisualTestContext, view: &Entity<Health>, label: &str) {
     redraw(cx);
 }
 
-fn chosen(cx: &VisualTestContext, rig: &Rig) -> Option<Vec<String>> {
+pub(super) fn chosen(cx: &VisualTestContext, rig: &Rig) -> Option<Vec<String>> {
     cx.read_entity(&rig.browse, |browse, _| {
         browse.chosen().map(|tracks| {
             tracks
@@ -344,6 +344,23 @@ fn only_the_chosen_finding_is_marked() {
     assert!(is_chosen(Some(&finding("DATE")), &finding("DATE")));
     assert!(!is_chosen(Some(&finding("DATE")), &finding("TITLE")));
     assert!(!is_chosen(None, &finding("DATE")));
+}
+
+#[test]
+fn a_page_counts_the_headings_and_moves_by_one_finding_at_least() {
+    // Headings are in rows 0, 3 and 5.
+    let findings = [1, 2, 4, 6, 7, 8];
+    let on = |from, page| page_over(&findings, from, page, true);
+    let back = |from, page| page_over(&findings, from, page, false);
+
+    assert_eq!([on(0, 3), on(0, 5), on(2, 2), on(3, 9)], [2, 3, 3, 5]);
+    assert_eq!(
+        [back(5, 2), back(5, 4), back(2, 3), back(1, 9)],
+        [3, 2, 0, 0]
+    );
+    // A page that a heading fills.
+    assert_eq!([on(1, 1), back(2, 1)], [2, 1]);
+    assert_eq!(back(0, 3), 0, "no further than the first");
 }
 
 #[gpui_kit::test]
