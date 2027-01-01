@@ -1109,6 +1109,27 @@ fn an_edited_list_of_numbers_keeps_its_comments_though_another_is_like_it() {
     assert_eq!(after, before.replacen("1,", "2,", 1));
 }
 
+#[test]
+fn a_changed_number_keeps_its_comment_though_the_old_one_turns_up_elsewhere() {
+    let before = "a = [\n  1, # one\n]\n";
+
+    let after = moved(before, |table| {
+        items(table, "a")[0] = 2.into();
+        table.insert("b".to_owned(), 1.into());
+    });
+
+    assert_eq!(after, "a = [\n  2, # one\n]\nb = 1\n");
+}
+
+#[test]
+fn a_section_that_holds_an_array_of_tables_takes_all_their_comments() {
+    let before = "[t]\n# about x\nx = 1\n\n# about the first\n[[t.k]]\nv = 1 # its v\n";
+
+    let after = moved(before, |table| rename(table, "t", "u"));
+
+    holds(&after, &["# about x", "# about the first", "# its v"], 1);
+}
+
 mod generated {
     use proptest::prelude::*;
     use std::fmt::Write as _;
