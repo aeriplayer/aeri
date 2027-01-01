@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 use super::{Cause, Outcome, SettingsView};
+use crate::widgets::control;
 
 /// A name and its chain, as `[fallbacks]` writes them.
 type Entry = (String, Vec<String>);
@@ -438,7 +439,7 @@ fn draw(
                 .child(
                     line.child(div().w_40().child(Input::new(name).disabled(disabled)))
                         .child(div().flex_1().child(Input::new(chain).disabled(disabled)))
-                        .child(
+                        .child(control(
                             Button::new(("remove-fallback", at))
                                 .icon(IconName::Delete)
                                 .ghost()
@@ -449,7 +450,7 @@ fn draw(
                                     // Gone only with the window that drew the button.
                                     drop(remove.update(cx, |view, cx| view.remove_row(at, cx)));
                                 }),
-                        ),
+                        )),
                 )
                 .when_some(*mistake, |column, mistake| {
                     column.child(Label::new(mistake.said()).text_color(cx.theme().danger))
@@ -463,7 +464,7 @@ fn buttons(disabled: bool, at_default: bool, view: &WeakEntity<SettingsView>) ->
     div()
         .flex()
         .gap_2()
-        .child(
+        .child(control(
             Button::new("add-fallback")
                 .label("Add a name")
                 .small()
@@ -471,8 +472,8 @@ fn buttons(disabled: bool, at_default: bool, view: &WeakEntity<SettingsView>) ->
                 .on_click(move |_, window, cx| {
                     drop(add.update(cx, |view, cx| view.add_row(window, cx)));
                 }),
-        )
-        .child(
+        ))
+        .child(control(
             Button::new("default-fallbacks")
                 .label("Put back to the defaults")
                 .small()
@@ -480,7 +481,7 @@ fn buttons(disabled: bool, at_default: bool, view: &WeakEntity<SettingsView>) ->
                 .on_click(move |_, window, cx| {
                     drop(restore.update(cx, |view, cx| view.restore_defaults(window, cx)));
                 }),
-        )
+        ))
 }
 
 #[cfg(test)]

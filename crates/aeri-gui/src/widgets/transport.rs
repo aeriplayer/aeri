@@ -14,6 +14,7 @@ use crate::commands::{Command, Commands};
 use crate::models::Models;
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
+use crate::widgets::control;
 
 pub(crate) struct Transport {
     session: Entity<PlayerState>,
@@ -159,7 +160,7 @@ impl Render for Transport {
             let slot = div();
             #[cfg(test)]
             let slot = gpui_kit::InteractiveElement::debug_selector(slot, || id.to_owned());
-            slot.child(button)
+            slot.child(control(button))
         };
         let session = self.session.clone();
         let commands = self.commands.clone();
@@ -167,6 +168,10 @@ impl Render for Transport {
         let gain = format!("ReplayGain: {}", gain_label(session.read(cx).replay_gain));
         let gain_session = self.session.clone();
         let gain_commands = self.commands.clone();
+        let order_slot = div();
+        #[cfg(test)]
+        let order_slot =
+            gpui_kit::InteractiveElement::debug_selector(order_slot, || "order".to_owned());
         let gain_slot = div();
         #[cfg(test)]
         // Selected by what it says, so that a test can read it.
@@ -183,21 +188,23 @@ impl Render for Transport {
             .child(button("next", "Next", Command::Next))
             .child(div().w(px(8.0)))
             .child(
-                Button::new("order")
-                    .label(order_label(order))
-                    .dropdown_menu(move |menu, _, cx| {
-                        let current = session.read(cx).clone();
-                        let (orders, stop) =
-                            menu_choices(current.order, current.stop_after_current);
-                        let mut menu = menu;
-                        for choice in orders {
-                            menu = menu.item(menu_item(&choice, &commands));
-                        }
-                        menu.separator().item(menu_item(&stop, &commands))
-                    }),
+                order_slot.child(control(
+                    Button::new("order")
+                        .label(order_label(order))
+                        .dropdown_menu(move |menu, _, cx| {
+                            let current = session.read(cx).clone();
+                            let (orders, stop) =
+                                menu_choices(current.order, current.stop_after_current);
+                            let mut menu = menu;
+                            for choice in orders {
+                                menu = menu.item(menu_item(&choice, &commands));
+                            }
+                            menu.separator().item(menu_item(&stop, &commands))
+                        }),
+                )),
             )
-            .child(
-                gain_slot.child(Button::new("replay-gain").label(gain).dropdown_menu(
+            .child(gain_slot.child(
+                control(Button::new("replay-gain").label(gain).dropdown_menu(
                     move |menu, _, cx| {
                         gain_choices(gain_session.read(cx).replay_gain)
                             .iter()
@@ -206,7 +213,7 @@ impl Render for Transport {
                             })
                     },
                 )),
-            )
+            ))
     }
 }
 

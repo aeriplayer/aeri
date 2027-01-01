@@ -16,6 +16,7 @@ use gpui_kit::{
 
 use crate::load::BuiltNode;
 use crate::tokens;
+use crate::widgets::control;
 
 /// A size in whole pixels, which the first sizes of the panes are cut from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +146,7 @@ impl Shell {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(bar)
+                    .child(control(bar))
                     .child(div().flex_1().child(page))
                     .into_any_element()
             }
@@ -173,6 +174,8 @@ impl Render for Shell {
                 shell.child(
                     div()
                         .id("menu-row")
+                        // Not in `control`: the bar fills the row, and would not fill a box in it.
+                        .key_context(crate::keys::CONTROL_CONTEXT)
                         .flex_none()
                         .h(tokens::MENU_ROW_HEIGHT)
                         .px(tokens::SPACE_2)

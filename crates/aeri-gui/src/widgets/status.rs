@@ -30,6 +30,7 @@ use crate::preview::with_tooltip;
 use crate::replay_gain::{self, Scan};
 use crate::tokens;
 use crate::widget::{self, SettingsError, Widget};
+use crate::widgets::control;
 
 /// How long a job runs before it is shown: aeri's own writes can set off a rescan, and each
 /// edit would flash a message.
@@ -203,12 +204,12 @@ impl Status {
             .items_center()
             .gap(tokens::SPACE_2)
             .child(may_have_moved(tracks))
-            .child(
+            .child(control(
                 Button::new("review-moved")
                     .label("Review…")
                     .xsmall()
                     .on_click(move |_, window, cx| dialog::open(&moved, window, cx)),
-            )
+            ))
     }
 }
 
@@ -238,8 +239,8 @@ impl Status {
             .items_center()
             .gap(tokens::SPACE_2)
             .child(line.child(Label::new(summary).truncate()))
-            .children(review)
-            .child(dismiss)
+            .children(review.map(control))
+            .child(control(dismiss))
     }
 }
 
@@ -283,7 +284,7 @@ fn draw_job(job: &DrawnJob) -> impl Iterator<Item = Div> + use<> {
         let slot = div().flex_none().pl(tokens::SPACE_2);
         #[cfg(test)]
         let slot = gpui_kit::InteractiveElement::debug_selector(slot, || format!("stop-job-{id}"));
-        slot.child(button)
+        slot.child(control(button))
     });
     [Some(what), folder, count, stop].into_iter().flatten()
 }

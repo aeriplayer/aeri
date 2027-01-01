@@ -18,6 +18,7 @@ use crate::commands::{Command, Commands, NEW_AUTOPLAYLIST};
 use crate::models::{Models, Request};
 use crate::tokens;
 use crate::widget::{SettingsError, Widget};
+use crate::widgets::control;
 
 /// Why what was typed is not a query, and which part of it.
 struct Failure {
@@ -126,13 +127,13 @@ impl Render for Search {
         #[cfg(test)]
         let save =
             gpui_kit::InteractiveElement::debug_selector(save, || "save-autoplaylist".to_owned());
-        let save = save.child(
+        let save = save.child(control(
             Button::new("save-autoplaylist")
                 .label("Save")
                 .tooltip("Save as autoplaylist")
                 .disabled(empty)
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-        );
+        ));
         div()
             .size_full()
             .flex()
