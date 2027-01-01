@@ -80,8 +80,8 @@ pub enum PlaceError {
     /// A conversion would copy the file unchanged, being lossy or already in the profile's
     /// format, which aeri cannot do yet.
     #[error(
-        "an {} file is copied unchanged, not converted, which aeri cannot do yet; leave it \
-         out of the query",
+        "it is {}, so it would be copied unchanged, not converted, which aeri cannot \
+         do yet; leave it out of the query",
         .0.name()
     )]
     CopiedUnchanged(Codec),

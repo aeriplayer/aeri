@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 mod tests {
-    use std::process::{Command, Output};
+    use std::process::{Command, Output, Stdio};
 
     fn command(args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aeri"));
@@ -1938,6 +1938,57 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_stdout_does_not_hide_which_files_were_not_converted() {
+        let world = World::new();
+        let mono = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aeri-player/tests/convert_audio/mono-48k.mp3");
+        // Waits to be let go, so that the output is closed while the files are converted.
+        converts_with(
+            &world,
+            &format!(
+                "here=$(dirname \"$0\"); touch \"$here/started\"\n\
+                 while [ ! -e \"$here/go\" ]; do sleep 0.01; done\n\
+                 case \"$1\" in *b.flac) exit 2;; esac\ncp '{}' \"$2\"",
+                mono.display()
+            ),
+        );
+        world.put("no-tags.flac", "a.flac");
+        world.put("no-tags.flac", "b.flac");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+        let to = out.to_str().expect("UTF-8");
+        let mut child = world
+            .command(&[
+                "convert",
+                "",
+                "--to",
+                to,
+                "--format",
+                "{filename}",
+                "--write",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the aeri binary starts");
+        let started = world.directory.path().join("started");
+        while !started.exists() {
+            assert!(child.try_wait().expect("asked").is_none(), "it ended early");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        drop(child.stdout.take());
+        fs_err::write(world.directory.path().join("go"), "").expect("written");
+        let output = child.wait_with_output().expect("it ends");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("not converted: ") && stderr.contains("b.flac"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
     fn a_conversion_that_fails_is_named_without_control_characters_and_the_rest_are_made() {
         let world = World::new();
         converts_with(
@@ -2004,7 +2055,10 @@ mod tests {
         let unknown = world.stderr_of_failure(&["convert", "", "--to", to, "--profile", "opus"]);
 
         assert!(lossy.contains("cannot convert \""), "{lossy}");
-        assert!(lossy.contains("an MP3 file is copied unchanged"), "{lossy}");
+        assert!(
+            lossy.contains("it is MP3, so it would be copied unchanged"),
+            "{lossy}"
+        );
         assert!(
             lossy.contains("cannot convert 1 file; nothing was written"),
             "{lossy}"

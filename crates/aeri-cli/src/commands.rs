@@ -349,14 +349,11 @@ async fn review(
     let writable = Arc::new(writable);
     let report = player.apply(Arc::clone(&writable)).await?;
     let tally = writable.tally_of(report.applied.iter().map(|file| &*file.path));
-    let said = writeln!(io::stdout(), "{}", output::wrote(tally));
+    let mut said = writeln!(io::stdout(), "{}", output::wrote(tally));
     for applied in &report.applied {
         if let Some(change) = applied.stream_change {
-            writeln!(
-                io::stdout(),
-                "{}",
-                output::stream_change(&applied.path, change)
-            )?;
+            let line = output::stream_change(&applied.path, change);
+            said = said.and_then(|()| writeln!(io::stdout(), "{line}"));
         }
     }
     for failed in &report.unconverted {
@@ -366,7 +363,7 @@ async fn review(
             output::unconverted(&failed.path, &failed.error)
         )?;
     }
-    // A closed stdout must not hide where a write stopped.
+    // A closed stdout must not hide what was not converted, or where a write stopped.
     if let Some(failed) = report.failed {
         bail!(output::Escaped(output::stopped(
             &failed.path,

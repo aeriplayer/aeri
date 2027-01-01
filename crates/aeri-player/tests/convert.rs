@@ -282,6 +282,8 @@ mod tests {
             .expect("plans");
 
         assert!(plan.changes.is_empty());
+        let said = plan.unplaced[0].reason.to_string();
+        assert!(said.starts_with("it is FLAC, so"), "{said}");
         let reasons: Vec<&PlaceError> = plan.unplaced.iter().map(|file| &file.reason).collect();
         assert_eq!(
             reasons,
