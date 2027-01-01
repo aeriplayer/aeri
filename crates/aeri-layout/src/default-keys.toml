@@ -87,6 +87,16 @@ action  = "remove-selected"
 context = "playlist"
 
 [[binding]]
+key     = "alt-up"
+action  = "move-selected-up"
+context = "playlist"
+
+[[binding]]
+key     = "alt-down"
+action  = "move-selected-down"
+context = "playlist"
+
+[[binding]]
 key     = "q"
 action  = "add-to-queue"
 context = "playlist"
