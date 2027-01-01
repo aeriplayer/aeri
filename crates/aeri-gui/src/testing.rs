@@ -20,14 +20,14 @@ use aeri_player::{
 use aeri_script::Fallbacks;
 use serde_json::Value;
 
-use crate::browse::Browse;
+use crate::browse::{Browse, Part};
 use crate::commands::{Command, Commands, Made};
 use crate::models::{Models, Requests, Viewed};
 use crate::moved::{Moved, Sources};
 use crate::tokens;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Empty, Entity, ExternalPaths, FileDropEvent,
+    AnyWindowHandle, App, AppContext as _, Empty, Entity, EntityId, ExternalPaths, FileDropEvent,
     InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, Render, Role, TestAppContext, VisualTestContext, Window,
     WindowOptions, open_window,
@@ -527,6 +527,16 @@ pub(crate) fn catalog() -> Vec<Arc<Track>> {
         Arc::new(track)
     })
     .collect()
+}
+
+/// The part a tree chooses, in a test that has no tree.
+pub(crate) fn tree_part() -> Part {
+    Part::Tree(EntityId::from(1))
+}
+
+/// As [`tree_part`], for a search box.
+pub(crate) fn search_part() -> Part {
+    Part::Search(EntityId::from(2))
 }
 
 /// A library of `tracks`, as if each file had been read.

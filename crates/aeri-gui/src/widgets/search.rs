@@ -89,16 +89,17 @@ impl Widget for Search {
 impl Search {
     /// Makes `text` the search, when it is a query; nothing typed is no search.
     fn typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        let part = Part::Search(cx.entity_id());
         if text.trim().is_empty() {
             self.failure = None;
             self.browse
-                .update(cx, |browse, cx| browse.set(Part::Search, None, cx));
+                .update(cx, |browse, cx| browse.set(part, None, cx));
         } else {
             match Query::parse(text, &self.fallbacks) {
                 Ok(query) => {
                     self.failure = None;
                     self.browse
-                        .update(cx, |browse, cx| browse.set(Part::Search, Some(query), cx));
+                        .update(cx, |browse, cx| browse.set(part, Some(query), cx));
                 }
                 Err(error) => self.failure = Some(Failure::of(text, &error)),
             }

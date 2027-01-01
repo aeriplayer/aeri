@@ -32,7 +32,8 @@ fn a_missing_layout_file_is_written_with_the_default_and_the_default_is_read() {
     let directory = tempfile::tempdir().expect("a directory");
     let path = layout_in(&directory);
 
-    let loaded = read_layout(&path, REGISTRY, &Fallbacks::defaults()).expect("the default loads");
+    let (loaded, _) =
+        read_layout(&path, REGISTRY, &Fallbacks::defaults()).expect("the default loads");
 
     assert_eq!(
         fs_err::read_to_string(&path).expect("it is written"),
@@ -51,7 +52,7 @@ fn a_layout_file_that_is_there_is_read_and_never_written() {
         "[window]\nwidth = 800\nheight = 600\n[root]\nkind = \"widget\"\nwidget = \"cover\"\n";
     fs_err::write(&path, mine).expect("the layout is written");
 
-    let loaded = read_layout(&path, REGISTRY, &Fallbacks::defaults()).expect("it loads");
+    let (loaded, _) = read_layout(&path, REGISTRY, &Fallbacks::defaults()).expect("it loads");
 
     assert_eq!(loaded.window.width.get(), 800);
     assert_eq!(fs_err::read_to_string(&path).expect("it is there"), mine);

@@ -1,22 +1,32 @@
 //! The window's content: the layout tree drawn as resizable splits, tab stacks and widgets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 
-use aeri_layout::{Axis, shares};
+use aeri_layout::{Axis, resize, shares};
+use aeri_player::ConfigFile;
+use aeri_script::Format;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::AppMenuBar;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div, px,
+    AnyElement, Context, Entity, EntityId, FocusHandle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div, px,
+    size,
 };
+use tokio::sync::mpsc::UnboundedSender;
 
-use crate::load::BuiltNode;
+use crate::load::{BuiltNode, Loaded, Reuse, weights_of};
+use crate::models::Models;
+use crate::presentation::window_title;
 use crate::tokens;
 use crate::widgets::control;
+
+mod change;
+
+pub(crate) use change::Change;
 
 /// A size in whole pixels, which the first sizes of the panes are cut from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +36,15 @@ pub(crate) struct Extent {
 }
 
 impl Extent {
+    /// The size a layout gives its window.
+    pub(crate) fn of(window: &aeri_layout::Window) -> Self {
+        let pixels = |value: NonZeroU32| u16::try_from(value.get()).unwrap_or(u16::MAX);
+        Self {
+            width: pixels(window.width),
+            height: pixels(window.height),
+        }
+    }
+
     /// The length of this extent along `axis`: the width of a row, the height of a column.
     const fn along(self, axis: Axis) -> u16 {
         match axis {
@@ -52,42 +71,147 @@ impl Extent {
     }
 }
 
+/// The place of the child at `index` of the node at `place`: the indices to take from the root.
+fn within(place: &[usize], index: usize) -> Vec<usize> {
+    [place, &[index]].concat()
+}
+
+/// What the element drawing the node at `place` is named.
+fn element_id(place: &[usize]) -> SharedString {
+    let mut id = "root".to_owned();
+    for index in place {
+        id.push('/');
+        id.push_str(&index.to_string());
+    }
+    id.into()
+}
+
 /// The page a tab stack of `count` pages shows, when `chosen` was the one picked: the first, when
 /// there was none or it is gone.
 fn shown_page(chosen: Option<usize>, count: usize) -> usize {
     chosen.filter(|chosen| *chosen < count).unwrap_or(0)
 }
 
+/// The views of `node`, which is at `place`, that are on screen when each tab stack shows what
+/// `pages` says.
+fn on_screen(
+    node: &BuiltNode,
+    place: &[usize],
+    pages: &HashMap<Vec<usize>, usize>,
+    views: &mut HashSet<EntityId>,
+) {
+    match node {
+        BuiltNode::View(placed) => {
+            views.insert(placed.view.entity_id());
+        }
+        BuiltNode::Split { panes, .. } => {
+            for (index, (_, pane)) in panes.iter().enumerate() {
+                on_screen(pane, &within(place, index), pages, views);
+            }
+        }
+        BuiltNode::Tabs { pages: held } => {
+            let shown = shown_page(pages.get(place).copied(), held.len());
+            if let Some((_, page)) = held.get(shown) {
+                on_screen(page, &within(place, shown), pages, views);
+            }
+        }
+    }
+}
+
+/// Makes each tab stack in `node` show the first of its pages that holds one of `views`, and
+/// else the page that the stack at its place showed, which `before` says.
+fn keep_pages(
+    node: &BuiltNode,
+    place: &[usize],
+    views: &HashSet<EntityId>,
+    before: &HashMap<Vec<usize>, usize>,
+    pages: &mut HashMap<Vec<usize>, usize>,
+) {
+    match node {
+        BuiltNode::View(_) => {}
+        BuiltNode::Split { panes, .. } => {
+            for (index, (_, pane)) in panes.iter().enumerate() {
+                keep_pages(pane, &within(place, index), views, before, pages);
+            }
+        }
+        BuiltNode::Tabs { pages: held } => {
+            let kept = held
+                .iter()
+                .position(|(_, page)| page.views().iter().any(|view| views.contains(view)))
+                .or_else(|| before.get(place).copied());
+            if let Some(kept) = kept {
+                pages.insert(place.to_vec(), kept);
+            }
+            for (index, (_, page)) in held.iter().enumerate() {
+                keep_pages(page, &within(place, index), views, before, pages);
+            }
+        }
+    }
+}
+
 /// The layout, built.
 pub(crate) struct Shell {
     root: BuiltNode,
-    /// The window's size when it opened.
+    /// The size the layout gives the window.
     extent: Extent,
+    /// What the window's title is made from while a track plays.
+    title: Format,
+    models: Models,
     /// The page each tab stack shows, by its place in the tree.
-    pages: HashMap<String, usize>,
+    pages: HashMap<Vec<usize>, usize>,
     /// Where focus rests when nothing in the window has it, so that the keys that belong to the
     /// window (`!Input` in `keys.toml`) have a context to be true of.
     focus: FocusHandle,
     /// The menus, where the system draws none.
     menu_row: Option<Entity<AppMenuBar>>,
+    /// To the task that writes the layout file.
+    changes: UnboundedSender<change::Asked>,
+    /// How often the file was found written by something else, and read again.
+    reread: u64,
 }
 
 impl Shell {
+    /// The shell showing `loaded`, which `file` holds.
     pub(crate) fn new(
-        root: BuiltNode,
-        extent: Extent,
+        loaded: Loaded,
+        file: ConfigFile,
+        models: &Models,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self {
+        // What had focus can go with a layout, or with a tab's page.
+        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
+            .detach();
+        cx.observe_in(&models.playback, window, |this, _, window, cx| {
+            this.retitle(window, cx);
+        })
+        .detach();
+        cx.observe_in(&models.error, window, |this, _, window, cx| {
+            this.retitle(window, cx);
+        })
+        .detach();
+        let changes = change::writer(file, window, cx);
+        let Loaded {
+            window: given,
+            title,
             root,
-            extent,
+        } = loaded;
+        let shell = Self {
+            root: root.build(&mut Reuse::default(), models, window, cx),
+            extent: Extent::of(&given),
+            title,
+            models: models.clone(),
             pages: HashMap::new(),
             focus,
             menu_row: None,
-        }
+            changes,
+            reread: 0,
+        };
+        // The models notify only when they change, and nothing has yet.
+        shell.retitle(window, cx);
+        shell
     }
 
     /// Draws `row` above the layout.
@@ -96,25 +220,100 @@ impl Shell {
         self
     }
 
+    /// Writes `change` to the layout file, then shows what the file says.
+    pub(crate) fn change(&self, change: Change) {
+        // The writer ends only with the window.
+        let _ = self.changes.send(change::Asked {
+            on: self.reread,
+            change,
+        });
+    }
+
+    /// Shows `loaded` in place of the layout on screen. A widget that is in both keeps its view,
+    /// and one that goes takes back what it chose.
+    fn show(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
+        let Loaded {
+            window: given,
+            title,
+            root,
+        } = loaded;
+        let extent = Extent::of(&given);
+        if extent != self.extent {
+            self.extent = extent;
+            window.resize(size(
+                px(f32::from(extent.width)),
+                px(f32::from(extent.height)),
+            ));
+        }
+        let mut seen = HashSet::new();
+        on_screen(&self.root, &[], &self.pages, &mut seen);
+        let mut reuse = Reuse::of(&self.root);
+        self.root = root.build(&mut reuse, &self.models, window, cx);
+        let before = std::mem::take(&mut self.pages);
+        keep_pages(&self.root, &[], &seen, &before, &mut self.pages);
+        let gone = reuse.left();
+        self.models
+            .browse
+            .update(cx, |browse, cx| browse.forget(&gone, cx));
+        self.title = title;
+        self.retitle(window, cx);
+        cx.notify();
+    }
+
+    fn retitle(&self, window: &mut Window, cx: &gpui_kit::App) {
+        window.set_window_title(&window_title(
+            &self.title,
+            self.models.playback.read(cx),
+            self.models.error.read(cx).as_deref(),
+        ));
+    }
+
+    /// Says what went wrong where a command's error is said.
+    fn report(&self, problem: String, cx: &mut Context<Self>) {
+        tracing::warn!("{problem}");
+        self.models.error.update(cx, |error, cx| {
+            *error = Some(problem.into());
+            cx.notify();
+        });
+    }
+
+    /// Saves where a divider of the split at `place` was let go.
+    fn dragged(&self, place: &[usize], dividers: &Entity<ResizableState>, cx: &Context<Self>) {
+        let sizes = weights_of(dividers.read(cx).sizes());
+        let place = place.to_vec();
+        self.change(Box::new(move |file| resize(file, &place, &sizes)));
+    }
+
     fn element(
         &self,
         node: &BuiltNode,
-        path: &str,
+        place: &[usize],
         extent: Extent,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
-            BuiltNode::View(view) => view.clone().into_any_element(),
-            BuiltNode::Split { axis, panes } => {
+            BuiltNode::View(placed) => placed.view.clone().into_any_element(),
+            BuiltNode::Split {
+                axis,
+                panes,
+                dividers,
+            } => {
                 let weights: Vec<_> = panes.iter().map(|(weight, _)| *weight).collect();
-                let id = SharedString::from(path.to_owned());
+                let id = element_id(place);
+                let shell = cx.weak_entity();
+                let at = place.to_vec();
                 let mut group = match axis {
                     Axis::Row => h_resizable(id),
                     Axis::Column => v_resizable(id),
-                };
+                }
+                .with_state(dividers)
+                .on_resize(move |dividers, _, cx| {
+                    // Nothing is left to save once the window is gone.
+                    let _ = shell.update(cx, |shell, cx| shell.dragged(&at, dividers, cx));
+                });
                 let extents = extent.divided(*axis, &weights);
                 for (index, ((_, child), inner_extent)) in panes.iter().zip(extents).enumerate() {
-                    let inner = self.element(child, &format!("{path}/{index}"), inner_extent, cx);
+                    let inner = self.element(child, &within(place, index), inner_extent, cx);
                     group = group.child(
                         resizable_panel()
                             .size(px(f32::from(inner_extent.along(*axis))))
@@ -125,9 +324,9 @@ impl Shell {
                 div().size_full().child(group).into_any_element()
             }
             BuiltNode::Tabs { pages } => {
-                let shown = shown_page(self.pages.get(path).copied(), pages.len());
-                let key = path.to_owned();
-                let bar = TabBar::new(SharedString::from(path.to_owned()))
+                let shown = shown_page(self.pages.get(place).copied(), pages.len());
+                let key = place.to_vec();
+                let bar = TabBar::new(element_id(place))
                     .selected_index(shown)
                     .on_click(cx.listener(move |this, index: &usize, _, cx| {
                         this.pages.insert(key.clone(), *index);
@@ -140,7 +339,7 @@ impl Shell {
                     );
                 let page = pages.get(shown).map_or_else(
                     || div().into_any_element(),
-                    |(_, child)| self.element(child, &format!("{path}/{shown}"), extent, cx),
+                    |(_, child)| self.element(child, &within(place, shown), extent, cx),
                 );
                 div()
                     .size_full()
@@ -188,7 +387,7 @@ impl Render for Shell {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(self.element(&self.root, "root", extent, cx)),
+                    .child(self.element(&self.root, &[], extent, cx)),
             )
     }
 }

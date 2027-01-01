@@ -49,8 +49,9 @@ fn a_part_chooses_the_tracks_it_matches_in_album_order_and_the_view_shows_them(
     let rig = browse_rig(app);
     let cher = path_query(&[key("albumartist")], &["Cher".into()]);
 
-    rig.browse
-        .update(app, |browse, cx| browse.set(Part::Tree, cher, cx));
+    rig.browse.update(app, |browse, cx| {
+        browse.set(crate::testing::tree_part(), cher, cx);
+    });
     app.run_until_parked();
 
     let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
@@ -88,8 +89,9 @@ fn an_album_of_several_discs_is_chosen_one_disc_after_the_other(app: &mut TestAp
         cx.notify();
     });
 
-    rig.browse
-        .update(app, |browse, cx| browse.set(Part::Tree, album("Both"), cx));
+    rig.browse.update(app, |browse, cx| {
+        browse.set(crate::testing::tree_part(), album("Both"), cx);
+    });
     app.run_until_parked();
 
     let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
@@ -103,12 +105,13 @@ fn an_album_of_several_discs_is_chosen_one_disc_after_the_other(app: &mut TestAp
 fn choosing_nothing_again_returns_the_view_to_the_playlist(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Search, Some(query("love")), cx);
+        browse.set(crate::testing::search_part(), Some(query("love")), cx);
     });
     app.run_until_parked();
 
-    rig.browse
-        .update(app, |browse, cx| browse.set(Part::Search, None, cx));
+    rig.browse.update(app, |browse, cx| {
+        browse.set(crate::testing::search_part(), None, cx);
+    });
 
     assert!(app.read_entity(&rig.browse, |browse, _| browse.chosen().is_none()));
     assert_eq!(
@@ -121,14 +124,15 @@ fn choosing_nothing_again_returns_the_view_to_the_playlist(app: &mut TestAppCont
 fn a_view_the_user_moved_to_a_playlist_is_left_there(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Search, Some(query("love")), cx);
+        browse.set(crate::testing::search_part(), Some(query("love")), cx);
     });
     app.run_until_parked();
     let elsewhere = Viewed::Playlist(rig.session.read_with(app, |state, _| state.active));
     rig.viewed.update(app, |viewed, _| *viewed = elsewhere);
 
-    rig.browse
-        .update(app, |browse, cx| browse.set(Part::Search, None, cx));
+    rig.browse.update(app, |browse, cx| {
+        browse.set(crate::testing::search_part(), None, cx);
+    });
 
     assert_eq!(app.read_entity(&rig.viewed, |viewed, _| *viewed), elsewhere);
 }
@@ -137,7 +141,7 @@ fn a_view_the_user_moved_to_a_playlist_is_left_there(app: &mut TestAppContext) {
 fn a_late_search_leaves_a_playlist_opened_meanwhile(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Search, Some(query("love")), cx);
+        browse.set(crate::testing::search_part(), Some(query("love")), cx);
     });
     let elsewhere = Viewed::Playlist(rig.session.read_with(app, |state, _| state.active));
     rig.viewed.update(app, |viewed, _| *viewed = elsewhere);
@@ -152,7 +156,7 @@ fn a_late_search_leaves_a_playlist_opened_meanwhile(app: &mut TestAppContext) {
 fn a_library_that_changes_under_a_late_search_leaves_the_playlist_too(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Tree, album("Believe"), cx);
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
     });
     let elsewhere = Viewed::Playlist(rig.session.read_with(app, |state, _| state.active));
     rig.viewed.update(app, |viewed, _| *viewed = elsewhere);
@@ -171,12 +175,12 @@ fn the_tree_a_filter_and_the_search_must_all_hold(app: &mut TestAppContext) {
 
     rig.browse.update(app, |browse, cx| {
         browse.set(
-            Part::Tree,
+            crate::testing::tree_part(),
             path_query(&[key("albumartist")], &["Cher".into()]),
             cx,
         );
         browse.set(filter, Some(Query::equals(&key("genre"), "Pop")), cx);
-        browse.set(Part::Search, Some(query("title:love")), cx);
+        browse.set(crate::testing::search_part(), Some(query("title:love")), cx);
     });
     app.run_until_parked();
 
@@ -189,8 +193,8 @@ fn the_newest_answer_wins(app: &mut TestAppContext) {
     let rig = browse_rig(app);
 
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Tree, album("Believe"), cx);
-        browse.set(Part::Tree, album("Abandon"), cx);
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
+        browse.set(crate::testing::tree_part(), album("Abandon"), cx);
     });
     app.run_until_parked();
 
@@ -210,7 +214,7 @@ fn a_scope_leaves_out_the_part_asked_about(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     let filter = Part::Filter(rig.browse.entity_id());
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Tree, album("Believe"), cx);
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
         browse.set(filter, Some(Query::equals(&key("genre"), "Rock")), cx);
     });
 
@@ -224,20 +228,22 @@ fn a_scope_leaves_out_the_part_asked_about(app: &mut TestAppContext) {
         tracks.iter().filter(|t| without_filter.matches(t)).count(),
         2
     );
-    let without_both = scope(app, Part::Search).query.expect("both are left");
+    let without_both = scope(app, crate::testing::search_part())
+        .query
+        .expect("both are left");
     assert_eq!(tracks.iter().filter(|t| without_both.matches(t)).count(), 0);
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Tree, None, cx);
+        browse.set(crate::testing::tree_part(), None, cx);
         browse.set(filter, None, cx);
     });
-    assert!(scope(app, Part::Search).query.is_none());
+    assert!(scope(app, crate::testing::search_part()).query.is_none());
 }
 
 #[gpui_kit::test]
 fn a_changed_library_chooses_again(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Search, Some(query("title:love")), cx);
+        browse.set(crate::testing::search_part(), Some(query("title:love")), cx);
     });
     app.run_until_parked();
     assert_eq!(chosen_len(app, &rig.browse), 2);
@@ -267,7 +273,7 @@ fn keep(app: &mut TestAppContext, library: &gpui_kit::Entity<Arc<Snapshot>>, len
 fn a_changed_library_leaves_the_playlist_on_screen(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Tree, album("Believe"), cx);
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
     });
     app.run_until_parked();
     let playlist = Viewed::Playlist(rig.session.read_with(app, |state, _| state.active));
@@ -280,7 +286,7 @@ fn a_changed_library_leaves_the_playlist_on_screen(app: &mut TestAppContext) {
     assert_eq!(chosen_len(app, &rig.browse), 1);
 
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Tree, album("Believe"), cx);
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
     });
     app.run_until_parked();
 
@@ -295,7 +301,7 @@ fn a_choice_is_shown_when_the_library_changes_while_it_is_being_found(app: &mut 
     let rig = browse_rig(app);
 
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Tree, album("Believe"), cx);
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
     });
     keep(app, &rig.library, 1);
     app.run_until_parked();
@@ -316,7 +322,7 @@ fn chosen_files_are_the_selection_and_narrow_what_the_other_parts_choose(app: &m
         .collect();
 
     rig.browse.update(app, |browse, cx| {
-        browse.choose_files(Part::Search, Some(Arc::new(files)), cx);
+        browse.choose_files(crate::testing::search_part(), Some(Arc::new(files)), cx);
     });
     app.run_until_parked();
     let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
@@ -327,9 +333,54 @@ fn chosen_files_are_the_selection_and_narrow_what_the_other_parts_choose(app: &m
     );
 
     rig.browse.update(app, |browse, cx| {
-        browse.set(Part::Tree, album("Believe"), cx);
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
     });
     app.run_until_parked();
     let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
     assert_eq!(titles(&chosen.expect("chosen")), ["Love"]);
+}
+
+#[gpui_kit::test]
+fn every_search_box_shares_one_part_and_only_the_one_that_chose_takes_it_back(
+    app: &mut TestAppContext,
+) {
+    let rig = browse_rig(app);
+    let first = Part::Search(gpui_kit::EntityId::from(10));
+    let second = Part::Search(gpui_kit::EntityId::from(11));
+    rig.browse.update(app, |browse, cx| {
+        browse.set(first, Some(query("nothing")), cx);
+        browse.set(second, Some(query("love")), cx);
+    });
+    app.run_until_parked();
+    assert_eq!(chosen_len(app, &rig.browse), 2);
+
+    rig.browse.update(app, |browse, cx| {
+        browse.forget(&[gpui_kit::EntityId::from(10)], cx);
+    });
+    app.run_until_parked();
+    assert_eq!(chosen_len(app, &rig.browse), 2);
+
+    rig.browse.update(app, |browse, cx| {
+        browse.forget(&[gpui_kit::EntityId::from(11)], cx);
+    });
+    assert!(app.read_entity(&rig.browse, |browse, _| browse.chosen().is_none()));
+}
+
+#[gpui_kit::test]
+fn what_is_left_after_a_view_goes_is_a_new_choice(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let filter = Part::Filter(gpui_kit::EntityId::from(10));
+    rig.browse.update(app, |browse, cx| {
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
+        browse.set(filter, Some(Query::equals(&key("genre"), "Pop")), cx);
+    });
+    app.run_until_parked();
+    let before = app.read_entity(&rig.browse, |browse, _| browse.choice());
+
+    rig.browse.update(app, |browse, cx| {
+        browse.forget(&[gpui_kit::EntityId::from(10)], cx);
+    });
+    app.run_until_parked();
+
+    assert!(app.read_entity(&rig.browse, |browse, _| browse.choice()) > before);
 }

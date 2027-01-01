@@ -16,7 +16,6 @@ use gpui_kit::{
 };
 
 use super::{TagEditor, one_line, title};
-use crate::browse::Part;
 use crate::commands::{Commands, Review};
 use crate::models::Viewed;
 use crate::testing::{
@@ -468,7 +467,7 @@ fn the_editor_opens_on_what_the_browser_chose(app: &TestAppContext) {
         &["B".into()],
     );
     rig.browse.update(cx, |browse, cx| {
-        browse.set(Part::Tree, album, cx);
+        browse.set(crate::testing::tree_part(), album, cx);
     });
     rig.viewed.update(cx, |viewed, cx| {
         *viewed = Viewed::Selection;

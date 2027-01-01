@@ -473,7 +473,7 @@ fn selection_harness(app: &mut TestAppContext) -> (Harness, &mut VisualTestConte
         &["Cher".into()],
     );
     rig.browse.update(app, |browse, cx| {
-        browse.set(crate::browse::Part::Tree, cher, cx);
+        browse.set(crate::testing::tree_part(), cher, cx);
     });
     app.run_until_parked();
     let models = rig.models.clone();
@@ -1014,7 +1014,7 @@ fn choosing_other_tracks_selects_none_of_them(app: &mut TestAppContext) {
 
     harness.rig.browse.update(cx, |browse, cx| {
         let query = aeri_script::Query::parse("title:love", &Fallbacks::default()).expect("parses");
-        browse.set(crate::browse::Part::Search, Some(query), cx);
+        browse.set(crate::testing::search_part(), Some(query), cx);
     });
     redraw(cx);
 
