@@ -44,6 +44,8 @@ impl Locations {
 pub(crate) struct Ready {
     pub(crate) player: Player,
     pub(crate) loaded: Loaded,
+    /// The layout file, which `loaded` was read from and the window saves to.
+    pub(crate) layout: ConfigFile,
     pub(crate) keymap: Keymap,
     pub(crate) keys_path: PathBuf,
 }
@@ -115,11 +117,12 @@ pub(crate) fn prepare(
     player: Player,
     registry: &[WidgetEntry],
 ) -> Result<Ready, Failure> {
-    let loaded = read_layout(&locations.layout, registry, &player.fallbacks())?;
+    let (loaded, layout) = read_layout(&locations.layout, registry, &player.fallbacks())?;
     let keymap = read_keymap(&locations.keys)?;
     Ok(Ready {
         player,
         loaded,
+        layout,
         keymap,
         keys_path: locations.keys.clone(),
     })
@@ -131,10 +134,13 @@ pub(crate) fn read_layout(
     path: &Path,
     registry: &[WidgetEntry],
     fallbacks: &Fallbacks,
-) -> Result<Loaded, Failure> {
+) -> Result<(Loaded, ConfigFile), Failure> {
     let file = ConfigFile::open(path, DEFAULT_LAYOUT)
         .map_err(|error| Failure::new("The layout file cannot be read", chain(&error)))?;
-    load(file.text(), registry, fallbacks).map_err(|error| layout_failure(path, &error))
+    match load(file.text(), registry, fallbacks) {
+        Ok(loaded) => Ok((loaded, file)),
+        Err(error) => Err(layout_failure(path, &error)),
+    }
 }
 
 /// Reads the keymap file at `path`, writing the default there first when there is none, and checks

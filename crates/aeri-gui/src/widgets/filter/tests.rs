@@ -8,7 +8,6 @@ use gpui_kit::{
 };
 
 use super::{Filter, is_chosen};
-use crate::browse::Part;
 use crate::commands::Command;
 use crate::testing::{
     Rig, add_to_playlist, browse_rig, pick_from_menu, playlists, press, queue_and_one_put_ahead,
@@ -106,8 +105,9 @@ fn what_the_other_parts_choose_narrows_the_counts_but_its_own_choice_does_not(
     );
 
     let search = Query::parse("title:love", &Fallbacks::default()).expect("a query");
-    rig.browse
-        .update(cx, |browse, cx| browse.set(Part::Search, Some(search), cx));
+    rig.browse.update(cx, |browse, cx| {
+        browse.set(crate::testing::search_part(), Some(search), cx);
+    });
     cx.run_until_parked();
 
     assert_eq!(values(cx, &view), [("Metal".into(), 1), ("Pop".into(), 1)]);
@@ -202,8 +202,9 @@ fn a_double_click_on_all_sends_the_library_and_plays_it(app: &mut TestAppContext
 fn all_gives_what_the_other_parts_choose(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app);
     let search = Query::parse("title:love", &Fallbacks::default()).expect("a query");
-    rig.browse
-        .update(cx, |browse, cx| browse.set(Part::Search, Some(search), cx));
+    rig.browse.update(cx, |browse, cx| {
+        browse.set(crate::testing::search_part(), Some(search), cx);
+    });
 
     view.update(cx, |view, cx| view.clicked(None, 2, cx));
     cx.run_until_parked();

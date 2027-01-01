@@ -3,14 +3,16 @@
 //! GPUI's test scheduler is deterministic and refuses to run beside another thread, so the real
 //! player is only built here, never waited on: the feeding is tested against a plain channel.
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use aeri_core::{PlaybackState, Source, Track};
 use aeri_layout::{DEFAULT_LAYOUT, Keymap};
-use aeri_player::{BringForward, FakeSink, Player, PlayerConfig, RemoteCommand, send_command};
+use aeri_player::{
+    BringForward, ConfigFile, FakeSink, Player, PlayerConfig, RemoteCommand, send_command,
+};
 use aeri_script::Format;
 use gpui_kit::{
     App, AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, Point, TestAppContext,
@@ -29,13 +31,18 @@ use crate::startup::Ready;
 use crate::testing::{PAUSED_AT, pause_part_way, rig, seed, stored_position};
 use crate::widgets::REGISTRY;
 use crate::widgets::text::current_track_text;
-use crate::{FAILURE_EXTENT, come_forward, open_failure, open_shell, options, pixels, show_layout};
+use crate::{FAILURE_EXTENT, come_forward, open_failure, open_shell, options, show_layout};
 
 fn player(directory: &tempfile::TempDir) -> Player {
     let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
     // Nothing is taken from it, so what plays stays where a test leaves it.
     sink.observer().hold();
     Player::with_fake_sink(sink, 7, &directory.path().join("library.db")).expect("the player opens")
+}
+
+/// A layout file holding the default, in `directory`.
+fn layout_file(directory: &tempfile::TempDir) -> ConfigFile {
+    ConfigFile::open(&directory.path().join("layout.toml"), DEFAULT_LAYOUT).expect("it is created")
 }
 
 #[gpui_kit::test]
@@ -61,6 +68,7 @@ fn the_default_layout_builds_and_draws_in_a_window(cx: &mut TestAppContext) {
     let loaded = load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads");
     let models = cx.update(|cx| Models::new(player, cx));
     let commands = models.commands.clone();
+    let file = layout_file(&directory);
     let window = crate::testing::opened(
         cx,
         WindowOptions {
@@ -70,20 +78,7 @@ fn the_default_layout_builds_and_draws_in_a_window(cx: &mut TestAppContext) {
             })),
             ..WindowOptions::default()
         },
-        move |window, cx| {
-            let root = loaded.root.build(&models, window, cx);
-            cx.new(|cx| {
-                Shell::new(
-                    root,
-                    Extent {
-                        width: 1400,
-                        height: 900,
-                    },
-                    window,
-                    cx,
-                )
-            })
-        },
+        move |window, cx| cx.new(|cx| Shell::new(loaded, file, &models, window, cx)),
     );
 
     cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
@@ -152,15 +147,6 @@ async fn the_text_widget_shows_its_format_for_the_current_track() {
     assert_eq!(current_track_text(&format, &state(&player)), "sine");
 }
 
-#[test]
-fn a_window_size_is_in_whole_pixels_and_stops_at_what_a_u16_can_say() {
-    let at = |value| pixels(NonZeroU32::new(value).expect("non-zero"));
-
-    assert_eq!(at(800), 800);
-    assert_eq!(at(65_535), u16::MAX);
-    assert_eq!(at(70_000), u16::MAX);
-}
-
 #[gpui_kit::test]
 fn a_window_opens_centered_at_the_size_asked(cx: &TestAppContext) {
     let options = cx.update(|cx| {
@@ -206,6 +192,7 @@ fn the_files_aeri_was_started_with_are_played(cx: &TestAppContext) {
     let ready = Ready {
         player,
         loaded,
+        layout: layout_file(&directory),
         keymap,
         keys_path: directory.path().join("keys.toml"),
     };
@@ -242,6 +229,7 @@ fn a_file_the_system_opens_while_aeri_runs_is_played_in_front(cx: &TestAppContex
     fs_err::write(&file, b"").expect("written");
     let ready = Ready {
         loaded: load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads"),
+        layout: layout_file(&directory),
         keymap: Keymap::parse("", &crate::actions::ids(), &crate::keys::CONTEXTS)
             .expect("the keymap parses"),
         keys_path: directory.path().join("keys.toml"),
@@ -310,6 +298,7 @@ fn keys_that_cannot_be_bound_are_shown_in_a_window_and_the_player_is_let_go(cx: 
     let ready = Ready {
         player,
         loaded,
+        layout: layout_file(&directory),
         keymap,
         keys_path: directory.path().join("keys.toml"),
     };
@@ -340,6 +329,7 @@ fn a_window_that_cannot_open_is_shown_as_a_failure_and_the_player_is_let_go() {
     let player = player(&directory);
     let ready = Ready {
         loaded: load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads"),
+        layout: layout_file(&directory),
         keymap: Keymap::parse("", &crate::actions::ids(), &crate::keys::CONTEXTS)
             .expect("the keymap parses"),
         keys_path: directory.path().join("keys.toml"),
@@ -367,6 +357,7 @@ fn open_paused(player: Player, directory: &tempfile::TempDir, cx: &TestAppContex
     pause_part_way(&player);
     let ready = Ready {
         loaded: load(DEFAULT_LAYOUT, REGISTRY, &player.fallbacks()).expect("the layout loads"),
+        layout: layout_file(directory),
         keymap: Keymap::parse("", &crate::actions::ids(), &crate::keys::CONTEXTS)
             .expect("the keymap parses"),
         keys_path: directory.path().join("keys.toml"),
@@ -454,7 +445,9 @@ fn the_window_has_its_title_as_soon_as_it_opens(cx: &TestAppContext) {
     let models = rig(cx, seed().state, PlaybackState::Stopped).models;
     let loaded = load(DEFAULT_LAYOUT, REGISTRY, &models.fallbacks).expect("the layout loads");
 
-    cx.update(|cx| show_layout(loaded, &models, cx));
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = layout_file(&directory);
+    cx.update(|cx| show_layout(loaded, file, &models, cx));
     cx.run_until_parked();
 
     assert_eq!(title_of_the_window(cx).as_deref(), Some("aeri"));
@@ -467,14 +460,13 @@ fn the_row_of_menus_is_drawn_above_the_layout(cx: &TestAppContext) {
 
     cx.update(gpui_kit::init);
     cx.update(|cx| crate::menu::install(|_| {}, cx));
-    let window = crate::testing::opened(cx, WindowOptions::default(), |window, cx| {
+    let models = rig(cx, seed().state, PlaybackState::Stopped).models;
+    let loaded = load(DEFAULT_LAYOUT, REGISTRY, &models.fallbacks).expect("the layout loads");
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = layout_file(&directory);
+    let window = crate::testing::opened(cx, WindowOptions::default(), move |window, cx| {
         let row = AppMenuBar::new(cx);
-        let root = crate::load::BuiltNode::View(cx.new(|_| gpui_kit::Empty).into());
-        let extent = Extent {
-            width: 800,
-            height: 600,
-        };
-        cx.new(|cx| Shell::new(root, extent, window, cx).with_menu_row(Some(row)))
+        cx.new(|cx| Shell::new(loaded, file, &models, window, cx).with_menu_row(Some(row)))
     });
     let mut visual = VisualTestContext::from_window(window, cx);
 

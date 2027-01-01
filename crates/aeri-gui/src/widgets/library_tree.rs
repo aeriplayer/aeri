@@ -60,6 +60,8 @@ struct File {
 }
 
 pub(crate) struct LibraryTree {
+    /// What it chooses as.
+    part: Part,
     levels: Vec<Key>,
     browse: Entity<Browse>,
     library: Entity<Arc<Snapshot>>,
@@ -118,6 +120,7 @@ impl Widget for LibraryTree {
             open: HashSet::new(),
             chosen: None,
             list: ListState::new(cx),
+            part: Part::Tree(cx.entity_id()),
             shown: Rc::from([]),
             current: 0,
             counting: HashMap::new(),
@@ -260,8 +263,9 @@ impl LibraryTree {
             .as_ref()
             .and_then(|path| path_query(&self.levels, path));
         self.chosen = path;
+        let part = self.part;
         self.browse
-            .update(cx, |browse, cx| browse.set(Part::Tree, query, cx));
+            .update(cx, |browse, cx| browse.set(part, query, cx));
         cx.notify();
     }
 
@@ -278,7 +282,7 @@ impl LibraryTree {
         cx: &App,
     ) {
         let query = path_query(&self.levels, path);
-        let found = self.browse.read(cx).tracks_if(Part::Tree, query, cx);
+        let found = self.browse.read(cx).tracks_if(self.part, query, cx);
         add_to::send_found(found, &self.commands, command, cx);
     }
 

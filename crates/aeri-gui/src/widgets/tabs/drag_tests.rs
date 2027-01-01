@@ -10,7 +10,6 @@ use gpui_kit::{
 };
 
 use super::PlaylistTabs;
-use crate::browse::Part;
 use crate::commands::Command;
 use crate::models::Viewed;
 use crate::testing::{
@@ -204,8 +203,9 @@ fn rows_of_the_library_dropped_on_a_tab_are_added(app: &mut TestAppContext) {
     let rig = browse_rig(app);
     let (other, _, cx) = above::<PlaylistView>(app, &rig, PLAYLIST);
     let search = aeri_script::Query::parse("title:love", &Fallbacks::default()).expect("a query");
-    rig.browse
-        .update(cx, |browse, cx| browse.set(Part::Search, Some(search), cx));
+    rig.browse.update(cx, |browse, cx| {
+        browse.set(crate::testing::search_part(), Some(search), cx);
+    });
     redraw(cx);
 
     let to = tab(cx, 2);

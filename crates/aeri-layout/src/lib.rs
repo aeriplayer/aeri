@@ -7,6 +7,7 @@
 
 mod browse;
 mod clock;
+mod edit;
 mod error;
 mod keymap;
 mod parse;
@@ -18,6 +19,7 @@ mod tree_rows;
 
 pub use browse::{combine, counts, path_query};
 pub use clock::clock;
+pub use edit::resize;
 pub use error::LayoutError;
 pub use keymap::{Binding, DEFAULT_KEYS, Keymap};
 pub use rows::{Row, row_of, rows, ungrouped};

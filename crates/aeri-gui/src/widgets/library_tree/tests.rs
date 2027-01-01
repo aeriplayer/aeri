@@ -10,7 +10,6 @@ use gpui_kit::{
 use serde_json::Value;
 
 use super::{LibraryTree, arrow};
-use crate::browse::Part;
 use crate::commands::Command;
 use crate::testing::{
     Rig, add_to_playlist, browse_rig, click, of_role, opened, pick_from_menu, playlists,
@@ -277,8 +276,9 @@ fn the_menu_sends_a_node_to_a_new_playlist_named_after_its_path(app: &mut TestAp
 fn a_node_holds_only_what_the_search_and_the_filters_leave_it(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app);
     let search = aeri_script::Query::parse("title:love", &Fallbacks::default()).expect("a query");
-    rig.browse
-        .update(cx, |browse, cx| browse.set(Part::Search, Some(search), cx));
+    rig.browse.update(cx, |browse, cx| {
+        browse.set(crate::testing::search_part(), Some(search), cx);
+    });
     cx.run_until_parked();
 
     view.update(cx, |view, cx| {

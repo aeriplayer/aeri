@@ -11,7 +11,6 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use super::listing::listing;
 use super::{AGE_EVERY, Health, Row, is_chosen, page_over};
-use crate::browse::Part;
 use crate::commands::Commands;
 use crate::models::Viewed;
 use crate::testing::{
@@ -221,7 +220,7 @@ fn choosing_nothing_when_nothing_is_chosen_leaves_the_playlist_on_screen(app: &m
     let (rig, view, cx) = harness(app, &library, |commands| commands);
     let elsewhere = Query::parse("title:a", &Fallbacks::default()).expect("a query");
     rig.browse.update(cx, |browse, cx| {
-        browse.set(Part::Search, Some(elsewhere), cx);
+        browse.set(crate::testing::search_part(), Some(elsewhere), cx);
     });
     redraw(cx);
     rig.viewed

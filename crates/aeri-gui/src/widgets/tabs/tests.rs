@@ -9,7 +9,6 @@ use gpui_kit::{
 };
 
 use super::{PlaylistTabs, Tab, Target, tab_states};
-use crate::browse::Part;
 use crate::commands::Command;
 use crate::file_drop::Onto;
 use crate::models::{Request, Viewed};
@@ -92,7 +91,7 @@ fn a_click_on_the_playlist_shown_keeps_it_when_a_search_ends_after(app: &mut Tes
 
     cx.update(|window, app| {
         harness.browse.update(app, |browse, cx| {
-            browse.set(Part::Search, Some(search), cx);
+            browse.set(crate::testing::search_part(), Some(search), cx);
         });
         click_before_parking(window, app, at);
     });

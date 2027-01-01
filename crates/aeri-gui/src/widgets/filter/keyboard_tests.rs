@@ -16,7 +16,6 @@ use gpui_kit::{
 use serde_json::Value;
 
 use super::Filter;
-use crate::browse::Part;
 use crate::commands::Command;
 use crate::models::Viewed;
 use crate::testing::{
@@ -109,9 +108,9 @@ impl Harness {
     /// Has the search box choose what `query` matches, which the filters count again in.
     fn search(&self, cx: &mut VisualTestContext, query: &str) {
         let query = Query::parse(query, &Fallbacks::default()).expect("a query");
-        self.rig
-            .browse
-            .update(cx, |browse, cx| browse.set(Part::Search, Some(query), cx));
+        self.rig.browse.update(cx, |browse, cx| {
+            browse.set(crate::testing::search_part(), Some(query), cx);
+        });
         redraw(cx);
     }
 

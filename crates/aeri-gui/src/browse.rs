@@ -63,14 +63,31 @@ impl Scope {
     }
 }
 
-/// Who chose a part: the tree, a filter panel (by its view), the search box or a health tab (by
-/// its view).
+/// Who chose a part, and the view it chose from. Every tree shares one part and so does every
+/// search box, while each filter panel and health tab has its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
-    Tree,
+    Tree(EntityId),
     Filter(EntityId),
-    Search,
+    Search(EntityId),
     Health(EntityId),
+}
+
+impl Part {
+    /// The view that chose.
+    const fn by(self) -> EntityId {
+        match self {
+            Self::Tree(view) | Self::Filter(view) | Self::Search(view) | Self::Health(view) => view,
+        }
+    }
+
+    /// Whether the two choose the same part, so that one takes the other's place.
+    fn is_same_part(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Tree(_), Self::Tree(_)) | (Self::Search(_), Self::Search(_)) => true,
+            _ => self == other,
+        }
+    }
 }
 
 /// The tracks chosen, and what they were chosen by and from.
@@ -145,7 +162,7 @@ impl Browse {
         let others = || {
             self.parts
                 .iter()
-                .filter(move |(part, _)| Some(*part) != except)
+                .filter(move |(part, _)| !except.is_some_and(|except| part.is_same_part(except)))
         };
         Scope {
             query: combine(others().map(|(_, choice)| match choice {
@@ -209,8 +226,21 @@ impl Browse {
         self.replace(part, files.map(Choice::Files), cx);
     }
 
+    /// Takes back what the views `gone` chose, and nothing that another chose. The view on
+    /// screen stays, except that a selection with nothing left to choose it gives way to the
+    /// playlist.
+    pub(crate) fn forget(&mut self, gone: &[EntityId], cx: &mut Context<Self>) {
+        let held = self.parts.len();
+        self.parts.retain(|(part, _)| !gone.contains(&part.by()));
+        if self.parts.len() != held {
+            self.choices += 1;
+            self.asked_from = None;
+            self.refresh(cx);
+        }
+    }
+
     fn replace(&mut self, part: Part, choice: Option<Choice>, cx: &mut Context<Self>) {
-        self.parts.retain(|(held, _)| *held != part);
+        self.parts.retain(|(held, _)| !held.is_same_part(part));
         if let Some(choice) = choice {
             self.parts.push((part, choice));
         }

@@ -1,6 +1,6 @@
 # aeri's window and keys
 
-The window is a tree of splits, tab stacks and widgets that `layout.toml` describes, and the keys are a table in `keys.toml`. Both sit in the directory of `config.toml` (`~/.config/aeri` on Linux and macOS unless `XDG_CONFIG_HOME` says otherwise). aeri writes each with its default the first time it starts, and after that only when you change something in aeri, changing only that and keeping your comments: edit them freely, and delete one to get the default back. Changes take effect at the next start.
+The window is a tree of splits, tab stacks and widgets that `layout.toml` describes, and the keys are a table in `keys.toml`. Both sit in the directory of `config.toml` (`~/.config/aeri` on Linux and macOS unless `XDG_CONFIG_HOME` says otherwise). aeri writes each with its default the first time it starts, and after that only when you change something in aeri, changing only that and keeping your comments: edit them freely, and delete one to get the default back. A change you make to a file takes effect at the next start, or for `layout.toml` when aeri next [saves to it](#what-aeri-saves-to-it).
 
 An application started from the Dock or Finder does not see variables set in a shell, so `aeri.app` may read other settings than `aeri-gui` started from a terminal does: `XDG_CONFIG_HOME` in your shell's profile does not reach it.
 
@@ -23,6 +23,12 @@ children = [
     { kind = "widget", widget = "playlist", settings = { columns = [{ title = "Title", format = "{title}" }] } },
 ]
 ```
+
+### What aeri saves to it
+
+Dragging a divider saves where you let it go: that split's `sizes` then holds its panes' sizes in pixels, which are still relative shares.
+
+If the file has changed since aeri read it, aeri does not write over it. It reads the file again, shows the layout that is in it, the window's size and title included, and says that your change was not saved; make it again if you still want it. If the file cannot be used, the window stays as it is and the error gives the line.
 
 ### The window
 
@@ -85,7 +91,7 @@ Every format is a [format](SCRIPTING.md), every key a field name or a `{…}` ex
 
 #### Adding a tab to an existing layout
 
-aeri never rewrites `layout.toml`, so a widget newer than the file has to be added by hand. Add a page to a `tabs` node, with a title in `titles` and the widget in `children`, at the same place in each. In the default layout the node is:
+aeri adds no widget to a `layout.toml` that is there, so one newer than the file has to be added by hand. Add a page to a `tabs` node, with a title in `titles` and the widget in `children`, at the same place in each. In the default layout the node is:
 
 ```toml
 { kind = "tabs", titles = ["Library", "Genres", "Queue", "Health"], children = [

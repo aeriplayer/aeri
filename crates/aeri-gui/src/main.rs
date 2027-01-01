@@ -28,10 +28,9 @@ mod widget;
 mod widgets;
 
 use std::io::Write as _;
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use aeri_player::{BringForward, Player, default_log};
+use aeri_player::{BringForward, ConfigFile, Player, default_log};
 use clap::Parser;
 use gpui_kit::{
     App, AppContext as _, Bounds, Entity, Pixels, Size, WindowBounds, WindowOptions, application,
@@ -45,7 +44,7 @@ use crate::launch::launch;
 use crate::load::Loaded;
 use crate::models::Models;
 use crate::opened::Opened;
-use crate::presentation::{error_title, window_title};
+use crate::presentation::error_title;
 use crate::shell::{Extent, Shell};
 use crate::startup::{Locations, Ready, chain, prepare, start};
 use crate::widgets::REGISTRY;
@@ -147,15 +146,11 @@ fn window_options(size: Size<Pixels>, cx: &App) -> WindowOptions {
     }
 }
 
-/// A window size in whole pixels, as large as 65535 can say.
-fn pixels(value: NonZeroU32) -> u16 {
-    u16::try_from(value.get()).unwrap_or(u16::MAX)
-}
-
 fn open_shell(ready: Ready, asked: Opened, urls: UnboundedReceiver<Vec<String>>, cx: &mut App) {
     let Ready {
         player,
         loaded,
+        layout,
         keymap,
         keys_path,
     } = ready;
@@ -185,7 +180,7 @@ fn open_shell(ready: Ready, asked: Opened, urls: UnboundedReceiver<Vec<String>>,
     if let Some(asked) = models.commands.listen() {
         come_forward(asked, models.error.clone(), cx);
     }
-    show_layout(loaded, &models, cx);
+    show_layout(loaded, layout, &models, cx);
     // What is opened while aeri runs.
     opened::follow(urls, models.commands.clone(), bring_forward, cx);
 }
@@ -222,40 +217,14 @@ fn bring_forward(cx: &mut App) {
     }
 }
 
-/// Opens the window that draws `loaded` over `models`.
-fn show_layout(loaded: Loaded, models: &Models, cx: &mut App) {
-    let extent = Extent {
-        width: pixels(loaded.window.width),
-        height: pixels(loaded.window.height),
-    };
+/// Opens the window that draws `loaded`, which `layout` holds, over `models`.
+fn show_layout(loaded: Loaded, layout: ConfigFile, models: &Models, cx: &mut App) {
+    let extent = Extent::of(&loaded.window);
     let models = models.clone();
     let commands = models.commands.clone();
     let opening = open_window(options(extent, cx), cx, move |window, cx| {
         tokens::follow_the_system(window).detach();
-        let root = loaded.root.build(&models, window, cx);
-        cx.new(|cx| {
-            let title = loaded.title;
-            let (playback, error) = (models.playback.clone(), models.error.clone());
-            let retitle = move |window: &mut gpui_kit::Window, cx: &mut App| {
-                window.set_window_title(&window_title(
-                    &title,
-                    playback.read(cx),
-                    error.read(cx).as_deref(),
-                ));
-            };
-            // The models notify only when they change, and nothing has yet.
-            retitle(window, cx);
-            let again = retitle.clone();
-            cx.observe_in(&models.playback, window, move |_, _, window, cx| {
-                again(window, cx);
-            })
-            .detach();
-            cx.observe_in(&models.error, window, move |_, _, window, cx| {
-                retitle(window, cx);
-            })
-            .detach();
-            Shell::new(root, extent, window, cx).with_menu_row(menu::row(cx))
-        })
+        cx.new(|cx| Shell::new(loaded, layout, &models, window, cx).with_menu_row(menu::row(cx)))
     });
     cx.spawn(async move |cx| {
         if let Err(error) = opening.await {
