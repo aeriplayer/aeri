@@ -212,6 +212,7 @@ impl Owner {
             state.running.crossfade_seconds = saved.values.crossfade_seconds;
             state.saved = saved.values;
             state.running.files_format = text;
+            state.running.convert = state.saved.convert.clone();
             state.problem = None;
         });
     }

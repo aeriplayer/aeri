@@ -75,7 +75,7 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
 /// for it.
 fn destination(file: &FileChange) -> Option<&Path> {
     match file.change() {
-        Change::Move { to } | Change::Copy { to } => Some(to),
+        Change::Move { to } | Change::Copy { to } | Change::Convert { to, .. } => Some(to),
         Change::Tags(_) | Change::FolderName { .. } => None,
     }
 }
@@ -84,7 +84,10 @@ fn destination(file: &FileChange) -> Option<&Path> {
 fn moves_to(file: &FileChange) -> Option<&Path> {
     match file.change() {
         Change::Move { to } => Some(to),
-        Change::Tags(_) | Change::Copy { .. } | Change::FolderName { .. } => None,
+        Change::Tags(_)
+        | Change::Copy { .. }
+        | Change::Convert { .. }
+        | Change::FolderName { .. } => None,
     }
 }
 
@@ -123,7 +126,10 @@ impl<'a> Plan<'a> {
             .iter()
             .filter_map(|file| match file.change() {
                 Change::FolderName { to, .. } => Some((file.path(), to.as_path())),
-                Change::Tags(_) | Change::Move { .. } | Change::Copy { .. } => None,
+                Change::Tags(_)
+                | Change::Move { .. }
+                | Change::Copy { .. }
+                | Change::Convert { .. } => None,
             })
             .collect();
         let holders: Vec<Option<usize>> = files
@@ -546,7 +552,7 @@ pub(super) fn duplicate(path: &Path, to: &Path) -> Result<(), ApplyError> {
 
 /// Makes the folders `to` needs and runs `put` with the path the file is to have, their symlinks
 /// resolved, as a scan would store it, and the folders made. They go again if it fails.
-fn in_new_folders<T>(
+pub(super) fn in_new_folders<T>(
     to: &Path,
     failed: impl Fn(io::Error) -> ApplyError,
     put: impl FnOnce(&Path, &[PathBuf]) -> Result<T, ApplyError>,

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use aeri_core::FileStamp;
 use rustix::io::Errno;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 
 use crate::write::check::{contents, rewrite, verify};
 use crate::write::{Normalization, WritableTags, WriteError};
@@ -68,6 +68,19 @@ pub(crate) fn temporary_copy(
         &fs_err::File::open(copy.path())?,
     )?;
     Ok(copy)
+}
+
+/// A temporary name in `folder`, made from `name`, with nothing at it: for a program that makes
+/// the file itself, with the permissions of any new file. Whatever is there is removed when the
+/// path is dropped.
+pub(crate) fn temporary_name(folder: &Path, name: &OsStr) -> io::Result<TempPath> {
+    let name = tempfile::Builder::new()
+        .prefix(&prefix(name))
+        .suffix(SUFFIX)
+        .tempfile_in(folder)?
+        .into_temp_path();
+    fs_err::remove_file(&name)?;
+    Ok(name)
 }
 
 /// Whether `name` is that of the copy a write works on.

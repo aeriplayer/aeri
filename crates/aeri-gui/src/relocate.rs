@@ -353,7 +353,9 @@ fn destination(changes: &ChangeSet, path: &Path) -> PathBuf {
         .iter()
         .filter(|file| file.path() == path)
         .find_map(|file| match file.change() {
-            Change::Move { to } | Change::Copy { to } => Some(to.clone()),
+            Change::Move { to } | Change::Copy { to } | Change::Convert { to, .. } => {
+                Some(to.clone())
+            }
             Change::Tags(_) | Change::FolderName { .. } => None,
         });
     let renamed = || {
@@ -365,7 +367,10 @@ fn destination(changes: &ChangeSet, path: &Path) -> PathBuf {
                     let rest = path.strip_prefix(file.path()).ok()?;
                     Some((file.path().components().count(), to.join(rest)))
                 }
-                Change::Tags(_) | Change::Move { .. } | Change::Copy { .. } => None,
+                Change::Tags(_)
+                | Change::Move { .. }
+                | Change::Copy { .. }
+                | Change::Convert { .. } => None,
             })
             // The new name of the deepest folder has those above it too.
             .max_by_key(|&(depth, _)| depth)

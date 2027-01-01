@@ -10,6 +10,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::convert::Conversion;
 use crate::fold::name_key;
 use crate::stamp::FileStamp;
 use crate::tags::{FieldName, Tags};
@@ -63,6 +64,27 @@ impl FileChange {
             path,
             stamp,
             change: Change::Copy { to },
+            along: false,
+        })
+    }
+
+    /// Makes a converted copy of the file at `path` at `to`, and leaves the original as it is.
+    ///
+    /// `None` when `to` equals `path`.
+    #[must_use]
+    pub fn converted(
+        path: PathBuf,
+        stamp: FileStamp,
+        to: PathBuf,
+        conversion: Conversion,
+    ) -> Option<Self> {
+        (path.as_os_str() != to.as_os_str()).then_some(Self {
+            path,
+            stamp,
+            change: Change::Convert {
+                to,
+                conversion: Box::new(conversion),
+            },
             along: false,
         })
     }
@@ -161,6 +183,14 @@ pub enum Change {
     Copy {
         /// The absolute path the copy is to have, name and all.
         to: PathBuf,
+    },
+    /// Makes a copy of the file in another format, by a program. The file itself stays as it
+    /// is.
+    Convert {
+        /// The absolute path the copy is to have, name and all.
+        to: PathBuf,
+        /// What the copy is made from and by.
+        conversion: Box<Conversion>,
     },
     /// Changes the case or Unicode form of a folder's name, on a disk that has one folder for
     /// both. Made by [`FileChange::folder_name`], and written before any [`Move`](Self::Move)
@@ -405,7 +435,10 @@ impl ChangeSet {
             .iter()
             .filter(|file| match file.change {
                 Change::FolderName { .. } => true,
-                Change::Tags(_) | Change::Move { .. } | Change::Copy { .. } => false,
+                Change::Tags(_)
+                | Change::Move { .. }
+                | Change::Copy { .. }
+                | Change::Convert { .. } => false,
             })
             .map(FileChange::path)
             .collect();
@@ -477,6 +510,11 @@ impl fmt::Display for ChangeSet {
                     fmt::Debug::fmt(to, f)?;
                     f.write_str("\n")?;
                 }
+                Change::Convert { to, conversion } => {
+                    f.write_str("  → ")?;
+                    fmt::Debug::fmt(to, f)?;
+                    writeln!(f, ", converted to {}", conversion.converter.codec().name())?;
+                }
             }
         }
         for file in &self.staying {
@@ -532,6 +570,8 @@ mod tests {
 
     use proptest::prelude::*;
 
+    use crate::convert::Converter;
+
     use super::*;
 
     const STAMP: FileStamp = FileStamp {
@@ -558,7 +598,10 @@ mod tests {
     fn tag_change(file: &FileChange) -> &TagChange {
         match file.change() {
             Change::Tags(tags) => tags,
-            Change::Move { .. } | Change::Copy { .. } | Change::FolderName { .. } => {
+            Change::Move { .. }
+            | Change::Copy { .. }
+            | Change::Convert { .. }
+            | Change::FolderName { .. } => {
                 panic!("{file:?} moves")
             }
         }
@@ -902,6 +945,26 @@ mod tests {
         assert_eq!(
             ChangeSet::new([file]).expect("one path").to_string(),
             "\"/m/a\"\n  → \"/n/a\"\n"
+        );
+    }
+
+    #[test]
+    fn a_converted_copy_is_another_path_for_the_same_file() {
+        let command = ["enc", "{in}", "{out}"].map(str::to_owned);
+        let conversion = Conversion {
+            tags: iter::empty::<(FieldName, Arc<str>)>().collect(),
+            length: Duration::ZERO,
+            sound: None,
+            converter: Arc::new(Converter::new("mp3", &command).expect("a command")),
+        };
+        let converted =
+            |to: &str| FileChange::converted("/m/a".into(), STAMP, to.into(), conversion.clone());
+        assert_eq!(converted("/m/a"), None);
+        let file = converted("/n/a").expect("another path");
+
+        assert_eq!(
+            ChangeSet::new([file]).expect("one path").to_string(),
+            "\"/m/a\"\n  → \"/n/a\", converted to MP3\n"
         );
     }
 

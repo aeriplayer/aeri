@@ -1,10 +1,14 @@
-//! Where renaming or moving puts each file, by a format.
+//! Where renaming, moving, copying or converting puts each file, by a format.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{self, Path, PathBuf};
+use std::sync::Arc;
 
-use aeri_core::{Change, ChangeSet, FileChange, FolderNote};
+use aeri_core::{
+    AudioProperties, Change, ChangeSet, Codec, Conversion, Converter, FileChange, FolderNote,
+    Source, StreamSpec, Track,
+};
 use aeri_library::{Snapshot, resolved};
 use aeri_script::{EmptyName, Format};
 
@@ -30,6 +34,14 @@ pub enum FileAction {
     Copy {
         /// The folder.
         to: PathBuf,
+    },
+    /// A converted copy of each file goes to its whole path under a folder, and the original
+    /// stays as it is. `{codec}` and the extension are those of the copy.
+    Convert {
+        /// The folder.
+        to: PathBuf,
+        /// The program that makes the copies.
+        converter: Arc<Converter>,
     },
 }
 
@@ -65,6 +77,17 @@ pub enum PlaceError {
     /// The format leaves a name empty.
     #[error("{0}; fill in the missing tags, or change the format")]
     Empty(#[from] EmptyName),
+    /// A conversion would copy the file unchanged, being lossy or already in the profile's
+    /// format, which aeri cannot do yet.
+    #[error(
+        "it is {}, so it would be copied unchanged, not converted, which aeri cannot \
+         do yet; leave it out of the query",
+        .0.name()
+    )]
+    CopiedUnchanged(Codec),
+    /// The file states no length, so a converted copy could not be checked against it.
+    #[error("it states no length, so a copy of it could not be checked")]
+    UnknownLength,
     /// The file is in no library folder, and no other folder was given.
     #[error("it is in no library folder; give the folder to move it to")]
     OutsideLibrary,
@@ -93,9 +116,9 @@ fn plan_on(
     one_folder: OneFolder<'_>,
 ) -> io::Result<Result<FilePlan, UnplannableError>> {
     let given = match action {
-        FileAction::Move { to: Some(to) } | FileAction::Copy { to } => {
-            Some(resolved(&path::absolute(to)?))
-        }
+        FileAction::Move { to: Some(to) }
+        | FileAction::Copy { to }
+        | FileAction::Convert { to, .. } => Some(resolved(&path::absolute(to)?)),
         FileAction::Move { to: None } | FileAction::Rename => None,
     };
     let base_of = |path: &Path| {
@@ -107,6 +130,7 @@ fn plan_on(
     let mut seen = HashSet::new();
     let mut renames = Vec::new();
     let mut intents = BTreeMap::new();
+    let mut conversions = BTreeMap::new();
     let mut unplaced = Vec::new();
     let mut unplannable = Vec::new();
     for path in paths {
@@ -128,15 +152,25 @@ fn plan_on(
                     reason: error.into(),
                 }),
             },
-            FileAction::Move { .. } | FileAction::Copy { .. } => {
-                let destination =
+            FileAction::Move { .. } | FileAction::Copy { .. } | FileAction::Convert { .. } => {
+                let mut destination = |track: &Track| {
                     base_of(&path)
                         .ok_or(PlaceError::OutsideLibrary)
                         .and_then(|base| {
                             let relative = format.render_path(track)?;
                             let (to, wanted) = spelling.destination(&base, &relative);
                             Ok(Intent { stamp, to, wanted })
-                        });
+                        })
+                };
+                let destination = match action {
+                    FileAction::Convert { converter, .. } => converted(track, &path, converter)
+                        .and_then(|(copy, conversion)| {
+                            let intent = destination(&copy)?;
+                            conversions.insert(path.clone(), conversion);
+                            Ok(intent)
+                        }),
+                    _ => destination(track),
+                };
                 match destination {
                     Ok(intent) => {
                         intents.insert(path, intent);
@@ -164,11 +198,56 @@ fn plan_on(
                 .filter_map(|(from, intent)| FileChange::copied(from, intent.stamp, intent.to));
             ChangeSet::new(copies).expect("each path once")
         }
+        FileAction::Convert { .. } => {
+            settle_new_folders(&mut intents, base_of, one_folder);
+            let copies = intents.into_iter().filter_map(|(from, intent)| {
+                let conversion = conversions.remove(&from)?;
+                FileChange::converted(from, intent.stamp, intent.to, conversion)
+            });
+            ChangeSet::new(copies).expect("each path once")
+        }
     };
     Ok(Ok(FilePlan {
         changes,
         unplaced: unplaced.into(),
     }))
+}
+
+/// The converted copy `converter` makes of `track`, as a format is to name it, and what it
+/// takes to make it. The copy has the original's tags and length; how it is encoded is known
+/// only once it is made.
+fn converted(
+    track: &Track,
+    path: &Path,
+    converter: &Arc<Converter>,
+) -> Result<(Track, Conversion), PlaceError> {
+    let codec = converter.codec();
+    if let Some(original) = track.properties.codec
+        && (original.is_lossy() || original == codec)
+    {
+        return Err(PlaceError::CopiedUnchanged(original));
+    }
+    let length = track.properties.duration.ok_or(PlaceError::UnknownLength)?;
+    let mut copy = track.clone();
+    copy.source = Source::File(path.with_extension(converter.extension()));
+    copy.properties = AudioProperties::default();
+    copy.properties.codec = Some(codec);
+    copy.properties.duration = Some(length);
+    let sound = track
+        .properties
+        .sample_rate
+        .zip(track.properties.channels)
+        .map(|(sample_rate, channels)| StreamSpec {
+            sample_rate,
+            channels,
+        });
+    let conversion = Conversion {
+        tags: track.tags.clone(),
+        length,
+        sound,
+        converter: Arc::clone(converter),
+    };
+    Ok((copy, conversion))
 }
 
 /// The chosen changes of `changes` except those of `left_out`, with what goes along with them
@@ -181,7 +260,7 @@ pub(crate) fn leave_out(
     let left_out: HashSet<PathBuf> = left_out.into_iter().collect();
     // A copy takes nothing along, so there is nothing to plan again.
     let copies = changes.files().iter().any(|file| match file.change() {
-        Change::Copy { .. } => true,
+        Change::Copy { .. } | Change::Convert { .. } => true,
         Change::Tags(_) | Change::Move { .. } | Change::FolderName { .. } => false,
     });
     if copies {

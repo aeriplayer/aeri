@@ -1,6 +1,6 @@
 //! The settings file, `config.toml`: what the user can change about aeri without
-//! rebuilding it: the fallback table of the script language, the format that names files, and
-//! how playback fades and crossfades.
+//! rebuilding it: the fallback table of the script language, the format that names files, how
+//! playback fades and crossfades, and the programs that convert.
 //!
 //! The file is created with the defaults in full, and after that changed only as the user changes
 //! a setting in aeri (see [`ConfigFile`]). A section missing from it
@@ -18,14 +18,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use aeri_core::ConverterError;
 use aeri_script::{Fallbacks, Format};
 use serde::Deserialize;
 use toml::Spanned;
 
 use crate::config_file::{ConfigFile, ConfigFileError};
 
+mod convert;
 mod owner;
 
+pub use convert::ConvertSettings;
 pub(crate) use owner::SettingsThread;
 
 /// Where a file goes when the user gives no format.
@@ -49,6 +52,8 @@ pub struct Settings {
     pub crossfade_seconds: u8,
     /// `format` in `[files]`: where a renamed, moved or copied file goes.
     pub files_format: String,
+    /// `[convert]`: the profiles, each a program that converts.
+    pub convert: ConvertSettings,
     /// `[fallbacks]`: each name and its chain, spelled as the user wrote them.
     pub fallbacks: BTreeMap<String, Vec<String>>,
 }
@@ -77,6 +82,7 @@ impl Default for Settings {
             fade_ms: DEFAULT_FADE_MS,
             crossfade_seconds: 0,
             files_format: DEFAULT_FILES_FORMAT.to_owned(),
+            convert: ConvertSettings::default(),
             fallbacks: Fallbacks::defaults().entries().collect(),
         }
     }
@@ -192,6 +198,32 @@ pub enum SettingsError {
         message: String,
     },
 
+    /// `profile` in `[convert]` names no profile.
+    #[error(
+        "{}:{line}: there is no profile {name:?}; name one of the profiles in \
+         `[convert.profiles]`",
+        path.display()
+    )]
+    NoProfile {
+        /// The settings file.
+        path: PathBuf,
+        /// The line, from 1, that names it.
+        line: usize,
+        /// The name.
+        name: String,
+    },
+
+    /// A profile's command or extension cannot convert.
+    #[error("{}:{line}: {source}; fix the file", path.display())]
+    Converter {
+        /// The settings file.
+        path: PathBuf,
+        /// The line, from 1, that the problem is on.
+        line: usize,
+        /// What is wrong.
+        source: ConverterError,
+    },
+
     /// A fallback has an empty name.
     #[error(
         "{}:{line}: a fallback needs a field name, and so does each field in its list; fix the \
@@ -212,6 +244,7 @@ struct File {
     /// `None` when the file has no such section, which is not the same as an empty one.
     fallbacks: Option<Entries>,
     files: Option<Files>,
+    convert: Option<convert::Section>,
     #[serde(default)]
     playback: Playback,
 }
@@ -322,6 +355,21 @@ fn parse(path: &Path, text: &str) -> Result<Parsed, SettingsError> {
         }
         None => (default_format(&fallbacks), DEFAULT_FILES_FORMAT.to_owned()),
     };
+    let convert = match file.convert {
+        Some(section) => section.parse().map_err(|problem| match problem {
+            convert::Problem::NoProfile(name) => SettingsError::NoProfile {
+                path: path.to_owned(),
+                line: line(name.span()),
+                name: name.into_inner(),
+            },
+            convert::Problem::Converter(source, span) => SettingsError::Converter {
+                path: path.to_owned(),
+                line: line(span),
+                source,
+            },
+        })?,
+        None => ConvertSettings::default(),
+    };
     Ok(Parsed {
         fallbacks,
         files,
@@ -329,6 +377,7 @@ fn parse(path: &Path, text: &str) -> Result<Parsed, SettingsError> {
             fade_ms,
             crossfade_seconds,
             files_format,
+            convert,
             fallbacks: fallbacks_written,
         },
     })
@@ -376,6 +425,7 @@ fn default_text() -> String {
          [files]\n",
     );
     let _ = writeln!(text, "format = '{DEFAULT_FILES_FORMAT}'");
+    convert::write_default(&mut text);
     text.push_str(
         "\n# How long, in milliseconds, pause, resume, stop, seek and skip take to fade: 0 to 150,\n\
          # where 0 cuts. And how long, in seconds, a track that ends by itself overlaps the next:\n\

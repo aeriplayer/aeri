@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{PlaybackState, Printable, Tally, Track, Transport, Volume};
+use aeri_core::{PlaybackState, Printable, StreamSpec, Tally, Track, Transport, Volume};
 use aeri_player::{
     Album, AlbumBy, AlbumField, ApplyError, BackupCopy, CopyReason, Finding, FindingKind, Item,
-    Normalization, PlaybackOrder, PlayerState, RemoteStatus, Restored, UnmeasuredError, Unplaced,
-    place,
+    Normalization, PlaceError, PlaybackOrder, PlayerState, RemoteStatus, Restored, StreamChange,
+    UnmeasuredError, Unplaced, place,
 };
 use aeri_script::Format;
 
@@ -448,20 +448,66 @@ pub(crate) fn left_out(path: &Path) -> String {
     format!("left out {}", Quoted(path))
 }
 
-/// A file the format gives no destination, and why.
-pub(crate) fn unplaced(unplaced: &Unplaced) -> String {
-    format!(
-        "no destination for {}: {}",
-        Quoted(&unplaced.path),
-        unplaced.reason
+/// Whether the file itself is why a conversion has no copy of it to place.
+fn refused_as_source(reason: PlaceError) -> bool {
+    matches!(
+        reason,
+        PlaceError::CopiedUnchanged(_) | PlaceError::UnknownLength
     )
 }
 
-/// Why nothing moved when some files have no destination.
-pub(crate) fn nothing_moved_without(files: usize) -> String {
+/// A file with no destination, or that cannot be converted, and why.
+pub(crate) fn unplaced(unplaced: &Unplaced) -> String {
+    let what = if refused_as_source(unplaced.reason) {
+        "cannot convert"
+    } else {
+        "no destination for"
+    };
+    format!("{what} {}: {}", Quoted(&unplaced.path), unplaced.reason)
+}
+
+/// Why nothing was written when some files have no destination, or cannot be converted.
+pub(crate) fn nothing_moved_without(unplaced: &[Unplaced]) -> String {
+    let files = counted_files(unplaced.len());
+    if unplaced
+        .iter()
+        .all(|unplaced| refused_as_source(unplaced.reason))
+    {
+        format!("cannot convert {files}; nothing was written")
+    } else {
+        format!("no destination for {files}; nothing was written")
+    }
+}
+
+/// A file that was not converted, and why.
+pub(crate) fn unconverted(path: &Path, error: &ApplyError) -> String {
     format!(
-        "no destination for {}; nothing was written",
-        counted_files(files)
+        "not converted: {}: {}",
+        Quoted(path),
+        Printable(&causes(error))
+    )
+}
+
+/// Why a conversion ends in failure once the rest of it is done.
+pub(crate) fn not_converted(files: usize) -> String {
+    format!("{} could not be converted", counted_files(files))
+}
+
+/// A converted copy whose sample rate or channels are not the original's.
+pub(crate) fn stream_change(path: &Path, change: StreamChange) -> String {
+    let StreamChange { from, to, .. } = change;
+    let shape = |spec: StreamSpec| {
+        let channels = match spec.channels.get() {
+            1 => "1 channel".to_owned(),
+            count => format!("{count} channels"),
+        };
+        format!("{} Hz, {channels}", spec.sample_rate.get())
+    };
+    format!(
+        "the copy of {} has {}; the original has {}",
+        Quoted(path),
+        shape(to),
+        shape(from)
     )
 }
 

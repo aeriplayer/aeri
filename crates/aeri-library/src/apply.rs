@@ -22,12 +22,14 @@ use std::io;
 use std::iter;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use aeri_core::{
-    Change, ChangeSet, FileChange, FileStamp, JobKind, StayReason, StayingFile, Stopper, TagChange,
-    caught,
+    Change, ChangeSet, Codec, Conversion, FileChange, FileStamp, JobKind, StayReason, StayingFile,
+    Stopper, StreamSpec, TagChange, caught,
 };
 use rustix::fs::{Access, access};
 use rustix::io::Errno;
@@ -45,6 +47,7 @@ use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, st
 #[cfg(test)]
 mod tests;
 
+mod convert;
 mod copy;
 mod relocate;
 
@@ -95,6 +98,9 @@ pub struct Checked {
 /// How far a write got. A folder the change set lists as emptied is removed once its files have
 /// gone and it holds nothing else.
 ///
+/// A conversion that fails does not stop the write: it changes nothing, and no other file
+/// depends on it.
+///
 /// Files are written in the change set's order, except that a move whose destination another move
 /// of the set leaves comes after it. Those written come first, then the one that failed, then
 /// those not attempted.
@@ -105,6 +111,8 @@ pub struct ApplyReport {
     pub applied: Box<[Applied]>,
     /// The file the write stopped at, when one failed.
     pub failed: Option<Failed>,
+    /// The conversions that failed, each without stopping the write.
+    pub unconverted: Box<[Failed]>,
     /// The files after those, which are as they were. Empty unless the write stopped at a file
     /// that failed, or, with `failed` unset, because it was asked to stop.
     pub not_attempted: Box<[PathBuf]>,
@@ -118,6 +126,19 @@ pub struct Applied {
     pub path: PathBuf,
     /// What the write changed beside the tags.
     pub normalizations: Box<[Normalization]>,
+    /// How a converted copy's sample rate or channels differ from the original's. `None` for
+    /// one that has the same, and for any other change.
+    pub stream_change: Option<StreamChange>,
+}
+
+/// A converted copy whose sample rate or channels are not the original's, which differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StreamChange {
+    /// The original's.
+    pub from: StreamSpec,
+    /// The copy's.
+    pub to: StreamSpec,
 }
 
 /// The file a write stopped at.
@@ -281,6 +302,75 @@ pub enum ApplyError {
         source: io::Error,
     },
 
+    /// The program that converts is neither on the `PATH` nor where aeri also looks.
+    #[error(
+        "cannot find the program {program:?}; install it, or give its full path or another \
+         command in the `[convert]` section of config.toml"
+    )]
+    NoProgram {
+        /// The program, as the profile names it.
+        program: Box<str>,
+    },
+
+    /// The program could not be run.
+    #[error("cannot run {program:?} on {}", .path.display())]
+    Run {
+        /// The original.
+        path: PathBuf,
+        /// The program.
+        program: Box<str>,
+        /// What the system reported.
+        source: io::Error,
+    },
+
+    /// The program failed. There is no copy.
+    #[error(
+        "{program:?} failed on {} ({status}){}{said}",
+        .path.display(),
+        if .said.is_empty() { "" } else { ": " }
+    )]
+    Program {
+        /// The original.
+        path: PathBuf,
+        /// The program.
+        program: Box<str>,
+        /// How it ended.
+        status: ExitStatus,
+        /// The last of what it printed.
+        said: Box<str>,
+    },
+
+    /// The program ended well, and what it made is not the copy. There is no copy.
+    #[error("the copy {program:?} made of {} {fault}", .path.display())]
+    Unusable {
+        /// The original.
+        path: PathBuf,
+        /// The program.
+        program: Box<str>,
+        /// What is wrong with it.
+        fault: CopyFault,
+    },
+
+    /// The copy the program made cannot be given the tags. There is no copy.
+    #[error("cannot tag the converted copy of {}", .path.display())]
+    Tagging {
+        /// The original.
+        path: PathBuf,
+        /// Why.
+        source: Box<WriteError>,
+    },
+
+    /// The system refused to put the converted copy in its place.
+    #[error("cannot convert {} to {}", .path.display(), .to.display())]
+    Convert {
+        /// The original.
+        path: PathBuf,
+        /// The destination.
+        to: PathBuf,
+        /// What the system reported.
+        source: io::Error,
+    },
+
     /// The file moved, and the library could not record it.
     #[error(
         "{} is now at {}, but the library did not record it; scan the folder, or run \
@@ -325,6 +415,40 @@ pub enum ApplyError {
         path: PathBuf,
         /// What the panic said.
         reason: Box<str>,
+    },
+}
+
+/// What is wrong with a file a program made.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CopyFault {
+    /// There is no file at the path the program was given.
+    #[error("is not there; the command has to write to `{{out}}`")]
+    Missing,
+
+    /// aeri cannot read it.
+    #[error("cannot be read: {0}")]
+    Unreadable(Box<str>),
+
+    /// It is not in the profile's format.
+    #[error("is {} and not {}; change the command or the profile's extension", .found.name(), .wanted.name())]
+    Format {
+        /// The format it is in.
+        found: Codec,
+        /// The profile's.
+        wanted: Codec,
+    },
+
+    /// It is not as long as the original.
+    #[error(
+        "is {:.1} seconds long and the original {:.1}; it was cut short, or something was added",
+        .found.as_secs_f64(), .wanted.as_secs_f64()
+    )]
+    Length {
+        /// Its length; zero when it states none.
+        found: Duration,
+        /// The original's.
+        wanted: Duration,
     },
 }
 
@@ -500,6 +624,11 @@ fn check_all(
                 prepare_transfer(&plan, index, file, way, &mut seen)?;
                 Ok(Box::default())
             }
+            Change::Convert { to, conversion } => {
+                let way = (file.path(), to.as_path());
+                prepare_transfer(&plan, index, file, way, &mut seen)?;
+                convert::check(conversion).map(|ready| ready.normalizations())
+            }
             Change::FolderName { to, tracks } => {
                 let to = in_folder(to, |parent| plan.before_renames(parent));
                 prepare_folder(&plan, file.path(), &to, tracks)?;
@@ -510,7 +639,10 @@ fn check_all(
             path: file.path().to_owned(),
             other_links: match file.change() {
                 Change::Tags(_) => other_links(file.path()),
-                Change::Move { .. } | Change::Copy { .. } | Change::FolderName { .. } => 0,
+                Change::Move { .. }
+                | Change::Copy { .. }
+                | Change::Convert { .. }
+                | Change::FolderName { .. } => 0,
             },
             result,
         });
@@ -585,6 +717,7 @@ fn apply_all(
     let mut unpublished = false;
     let mut applied = Vec::new();
     let mut failed = None;
+    let mut unconverted = Vec::new();
     let mut files = plan
         .order
         .iter()
@@ -593,19 +726,10 @@ fn apply_all(
         && let Some((index, file)) = files.next()
     {
         let path = file.path().to_owned();
+        let mut stream_change = None;
         let written = match file.change() {
             Change::Tags(change) => {
-                // Only the staging is caught: it has all the parsing, and a panic in it cannot
-                // have replaced the file.
-                as_this_files_error(file.path(), || {
-                    let tags = prepare(file, change, &mut seen)?;
-                    Ok(stage(file.path(), file.stamp(), &tags)?)
-                })
-                .and_then(|staged| Ok(staged.commit()?))
-                .map(|written| {
-                    read_back(&path, written.stamp, &mut interner, &mut rewrites);
-                    written.normalizations
-                })
+                write_tags(file, change, &mut seen, (&mut interner, &mut rewrites))
             }
             Change::Move { to } => {
                 // The owner takes a track's tags from the snapshot by its path, which must not
@@ -630,19 +754,16 @@ fn apply_all(
                     .and_then(|()| relocate::duplicate(&path, to))
                     .map(|()| Box::default())
             }
+            Change::Convert { to, conversion } => {
+                convert_file(&plan, index, file, (to, conversion), &mut seen).map(
+                    |(normalizations, change)| {
+                        stream_change = change;
+                        normalizations
+                    },
+                )
+            }
             Change::FolderName { to, tracks } => {
-                let current = in_folder(&path, |parent| plan.after_renames(parent));
-                prepare_folder(&plan, &current, to, tracks)
-                    .and_then(|()| relocate::rename_folder(&current, to))
-                    .and_then(|(was, now)| {
-                        unpublished |= store_folder(was, now, writer)?;
-                        // A file may next move from a path only this change made.
-                        if unpublished {
-                            publish_moves(writer);
-                            unpublished = false;
-                        }
-                        Ok(Box::default())
-                    })
+                change_folder(&plan, &path, (to, tracks), &mut unpublished, writer)
             }
         };
         match written {
@@ -650,7 +771,13 @@ fn apply_all(
                 applied.push(Applied {
                     path,
                     normalizations,
+                    stream_change,
                 });
+                running.advance(1);
+            }
+            // A conversion reads its original and no more, so the others can still be made.
+            Err(error) if matches!(file.change(), Change::Convert { .. }) => {
+                unconverted.push(Failed { path, error });
                 running.advance(1);
             }
             Err(error) => {
@@ -668,6 +795,7 @@ fn apply_all(
     let report = ApplyReport {
         applied: applied.into(),
         failed,
+        unconverted: unconverted.into(),
         not_attempted: files.map(|(_, file)| file.path().to_owned()).collect(),
     };
     if let Err(report) = reply.send(report) {
@@ -676,6 +804,61 @@ fn apply_all(
             "a write of a change set was abandoned"
         );
     }
+}
+
+/// Gives the file its new tags, and reads it back for the library.
+fn write_tags<'a>(
+    file: &'a FileChange,
+    change: &TagChange,
+    seen: &mut Seen<'a>,
+    (interner, rewrites): (&mut Interner, &mut Vec<Rewrite>),
+) -> Result<Box<[Normalization]>, ApplyError> {
+    // Only the staging is caught: it has all the parsing, and a panic in it cannot have replaced
+    // the file.
+    let staged = as_this_files_error(file.path(), || {
+        let tags = prepare(file, change, seen)?;
+        Ok(stage(file.path(), file.stamp(), &tags)?)
+    })?;
+    let written = staged.commit()?;
+    read_back(file.path(), written.stamp, interner, rewrites);
+    Ok(written.normalizations)
+}
+
+/// Gives the folder the change set names `path` the name `to` ends in, and has the library
+/// record and publish it.
+fn change_folder(
+    plan: &Plan<'_>,
+    path: &Path,
+    (to, tracks): (&Path, &[PathBuf]),
+    unpublished: &mut bool,
+    writer: &mpsc::UnboundedSender<library::Job>,
+) -> Result<Box<[Normalization]>, ApplyError> {
+    let current = in_folder(path, |parent| plan.after_renames(parent));
+    prepare_folder(plan, &current, to, tracks)?;
+    let (was, now) = relocate::rename_folder(&current, to)?;
+    *unpublished |= store_folder(was, now, writer)?;
+    // A file may next move from a path only this change made.
+    if *unpublished {
+        publish_moves(writer);
+        *unpublished = false;
+    }
+    Ok(Box::default())
+}
+
+/// Makes the converted copy of the file at `index` at `to`.
+fn convert_file<'a>(
+    plan: &Plan<'_>,
+    index: usize,
+    file: &'a FileChange,
+    (to, conversion): (&Path, &Conversion),
+    seen: &mut Seen<'a>,
+) -> Result<(Box<[Normalization]>, Option<StreamChange>), ApplyError> {
+    let ready = as_this_files_error(file.path(), || {
+        prepare_transfer(plan, index, file, (file.path(), to), seen)?;
+        convert::check(conversion)
+    })?;
+    let stream_change = ready.perform(file.path(), file.stamp(), to)?;
+    Ok((ready.normalizations(), stream_change))
 }
 
 /// [`store_move`], for the file `performed` says has moved from `from`, where its stamp was
@@ -869,7 +1052,7 @@ fn prepare_transfer<'a>(
     }
     // A destination that a write has already freed reads as free; only a check finds it held.
     let transfer = match file.change() {
-        Change::Copy { .. } => Transfer::Copy,
+        Change::Copy { .. } | Change::Convert { .. } => Transfer::Copy,
         Change::Move { .. } | Change::Tags(_) | Change::FolderName { .. } => Transfer::Move {
             freed: plan.holder(index).is_some(),
         },

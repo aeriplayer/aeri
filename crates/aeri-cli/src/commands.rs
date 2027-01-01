@@ -1,5 +1,5 @@
-//! The commands that read or change the library and play nothing: `scan`, `tag`, `replaygain`,
-//! `health`, `reconnect`, `import`, `export`, and reading the paths `play` is given.
+//! The commands that read or change the library and play nothing: `scan`, `tag`, `convert`,
+//! `replaygain`, `health`, `reconnect`, `import`, `export`, and reading the paths `play` is given.
 
 use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
@@ -182,6 +182,23 @@ pub(crate) async fn tag(
     review(player, changes, write, skip_unwritable).await
 }
 
+/// Shows where the converted copies of the tracks the query matches would go, with the profile
+/// `profile` or the default one, and goes on as [`relocate`] does.
+pub(crate) async fn convert(
+    player: &aeri_player::Player,
+    files: Files,
+    to: PathBuf,
+    profile: Option<&str>,
+) -> Result<()> {
+    let settings = player.settings().borrow().running.convert.clone();
+    let Some(converter) = settings.converter(profile) else {
+        let name = profile.unwrap_or_else(|| settings.default_profile());
+        let known: Vec<&str> = settings.profiles().collect();
+        bail!("there is no profile named {name:?}; there are {known:?}");
+    };
+    relocate(player, files, FileAction::Convert { to, converter }).await
+}
+
 /// Shows where `action` would put the files of the tracks the query matches, checks each
 /// move or copy, and with `--write` makes them, as [`review`] does. One track with no
 /// destination stops them all.
@@ -213,7 +230,7 @@ pub(crate) async fn relocate(
         for unplaced in &plan.unplaced {
             writeln!(io::stderr(), "{}", output::unplaced(unplaced))?;
         }
-        bail!(output::nothing_moved_without(plan.unplaced.len()));
+        bail!(output::nothing_moved_without(&plan.unplaced));
     }
     review(player, plan.changes, write, false).await
 }
@@ -332,14 +349,30 @@ async fn review(
     let writable = Arc::new(writable);
     let report = player.apply(Arc::clone(&writable)).await?;
     let tally = writable.tally_of(report.applied.iter().map(|file| &*file.path));
-    let said = writeln!(io::stdout(), "{}", output::wrote(tally));
-    // A closed stdout must not hide where a write stopped.
+    let mut said = writeln!(io::stdout(), "{}", output::wrote(tally));
+    for applied in &report.applied {
+        if let Some(change) = applied.stream_change {
+            let line = output::stream_change(&applied.path, change);
+            said = said.and_then(|()| writeln!(io::stdout(), "{line}"));
+        }
+    }
+    for failed in &report.unconverted {
+        writeln!(
+            io::stderr(),
+            "{}",
+            output::unconverted(&failed.path, &failed.error)
+        )?;
+    }
+    // A closed stdout must not hide what was not converted, or where a write stopped.
     if let Some(failed) = report.failed {
         bail!(output::Escaped(output::stopped(
             &failed.path,
             &failed.error,
             &report.not_attempted
         )));
+    }
+    if !report.unconverted.is_empty() {
+        bail!(output::not_converted(report.unconverted.len()));
     }
     Ok(said?)
 }

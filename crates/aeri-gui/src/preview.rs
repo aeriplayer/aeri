@@ -52,6 +52,7 @@ pub(crate) enum Action {
     Rename,
     Move,
     Copy,
+    Convert,
 }
 
 impl Action {
@@ -62,6 +63,7 @@ impl Action {
             Self::Rename => ("Rename", "renamed"),
             Self::Move => ("Move", "moved"),
             Self::Copy => ("Copy", "copied"),
+            Self::Convert => ("Convert", "converted"),
         }
     }
 }
@@ -72,6 +74,7 @@ impl From<&FileAction> for Action {
             FileAction::Rename => Self::Rename,
             FileAction::Move { .. } => Self::Move,
             FileAction::Copy { .. } => Self::Copy,
+            FileAction::Convert { .. } => Self::Convert,
         }
     }
 }
@@ -606,6 +609,7 @@ fn title(action: Action, tally: Tally, unplaced: usize) -> String {
         Action::Rename => format!("Preview rename of {what}"),
         Action::Move => format!("Preview move of {what}"),
         Action::Copy => format!("Preview copy of {what}"),
+        Action::Convert => format!("Preview conversion of {what}"),
     }
 }
 
@@ -739,7 +743,10 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
     let path = Row::File(one_line(&file.path().display().to_string()).into());
     let rows: Vec<Row> = match file.change() {
         Change::Tags(change) => field_rows(change).collect(),
-        Change::Move { to } | Change::Copy { to } | Change::FolderName { to, .. } => {
+        Change::Move { to }
+        | Change::Copy { to }
+        | Change::Convert { to, .. }
+        | Change::FolderName { to, .. } => {
             vec![Row::To(one_line(&to.display().to_string()).into())]
         }
     };
