@@ -1561,6 +1561,34 @@ mod tests {
     }
 
     #[test]
+    fn folders_prints_each_library_folder_on_a_line_of_its_own() {
+        let world = World::new();
+        assert_eq!(world.stdout(&["folders"]), "");
+        let music = world.music();
+        for folder in ["jazz", "rock/live"] {
+            fs_err::create_dir_all(music.join(folder)).expect("the folder is made");
+            world.stdout(&["scan", music.join(folder).to_str().expect("UTF-8")]);
+        }
+
+        assert_eq!(
+            world.stdout(&["folders"]),
+            format!("{0}/jazz\n{0}/rock/live\n", music.display())
+        );
+
+        world.stdout(&["scan", music.to_str().expect("UTF-8")]);
+        assert_eq!(world.stdout(&["folders"]), format!("{}\n", music.display()));
+    }
+
+    #[test]
+    fn help_describes_the_folders_command() {
+        let output = aeri(&["folders", "--help"]);
+
+        assert!(output.status.success());
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains("library folders"), "{help}");
+    }
+
+    #[test]
     fn a_move_starts_at_the_library_folder_and_is_made_only_with_write() {
         let (world, [flac, _]) = loose();
 

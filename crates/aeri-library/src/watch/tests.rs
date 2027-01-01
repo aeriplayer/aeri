@@ -3,6 +3,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use aeri_core::JobKind;
 use notify::event::{AccessKind, CreateKind, Flag, ModifyKind};
 use notify::{Event, EventKind};
 use tempfile::TempDir;
@@ -11,6 +12,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::Library;
+use crate::LibraryEvent;
 use crate::scan::ScanReport;
 use crate::snapshot::Snapshot;
 use crate::testing::silent;
@@ -370,6 +372,49 @@ async fn a_root_the_database_remembers_is_watched_after_a_restart() {
     let path = world.put("no-tags.flac", "after.flac");
 
     world.has(&path).await;
+}
+
+#[tokio::test]
+async fn a_change_under_a_replaced_folder_is_followed_by_one_rescan() {
+    let directory = tempfile::tempdir().expect("the temporary directory is created");
+    let (events, mut heard) = unbounded_channel();
+    let library = Library::open_quiet(&World::database_in(&directory), QUIET_FOR_TESTS, events)
+        .expect("the library opens");
+    fs_err::create_dir_all(directory.path().join("music/album")).expect("the folders are made");
+    let world = World { directory, library };
+    world
+        .library
+        .scan(world.music().join("album"))
+        .await
+        .expect("the folder is scanned");
+    world.scan().await;
+    // Long enough for any rescan that the scans themselves set off.
+    tokio::time::sleep(QUIET_FOR_TESTS * 10).await;
+    while heard.try_recv().is_ok() {}
+
+    // Moved in whole, so that there is one change.
+    let outside = world.directory.path().join("new.flac");
+    fs_err::copy(fixture("no-tags.flac"), &outside).expect("the fixture is copied");
+    let path = world.music().join("album/new.flac");
+    fs_err::rename(&outside, &path).expect("the file is moved in");
+
+    world.has(&path).await;
+    // Long enough for a second rescan, had there been one to do.
+    tokio::time::sleep(QUIET_FOR_TESTS * 10).await;
+    let mut rescans: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+        .filter_map(|event| match event {
+            LibraryEvent::JobRunning(job) => Some((job.id, job.kind)),
+            _ => None,
+        })
+        .collect();
+    rescans.dedup_by_key(|(id, _)| *id);
+    let scanned: Vec<JobKind> = rescans.into_iter().map(|(_, kind)| kind).collect();
+    assert_eq!(
+        scanned,
+        [JobKind::Scan {
+            root: world.music()
+        }]
+    );
 }
 
 #[tokio::test]

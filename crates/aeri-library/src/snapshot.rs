@@ -195,14 +195,10 @@ impl Catalog {
         }
     }
 
-    /// Adds a folder of the library; whether it was not there yet.
-    pub(crate) fn add_folder(&mut self, folder: &Path) -> bool {
-        let new = !self.folders.iter().any(|known| known == folder);
-        if new {
-            let folders = self.folders.iter().cloned();
-            self.folders = folders.chain([folder.to_owned()]).collect();
-        }
-        new
+    /// Adds a folder of the library, which was in none, and drops those inside it.
+    pub(crate) fn add_folder(&mut self, folder: &Path) {
+        let folders = self.folders.iter().filter(|old| !old.starts_with(folder));
+        self.folders = folders.cloned().chain([folder.to_owned()]).collect();
     }
 
     pub(crate) fn insert(&mut self, id: i64, entry: Entry) {

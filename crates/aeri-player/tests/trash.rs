@@ -588,17 +588,24 @@ mod tests {
     #[tokio::test]
     async fn a_library_folder_never_goes_and_says_that_other_files_stay() {
         let world = World::new();
-        let loose = world.put("loose.flac");
-        write(&world, "cover.jpg");
-        let inner = world.put("inner/one.mp3");
-        write(&world, "inner/cover.jpg");
-        world.scan().await;
-        world.player.scan(world.path("inner")).await.expect("scans");
+        let first = world.put("first/one.flac");
+        write(&world, "first/cover.jpg");
+        let second = world.put("second/one.mp3");
+        write(&world, "second/cover.jpg");
+        for folder in ["first", "second"] {
+            world.player.scan(world.path(folder)).await.expect("scans");
+        }
 
-        let changes = world.plan(&[&loose, &inner]).await;
+        let changes = world.plan(&[&first, &second]).await;
 
-        assert_eq!(items(&world, &changes), ["inner/one.mp3", "loose.flac"]);
-        assert_eq!(keeping(&world, &changes), [PathBuf::new(), "inner".into()]);
+        assert_eq!(
+            items(&world, &changes),
+            ["first/one.flac", "second/one.mp3"]
+        );
+        assert_eq!(
+            keeping(&world, &changes),
+            [PathBuf::from("first"), "second".into()]
+        );
     }
 
     #[tokio::test]

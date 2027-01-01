@@ -74,9 +74,9 @@ impl Store {
         folders(&self.connection)
     }
 
-    /// Takes a root the database now holds into the catalog; whether it is a new one.
-    pub(crate) fn rooted(&mut self, root: &Path) -> bool {
-        self.catalog.add_folder(root)
+    /// Takes a root the database has just been given into the catalog.
+    pub(crate) fn rooted(&mut self, root: &Path) {
+        self.catalog.add_folder(root);
     }
 
     /// The roots and the paths of the rows, for a check of the files.

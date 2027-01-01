@@ -17,8 +17,10 @@
 //! - A scan adds the files with an audio extension, and looks at every file that has a row,
 //!   whatever its name: reading goes by content, so a track can be reconnected or added to a
 //!   name the walk would not pick.
-//! - Symlinks are not followed. It adds no file below the root whose name, or the name of a folder
-//!   on the way, starts with a dot, because macOS writes `._name.flac` companions with no audio on
+//! - The library folders never overlap. A scan of a directory inside one is of that part of it,
+//!   and a scan of a directory that holds some takes their place.
+//! - Symlinks are not followed. It adds no file below the directory scanned whose name, or the
+//!   name of a folder on the way, starts with a dot, because macOS writes `._name.flac` companions with no audio on
 //!   exFAT and network volumes.
 //! - A walk that could not list a directory marks nothing missing, since its files would look gone.
 //! - A scan with nothing to do writes nothing.
@@ -63,7 +65,8 @@ use crate::read::identity::AudioId;
 use crate::read::{self, TrackRead};
 use crate::reconnect::{self, matching};
 use crate::running::Running;
-use crate::store::Store;
+use crate::store::{self, Store};
+use crate::watch::Watcher;
 
 /// What a scan found, counted per file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -300,14 +303,10 @@ fn scan(
         stopper,
     );
     // Listed first: on Linux, watching a folder walks its whole tree.
-    writer.watcher.add(&canonical);
-    let known = match prepare(&store.connection, &canonical) {
-        Ok(known) => known,
-        Err(source) => {
-            return Some(Err(LibraryError::database(&canonical, source)));
-        }
+    let (added, known) = match enter(store, &canonical, &mut writer.watcher) {
+        Ok(entered) => entered,
+        Err(source) => return Some(Err(LibraryError::database(&canonical, source))),
     };
-    let added = store.rooted(&canonical);
     let published = store.published();
 
     let (sender, receiver) = sync_channel(IN_FLIGHT);
@@ -385,7 +384,7 @@ fn scan(
     outcome
 }
 
-/// The directory as the library knows it: resolved, so two spellings are one root.
+/// The directory as the library knows it: resolved, so two spellings are one directory.
 fn resolve(root: &Path) -> Result<PathBuf, LibraryError> {
     let root_error = |source| LibraryError::Root {
         path: root.to_owned(),
@@ -398,18 +397,66 @@ fn resolve(root: &Path) -> Result<PathBuf, LibraryError> {
     Ok(canonical)
 }
 
-/// Records the root if it is new, and reads the rows under it.
-fn prepare(connection: &Connection, root: &Path) -> rusqlite::Result<KnownFiles> {
-    let bytes = root.as_os_str().as_bytes();
-    let stored: bool = connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM root WHERE path = ?1)",
-        [bytes],
-        |row| row.get(0),
-    )?;
-    if !stored {
-        connection.execute("INSERT INTO root (path) VALUES (?1)", [bytes])?;
-    }
+/// Where a scanned directory is among the library folders, which never overlap.
+enum Place {
+    /// It is this folder, or inside it.
+    Within(PathBuf),
+    /// It is a folder of its own from now on.
+    New {
+        /// The folders that were inside it.
+        replaced: Vec<PathBuf>,
+    },
+}
 
+/// Makes `scanned` a library folder, in place of those inside it, unless it is in one already.
+fn place(connection: &mut Connection, scanned: &Path) -> rusqlite::Result<Place> {
+    let mut folders = store::folders(connection)?;
+    if let Some(folder) = folders.iter().find(|folder| scanned.starts_with(folder)) {
+        return Ok(Place::Within(folder.clone()));
+    }
+    folders.retain(|folder| folder.starts_with(scanned));
+    let transaction = writing(connection)?;
+    for folder in &folders {
+        transaction.execute(
+            "DELETE FROM root WHERE path = ?1",
+            [folder.as_os_str().as_bytes()],
+        )?;
+    }
+    transaction.execute(
+        "INSERT INTO root (path) VALUES (?1)",
+        [scanned.as_os_str().as_bytes()],
+    )?;
+    transaction.commit()?;
+    Ok(Place::New { replaced: folders })
+}
+
+/// Takes up `scanned` for a scan: makes it a library folder where it is to be one, watches the
+/// folder it is in, and reads the rows under it. Says whether the folder is a new one.
+fn enter(
+    store: &mut Store,
+    scanned: &Path,
+    watcher: &mut Watcher,
+) -> rusqlite::Result<(bool, KnownFiles)> {
+    let added = match place(&mut store.connection, scanned)? {
+        Place::Within(folder) => {
+            watcher.add(&folder);
+            false
+        }
+        Place::New { replaced } => {
+            store.rooted(scanned);
+            // First, since on Linux the watch on a folder is also that on the folders in it.
+            for folder in &replaced {
+                watcher.remove(folder);
+            }
+            watcher.add(scanned);
+            true
+        }
+    };
+    Ok((added, rows_under(&store.connection, scanned)?))
+}
+
+/// The rows of the files under `root`.
+fn rows_under(connection: &Connection, root: &Path) -> rusqlite::Result<KnownFiles> {
     let [from, until] = under(root);
     let mut statement = connection.prepare(
         "SELECT path, id, size, mtime_ns, missing, codec IS NOT NULL, \

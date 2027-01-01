@@ -139,6 +139,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Scan { directory } => {
             commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
         }
+        Command::Folders => commands::folders(&open(cli.database, cli.config.clone())?),
         Command::Queue { paths } => queue(cli.database, &paths),
         Command::Control(control) => remote(cli.database, control.into()),
         Command::Status { format } => status(cli.database, format.as_deref()),
