@@ -43,7 +43,7 @@ fn secondary_is_cmd_on_macos_and_ctrl_elsewhere_in_every_stroke() {
 }
 
 #[test]
-fn every_binding_of_the_default_keys_is_spelled_right_and_all_but_two_actions_have_one() {
+fn every_binding_of_the_default_keys_is_spelled_right_and_all_but_three_actions_have_one() {
     let parsed = keymap(DEFAULT_KEYS);
 
     let app = TestAppContext::single();
@@ -54,8 +54,8 @@ fn every_binding_of_the_default_keys_is_spelled_right_and_all_but_two_actions_ha
         .into_iter()
         .filter(|id| !parsed.bindings.iter().any(|binding| binding.action == *id))
         .collect();
-    // Both are chosen from a menu; a user can give them keys.
-    assert_eq!(unbound, ["play-next", "move-or-rename"]);
+    // Each is chosen from a menu; a user can give it a key.
+    assert_eq!(unbound, ["play-next", "move-or-rename", "move-to-trash"]);
 }
 
 #[test]

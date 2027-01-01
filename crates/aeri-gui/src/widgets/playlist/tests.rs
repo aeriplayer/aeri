@@ -25,6 +25,8 @@ use crate::widget::Widget as _;
 use crate::widgets::track_rows::drag_label;
 use crate::widgets::track_rows::narrows_to_row;
 
+mod trash;
+
 const SETTINGS: &str = r#"
     group = "{album}"
     columns = [

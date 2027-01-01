@@ -148,6 +148,7 @@ type Moves = Vec<(PathBuf, PathBuf)>;
 type Fetch = Rc<dyn Fn(Arc<Track>, &mut App) -> Task<Option<Cover>>>;
 type Plan = Rc<dyn Fn(PlanFiles, &mut App) -> Planned>;
 type Planned = Task<Answer<FilePlan>>;
+type PlanTrash = Rc<dyn Fn(Arc<Snapshot>, Vec<PathBuf>, &mut App) -> Task<Answer<ChangeSet>>>;
 type Ask<R> = Rc<dyn Fn(Arc<ChangeSet>, &mut App) -> Task<Answer<R>>>;
 type LeaveOut = Rc<dyn Fn(Arc<ChangeSet>, Vec<PathBuf>, &mut App) -> Task<Answer<ChangeSet>>>;
 
@@ -184,6 +185,7 @@ pub(crate) struct Commands {
     apply: Ask<ApplyReport>,
     leave_out: LeaveOut,
     plan: Plan,
+    plan_trash: PlanTrash,
     find: Find,
     accept: Accept,
     dismiss: Dismiss,
@@ -295,6 +297,7 @@ impl Commands {
         let applying = Rc::clone(&lender);
         let leaving_out = Rc::clone(&lender);
         let planning = Rc::clone(&lender);
+        let trashing = Rc::clone(&lender);
         let finding = Rc::clone(&lender);
         let accepting = Rc::clone(&lender);
         let dismissing = Rc::clone(&lender);
@@ -354,6 +357,11 @@ impl Commands {
                 })
             }),
             plan: plans(planning),
+            plan_trash: Rc::new(move |library, paths, cx| {
+                trashing.lend(cx, |player| async move {
+                    Some(player.plan_trash(library, paths).await)
+                })
+            }),
             find: Rc::new(move |cx| {
                 finding.lend(
                     cx,
@@ -392,6 +400,7 @@ impl Commands {
             apply: Rc::new(|_, _| Task::ready(None)),
             leave_out: Rc::new(|_, _, _| Task::ready(None)),
             plan: Rc::new(|_, _| Task::ready(None)),
+            plan_trash: Rc::new(|_, _, _| Task::ready(None)),
             find: Rc::new(|_| Task::ready(None)),
             accept: Rc::new(|_, _| Task::ready(None)),
             dismiss: Rc::new(|_, _| Task::ready(None)),
@@ -441,13 +450,17 @@ impl Commands {
         self
     }
 
-    /// The same commands, whose plans of moved files, checks, writes and second plans `player`
-    /// makes before the call returns, for a test.
+    /// The same commands, whose plans of moved and trashed files, checks, writes and second
+    /// plans `player` makes before the call returns, for a test.
     #[cfg(test)]
     pub(crate) fn moving_files(mut self, player: &Player) -> Self {
         use crate::testing::block_on;
         let (planning, checking) = (player.clone(), player.clone());
         let (applying, leaving_out) = (player.clone(), player.clone());
+        let trashing = player.clone();
+        self.plan_trash = Rc::new(move |library, paths, _| {
+            Task::ready(Some(block_on(trashing.plan_trash(library, paths))))
+        });
         self.plan = Rc::new(move |asked, _| {
             let PlanFiles {
                 library,
@@ -581,6 +594,17 @@ impl Commands {
     /// [`release`](Self::release).
     pub(crate) fn plan_files(&self, asked: PlanFiles, cx: &mut App) -> Planned {
         (self.plan)(asked, cx)
+    }
+
+    /// What moves the files to the Trash, as [`Player::plan_trash`] has it. `None` after
+    /// [`release`](Self::release).
+    pub(crate) fn plan_trash(
+        &self,
+        library: Arc<Snapshot>,
+        paths: Vec<PathBuf>,
+        cx: &mut App,
+    ) -> Task<Answer<ChangeSet>> {
+        (self.plan_trash)(library, paths, cx)
     }
 
     /// Measures `plan` as [`Player::measure_replay_gain`] does. `None` after

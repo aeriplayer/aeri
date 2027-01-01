@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeri_core::{Job, JobKind, PlaybackState, Track, Transport};
+use aeri_core::{Change, ChangeSet, Job, JobKind, PlaybackState, Track, Transport};
 use aeri_player::{Album, AlbumBy, ReplayGainReport};
 use aeri_script::Format;
 use gpui_kit::SharedString;
@@ -86,8 +86,10 @@ impl fmt::Display for JobText {
 pub(crate) fn job_text(job: &Job) -> JobText {
     let (what, folder) = match &job.kind {
         JobKind::Scan { root } => ("Scanning ", Some(root.display().to_string().into())),
+        JobKind::Check { changes } if is_trash(changes) => ("Checking files", None),
         JobKind::Check { .. } => ("Checking tags", None),
         JobKind::Write { changes } if changes.is_conversion() => ("Converting", None),
+        JobKind::Write { changes } if is_trash(changes) => ("Moving to the Trash", None),
         JobKind::Write { .. } => ("Writing tags", None),
         JobKind::ReplayGain => ("Measuring loudness", None),
         JobKind::FileCheck => ("Checking files", None),
@@ -100,6 +102,14 @@ pub(crate) fn job_text(job: &Job) -> JobText {
             .total
             .map(|total| format!(": {} of {total}", job.done).into()),
     }
+}
+
+/// Whether `changes` move to the Trash, which a plan does to all of its files or to none.
+fn is_trash(changes: &ChangeSet) -> bool {
+    changes
+        .files()
+        .iter()
+        .any(|file| matches!(file.change(), Change::Trash | Change::TrashFolder { .. }))
 }
 
 /// When the files were checked, and whether the check was stopped before it had looked at all

@@ -19,9 +19,9 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use crate::actions::Quit;
 use crate::commands::{Commands, Review};
 use crate::testing::{
-    Library, PAUSED_AT, button, click, click_id, hold_enter, key_down, key_up, labels, of_role,
-    pause_part_way, redraw, release_enter, reported_focus, stored_position, tab_round, tap, tree,
-    window_showing_nothing,
+    Library, PAUSED_AT, block_on, button, click, click_id, hold_enter, key_down, key_up, labels,
+    of_role, pause_part_way, redraw, release_enter, reported_focus, stored_position, tab_round,
+    tap, tree, window_showing_nothing,
 };
 use crate::tokens;
 
@@ -209,6 +209,50 @@ fn a_write_shows_its_own_progress_and_no_longer_the_checks(app: &TestAppContext)
     assert_eq!(progress(cx), ["Writing tags: 1 of 2"]);
 }
 
+/// One file that goes to the Trash.
+fn trashed() -> ChangeSet {
+    let stamp = FileStamp {
+        size: 1,
+        modified: SystemTime::UNIX_EPOCH,
+    };
+    changes([FileChange::trashed("/m/a.flac".into(), stamp)])
+}
+
+/// What is drawn of a job at its first of two.
+fn one_of_two(cx: &mut VisualTestContext) -> Vec<String> {
+    let mut drawn = labels(cx);
+    drawn.retain(|text| text.ends_with(": 1 of 2"));
+    drawn
+}
+
+#[gpui_kit::test]
+fn a_check_of_files_for_the_trash_speaks_of_no_tags(app: &TestAppContext) {
+    let (calls, jobs, cx) = harness_with_jobs(app, trashed(), Answers::default());
+    let changes = asked_about(&calls);
+
+    list_job(cx, &jobs, JobKind::Check { changes }, 1);
+
+    assert_eq!(one_of_two(cx), ["Checking files: 1 of 2"]);
+}
+
+#[gpui_kit::test]
+fn a_write_to_the_trash_says_where_the_files_go(app: &TestAppContext) {
+    let library = Library::new(&[("a.flac", "no-tags.flac")]);
+    let snapshot = library.player.library().borrow().clone();
+    let planned = library
+        .player
+        .plan_trash(snapshot, vec![library.path("a.flac")]);
+    let trashed = block_on(planned).expect("planned");
+    let answers = checked(library.check(&trashed));
+    let (calls, jobs, cx) = harness_with_jobs(app, trashed, answers);
+    let changes = asked_about(&calls);
+
+    click_id(cx, "accept-preview");
+    list_job(cx, &jobs, JobKind::Write { changes }, 1);
+
+    assert_eq!(one_of_two(cx), ["Moving to the Trash: 1 of 2"]);
+}
+
 /// Two files whose check passes.
 fn passing() -> (Library, ChangeSet, Answers) {
     let library = Library::new(&[
@@ -314,7 +358,7 @@ fn a_folder_going_to_the_trash_lists_every_file_in_it(app: &TestAppContext) {
 
     let (_calls, cx) = harness(app, changes([folder]), Answers::default());
 
-    // The title's words for the Trash come with the menu item that opens this.
+    // Only `open_trash` words the title for the Trash.
     assert_eq!(
         labels(cx),
         [

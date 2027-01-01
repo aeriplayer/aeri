@@ -99,6 +99,10 @@ pub(crate) struct ScanReplayGain;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri)]
+pub(crate) struct MoveToTrash;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
 pub(crate) struct OpenSettings;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
@@ -133,6 +137,7 @@ const ACTIONS: &[(&str, Make)] = &[
     ("edit-tags", || Box::new(EditTags)),
     ("move-or-rename", || Box::new(MoveOrRename)),
     ("scan-replaygain", || Box::new(ScanReplayGain)),
+    ("move-to-trash", || Box::new(MoveToTrash)),
     ("open-settings", || Box::new(OpenSettings)),
     ("quit", || Box::new(Quit)),
 ];
