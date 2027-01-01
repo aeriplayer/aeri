@@ -220,6 +220,7 @@ impl PlaylistTabs {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
+        self.confirming = None;
         self.editing = Some(Editing {
             target,
             input,
@@ -737,14 +738,17 @@ impl ListView for PlaylistTabs {
 
     fn menu(&self, cx: &Context<Self>) -> RowMenu {
         let view = cx.entity().downgrade();
-        let tab = self.current().and_then(|at| {
-            let playlists = &self.session.read(cx).playlists;
-            let list = playlists.get(at)?;
+        let playlists = &self.session.read(cx).playlists;
+        let shown = playlists
+            .iter()
+            .enumerate()
+            .find(|(_, list)| Some(list.id()) == self.shown);
+        let tab = shown.map(|(at, list)| {
             let place = Place {
                 first: at == 0,
                 last: at + 1 == playlists.len(),
             };
-            Some((list.id(), list.is_autoplaylist(), place))
+            (list.id(), list.is_autoplaylist(), place)
         });
         Rc::new(move |menu, _, _| match tab {
             Some((id, auto, place)) => tab_menu(menu, &view, id, auto, place),

@@ -480,3 +480,20 @@ fn a_playlist_deleted_elsewhere_while_it_is_renamed_leaves_the_focus_in_the_tabs
 
     assert_eq!(on(cx), tab(FIRST));
 }
+
+#[gpui_kit::test]
+fn opening_a_name_box_answers_the_delete_question_with_keeping(app: &TestAppContext) {
+    let (_harness, cx) = open(app, &["second"]);
+    keys(cx, "tab tab right");
+
+    choose(cx, "shift-f10", DELETE);
+    keys(cx, "enter enter");
+
+    let tree = tree(cx);
+    assert!(
+        of_role(&tree, "Button")
+            .iter()
+            .all(|aria| aria["label"] != "Keep “second”"),
+        "{tree:#}"
+    );
+}
