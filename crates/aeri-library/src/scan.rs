@@ -47,7 +47,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use aeri_core::{Codec, FileStamp, JobKind, Stopper, caught};
 use rayon::prelude::{ParallelIterator as _, ParallelSlice as _};
-use rusqlite::{Connection, OptionalExtension as _, Statement, Transaction, params};
+use rusqlite::{
+    Connection, OptionalExtension as _, Statement, Transaction, TransactionBehavior, params,
+};
 use tokio::sync::oneshot;
 
 use crate::error::LibraryError;
@@ -89,8 +91,8 @@ pub struct ScanReport {
 struct Tally {
     report: ScanReport,
     arrived: HashSet<i64>,
-    /// What aeri read back of files it wrote while they had no row: newer than what the scan may
-    /// have read of them.
+    /// What aeri read back of files it wrote while they had no row, each by the path its file
+    /// has now: newer than what the scan may have read of them.
     written: HashMap<PathBuf, Rewrite>,
     /// What aeri has moved since the scan began, in the order it did.
     moves: Vec<(PathBuf, PathBuf)>,
@@ -107,9 +109,28 @@ impl Tally {
                     }
                 }
             }
-            Overtaken::Moved { from, to } => self.moves.push((from, to)),
+            Overtaken::Moved { from, to } => {
+                let carried: Vec<(PathBuf, PathBuf)> = self
+                    .written
+                    .keys()
+                    .filter_map(|path| Some((path.clone(), moved_by(path, &from, &to)?)))
+                    .collect();
+                for (old, new) in carried {
+                    if let Some(rewrite) = self.written.remove(&old) {
+                        self.written.insert(new, rewrite);
+                    }
+                }
+                self.moves.push((from, to));
+            }
         }
     }
+}
+
+/// Where moving `from` to `to` took `path`, if it did: the file itself, or one in the folder.
+fn moved_by(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let within = path.strip_prefix(from).ok()?;
+    // Not `join`, which ends the path of the moved file itself in a separator.
+    Some(to.components().chain(within.components()).collect())
 }
 
 /// Where a scan's answer goes.
@@ -698,13 +719,7 @@ impl Planned {
     /// Takes a file that had no row to where `moves` took it, unless the file that was read is
     /// still at its path.
     fn follow(&mut self, moves: &[(PathBuf, PathBuf)]) {
-        let Found::New {
-            path,
-            size,
-            mtime_ns,
-            read,
-        } = &mut self.found
-        else {
+        let Found::New { size, mtime_ns, .. } = &self.found else {
             return;
         };
         // The scan's paths are spelled as the disk spells them, so a file that answers to one
@@ -716,13 +731,10 @@ impl Planned {
             return;
         }
         for (from, to) in moves {
-            if let Ok(within) = self.path.strip_prefix(from) {
-                // Not `join`, which ends the path of the moved file itself in a separator.
-                self.path = to.components().chain(within.components()).collect();
+            if let Some(path) = moved_by(&self.path, from, to) {
+                self.path = path;
             }
         }
-        *path = self.path.as_os_str().as_bytes().to_vec();
-        read.track.source = aeri_core::Source::File(self.path.clone());
     }
 
     /// What to write now that the row at the path is `now`, or nothing when a newer write has
@@ -733,10 +745,10 @@ impl Planned {
             return (self.row == now).then_some(self.found);
         }
         let Found::New {
-            path,
             mut size,
             mut mtime_ns,
             mut read,
+            ..
         } = self.found
         else {
             return None;
@@ -744,6 +756,9 @@ impl Planned {
         if let Some(newer) = written {
             (size, mtime_ns, read) = (newer.size, newer.mtime_ns, newer.read);
         }
+        // Wherever it was read, it is stored where the file is now.
+        let path = self.path.as_os_str().as_bytes().to_vec();
+        read.track.source = aeri_core::Source::File(self.path);
         match now {
             None => Some(Found::New {
                 path,
@@ -771,32 +786,38 @@ fn apply(store: &mut Store, batch: Batch, tally: &mut Tally) -> rusqlite::Result
         written,
         moves,
     } = tally;
+    report.unchanged += batch.unchanged;
+    report.unreadable += batch.unreadable;
+    // A batch with nothing to write takes no write lock.
+    if batch.files.is_empty() {
+        return Ok(());
+    }
+    let transaction = writing(&mut store.connection)?;
     // Every row is looked at before any is written: two writes can be for one file.
     let mut files = Vec::with_capacity(batch.files.len());
     let mut added = Vec::with_capacity(batch.files.len());
-    let mut rows = Rows::prepare(&store.connection)?;
     // The paths of the files with no row: a move can bring two reads of one file to one path.
     let mut unrowed = HashSet::new();
-    for mut planned in batch.files {
-        let (had_no_row, counted) = (planned.row.is_none(), planned.counted);
-        let read_at = planned.path.clone();
-        planned.follow(moves);
-        let newer = written
-            .remove(&planned.path)
-            .or_else(|| written.remove(&read_at));
-        let now = rows.at(&planned.path)?;
-        let taken = had_no_row && !unrowed.insert(planned.path.clone());
-        match planned.still(now, newer).filter(|_| !taken) {
-            Some(found) => {
-                files.push(found);
-                added.push(had_no_row);
+    {
+        let mut rows = Rows::prepare(&transaction)?;
+        for mut planned in batch.files {
+            let (had_no_row, counted) = (planned.row.is_none(), planned.counted);
+            planned.follow(moves);
+            let newer = written.remove(&planned.path);
+            let now = rows.at(&planned.path)?;
+            let taken = had_no_row && !unrowed.insert(planned.path.clone());
+            match planned.still(now, newer).filter(|_| !taken) {
+                Some(found) => {
+                    files.push(found);
+                    added.push(had_no_row);
+                }
+                None if !counted => report.unchanged += 1,
+                None => {}
             }
-            None if !counted => report.unchanged += 1,
-            None => {}
         }
     }
-    drop(rows);
-    let ids = commit(store, &files)?;
+    let ids = commit(transaction, &files)?;
+    show(store, &files, &ids)?;
     for ((found, id), had_no_row) in files.iter().zip(ids).zip(added) {
         match found {
             Found::Identified { .. } => {}
@@ -812,18 +833,18 @@ fn apply(store: &mut Store, batch: Batch, tally: &mut Tally) -> rusqlite::Result
             }
         }
     }
-    report.unchanged += batch.unchanged;
-    report.unreadable += batch.unreadable;
     Ok(())
 }
 
-/// Writes `files` in one transaction, shows them in the catalog and publishes. Returns their
-/// rows, in order.
-fn commit(store: &mut Store, files: &[Found]) -> rusqlite::Result<Vec<i64>> {
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let transaction = store.connection.transaction()?;
+/// A transaction that holds the write lock from its start: it can look rows up before it writes,
+/// which one that takes the lock at its first write cannot, having then no way to wait for it.
+/// The lookups cost far less inside it than each on its own.
+fn writing(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    connection.transaction_with_behavior(TransactionBehavior::Immediate)
+}
+
+/// Writes `files` and commits. Returns their rows, in order.
+fn commit(transaction: Transaction<'_>, files: &[Found]) -> rusqlite::Result<Vec<i64>> {
     let mut ids = Vec::with_capacity(files.len());
     {
         let mut statements = Statements::prepare(&transaction)?;
@@ -832,7 +853,12 @@ fn commit(store: &mut Store, files: &[Found]) -> rusqlite::Result<Vec<i64>> {
         }
     }
     transaction.commit()?;
-    if let Err(error) = remember(store, files, &ids) {
+    Ok(ids)
+}
+
+/// Shows what a committed write did in the catalog, and publishes it.
+fn show(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result<()> {
+    if let Err(error) = remember(store, files, ids) {
         store.distrust();
         return Err(error);
     }
@@ -843,7 +869,7 @@ fn commit(store: &mut Store, files: &[Found]) -> rusqlite::Result<Vec<i64>> {
     {
         store.publish()?;
     }
-    Ok(ids)
+    Ok(())
 }
 
 /// A file aeri has written, as read back from the path `read` names.
@@ -862,7 +888,8 @@ pub(crate) fn store_rewrites(
 ) -> rusqlite::Result<Vec<Rewrite>> {
     let mut files = Vec::new();
     let mut unstored = Vec::new();
-    let mut rows = Rows::prepare(&store.connection)?;
+    let transaction = writing(&mut store.connection)?;
+    let mut rows = Rows::prepare(&transaction)?;
     for rewrite in rewrites {
         let aeri_core::Source::File(path) = &rewrite.read.track.source else {
             continue;
@@ -879,7 +906,8 @@ pub(crate) fn store_rewrites(
         }
     }
     drop(rows);
-    commit(store, &files)?;
+    let ids = commit(transaction, &files)?;
+    show(store, &files, &ids)?;
     Ok(unstored)
 }
 
@@ -1097,11 +1125,11 @@ fn finish(
     }
     let database = |source| LibraryError::database(root, source);
     let roots = store.roots().map_err(database)?;
-    // A row that changed since the scan looked says nothing about a file it did not see. Looked
-    // up outside the transaction: one that reads first cannot wait for another's write lock.
+    let transaction = writing(&mut store.connection).map_err(database)?;
+    // A row that changed since the scan looked says nothing about a file it did not see.
     let mut unseen = HashMap::new();
     {
-        let mut rows = Rows::prepare(&store.connection).map_err(database)?;
+        let mut rows = Rows::prepare(&transaction).map_err(database)?;
         for (path, row) in &finished.unseen {
             if rows.at(path).map_err(database)? == Some(*row) {
                 unseen.insert(row.id, row.missing);
@@ -1112,7 +1140,6 @@ fn finish(
         .iter()
         .filter_map(|(id, was_missing)| (!was_missing).then_some(*id))
         .collect();
-    let transaction = store.connection.transaction().map_err(database)?;
     for id in &vanished {
         transaction
             .execute("UPDATE track SET missing = 1 WHERE id = ?1", [id])

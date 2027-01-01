@@ -1458,6 +1458,59 @@ mod during {
     }
 
     #[tokio::test]
+    async fn a_file_written_and_then_moved_is_shown_where_it_went_with_its_new_tags() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        let moved = world.music().join("moved.mp3");
+
+        write_new_title(&world, &first).await;
+        move_file(&world, &first, &moved).await;
+        drop(held);
+        finished(running).await;
+
+        assert_eq!(title(&world, &moved).as_deref(), Some("New"));
+        assert_eq!(world.snapshot().len(), 2);
+    }
+
+    /// Moves `from` to `to` with the scan held.
+    async fn move_file(world: &World, from: &Path, to: &Path) {
+        let stamp = FileStamp::of(&fs_err::metadata(from).expect("it is there")).expect("timed");
+        let change =
+            FileChange::moved(from.to_owned(), stamp, to.to_owned()).expect("another path");
+        let changes = Arc::new(ChangeSet::new([change]).expect("one change"));
+        let applied = tokio::time::timeout(PATIENCE, world.library.apply(changes))
+            .await
+            .expect("the move reports while the scan is held")
+            .expect("the library runs");
+        assert_eq!(applied.applied.len(), 1, "{applied:?}");
+    }
+
+    #[tokio::test]
+    async fn a_file_written_between_two_moves_keeps_its_new_tags() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        let (between, moved) = (
+            world.music().join("between.mp3"),
+            world.music().join("moved.mp3"),
+        );
+
+        move_file(&world, &first, &between).await;
+        write_new_title(&world, &between).await;
+        move_file(&world, &between, &moved).await;
+        drop(held);
+        finished(running).await;
+
+        assert_eq!(title(&world, &moved).as_deref(), Some("New"));
+        assert_eq!(world.snapshot().len(), 2);
+    }
+
+    #[tokio::test]
     async fn a_file_read_both_before_and_after_a_move_is_stored_once() {
         let world = World::new();
         files(&world, &["a.mp3", "b.mp3"]);
