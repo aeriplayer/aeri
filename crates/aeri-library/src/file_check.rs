@@ -1,8 +1,8 @@
 //! What is wrong with the files in the library's folders, found on a thread of its own.
 //!
 //! The thread, `aeri-library-health`, takes one check at a time and writes nothing. It asks the
-//! database's writer for the folders and for the files that have a row, so a check waits for the
-//! scan that is running before it starts. It walks the folders by the scanner's rules, and also
+//! database's writer for the folders and for the files that have a row, and a scan that is running
+//! does not hold that up. It walks the folders by the scanner's rules, and also
 //! looks at hidden files whose names a write gives its copies. Then it reads each file, on this
 //! thread alone, so that a long check holds up neither a write nor the writer. A file that reads
 //! is then checked as a write of its own tags would check it.
@@ -157,7 +157,7 @@ fn folders(
 ) -> Result<Option<Folders>, LibraryError> {
     let (reply, answer) = std::sync::mpsc::channel();
     writer
-        .send(library::Job::Folders { reply })
+        .send(library::Request::Folders { reply }.into())
         .map_err(|_| LibraryError::Stopped)?;
     loop {
         if asked() {

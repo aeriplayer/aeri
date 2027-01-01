@@ -1,7 +1,9 @@
 //! The library handle and its writer thread.
 //!
 //! The connection is opened, configured and migrated on the caller's thread, then moved to the
-//! writer, `aeri-library-writer`, which owns every write. Jobs arrive on an unbounded channel, so
+//! writer, `aeri-library-writer`, which owns every write. While it applies a scan's batches it
+//! does every [`Request`] between two of them; another scan, and a lookup of tracks, wait until
+//! the scan ends. Jobs arrive on an unbounded channel, so
 //! dropping a handle can always send `Shutdown`, and dropping the last handle joins the thread.
 //! Snapshots go out on a `watch` channel whose only sender is the writer.
 //!
@@ -97,6 +99,20 @@ pub(crate) enum Job {
         paths: Vec<PathBuf>,
         reply: tracks::Reply,
     },
+    Request(Request),
+}
+
+impl From<Request> for Job {
+    fn from(request: Request) -> Self {
+        Self::Request(request)
+    }
+}
+
+/// A job the writer does as soon as it gets to it, between two batches of a scan as well. The
+/// other jobs wait for a scan that is running: none of these may wait on the scan, or for files
+/// to be read by its thread pool.
+#[derive(Debug)]
+pub(crate) enum Request {
     Edit(Edit),
     Reconnect {
         old: PathBuf,
@@ -301,6 +317,11 @@ impl Library {
     /// are marked missing and kept, and files already read that have not changed are not opened.
     /// Completes when the scan has been committed.
     ///
+    /// The library goes on with everything else while it runs: an [`edit`](Self::edit) is stored,
+    /// a track is reconnected and a write reports without waiting for the scan. Another scan,
+    /// and [`tracks`](Self::tracks), wait for it. A result the scan has for a file whose row
+    /// changed meanwhile is dropped, and the file counts as unchanged.
+    ///
     /// A scan of the whole tree also reconnects a track whose file is now at another path, as
     /// [`reconnect`](Self::reconnect) would, when it is the one match for its audio: a
     /// [`LibraryEvent::Moved`] says so before the snapshot in which it would be missing, and
@@ -376,7 +397,7 @@ impl Library {
         let (reply, answer) = oneshot::channel();
         self.inner
             .jobs
-            .send(Job::Reconnect { old, new, reply })
+            .send(Request::Reconnect { old, new, reply }.into())
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
@@ -395,7 +416,7 @@ impl Library {
         let (reply, answer) = oneshot::channel();
         self.inner
             .jobs
-            .send(Job::Doubtful { reply })
+            .send(Request::Doubtful { reply }.into())
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
@@ -412,7 +433,7 @@ impl Library {
         let (reply, answer) = oneshot::channel();
         self.inner
             .jobs
-            .send(Job::Dismiss { paths, reply })
+            .send(Request::Dismiss { paths, reply }.into())
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
@@ -433,7 +454,7 @@ impl Library {
         let (reply, answer) = oneshot::channel();
         self.inner
             .jobs
-            .send(Job::Accept { matches, reply })
+            .send(Request::Accept { matches, reply }.into())
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
@@ -537,7 +558,7 @@ impl Library {
     pub fn edit(&self, edit: Edit) -> Result<(), LibraryError> {
         self.inner
             .jobs
-            .send(Job::Edit(edit))
+            .send(Request::Edit(edit).into())
             .map_err(|_| LibraryError::Stopped)
     }
 
@@ -554,7 +575,7 @@ impl Library {
         let (reply, answer) = std::sync::mpsc::channel();
         self.inner
             .jobs
-            .send(Job::Session(reply))
+            .send(Request::Session(reply).into())
             .map_err(|_| LibraryError::Stopped)?;
         answer.recv().map_err(|_| LibraryError::Stopped)?
     }
@@ -566,8 +587,8 @@ impl Library {
     }
 }
 
-/// The writer's inbox: jobs in the order they were sent, with those a running scan has set aside
-/// for later in front.
+/// The writer's inbox: jobs in the order they were sent, with those that waited for a running
+/// scan in front.
 #[derive(Debug)]
 pub(crate) struct Queue {
     jobs: mpsc::UnboundedReceiver<Job>,
@@ -589,21 +610,23 @@ impl Queue {
             .or_else(|| self.jobs.blocking_recv())
     }
 
-    /// Looks at what is queued for a running scan: a shutdown ends it, other jobs wait their
-    /// turn, and a scan nobody awaits any more is dropped.
+    /// Looks at what is queued for a running scan: a request is handed back to be done now,
+    /// another scan and track lookups wait for this one, a shutdown ends it, and a scan nobody
+    /// awaits any more is dropped.
     ///
-    /// A shutdown waits its turn too, so that the edits sent before it are stored. The scans and
-    /// track lookups before it are dropped: they can take long, and nobody is left to want them.
+    /// Every request sent before a shutdown has been handed back by then, so the edits are
+    /// stored. The scans and track lookups still waiting are dropped: they can take long, and
+    /// nobody is left to want them.
     pub(crate) fn look(&mut self, reply: &scan::Reply) -> scan::Control {
         while let Ok(job) = self.jobs.try_recv() {
             match job {
                 Job::Shutdown => {
-                    self.pending
-                        .retain(|job| !matches!(job, Job::Scan { .. } | Job::Tracks { .. }));
+                    self.pending.clear();
                     self.pending.push_back(Job::Shutdown);
                     return scan::Control::Stop;
                 }
-                other => self.pending.push_back(other),
+                Job::Request(request) => return scan::Control::Serve(request),
+                waits @ (Job::Scan { .. } | Job::Tracks { .. }) => self.pending.push_back(waits),
             }
         }
         if reply.is_closed() {
@@ -656,78 +679,10 @@ fn write(mut store: Store, mut writer: Writer) {
                     (writer.notify)(LibraryEvent::Changed);
                 }
             }
-            Job::Reconnect { old, new, reply } => {
-                let result = reconnect::run(&mut store, &old, &new, &writer.notify);
-                if store.published() != published {
-                    (writer.notify)(LibraryEvent::Changed);
-                }
-                // After the events, so that the owner has them before the caller has its answer.
-                if reply.send(result).is_err() {
-                    tracing::debug!("nobody was waiting for the reconnect");
-                }
+            // No scan is running, so no older read of any file is waiting to be stored.
+            Job::Request(request) => {
+                serve(&mut store, request, &writer.notify);
             }
-            Job::Doubtful { reply } => {
-                let result = doubtful::find(&mut store).map_err(|source| store.error(source));
-                if reply.send(result).is_err() {
-                    tracing::debug!("nobody was waiting for the doubtful matches");
-                }
-            }
-            Job::Dismiss { paths, reply } => {
-                let result = doubtful::dismiss(&mut store.connection, &paths)
-                    .map_err(|source| store.error(source));
-                if reply.send(result).is_err() {
-                    tracing::debug!("nobody was waiting for the dismissed matches");
-                }
-            }
-            Job::Accept { matches, reply } => {
-                let result = doubtful::accept(&mut store, &matches, &writer.notify)
-                    .map_err(|source| store.error(source));
-                if store.published() != published {
-                    (writer.notify)(LibraryEvent::Changed);
-                }
-                // After the events, so that the owner has them before the caller has its answer.
-                if reply.send(result).is_err() {
-                    tracing::debug!("nobody was waiting for the accepted matches");
-                }
-            }
-            Job::Edit(edit) => {
-                store_edit(&mut store, &edit);
-                if store.published() != published {
-                    (writer.notify)(LibraryEvent::Changed);
-                }
-            }
-            Job::Moved { from, to, done } => {
-                let result = reconnect::moved(&mut store, &from, &to, &writer.notify);
-                answer_move(&store, result, done);
-            }
-            Job::FolderMoved { from, to, done } => {
-                let result = reconnect::folder_moved(&mut store, &from, &to, &writer.notify);
-                answer_move(&store, result, done);
-            }
-            Job::Publish { done } => {
-                if let Err(source) = store.publish() {
-                    tracing::warn!(error = %store.error(source), "the moved files were not published");
-                }
-                if store.published() != published {
-                    (writer.notify)(LibraryEvent::Changed);
-                }
-                if done.send(()).is_err() {
-                    tracing::debug!("nobody was waiting for the moved files");
-                }
-            }
-            Job::Rewritten { rewrites, done } => {
-                if let Err(source) = scan::store_rewrites(&mut store, rewrites) {
-                    tracing::warn!(error = %store.error(source), "the written files were not stored; a rescan reads them");
-                }
-                if store.published() != published {
-                    (writer.notify)(LibraryEvent::Changed);
-                }
-                if done.send(()).is_err() {
-                    tracing::debug!("nobody was waiting for the written files");
-                }
-            }
-            Job::Folders { reply } => send_folders(&store, &reply),
-            Job::Session(reply) => send_session(&mut store, &reply),
         }
     }
     // The watcher may be waiting for an answer from a job still in the queue: dropping the queue
@@ -735,6 +690,99 @@ fn write(mut store: Store, mut writer: Writer) {
     let Writer { queue, watcher, .. } = writer;
     drop(queue);
     drop(watcher);
+}
+
+/// What a request did to files that a running scan may have read before it, and that have no
+/// row to show it.
+#[derive(Debug)]
+pub(crate) enum Overtaken {
+    Nothing,
+    /// What was read back of written files that have no row.
+    Written(Vec<Rewrite>),
+    /// A file or folder that aeri moved.
+    Moved {
+        from: PathBuf,
+        to: PathBuf,
+    },
+}
+
+/// Does one request.
+pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Overtaken {
+    let published = store.published();
+    let changed = |store: &Store| {
+        if store.published() != published {
+            notify(LibraryEvent::Changed);
+        }
+    };
+    match request {
+        Request::Reconnect { old, new, reply } => {
+            let result = reconnect::run(store, &old, &new, notify);
+            changed(store);
+            // After the events, so that the owner has them before the caller has its answer.
+            if reply.send(result).is_err() {
+                tracing::debug!("nobody was waiting for the reconnect");
+            }
+        }
+        Request::Doubtful { reply } => {
+            let result = doubtful::find(store).map_err(|source| store.error(source));
+            if reply.send(result).is_err() {
+                tracing::debug!("nobody was waiting for the doubtful matches");
+            }
+        }
+        Request::Dismiss { paths, reply } => {
+            let result = doubtful::dismiss(&mut store.connection, &paths)
+                .map_err(|source| store.error(source));
+            if reply.send(result).is_err() {
+                tracing::debug!("nobody was waiting for the dismissed matches");
+            }
+        }
+        Request::Accept { matches, reply } => {
+            let result =
+                doubtful::accept(store, &matches, notify).map_err(|source| store.error(source));
+            changed(store);
+            // After the events, so that the owner has them before the caller has its answer.
+            if reply.send(result).is_err() {
+                tracing::debug!("nobody was waiting for the accepted matches");
+            }
+        }
+        Request::Edit(edit) => {
+            store_edit(store, &edit);
+            changed(store);
+        }
+        Request::Moved { from, to, done } => {
+            let result = reconnect::moved(store, &from, &to, notify);
+            answer_move(store, result, done);
+            return Overtaken::Moved { from, to };
+        }
+        Request::FolderMoved { from, to, done } => {
+            let result = reconnect::folder_moved(store, &from, &to, notify);
+            answer_move(store, result, done);
+            return Overtaken::Moved { from, to };
+        }
+        Request::Publish { done } => {
+            if let Err(source) = store.publish() {
+                tracing::warn!(error = %store.error(source), "the moved files were not published");
+            }
+            changed(store);
+            if done.send(()).is_err() {
+                tracing::debug!("nobody was waiting for the moved files");
+            }
+        }
+        Request::Rewritten { rewrites, done } => {
+            let unstored = scan::store_rewrites(store, rewrites).unwrap_or_else(|source| {
+                tracing::warn!(error = %store.error(source), "the written files were not stored; a rescan reads them");
+                Vec::new()
+            });
+            changed(store);
+            if done.send(()).is_err() {
+                tracing::debug!("nobody was waiting for the written files");
+            }
+            return Overtaken::Written(unstored);
+        }
+        Request::Folders { reply } => send_folders(store, &reply),
+        Request::Session(reply) => send_session(store, &reply),
+    }
+    Overtaken::Nothing
 }
 
 /// Stores a change to what the player keeps, and shows a play. A failure is logged: nobody waits
