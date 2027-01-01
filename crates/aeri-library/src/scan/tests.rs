@@ -1514,6 +1514,9 @@ mod during {
     async fn a_file_read_both_before_and_after_a_move_is_stored_once() {
         let world = World::new();
         files(&world, &["a.mp3", "b.mp3"]);
+        // One size and time for both, so the scan cannot tell which of them is at a path. A copy
+        // keeps its source's time on macOS and not on Linux.
+        touch(&world, &["a.mp3", "b.mp3"]);
         let held = Held::under(&world.music());
         let running = start(&world).await;
         let first = held.first();
