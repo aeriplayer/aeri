@@ -20,12 +20,13 @@ use crate::browse::Part;
 use crate::commands::Command;
 use crate::models::Viewed;
 use crate::testing::{
-    Rig, bind_default_keys, browse_rig, click, keys, of_role, opened, playlists, redraw,
-    reported_focus, row_named, tree,
+    Rig, bind_default_keys, browse_rig, click, of_role, opened, playlists, redraw, reported_focus,
+    row_named, tree,
 };
 use crate::tokens;
 use crate::widget::Widget as _;
 use crate::widgets::list::ListView as _;
+use crate::widgets::list::tests::keys;
 
 /// A genre filter over an artist filter, between two buttons that Tab comes from and goes to.
 struct Between {

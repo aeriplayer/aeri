@@ -300,6 +300,35 @@ fn a_moved_file_shows_its_old_and_new_path(app: &TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_folder_going_to_the_trash_lists_every_file_in_it(app: &TestAppContext) {
+    let stamp = FileStamp {
+        size: 1,
+        modified: SystemTime::UNIX_EPOCH,
+    };
+    let within = ["/m/album/cd1/a.flac", "/m/album/.hidden"];
+    let folder = FileChange::trashed_folder(
+        "/m/album".into(),
+        stamp,
+        within.map(|path| (PathBuf::from(path), stamp)),
+    );
+
+    let (_calls, cx) = harness(app, changes([folder]), Answers::default());
+
+    // The title's words for the Trash come with the menu item that opens this.
+    assert_eq!(
+        labels(cx),
+        [
+            "Preview changes to 1 folder",
+            "/m/album",
+            "→",
+            "Trash, with everything in it",
+            ".hidden",
+            "cd1/a.flac",
+        ]
+    );
+}
+
+#[gpui_kit::test]
 fn opening_asks_for_one_check_and_writes_nothing(app: &TestAppContext) {
     let (calls, cx) = harness(app, two_files(), Answers::default());
 

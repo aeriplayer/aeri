@@ -156,3 +156,48 @@ async fn trashed_files_the_library_cannot_record_are_said_to_have_gone() {
         report.trash_not_stored
     );
 }
+
+/// The change that moves `folder` whole, planned with `files` as all there is in it.
+fn trashed_folder(folder: &Path, files: &[&Path]) -> FileChange {
+    FileChange::trashed_folder(
+        folder.to_owned(),
+        stamp(folder),
+        files.iter().map(|&file| (file.to_owned(), stamp(file))),
+    )
+}
+
+#[tokio::test]
+async fn a_folder_as_planned_passes_whatever_the_finder_has_written_in_it() {
+    let world = World::trashing();
+    let track = world.put("no-tags.flac", "album/a.flac");
+    let cover = world.put("no-tags.flac", "album/scans/cover.jpg");
+    let album = world.music().join("album");
+    let changes = [trashed_folder(&album, &[&track, &cover])];
+    for finders in [".DS_Store", "scans/._.DS_Store"] {
+        fs_err::write(album.join(finders), "its own").expect("written");
+    }
+
+    let report = checked(&world, changes).await;
+
+    assert!(report.passed(), "{:?}", report.files);
+}
+
+#[tokio::test]
+async fn a_folder_with_a_file_it_was_not_planned_with_is_refused() {
+    let world = World::trashing();
+    let track = world.put("no-tags.flac", "album/a.flac");
+    let album = world.music().join("album");
+    let changes = [trashed_folder(&album, &[&track])];
+    let added = world.put("no-tags.flac", "album/scans/late.jpg");
+
+    let report = checked(&world, changes).await;
+
+    let results: Vec<_> = report.files.iter().map(|file| &file.result).collect();
+    assert!(
+        matches!(
+            results.as_slice(),
+            [Err(ApplyError::FolderHasMore { file, .. })] if *file == added
+        ),
+        "{results:?}"
+    );
+}

@@ -142,7 +142,7 @@ context = "global"
 
 ### Keys built into lists
 
-The playlist view and the queue are each one Tab stop with a current row, which is framed while the list has the focus. These keys work there whether or not `keys.toml` names them:
+The playlist view, the queue and the library tree are each one Tab stop with a current row, which is framed while the list has the focus. These keys work there whether or not `keys.toml` names them:
 
 | Key | Does |
 | --- | --- |
@@ -153,6 +153,8 @@ The playlist view and the queue are each one Tab stop with a current row, which 
 | `shift-space` | Add the current row to the selection, or take it out |
 | `secondary-shift-up`, `secondary-shift-down` | Make the row above or below the current one, and leave the selection as it is |
 | `shift-f10`, `menu`, and on macOS `ctrl-enter` | Open the menu of the current row |
+
+In the library tree, moving to a node chooses it, as a click does, and `enter` plays its tracks, as a double-click does. `right` opens the current node, and `left` closes it, or goes to its parent when there is nothing to close. The tree has no selection of rows, so `shift-space` and `secondary-shift-up` and `secondary-shift-down` do nothing there.
 
 **Column titles** have keys of their own, described under [`playlist`](#playlist), and the keys of `playlist` do not reach them.
 

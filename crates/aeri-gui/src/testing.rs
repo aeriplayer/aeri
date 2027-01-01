@@ -424,14 +424,6 @@ pub(crate) fn pick_from_menu(cx: &mut VisualTestContext, at: Point<Pixels>, down
     }
 }
 
-/// Presses each of `strokes`, drawing a frame after each.
-pub(crate) fn keys(cx: &mut VisualTestContext, strokes: &str) {
-    for stroke in strokes.split(' ') {
-        cx.simulate_keystrokes(stroke);
-        redraw(cx);
-    }
-}
-
 /// The facts of the row called `name`.
 pub(crate) fn row_named<'a>(tree: &'a Value, name: &str) -> &'a Value {
     of_role(tree, "Row")

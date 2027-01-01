@@ -21,8 +21,7 @@ use super::ListView;
 use crate::commands::Command;
 use crate::models::Models;
 use crate::testing::{
-    Rig, Seed, block_on, click, keys, of_role, opened, redraw, reported_focus, rig, row_named,
-    seed, tree,
+    Rig, Seed, block_on, click, of_role, opened, redraw, reported_focus, rig, row_named, seed, tree,
 };
 use crate::widget::Widget;
 use crate::widgets::playlist::PlaylistView;
@@ -36,11 +35,11 @@ const LONG: usize = 100;
 const PAGE: usize = 5;
 
 /// The view under test between two buttons, which Tab comes from and goes to.
-struct Between<V> {
-    view: Entity<V>,
-    focus: gpui_kit::FocusHandle,
+pub(crate) struct Between<V> {
+    pub(crate) view: Entity<V>,
+    pub(crate) focus: gpui_kit::FocusHandle,
     /// How high the view is, in rows.
-    height: Rc<Cell<f32>>,
+    pub(crate) height: Rc<Cell<f32>>,
 }
 
 impl<V: Render> Render for Between<V> {
@@ -151,7 +150,7 @@ struct Harness<V: 'static> {
 }
 
 /// A `keys.toml` written before lists had keys of their own: it names none of them.
-const SPARSE_KEYS: &str = r#"
+pub(crate) const SPARSE_KEYS: &str = r#"
     [[binding]]
     key = "q"
     action = "add-to-queue"
@@ -214,7 +213,14 @@ impl<V: Tested> Harness<V> {
     }
 }
 
-fn button_focused(cx: &mut VisualTestContext, id: &'static str) -> bool {
+pub(crate) fn keys(cx: &mut VisualTestContext, strokes: &str) {
+    for stroke in strokes.split(' ') {
+        cx.simulate_keystrokes(stroke);
+        redraw(cx);
+    }
+}
+
+pub(crate) fn button_focused(cx: &mut VisualTestContext, id: &'static str) -> bool {
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.find(id).focused() == Some(true)
@@ -222,7 +228,7 @@ fn button_focused(cx: &mut VisualTestContext, id: &'static str) -> bool {
 }
 
 /// Where the current row's mark is drawn, as the row of the window under the column titles.
-fn marked_row(cx: &mut VisualTestContext) -> Option<f32> {
+pub(crate) fn marked_row(cx: &mut VisualTestContext) -> Option<f32> {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let mark = window.try_find("current-row")?;

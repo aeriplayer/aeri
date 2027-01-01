@@ -106,7 +106,8 @@ mod tests {
                 | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
                 | Change::FolderName { .. }
-                | Change::Trash => {
+                | Change::Trash
+                | Change::TrashFolder { .. } => {
                     panic!("tag edits move nothing: {file:?}")
                 }
             })
