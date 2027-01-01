@@ -17,7 +17,10 @@ use gpui_kit::{
 };
 
 use super::{Moved, Sources};
-use crate::testing::{FAILURE, Library, Rig, Rooted, block_on, redraw, rig, seed};
+use crate::testing::{
+    FAILURE, Library, Rig, Rooted, assert_inside_a_narrow_window, block_on, playing_a_long_title,
+    redraw, rig, seed,
+};
 use crate::widget::Widget as _;
 use crate::widgets::status::Status;
 
@@ -52,7 +55,7 @@ fn status_as_it_is<'a>(app: &'a TestAppContext, rig: &mut Rig) -> &'a mut Visual
     };
     rig.models.moved = app.update(|cx| cx.new(|cx| Moved::new(sources, cx)));
     let models = rig.models.clone();
-    let format = Format::parse("{codec}", &Fallbacks::default()).expect("a format");
+    let format = Format::parse("{title}", &Fallbacks::default()).expect("a format");
     let window = crate::testing::opened(app, WindowOptions::default(), move |window, cx| {
         let view = cx.new(|cx| Status::new(format, &models, window, cx));
         cx.new(|cx| Rooted::new(view.into(), window, cx))
@@ -554,4 +557,13 @@ fn enter_as_the_dialog_opens_dismisses_and_moves_nothing(app: &TestAppContext) {
     assert!(is_open(cx));
     assert_eq!(held(&library.player), before);
     assert!(has(cx, "review-moved"));
+}
+
+#[gpui_kit::test]
+fn a_long_track_text_leaves_the_button_of_moved_files_inside_the_bar(app: &TestAppContext) {
+    let (library, _) = renamed();
+    let mut rig = rig(app, seed().state, playing_a_long_title());
+    let cx = status(app, &mut rig, &shared(&library));
+
+    assert_inside_a_narrow_window(cx, &["review-moved"]);
 }

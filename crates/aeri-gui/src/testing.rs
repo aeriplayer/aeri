@@ -729,6 +729,31 @@ pub(crate) fn assert_read_to_its_end_by_key(
     assert_eq!(bounds(cx, text), start);
 }
 
+/// A playing track whose title is wider than any bar under test.
+pub(crate) fn playing_a_long_title() -> PlaybackState {
+    let mut state = playing(5, 125);
+    if let PlaybackState::Active { track, .. } = &mut state {
+        let title = "a very long title ".repeat(20);
+        Arc::make_mut(track).tags = std::iter::once(("TITLE".into(), Arc::from(title))).collect();
+    }
+    state
+}
+
+/// Checks that each of `ids` is drawn whole inside a window 800 pixels wide.
+pub(crate) fn assert_inside_a_narrow_window(cx: &mut VisualTestContext, ids: &[&'static str]) {
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(800.0), gpui_kit::px(200.0)));
+    redraw(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let width = window.viewport_size().width;
+        for &id in ids {
+            let bounds = window.find(id).bounds();
+            assert!(bounds.size.width > gpui_kit::px(30.0), "{id}: {bounds:?}");
+            assert!(bounds.right() <= width, "{id}: {bounds:?} in {width:?}");
+        }
+    });
+}
+
 /// The accessibility tree of the window's last frame.
 pub(crate) fn tree(cx: &mut VisualTestContext) -> Value {
     cx.simulate_accessibility_activation();

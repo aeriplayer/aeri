@@ -167,6 +167,9 @@ impl Render for Status {
             .read(cx)
             .ended()
             .map(|(said, reviewable)| self.draw_scanned(said, reviewable));
+        let error = self.error.read(cx).clone();
+        let alone =
+            self.drawn_jobs.is_empty() && moved == 0 && scanned.is_none() && error.is_none();
         div()
             .id("status")
             .role(Role::Status)
@@ -179,18 +182,17 @@ impl Render for Status {
             .border_color(theme.border)
             .text_size(tokens::TEXT_SMALL)
             .child(
-                // Shrinking with a long path would cut even the one word it is while stopped.
+                // Shrinking with a long path or error would cut even the one word it is while
+                // stopped. Held to half, a long one leaves the buttons after it in the bar.
                 div()
                     .flex_none()
-                    .when(!self.drawn_jobs.is_empty(), |line| {
-                        line.max_w(relative(0.5))
-                    })
+                    .when(!alone, |line| line.max_w(relative(0.5)))
                     .child(Label::new(self.drawn.clone()).truncate()),
             )
             .children(self.drawn_jobs.iter().flat_map(draw_job))
             .when(moved > 0, |bar| bar.child(self.draw_moved(moved)))
             .children(scanned)
-            .when_some(self.error.read(cx).clone(), |bar, message| {
+            .when_some(error, |bar, message| {
                 // What a command left out can be long: the tooltip shows the rest to the
                 // pointer, and the button to anyone.
                 let line = apart(div().id("last-error"))

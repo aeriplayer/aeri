@@ -11,8 +11,9 @@ use gpui_kit::{
 
 use super::Status;
 use crate::testing::{
-    Rig, Rooted, assert_read_to_its_end_by_key, bind_default_keys, click, names, opened, playing,
-    redraw, reported_focus, rig, seed, settle, tap, tree,
+    Rig, Rooted, assert_inside_a_narrow_window, assert_read_to_its_end_by_key, bind_default_keys,
+    click, names, opened, playing, playing_a_long_title, redraw, reported_focus, rig, seed, settle,
+    tap, tree,
 };
 use crate::widget::Widget as _;
 
@@ -357,7 +358,7 @@ fn the_bar_its_jobs_and_its_error_have_roles_and_names(app: &mut TestAppContext)
 fn rooted<'a>(app: &'a TestAppContext, rig: &Rig) -> &'a mut VisualTestContext {
     bind_default_keys(app);
     let models = rig.models.clone();
-    let format = Format::parse("{codec}", &Fallbacks::default()).expect("a format");
+    let format = Format::parse("{title}", &Fallbacks::default()).expect("a format");
     let window = opened(app, WindowOptions::default(), move |window, cx| {
         let status = cx.new(|cx| Status::new(format, &models, window, cx));
         cx.new(|cx| Rooted::new(status.into(), window, cx))
@@ -414,4 +415,17 @@ fn in_a_short_window_the_end_of_an_error_stays_above_the_dialogs_buttons(app: &T
         (text, window.find("close-reading").bounds())
     });
     assert!(text.bottom() <= close.top(), "{text:?} {close:?}");
+}
+
+#[gpui_kit::test]
+fn a_long_track_text_leaves_the_button_of_an_error_inside_the_bar(app: &TestAppContext) {
+    let rig = rig(app, seed().state, playing_a_long_title());
+    let cx = rooted(app, &rig);
+    rig.models.error.update(cx, |error, cx| {
+        *error = Some("a file could not be read ".repeat(20).into());
+        cx.notify();
+    });
+    redraw(cx);
+
+    assert_inside_a_narrow_window(cx, &["read-error"]);
 }
