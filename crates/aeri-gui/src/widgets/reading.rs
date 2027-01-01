@@ -13,9 +13,6 @@ use gpui_kit::{
 
 const CONTEXT: &str = "Reading";
 
-/// How much of the window's height a text shown in a dialog takes at most.
-const DIALOG_HEIGHT: f32 = 0.5;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri_reading, no_json)]
 struct LineUp;
@@ -117,21 +114,19 @@ pub(crate) fn scroll_to(scroll: &ScrollHandle, y: Pixels) {
 pub(crate) fn open(title: &'static str, text: SharedString, window: &mut Window, cx: &mut App) {
     let reading = Reading::new(cx);
     let shown = reading.clone();
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, _, _| {
         let (shown, text) = (shown.clone(), text.clone());
-        let height = window.viewport_size().height * DIALOG_HEIGHT;
         dialog
             // A plain string: the dialog takes its accessible name from one, not from a label.
             .title(title)
             // Not a child: those go in the dialog's own scroll, which no key reaches. This
-            // shrinks in a short window, and so does the area in it.
+            // shrinks to what the dialog has room for, and so does the area in it.
             .content(move |content, _, _| {
                 let area = div()
                     .id("reading")
                     .role(Role::Document)
                     .aria_label(title)
                     .min_h_0()
-                    .max_h(height)
                     .child(Label::new(text.clone()).id("reading-text"));
                 content.min_h_0().child(shown.keyed(area).test_support())
             })
