@@ -7,6 +7,10 @@
 //!
 //! The tabs are the [`list`] laid out sideways: Left and Right show a playlist, Enter renames it
 //! and the menu keys open its tab's menu. Escape abandons what is being typed or asked.
+//!
+//! Tabs that do not fit scroll under the wheel, and `+` stays after them. The tab that is shown,
+//! typed into or asked in is scrolled into view when it becomes so, changes its place or
+//! changes what it says, and not otherwise, which leaves the strip where the wheel put it.
 
 use std::rc::Rc;
 
@@ -21,8 +25,9 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement as _, Render, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement as _, Render, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    px,
 };
 
 use super::add_to::{Destination, DraggedTracks};
@@ -100,6 +105,19 @@ pub(crate) struct PlaylistTabs {
     order: Vec<PlaylistId>,
     /// The playlist shown, whose tab is the current one, as last synced.
     shown: Option<PlaylistId>,
+    /// Scrolls the tabs, whose children are one for each playlist, in tab order.
+    scroll: ScrollHandle,
+    /// The tab shown, and the one typed into or asked in, as last drawn.
+    drawn: [Option<Drawn>; 2],
+}
+
+/// What of a tab, when it changes, may leave it out of view.
+#[derive(Clone, PartialEq, Eq)]
+struct Drawn {
+    playlist: PlaylistId,
+    index: usize,
+    /// What the tab says, which its width follows.
+    says: SharedString,
 }
 
 impl Widget for PlaylistTabs {
@@ -140,6 +158,8 @@ impl Widget for PlaylistTabs {
             list: ListState::new(cx),
             order: Vec::new(),
             shown: None,
+            scroll: ScrollHandle::new(),
+            drawn: [None, None],
         }
     }
 }
@@ -280,6 +300,37 @@ impl PlaylistTabs {
         }
     }
 
+    /// Scrolls to the tab that has just been shown, typed into or asked in, has moved or says
+    /// something else.
+    fn follow(&mut self, cx: &App) {
+        let asked = self
+            .editing
+            .as_ref()
+            .and_then(|editing| editing.target.playlist())
+            .or(self.confirming);
+        let state = self.session.read(cx);
+        let tabs = tab_states(state, self.shown);
+        // The one asked in comes last, so that it wins where the two are apart.
+        let now = [self.shown, asked].map(|playlist| {
+            let (list, tab) = state
+                .playlists
+                .iter()
+                .zip(&tabs)
+                .find(|(list, _)| Some(list.id()) == playlist)?;
+            Some(Drawn {
+                playlist: list.id(),
+                index: tab.index,
+                says: tab.spoken(list),
+            })
+        });
+        for (now, before) in now.iter().zip(&self.drawn) {
+            if let Some(tab) = now.as_ref().filter(|_| now != before) {
+                self.reveal(tab.index);
+            }
+        }
+        self.drawn = now;
+    }
+
     fn show(&mut self, playlist: PlaylistId, cx: &mut Context<Self>) {
         self.viewed
             .update(cx, |viewed, _| *viewed = Viewed::Playlist(Some(playlist)));
@@ -415,6 +466,7 @@ impl PlaylistTabs {
         let (accent, tint) = (theme.primary, theme.list_active);
         let base = div()
             .id(("tab", tab.index))
+            .flex_none()
             .h_full()
             .px(tokens::SPACE_2)
             .flex()
@@ -720,11 +772,13 @@ impl ListView for PlaylistTabs {
     fn go_to(&mut self, position: usize, cx: &mut Context<Self>) {
         if let Some(&playlist) = self.order.get(position) {
             self.show(playlist, cx);
+            self.reveal(position);
         }
     }
 
-    /// The strip does not scroll.
-    fn reveal(&self, _: usize) {}
+    fn reveal(&self, position: usize) {
+        self.scroll.scroll_to_item(position);
+    }
 
     /// All the tabs are one page.
     fn page_from(&self, _: usize, forward: bool) -> usize {
@@ -753,6 +807,7 @@ impl ListView for PlaylistTabs {
 impl Render for PlaylistTabs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
+        self.follow(cx);
         let state = self.session.read(cx).clone();
         let tabs: Vec<_> = state
             .playlists
@@ -785,7 +840,18 @@ impl Render for PlaylistTabs {
                 .ghost()
                 .dropdown_menu(move |menu, _, _| add_menu(menu, &view)),
         ));
-        let tabs = list::keyed(
+        let strip = div()
+            .id("tab-strip")
+            .h_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .overflow_x_scroll()
+            .track_scroll(&self.scroll)
+            .children(tabs);
+        #[cfg(test)]
+        let strip = strip.debug_selector(|| "tab-strip".to_owned());
+        let list = list::keyed(
             div().id("playlists"),
             self,
             "Tabs",
@@ -793,8 +859,8 @@ impl Render for PlaylistTabs {
             (window, cx),
         )
         .h_full()
+        .min_w_0()
         .flex()
-        .items_center()
         .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
             this.step(false, window, cx);
         }))
@@ -802,7 +868,7 @@ impl Render for PlaylistTabs {
             this.step(true, window, cx);
         }))
         .on_action(cx.listener(Self::rename_current))
-        .children(tabs);
+        .child(strip);
         let theme = cx.theme();
         let count = self.order.len();
         let add = div().id("add-playlist");
@@ -817,7 +883,7 @@ impl Render for PlaylistTabs {
             .border_color(theme.border)
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::abandon))
-            .child(tabs)
+            .child(list)
             .children(new_query)
             .child(menu)
             .child(

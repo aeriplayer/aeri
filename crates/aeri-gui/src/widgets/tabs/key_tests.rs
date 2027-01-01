@@ -6,7 +6,8 @@ use aeri_script::Query;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, TestAppContext, VisualTestContext, Window, WindowOptions, div,
+    Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, VisualTestContext, Window,
+    WindowOptions, div, point, px,
 };
 use serde_json::Value;
 
@@ -526,4 +527,146 @@ fn a_playlist_deleted_while_it_is_asked_about_takes_the_focus_from_nothing_else(
     harness.publish(cx);
 
     assert_eq!(on(cx), ("Button".to_owned(), "Before".to_owned()));
+}
+
+/// More playlists than fit the window: the seeded one and 40 after it.
+fn open_many(app: &TestAppContext) -> (Harness, &mut VisualTestContext) {
+    let names: Vec<_> = (1..=40)
+        .map(|number| format!("playlist {number}"))
+        .collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    open(app, &names)
+}
+
+const FIRST_TAB: &str = "tab-0";
+const LAST_TAB: &str = "tab-40";
+
+/// Whether all of what `selector` names is within the strip of tabs.
+fn in_view(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    let strip = cx.debug_bounds("tab-strip").expect("the strip is drawn");
+    let bounds = cx.debug_bounds(selector).expect("drawn");
+    let window = cx.update(|window, _| window.viewport_size());
+    bounds.left() >= strip.left() && bounds.right() <= strip.right().min(window.width)
+}
+
+/// Turns the wheel of a mouse, which has no sideways, over the strip.
+fn wheel(cx: &mut VisualTestContext, pixels: f32) {
+    let position = cx
+        .debug_bounds("tab-strip")
+        .expect("the strip is drawn")
+        .center();
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(pixels))),
+        ..ScrollEvent::default()
+    });
+    redraw(cx);
+}
+
+#[gpui_kit::test]
+fn going_to_a_tab_by_key_brings_it_into_view(app: &TestAppContext) {
+    let (_harness, cx) = open_many(app);
+    assert!(!in_view(cx, LAST_TAB), "the tabs do not all fit");
+    keys(cx, "tab tab");
+
+    keys(cx, "end");
+    assert!(in_view(cx, LAST_TAB));
+    assert!(!in_view(cx, FIRST_TAB));
+
+    keys(cx, "home");
+    assert!(in_view(cx, FIRST_TAB));
+
+    for _ in 0..30 {
+        keys(cx, "right");
+    }
+    assert!(in_view(cx, "tab-30"), "a step to the right");
+    for _ in 0..28 {
+        keys(cx, "left");
+    }
+    assert!(in_view(cx, "tab-2"), "a step to the left");
+}
+
+#[gpui_kit::test]
+fn a_playlist_shown_or_moved_elsewhere_is_brought_into_view(app: &TestAppContext) {
+    let (harness, cx) = open_many(app);
+    let ids = harness.ids();
+    let show = |cx: &mut VisualTestContext, playlist| {
+        harness.rig.viewed.update(cx, |viewed, cx| {
+            *viewed = crate::models::Viewed::Playlist(Some(playlist));
+            cx.notify();
+        });
+        redraw(cx);
+    };
+
+    show(cx, ids[40]);
+    assert!(in_view(cx, LAST_TAB));
+    show(cx, ids[0]);
+    assert!(in_view(cx, FIRST_TAB));
+
+    block_on(harness.seed.player.move_playlist_before(ids[0], None)).expect("moved");
+    harness.publish(cx);
+    assert!(in_view(cx, LAST_TAB), "the shown one is now the last");
+}
+
+#[gpui_kit::test]
+fn the_wheel_scrolls_the_strip_and_a_change_elsewhere_leaves_it_there(app: &TestAppContext) {
+    let (harness, cx) = open_many(app);
+    keys(cx, "tab tab");
+
+    wheel(cx, -100_000.0);
+    assert!(in_view(cx, LAST_TAB));
+    harness.publish(cx);
+    assert!(in_view(cx, LAST_TAB), "the shown tab does not pull it back");
+
+    keys(cx, "home");
+    assert!(
+        in_view(cx, FIRST_TAB),
+        "a key for the tab already shown does"
+    );
+
+    wheel(cx, -100_000.0);
+    keys(cx, "shift-f10 escape");
+    assert!(in_view(cx, FIRST_TAB), "so does its menu");
+}
+
+#[gpui_kit::test]
+fn what_a_tab_asks_is_brought_into_view(app: &TestAppContext) {
+    let (_harness, cx) = open_many(app);
+    keys(cx, "tab tab end enter");
+    assert!(in_view(cx, LAST_TAB), "the name box");
+
+    keys(cx, "escape");
+    choose(cx, "shift-f10", DELETE);
+    assert!(in_view(cx, LAST_TAB), "the delete question");
+}
+
+#[gpui_kit::test]
+fn the_plus_stays_in_view_however_many_tabs_there_are(app: &TestAppContext) {
+    let (_harness, cx) = open_many(app);
+    keys(cx, "tab tab end");
+
+    let plus = cx.debug_bounds("add-menu").expect("the plus is drawn");
+    let window = cx.update(|window, _| window.viewport_size());
+
+    assert!(plus.size.width > px(0.0));
+    assert!(plus.right() <= window.width, "{plus:?}");
+}
+
+#[gpui_kit::test]
+fn the_shown_tab_stays_in_view_when_it_grows_in_place(app: &TestAppContext) {
+    let (harness, cx) = open_many(app);
+    let last = harness.ids()[40];
+    keys(cx, "tab tab end");
+
+    harness.rig.session.update(cx, |session, cx| {
+        session.active = Some(last);
+        cx.notify();
+    });
+    redraw(cx);
+    assert!(in_view(cx, LAST_TAB), "with the mark of what plays next");
+
+    let long = "a name much longer than the one it takes the place of".to_owned();
+    block_on(harness.seed.player.rename_playlist(last, long)).expect("renamed");
+    harness.publish(cx);
+    assert!(in_view(cx, LAST_TAB), "with a longer name");
 }
