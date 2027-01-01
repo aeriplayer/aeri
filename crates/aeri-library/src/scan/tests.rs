@@ -1188,14 +1188,27 @@ mod during {
     }
 
     impl Held {
-        /// To be called before the scan starts.
+        /// Holds with the second file open. To be called before the scan starts.
         fn under(folder: &Path) -> Self {
+            let (held, watch) = Self::watching();
+            crate::hooks::on_read_under(folder, watch);
+            held
+        }
+
+        /// Holds before the second file is opened. To be called before the scan starts.
+        fn opening(folder: &Path) -> Self {
+            let (held, watch) = Self::watching();
+            crate::testing::on_open_under(folder, watch);
+            held
+        }
+
+        fn watching() -> (Self, impl Fn(&Path) + Send + Sync + 'static) {
             let (first, at_first) = channel();
             let (release, released) = channel::<()>();
             let released = Mutex::new(released);
             let reads = AtomicUsize::new(0);
             let read = Mutex::new(PathBuf::new());
-            crate::hooks::on_read_under(folder, move |path| {
+            let watch = move |path: &Path| {
                 match reads.fetch_add(1, Ordering::SeqCst) {
                     0 => path.clone_into(&mut read.lock().expect("not poisoned")),
                     1 => {
@@ -1206,11 +1219,12 @@ mod during {
                     }
                     _ => {}
                 }
-            });
-            Self {
+            };
+            let held = Self {
                 first: at_first,
                 _release: release,
-            }
+            };
+            (held, watch)
         }
 
         /// The file that was read before the scan stopped where it is.
@@ -1544,10 +1558,7 @@ mod during {
     async fn a_file_read_both_before_and_after_a_move_is_stored_once() {
         let world = World::new();
         files(&world, &["a.mp3", "b.mp3"]);
-        // One size and time for both, so the scan cannot tell which of them is at a path. A copy
-        // keeps its source's time on macOS and not on Linux.
-        touch(&world, &["a.mp3", "b.mp3"]);
-        let held = Held::under(&world.music());
+        let held = Held::opening(&world.music());
         let running = start(&world).await;
         let first = held.first();
         // The second file goes elsewhere and the first takes its name, which the scan then reads.
@@ -1582,6 +1593,140 @@ mod during {
             .map(|track| track.source.clone())
             .collect();
         assert_eq!(stored, [aeri_core::Source::File(second)]);
+    }
+
+    /// Gives the file at `path` another title, of the same length, so its size stays.
+    fn other_title(path: &Path) {
+        let mut bytes = fs_err::read(path).expect("it reads");
+        let at = bytes
+            .windows(4)
+            .position(|window| window == b"Trio")
+            .expect("the fixture has its title");
+        bytes[at..at + 4].copy_from_slice(b"Duet");
+        fs_err::write(path, bytes).expect("it is written");
+    }
+
+    /// Sets when the file at `path` was last modified.
+    fn set_time(path: &Path, seconds: u64) {
+        let file = fs_err::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("it opens");
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .expect("the time is set");
+    }
+
+    /// Each stored file with its title, by path.
+    fn titles(world: &World) -> Vec<(PathBuf, String)> {
+        let mut titles: Vec<(PathBuf, String)> = world
+            .snapshot()
+            .iter()
+            .map(|track| {
+                let aeri_core::Source::File(path) = &track.source else {
+                    panic!("a file: {track:?}");
+                };
+                let title = track.tags.title().expect("titled").to_owned();
+                (path.clone(), title)
+            })
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    /// Two files with titles of their own, last modified at `times`, and a scan held at the
+    /// second it reads.
+    async fn two_held(
+        world: &World,
+        held_at: fn(&Path) -> Held,
+        times: [u64; 2],
+    ) -> (
+        Held,
+        tokio::task::JoinHandle<Result<ScanReport, LibraryError>>,
+        [(PathBuf, &'static str); 2],
+    ) {
+        files(world, &["a.mp3", "b.mp3"]);
+        let (a, b) = (world.music().join("a.mp3"), world.music().join("b.mp3"));
+        other_title(&b);
+        set_time(&a, times[0]);
+        set_time(&b, times[1]);
+        let held = held_at(&world.music());
+        let running = start(world).await;
+        let read = held.first();
+        let mut both = [(a, "Trio"), (b, "Duet")];
+        if read != both[0].0 {
+            both.reverse();
+        }
+        (held, running, both)
+    }
+
+    /// Moves each file to its new path, as one change.
+    async fn move_files(world: &World, moves: [(&Path, &Path); 2]) {
+        let changes = moves.map(|(from, to)| {
+            let stamp =
+                FileStamp::of(&fs_err::metadata(from).expect("it is there")).expect("timed");
+            FileChange::moved(from.to_owned(), stamp, to.to_owned()).expect("another path")
+        });
+        let changes = Arc::new(ChangeSet::new(changes).expect("one change per file"));
+        let applied = tokio::time::timeout(PATIENCE, world.library.apply(changes))
+            .await
+            .expect("the moves report while the scan is held")
+            .expect("the library runs");
+        assert_eq!(applied.applied.len(), 2, "{applied:?}");
+    }
+
+    #[tokio::test]
+    async fn a_name_taken_as_the_scan_opens_it_does_not_give_one_file_the_others_tags() {
+        let world = World::new();
+        let (held, running, [(first, title), (second, _)]) =
+            two_held(&world, Held::opening, [1, 2]).await;
+        let third = world.music().join("c.mp3");
+
+        move_files(&world, [(&second, &third), (&first, &second)]).await;
+        drop(held);
+        finished(running).await;
+
+        // The moved second file is left to the next scan; nothing else may be stored for it.
+        assert_eq!(titles(&world), [(second, title.to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn a_file_of_the_same_size_and_time_taking_a_name_does_not_take_its_tags() {
+        let world = World::new();
+        let (held, running, [(first, title), (second, other)]) =
+            two_held(&world, Held::under, [1, 1]).await;
+        let third = world.music().join("c.mp3");
+
+        move_files(&world, [(&first, &third), (&second, &first)]).await;
+        drop(held);
+        finished(running).await;
+
+        let stored = [(first, other.to_owned()), (third, title.to_owned())];
+        assert_eq!(titles(&world), stored);
+    }
+
+    /// A write or a move the writer has yet to hear of looks to it like any other change.
+    #[tokio::test]
+    async fn a_file_changed_after_it_was_read_while_another_moved_is_still_stored() {
+        let world = World::new();
+        files(&world, &["a.mp3", "b.mp3"]);
+        let held = Held::under(&world.music());
+        let running = start(&world).await;
+        let first = held.first();
+        let second = world.music().join(if first.ends_with("a.mp3") {
+            "b.mp3"
+        } else {
+            "a.mp3"
+        });
+
+        move_file(&world, &second, &world.music().join("moved.mp3")).await;
+        set_time(&first, 1);
+        drop(held);
+        finished(running).await;
+
+        assert!(titles(&world).iter().any(|(path, _)| *path == first));
+        // Its time differs from the one stored, so the next scan reads it again.
+        let report = world.library.scan(world.music()).await.expect("it scans");
+        assert_eq!(report.changed, 1);
     }
 
     #[tokio::test]

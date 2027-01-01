@@ -37,9 +37,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::fs::Metadata;
 use std::io;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
@@ -221,6 +223,8 @@ struct Planned {
     /// The row at `path` when the scan looked, if there was one.
     row: Option<Known>,
     found: Found,
+    /// The file `found` was read from, where it was read whole.
+    opened: Option<Opened>,
     /// Whether the batch already counts this file, as unchanged or unreadable.
     counted: bool,
 }
@@ -595,6 +599,7 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
         path: path.to_owned(),
         row: row.copied(),
         found,
+        opened: None,
         counted,
     };
     let same = row.filter(|row| row.size == size && row.mtime_ns == mtime_ns);
@@ -613,11 +618,15 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
     }
     // A panic costs this file only. The batch is not touched until the read returns, the
     // interner's two caches are valid at any length, and the rest is the read's own.
-    let read = caught(|| read::read_with(path, interner))
+    let read = caught(|| read::read_opened(path, interner))
         .map_err(|reason| format!("aeri or its tag parser panicked: {reason}"))
-        .and_then(|read| read.map_err(|error| error.to_string()));
+        .and_then(|read| read.map_err(|error| error.to_string()))
+        .and_then(|(read, metadata)| {
+            let opened = Opened::of(&metadata).ok_or("its time cannot be held")?;
+            Ok((read, opened))
+        });
     match read {
-        Ok(read) if same.is_some_and(|row| row.was_read) => {
+        Ok((read, _)) if same.is_some_and(|row| row.was_read) => {
             if let Some(row) = same {
                 if row.missing {
                     batch
@@ -633,7 +642,9 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
                 batch.files.push(planned(identified, true));
             }
         }
-        Ok(read) => {
+        // The size and time stored with the tags are those of the file they were read from.
+        Ok((read, opened)) => {
+            let (size, mtime_ns) = opened.stamp;
             let found = match row {
                 Some(row) => Found::Rewritten {
                     id: row.id,
@@ -649,7 +660,10 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
                     read,
                 },
             };
-            batch.files.push(planned(found, false));
+            batch.files.push(Planned {
+                opened: Some(opened),
+                ..planned(found, false)
+            });
         }
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "cannot read the file");
@@ -659,6 +673,37 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
                 .files
                 .extend(returned.map(|found| planned(found, true)));
         }
+    }
+}
+
+/// A file as it was when it was opened to be read.
+#[derive(Debug, Clone, Copy)]
+struct Opened {
+    /// Its size and modification time, as their columns hold them.
+    stamp: (i64, i64),
+    device: u64,
+    inode: u64,
+}
+
+impl Opened {
+    fn of(metadata: &Metadata) -> Option<Self> {
+        Some(Self {
+            stamp: stamp_columns(FileStamp::of(metadata).ok()?)?,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    /// Whether the file at `path` is the one that was opened: of its size and time, and on its
+    /// disk the same file, since two files can share both. A move to another disk is a copy,
+    /// which has only the size and time to show.
+    fn is_at(self, path: &Path) -> bool {
+        fs_err::metadata(path)
+            .ok()
+            .and_then(|metadata| Self::of(&metadata))
+            .is_some_and(|now| {
+                now.stamp == self.stamp && (now.device != self.device || now.inode == self.inode)
+            })
     }
 }
 
@@ -719,13 +764,13 @@ impl Planned {
     /// Takes a file that had no row to where `moves` took it, unless the file that was read is
     /// still at its path.
     fn follow(&mut self, moves: &[(PathBuf, PathBuf)]) {
-        let Found::New { size, mtime_ns, .. } = &self.found else {
+        let (None, Some(opened)) = (self.row, self.opened) else {
             return;
         };
         // The scan's paths are spelled as the disk spells them, so a file that answers to one
         // under another spelling has moved: a change of case alone, on a disk that ignores it.
         if moves.is_empty()
-            || stat(&self.path) == Some((*size, *mtime_ns))
+            || opened.is_at(&self.path)
                 && fs_err::canonicalize(&self.path).is_ok_and(|real| real == self.path)
         {
             return;
