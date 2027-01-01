@@ -7,8 +7,7 @@
 //! Nothing is stored for an add until all of its files are read, so one the library drops leaves
 //! nothing behind.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
