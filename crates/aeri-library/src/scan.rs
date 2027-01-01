@@ -4,8 +4,8 @@
 //! The writer applies each batch in one transaction and publishes a snapshot after it. The channel
 //! between them is short, so a fast scanner waits for a slow disk instead of filling memory, and
 //! between batches the writer does the [`Request`]s that have arrived, so they wait for a batch
-//! and not for the scan. A shutdown or an abandoned scan ends it. Another scan, and a lookup of
-//! tracks, wait until it ends.
+//! and not for the scan. A shutdown or an abandoned scan ends it. Another scan waits until it
+//! ends.
 //! The scanner looks at the scan's [`Stopper`] between two entries of the listing and between two
 //! files, and the writer sets it to end the scanner too. A scan its caller stopped still writes
 //! what was read, and marks nothing missing.
@@ -34,6 +34,8 @@
 //! - A file with no row yet has none to show what aeri did with it meanwhile, so the scan is
 //!   told: what aeri read back of one it wrote stands in for what the scan read, and one it moved
 //!   is stored where it went.
+//!
+//! The last two rules hold for files being added too, which [`tracks`](crate::tracks) reads.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -93,21 +95,31 @@ pub struct ScanReport {
 struct Tally {
     report: ScanReport,
     arrived: HashSet<i64>,
-    /// What aeri read back of files it wrote while they had no row, each by the path its file
-    /// has now: newer than what the scan may have read of them.
-    written: HashMap<PathBuf, Rewrite>,
-    /// What aeri has moved since the scan began, in the order it did.
-    moves: Vec<(PathBuf, PathBuf)>,
+    meanwhile: Meanwhile,
 }
 
-impl Tally {
-    fn hear(&mut self, overtaken: Overtaken) {
+/// What aeri has done to files since a scan or an add began to read them, which their rows do
+/// not all show.
+#[derive(Default)]
+pub(crate) struct Meanwhile {
+    /// What aeri read back of files it wrote while they had no row, each by the path its file
+    /// has now: newer than what may have been read of them.
+    pub(crate) written: HashMap<PathBuf, Rewrite>,
+    /// What aeri has moved, in the order it did.
+    pub(crate) moves: Vec<(PathBuf, PathBuf)>,
+    /// What aeri has moved to the Trash.
+    pub(crate) trashed: HashSet<PathBuf>,
+}
+
+impl Meanwhile {
+    pub(crate) fn hear(&mut self, overtaken: &Overtaken) {
         match overtaken {
             Overtaken::Nothing => {}
+            Overtaken::Trashed(paths) => self.trashed.extend(paths.iter().cloned()),
             Overtaken::Written(rewrites) => {
                 for rewrite in rewrites {
                     if let aeri_core::Source::File(path) = &rewrite.read.track.source {
-                        self.written.insert(path.clone(), rewrite);
+                        self.written.insert(path.clone(), rewrite.clone());
                     }
                 }
             }
@@ -115,14 +127,14 @@ impl Tally {
                 let carried: Vec<(PathBuf, PathBuf)> = self
                     .written
                     .keys()
-                    .filter_map(|path| Some((path.clone(), moved_by(path, &from, &to)?)))
+                    .filter_map(|path| Some((path.clone(), moved_by(path, from, to)?)))
                     .collect();
                 for (old, new) in carried {
                     if let Some(rewrite) = self.written.remove(&old) {
                         self.written.insert(new, rewrite);
                     }
                 }
-                self.moves.push((from, to));
+                self.moves.push((from.clone(), to.clone()));
             }
         }
     }
@@ -193,6 +205,7 @@ struct Batch {
 }
 
 /// A file the writer has something to do for.
+#[derive(Debug)]
 pub(crate) enum Found {
     New {
         path: Vec<u8>,
@@ -218,15 +231,15 @@ pub(crate) enum Found {
 }
 
 /// Something to write for a file, and what it was planned from.
-struct Planned {
-    path: PathBuf,
-    /// The row at `path` when the scan looked, if there was one.
-    row: Option<Known>,
-    found: Found,
+pub(crate) struct Planned {
+    pub(crate) path: PathBuf,
+    /// The row at `path` when the scan or the add looked, if there was one.
+    pub(crate) row: Option<Known>,
+    pub(crate) found: Found,
     /// The file `found` was read from, where it was read whole.
-    opened: Option<Opened>,
+    pub(crate) opened: Option<Opened>,
     /// Whether the batch already counts this file, as unchanged or unreadable.
-    counted: bool,
+    pub(crate) counted: bool,
 }
 
 struct Finished {
@@ -316,7 +329,9 @@ fn scan(
         match writer.queue.look(reply) {
             Control::Continue => {}
             Control::Serve(request) => {
-                tally.hear(serve(store, request, &writer.notify));
+                tally
+                    .meanwhile
+                    .hear(&serve(store, request, &writer.notify, &mut writer.adds));
                 continue;
             }
             Control::Abandon => break None,
@@ -678,15 +693,15 @@ fn examine(path: &Path, known: &KnownFiles, interner: &mut Interner, batch: &mut
 
 /// A file as it was when it was opened to be read.
 #[derive(Debug, Clone, Copy)]
-struct Opened {
+pub(crate) struct Opened {
     /// Its size and modification time, as their columns hold them.
-    stamp: (i64, i64),
+    pub(crate) stamp: (i64, i64),
     device: u64,
     inode: u64,
 }
 
 impl Opened {
-    fn of(metadata: &Metadata) -> Option<Self> {
+    pub(crate) fn of(metadata: &Metadata) -> Option<Self> {
         Some(Self {
             stamp: stamp_columns(FileStamp::of(metadata).ok()?)?,
             device: metadata.dev(),
@@ -760,32 +775,46 @@ impl<'c> Rows<'c> {
     }
 }
 
+/// Where `moves` took the file that was at `path`, if it is no longer there: `opened` is the file
+/// that was read from there, where one was.
+pub(crate) fn followed(
+    path: &Path,
+    opened: Option<Opened>,
+    moves: &[(PathBuf, PathBuf)],
+) -> Option<PathBuf> {
+    // The paths read are spelled as the disk spells them, so a file that answers to one under
+    // another spelling has moved: a change of case alone, on a disk that ignores it.
+    if moves.is_empty()
+        || opened.is_none_or(|opened| opened.is_at(path))
+            && fs_err::canonicalize(path).is_ok_and(|real| real == path)
+    {
+        return None;
+    }
+    let mut to_path = path.to_owned();
+    for (from, to) in moves {
+        if let Some(next) = moved_by(&to_path, from, to) {
+            to_path = next;
+        }
+    }
+    (to_path != path).then_some(to_path)
+}
+
 impl Planned {
     /// Takes a file that had no row to where `moves` took it, unless the file that was read is
     /// still at its path.
-    fn follow(&mut self, moves: &[(PathBuf, PathBuf)]) {
-        let (None, Some(opened)) = (self.row, self.opened) else {
-            return;
-        };
-        // The scan's paths are spelled as the disk spells them, so a file that answers to one
-        // under another spelling has moved: a change of case alone, on a disk that ignores it.
-        if moves.is_empty()
-            || opened.is_at(&self.path)
-                && fs_err::canonicalize(&self.path).is_ok_and(|real| real == self.path)
+    pub(crate) fn follow(&mut self, moves: &[(PathBuf, PathBuf)]) {
+        if self.row.is_none()
+            && self.opened.is_some()
+            && let Some(path) = followed(&self.path, self.opened, moves)
         {
-            return;
-        }
-        for (from, to) in moves {
-            if let Some(path) = moved_by(&self.path, from, to) {
-                self.path = path;
-            }
+            self.path = path;
         }
     }
 
     /// What to write now that the row at the path is `now`, or nothing when a newer write has
     /// overtaken what this was planned from. `written` is what aeri read of the file since, if it
     /// wrote it while it had no row.
-    fn still(self, now: Option<Known>, written: Option<Rewrite>) -> Option<Found> {
+    pub(crate) fn still(self, now: Option<Known>, written: Option<Rewrite>) -> Option<Found> {
         if self.row.is_some() {
             return (self.row == now).then_some(self.found);
         }
@@ -828,8 +857,7 @@ fn apply(store: &mut Store, batch: Batch, tally: &mut Tally) -> rusqlite::Result
     let Tally {
         report,
         arrived,
-        written,
-        moves,
+        meanwhile: Meanwhile { written, moves, .. },
     } = tally;
     report.unchanged += batch.unchanged;
     report.unreadable += batch.unreadable;
@@ -884,7 +912,7 @@ fn apply(store: &mut Store, batch: Batch, tally: &mut Tally) -> rusqlite::Result
 /// A transaction that holds the write lock from its start: it can look rows up before it writes,
 /// which one that takes the lock at its first write cannot, having then no way to wait for it.
 /// The lookups cost far less inside it than each on its own.
-fn writing(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+pub(crate) fn writing(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
     connection.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
@@ -918,7 +946,7 @@ fn show(store: &mut Store, files: &[Found], ids: &[i64]) -> rusqlite::Result<()>
 }
 
 /// A file aeri has written, as read back from the path `read` names.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Rewrite {
     pub(crate) size: i64,
     pub(crate) mtime_ns: i64,

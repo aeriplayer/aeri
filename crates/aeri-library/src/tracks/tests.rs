@@ -419,3 +419,388 @@ async fn a_file_that_could_not_be_read_is_read_when_it_is_added_again() {
     assert!(world.library.snapshot().borrow().stamp(&path).is_some());
     assert_eq!(rows(&world), 1);
 }
+
+/// What the library does while it reads the files of an add.
+mod during {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use aeri_core::{Source, Track};
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
+
+    use super::{missing_flag, rows};
+    use crate::testing::{
+        Held, PATIENCE, World, move_file, on_open_under, on_read_under, session, title,
+        write_new_title,
+    };
+    use crate::{Edit, LibraryError};
+
+    type Added = JoinHandle<Result<Vec<Arc<Track>>, LibraryError>>;
+
+    /// An add, sent to the library.
+    async fn add(world: &World, paths: Vec<PathBuf>) -> Added {
+        let library = world.library.clone();
+        let running = tokio::spawn(async move { library.tracks(paths).await });
+        // The runtime has one thread: without this, the add is not sent while the test waits.
+        tokio::task::yield_now().await;
+        running
+    }
+
+    async fn added(running: Added) -> Vec<Arc<Track>> {
+        timeout(PATIENCE, running)
+            .await
+            .expect("the add ends")
+            .expect("joined")
+            .expect("it resolves")
+    }
+
+    fn song(world: &World, name: &str) -> PathBuf {
+        world.put("id3v24-multi-artist.mp3", name)
+    }
+
+    /// Gives the file at `path` another title of the same length, and another time.
+    fn retag_outside(path: &Path) {
+        let mut bytes = fs_err::read(path).expect("it reads");
+        let at = bytes
+            .windows(4)
+            .position(|window| window == b"Trio")
+            .expect("the fixture has its title");
+        bytes[at..at + 4].copy_from_slice(b"Duet");
+        fs_err::write(path, bytes).expect("it is written");
+        set_time(path, 1_000_000);
+    }
+
+    fn set_time(path: &Path, seconds: u64) {
+        fs_err::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("it opens")
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .expect("the time is set");
+    }
+
+    fn sources(world: &World) -> Vec<Source> {
+        world
+            .snapshot()
+            .iter()
+            .map(|track| track.source.clone())
+            .collect()
+    }
+
+    /// Whether the file at `path` is stored with a row that the next look finds current.
+    fn stored_with_its_stamp(world: &World, path: &Path) -> bool {
+        let metadata = fs_err::metadata(path).expect("it is there");
+        let stamp = aeri_core::FileStamp::of(&metadata).expect("timed");
+        world.library.snapshot().borrow().stamp(path) == Some(stamp)
+    }
+
+    #[tokio::test]
+    async fn an_add_is_answered_while_a_scan_is_held_and_the_scans_pool_is_busy() {
+        let world = World::new();
+        let (first, second) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
+        let held = Held::under(&world.music());
+        let library = world.library.clone();
+        let music = world.music();
+        let scan = tokio::spawn(async move { library.scan(music).await });
+        tokio::task::yield_now().await;
+        held.first();
+        // Every other thread of the pool the scan reads on, held until the sender is dropped.
+        let (release, released) = channel::<()>();
+        let released = Arc::new(Mutex::new(released));
+        for _ in 0..rayon::current_num_threads() {
+            let released = Arc::clone(&released);
+            rayon::spawn(move || {
+                released.lock().expect("not poisoned").recv().ok();
+            });
+        }
+        let outside = world.directory.path().join("outside.mp3");
+        fs_err::copy(&first, &outside).expect("copied");
+
+        let tracks = added(add(&world, vec![first, second, outside]).await).await;
+
+        assert!(!scan.is_finished());
+        assert!(tracks.iter().all(|track| track.tags.title().is_some()));
+        drop((release, held));
+        timeout(PATIENCE, scan)
+            .await
+            .expect("the scan ends")
+            .expect("joined")
+            .expect("it scans");
+        assert_eq!(rows(&world), 3);
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_stored_while_an_add_is_reading() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let held = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path]).await;
+        held.first();
+
+        world
+            .library
+            .edit(Edit::CreatePlaylist {
+                id: 1,
+                name: "during".into(),
+            })
+            .expect("queued");
+        let stored = session(&world);
+
+        assert!(!running.is_finished());
+        assert_eq!(stored.playlists.len(), 1);
+        drop(held);
+        added(running).await;
+    }
+
+    #[tokio::test]
+    async fn an_add_does_not_wait_for_another_that_is_reading() {
+        let world = World::new();
+        let (first, second) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
+        let held = Held::at_first_read(&world.music());
+        let slow = add(&world, vec![first]).await;
+        held.first();
+
+        let tracks = added(add(&world, vec![second]).await).await;
+
+        assert!(!slow.is_finished());
+        assert!(tracks[0].tags.title().is_some());
+        drop(held);
+        added(slow).await;
+    }
+
+    #[tokio::test]
+    async fn a_file_scanned_and_added_at_once_is_one_track_with_its_newest_tags() {
+        let world = World::new();
+        song(&world, "a.mp3");
+        song(&world, "b.mp3");
+        let held = Held::under(&world.music());
+        let library = world.library.clone();
+        let music = world.music();
+        let scan = tokio::spawn(async move { library.scan(music).await });
+        tokio::task::yield_now().await;
+        // The scan has read this file and not stored it.
+        let first = held.first();
+        retag_outside(&first);
+
+        let tracks = added(add(&world, vec![first.clone()]).await).await;
+        drop(held);
+        timeout(PATIENCE, scan)
+            .await
+            .expect("the scan ends")
+            .expect("joined")
+            .expect("it scans");
+
+        assert_eq!(tracks[0].tags.title(), Some("Duet"));
+        assert_eq!(title(&world, &first).as_deref(), Some("Duet"));
+        assert_eq!(rows(&world), 2);
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_during_an_add_keeps_its_new_tags_where_the_file_had_no_row() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let held = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        held.first();
+
+        write_new_title(&world, &path).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].tags.title(), Some("New"));
+        assert_eq!(title(&world, &path).as_deref(), Some("New"));
+        assert!(stored_with_its_stamp(&world, &path));
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_during_an_add_keeps_its_new_tags_where_the_file_had_a_row() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        added(add(&world, vec![path.clone()]).await).await;
+        set_time(&path, 1);
+        let held = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        held.first();
+
+        write_new_title(&world, &path).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].tags.title(), Some("New"));
+        assert_eq!(title(&world, &path).as_deref(), Some("New"));
+    }
+
+    #[tokio::test]
+    async fn a_file_moved_after_an_add_read_it_is_stored_where_it_went() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let moved = world.music().join("moved.mp3");
+        let held = Held::at_first_read(&world.music());
+        let again = Arc::new(AtomicUsize::new(0));
+        on_read_under(&moved, {
+            let again = Arc::clone(&again);
+            move || {
+                again.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let running = add(&world, vec![path.clone()]).await;
+        held.first();
+
+        move_file(&world, &path, &moved).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(moved.clone()));
+        assert_eq!(sources(&world), [Source::File(moved.clone())]);
+        assert!(stored_with_its_stamp(&world, &moved));
+        assert_eq!(rows(&world), 1);
+        assert_eq!(again.load(Ordering::SeqCst), 0, "what was read is kept");
+    }
+
+    #[tokio::test]
+    async fn a_file_with_a_row_moved_after_an_add_read_it_is_the_track_where_it_went() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let moved = world.music().join("moved.mp3");
+        added(add(&world, vec![path.clone()]).await).await;
+        set_time(&path, 1);
+        let held = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        held.first();
+
+        move_file(&world, &path, &moved).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(moved.clone()));
+        assert_eq!(sources(&world), [Source::File(moved)]);
+        assert_eq!(rows(&world), 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_written_and_moved_during_an_add_is_shown_where_it_went_with_its_new_tags() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let moved = world.music().join("moved.mp3");
+        let held = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        held.first();
+
+        write_new_title(&world, &path).await;
+        move_file(&world, &path, &moved).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(moved.clone()));
+        assert_eq!(title(&world, &moved).as_deref(), Some("New"));
+        assert_eq!(rows(&world), 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_moved_before_an_add_could_read_it_is_read_where_it_went() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let moved = world.music().join("moved.mp3");
+        let held = Held::at_first_open(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        held.first();
+
+        move_file(&world, &path, &moved).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(moved.clone()));
+        assert!(tracks[0].tags.title().is_some());
+        assert_eq!(missing_flag(&world, &moved), Some(0));
+        assert_eq!(rows(&world), 1);
+    }
+
+    #[tokio::test]
+    async fn a_name_taken_as_an_add_opens_it_is_stored_with_the_new_files_size_time_and_tags() {
+        let world = World::new();
+        let (path, other) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
+        retag_outside(&other);
+        let opens = AtomicUsize::new(0);
+        on_open_under(&path, {
+            let (path, other) = (path.clone(), other.clone());
+            move |_| {
+                if opens.fetch_add(1, Ordering::SeqCst) == 0 {
+                    fs_err::rename(&other, &path).expect("it takes the name");
+                }
+            }
+        });
+
+        let tracks = added(add(&world, vec![path.clone()]).await).await;
+
+        assert_eq!(tracks[0].tags.title(), Some("Duet"));
+        assert!(stored_with_its_stamp(&world, &path));
+    }
+
+    #[tokio::test]
+    async fn a_track_reconnected_during_an_add_is_the_one_added_by_its_old_path() {
+        let world = World::new();
+        let old = song(&world, "old.mp3");
+        added(add(&world, vec![old.clone()]).await).await;
+        let new = world.music().join("new.mp3");
+        fs_err::rename(&old, &new).expect("renamed");
+        let outside = world.directory.path().join("outside");
+        fs_err::create_dir(&outside).expect("made");
+        let other = fs_err::canonicalize(&outside).expect("there").join("b.mp3");
+        fs_err::copy(&new, &other).expect("copied");
+        let held = Held::at_first_read(other.parent().expect("a folder"));
+        let running = add(&world, vec![old.clone(), other]).await;
+        held.first();
+
+        timeout(PATIENCE, world.library.reconnect(old, new.clone()))
+            .await
+            .expect("it is reconnected while the add is held")
+            .expect("it reconnects");
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].source, Source::File(new));
+        assert_eq!(rows(&world), 2);
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_is_kept_by_an_add_that_another_started_after() {
+        let world = World::new();
+        let (path, other) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
+        let held = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        held.first();
+
+        added(add(&world, vec![other]).await).await;
+        write_new_title(&world, &path).await;
+        drop(held);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].tags.title(), Some("New"));
+    }
+
+    #[tokio::test]
+    async fn a_tag_write_while_a_moved_file_is_read_again_keeps_its_new_tags() {
+        let world = World::new();
+        let path = song(&world, "a.mp3");
+        let moved = world.music().join("moved.mp3");
+        let opening = Held::at_first_open(&world.music());
+        // The open of the old path fails, so the first read is the one where the file went.
+        let reading = Held::at_first_read(&world.music());
+        let running = add(&world, vec![path.clone()]).await;
+        opening.first();
+        move_file(&world, &path, &moved).await;
+        drop(opening);
+        reading.first();
+
+        write_new_title(&world, &moved).await;
+        drop(reading);
+        let tracks = added(running).await;
+
+        assert_eq!(tracks[0].tags.title(), Some("New"));
+        assert_eq!(title(&world, &moved).as_deref(), Some("New"));
+    }
+}
