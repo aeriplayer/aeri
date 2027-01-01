@@ -1,5 +1,4 @@
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 
 use aeri_core::{ChangeSet, FieldName, FileChange, Tags};

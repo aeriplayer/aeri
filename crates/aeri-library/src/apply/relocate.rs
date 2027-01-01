@@ -14,7 +14,7 @@ use rustix::fs::{Access, CWD, RenameFlags, listxattr_query, renameat_with};
 use rustix::io::Errno;
 
 use crate::apply::conversion::Target;
-use crate::apply::{Applied, ApplyError, copy, writable};
+use crate::apply::{Applied, ApplyError, copy, permitted};
 use crate::tracks::resolved;
 use crate::write::{WriteError, unchanged};
 
@@ -266,16 +266,28 @@ pub(super) enum Transfer {
         /// Another move of the set leaves the destination first.
         freed: bool,
     },
+    /// The original's own bytes, with its permissions and flags.
     Copy,
+    /// A new file, made by a program.
+    Conversion,
+}
+
+/// What a job does with an original, and so what it asks of it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Original {
+    /// It is moved or trashed: it must be writable, and its folder must let it be taken out.
+    Leaves,
+    /// It is copied or converted: it need only be readable.
+    Stays,
 }
 
 /// What a move, a copy or a trashing needs of the file itself: that it is no link, that it is
-/// as it was planned from, and may be changed, and, when it `leaves` its folder, that it may
-/// be taken out. Returns what the file is and the path it resolves to.
+/// as it was planned from, and what [`Original`] says. Returns what the file is and the path
+/// it resolves to.
 pub(super) fn as_planned(
     path: &Path,
     planned: FileStamp,
-    leaves: bool,
+    original: Original,
 ) -> Result<(Metadata, PathBuf), ApplyError> {
     let io = |source| {
         ApplyError::from(WriteError::Io {
@@ -297,15 +309,43 @@ pub(super) fn as_planned(
         .into());
     }
     let resolved_path = fs_err::canonicalize(path).map_err(io)?;
-    writable(&resolved_path, Access::WRITE_OK, || {
-        ApplyError::ReadOnlyFile {
-            path: path.to_owned(),
+    match original {
+        Original::Leaves => {
+            permitted(&resolved_path, Access::WRITE_OK, || {
+                ApplyError::ReadOnlyFile {
+                    path: path.to_owned(),
+                }
+            })?;
+            if let Some(from) = resolved_path.parent() {
+                writable_folder(from)?;
+            }
         }
-    })?;
-    if leaves && let Some(from) = resolved_path.parent() {
-        writable_folder(from)?;
+        Original::Stays => {
+            permitted(&resolved_path, Access::READ_OK, || {
+                ApplyError::UnreadableFile {
+                    path: path.to_owned(),
+                }
+            })?;
+        }
     }
     Ok((source, resolved_path))
+}
+
+/// Whether the file is one a copy of it would be locked as: macOS copies the flags that keep a
+/// file from being renamed and removed.
+#[cfg(target_os = "macos")]
+fn is_locked(file: &Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt as _;
+
+    // `UF_IMMUTABLE` and `UF_APPEND` of `sys/stat.h`.
+    const LOCKING: u32 = 0x2 | 0x4;
+    file.st_flags() & LOCKING != 0
+}
+
+/// No other system copies such flags with a file.
+#[cfg(not(target_os = "macos"))]
+fn is_locked(_: &Metadata) -> bool {
+    false
 }
 
 /// What a move or a copy needs of the disk, looked at without changing it.
@@ -327,9 +367,16 @@ pub(super) fn prepare(
             to: to.to_owned(),
         });
     };
-    // A copy takes nothing out of the folder the file is in.
-    let leaves = matches!(transfer, Transfer::Move { .. });
-    let (source, resolved_path) = as_planned(path, planned, leaves)?;
+    let original = match transfer {
+        Transfer::Move { .. } => Original::Leaves,
+        Transfer::Copy | Transfer::Conversion => Original::Stays,
+    };
+    let (source, resolved_path) = as_planned(path, planned, original)?;
+    if matches!(transfer, Transfer::Copy) && is_locked(&source) {
+        return Err(ApplyError::LockedFile {
+            path: path.to_owned(),
+        });
+    }
 
     // The destination's folders are made as needed, inside the nearest one there is.
     let mut nearest = None;
@@ -398,7 +445,7 @@ pub(super) fn prepare_folder(
         writable_folder(parent)?;
     }
     for &wanted in ASKED_OF_A_RENAMED_FOLDER {
-        writable(path, wanted, || ApplyError::UnrenamableFolder {
+        permitted(path, wanted, || ApplyError::UnrenamableFolder {
             path: path.to_owned(),
         })?;
     }
@@ -830,7 +877,7 @@ fn is_absent(error: &io::Error) -> bool {
 }
 
 pub(super) fn writable_folder(folder: &Path) -> Result<(), ApplyError> {
-    writable(folder, Access::WRITE_OK.union(Access::EXEC_OK), || {
+    permitted(folder, Access::WRITE_OK.union(Access::EXEC_OK), || {
         ApplyError::ReadOnlyFolder {
             path: folder.to_owned(),
         }

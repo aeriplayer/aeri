@@ -16,6 +16,7 @@ use crate::watch::QUIET;
 use crate::write::{TagProblem, WriteError};
 use crate::{Library, LibraryEvent};
 
+mod copies;
 mod moves;
 mod trash;
 
@@ -179,7 +180,7 @@ fn a_file_gone_when_asked_about_is_not_called_read_only() {
     let world = World::new();
     let gone = world.music().join("a.flac");
 
-    let result = writable(&gone, Access::WRITE_OK, || ApplyError::ReadOnlyFile {
+    let result = permitted(&gone, Access::WRITE_OK, || ApplyError::ReadOnlyFile {
         path: gone.clone(),
     });
 
