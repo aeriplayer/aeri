@@ -328,3 +328,23 @@ fn a_long_track_text_has_the_bar_to_itself_while_no_job_runs(app: &mut TestAppCo
     let track = text_at(cx, &drawn).expect("the track is drawn");
     assert_eq!(track.size.width, whole, "the track is cut");
 }
+
+#[gpui_kit::test]
+fn the_bar_its_jobs_and_its_error_have_roles_and_names(app: &mut TestAppContext) {
+    let (rig, _, cx) = harness(app, PlaybackState::Stopped);
+    list(&rig, cx, &[scanning(0, None)]);
+    rig.models.error.update(cx, |error, cx| {
+        *error = Some("no such file".into());
+        cx.notify();
+    });
+    wait(cx, 1_000);
+
+    let tree = crate::testing::tree(cx);
+
+    assert_eq!(crate::testing::names(&tree, "Status"), ["Status"]);
+    assert_eq!(crate::testing::names(&tree, "Alert"), ["Error"]);
+    assert_eq!(
+        crate::testing::names(&tree, "Label"),
+        ["/music", "Scanning ", "Stopped", "no such file"]
+    );
+}

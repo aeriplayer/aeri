@@ -2,9 +2,9 @@
 
 use aeri_player::PlayerState;
 use aeri_script::{Fallbacks, Format};
+use gpui_kit::component::label::Label;
 use gpui_kit::{
-    Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
-    div,
+    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
 };
 use serde::Deserialize;
 
@@ -50,7 +50,7 @@ impl Render for Text {
         div()
             .size_full()
             .p(tokens::SPACE_2)
-            .child(SharedString::from(shown))
+            .child(Label::new(shown).id("text"))
     }
 }
 
@@ -80,5 +80,20 @@ mod tests {
         let format = Format::parse("{filename}", &Fallbacks::default()).expect("parses");
 
         assert_eq!(current_track_text(&format, &state), "loose");
+    }
+
+    #[gpui_kit::test]
+    fn what_it_shows_is_a_label(app: &mut gpui_kit::TestAppContext) {
+        let seed = crate::testing::seed();
+        let mut state = seed.state;
+        state.current = Some(Item::Track(crate::testing::track("c", "A", "1")));
+        let rig = crate::testing::rig(app, state, aeri_core::PlaybackState::Stopped);
+        let format = Format::parse("{title}", &Fallbacks::default()).expect("parses");
+        let (_, cx) = app.add_window_view(|window, cx| Text::new(format, &rig.models, window, cx));
+        crate::testing::redraw(cx);
+
+        let tree = crate::testing::tree(cx);
+
+        assert_eq!(crate::testing::names(&tree, "Label"), ["c"]);
     }
 }

@@ -7,6 +7,7 @@ use aeri_core::PlaybackState;
 use aeri_layout::clock;
 use aeri_player::Seek;
 use aeri_script::Fallbacks;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window,
@@ -148,11 +149,18 @@ impl Render for Seekbar {
             .gap(tokens::SPACE_3)
             .px(tokens::SPACE_2)
             .child(
-                div()
-                    .flex_1()
-                    .child(Slider::new(&self.slider).disabled(length.is_none())),
+                div().flex_1().child(
+                    Slider::new(&self.slider)
+                        .accessibility_label("Position")
+                        .disabled(length.is_none()),
+                ),
             )
-            .child(div().w(px(96.0)).text_right().child(text))
+            .child(
+                div()
+                    .w(px(96.0))
+                    .text_right()
+                    .child(Label::new(text).id("position-readout")),
+            )
     }
 }
 

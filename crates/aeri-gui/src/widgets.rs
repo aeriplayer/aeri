@@ -90,12 +90,73 @@ pub(crate) static REGISTRY: &[WidgetEntry] = &[
 mod tests {
     use std::collections::HashSet;
 
+    use aeri_player::Item;
+    use aeri_script::Fallbacks;
+    use gpui_kit::TestAppContext;
+
     use super::REGISTRY;
+    use crate::testing::{block_on, playing, redraw, rig, seed, tree};
 
     #[test]
     fn every_id_in_the_registry_is_unique() {
         let ids: HashSet<&str> = REGISTRY.iter().map(|entry| entry.id).collect();
 
         assert_eq!(ids.len(), REGISTRY.len());
+    }
+
+    /// The settings the widget `id` cannot be built without.
+    fn settings_of(id: &str) -> toml::Table {
+        let text = match id {
+            "text" | "status" => "format = '{title}'",
+            "filter" => "key = '{album}'",
+            "playlist" => "columns = [{ title = 'Title', format = '{title}' }]",
+            "library-tree" => "levels = ['{album}']",
+            _ => "",
+        };
+        text.parse().expect("the settings are TOML")
+    }
+
+    #[gpui_kit::test]
+    fn every_widget_with_something_to_show_names_something(app: &mut TestAppContext) {
+        let seed = seed();
+        block_on(
+            seed.player
+                .enqueue(seed.playlist, seed.entries.clone(), None),
+        )
+        .expect("queued");
+        let mut state = seed.player.subscribe().borrow().clone();
+        state.current = Some(Item::Track(crate::testing::track("c", "A", "1")));
+        let mut rig = rig(app, state, playing(1, 60));
+        rig.models.commands = rig
+            .models
+            .commands
+            .clone()
+            .covering(super::cover::tests::png());
+        for entry in REGISTRY {
+            let built = entry
+                .load(&settings_of(entry.id), &Fallbacks::default())
+                .unwrap_or_else(|error| panic!("{}: {error}", entry.id));
+            let models = rig.models.clone();
+            let (_, cx) = app.add_window_view(|window, cx| {
+                crate::testing::Rooted::new(built(&models, window, cx), window, cx)
+            });
+            cx.run_until_parked();
+            redraw(cx);
+
+            let tree = tree(cx);
+
+            let named = tree["nodes"]
+                .as_object()
+                .expect("nodes")
+                .values()
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] != "Window")
+                .any(|aria| {
+                    ["label", "value"]
+                        .iter()
+                        .any(|fact| aria[*fact].as_str().is_some_and(|name| !name.is_empty()))
+                });
+            assert!(named, "{} names nothing: {tree:#}", entry.id);
+        }
     }
 }

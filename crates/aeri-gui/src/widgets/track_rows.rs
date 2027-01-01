@@ -143,6 +143,16 @@ impl Column {
     }
 }
 
+/// What a screen reader calls the title of the column at `index`: a column can have no title
+/// to show.
+pub(crate) fn column_name(title: &str, index: usize) -> SharedString {
+    if title.is_empty() {
+        format!("Column {}", index + 1).into()
+    } else {
+        title.to_owned().into()
+    }
+}
+
 /// An empty cell of `column`'s width and alignment, for its text.
 pub(crate) fn cell(column: &Column) -> Div {
     let cell = div().overflow_hidden().whitespace_nowrap().text_ellipsis();

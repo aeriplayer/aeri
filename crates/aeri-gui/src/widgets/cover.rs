@@ -7,8 +7,9 @@ use aeri_core::{PlaybackState, Track};
 use aeri_player::{Cover, CoverFormat};
 use aeri_script::Fallbacks;
 use gpui_kit::{
-    Context, Entity, Image, ImageFormat, IntoElement, ObjectFit, ParentElement as _, Render,
-    Styled as _, StyledImage as _, Task, Window, div, img,
+    Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Task, Window, div, img,
 };
 
 use crate::commands::Commands;
@@ -101,9 +102,16 @@ impl Render for CoverArt {
         let frame = div().size_full().p(tokens::SPACE_2);
         match &self.shown {
             Some(image) => frame.child(
-                img(Arc::clone(image))
+                div()
+                    .id("cover")
+                    .role(Role::Image)
+                    .aria_label("Cover")
                     .size_full()
-                    .object_fit(ObjectFit::Contain),
+                    .child(
+                        img(Arc::clone(image))
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
             ),
             None => frame,
         }
@@ -111,4 +119,4 @@ impl Render for CoverArt {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

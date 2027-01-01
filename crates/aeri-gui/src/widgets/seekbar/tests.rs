@@ -157,3 +157,13 @@ fn the_seekbar_has_no_settings() {
     assert!(Seekbar::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(Seekbar::settings(&with_key, &fallbacks).is_err());
 }
+
+#[gpui_kit::test]
+fn the_slider_and_the_readout_beside_it_have_names(app: &mut TestAppContext) {
+    let (_, _, cx) = harness(app, playing(10, 60));
+
+    let tree = crate::testing::tree(cx);
+
+    assert_eq!(crate::testing::names(&tree, "Slider"), ["Position"]);
+    assert_eq!(crate::testing::names(&tree, "Label").len(), 1);
+}

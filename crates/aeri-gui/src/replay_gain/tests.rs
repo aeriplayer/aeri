@@ -14,7 +14,7 @@ use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, WindowOptions
 use crate::models::Models;
 use crate::testing::{
     Library, Rooted, browse_rig, button, click, click_id, labels, redraw, rig_with_library, seed,
-    stored_position, window_showing_nothing,
+    stored_position, tree, window_showing_nothing,
 };
 use crate::tokens;
 use crate::widget::Widget as _;
@@ -511,4 +511,6 @@ fn only_the_first_few_failures_and_albums_are_named(app: &TestAppContext) {
     assert_eq!(lines.len(), 12, "{detail}");
     assert_eq!(lines[5], "and 2 more files failed");
     assert_eq!(lines[11], "and 2 more albums without values");
+    // The tooltip shows it to the pointer alone.
+    assert_eq!(crate::testing::names(&tree(bench.cx), "Group"), [detail]);
 }

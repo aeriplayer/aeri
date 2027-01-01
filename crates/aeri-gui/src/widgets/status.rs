@@ -17,8 +17,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled, Window, div, relative,
+    Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div, relative,
 };
 use serde::Deserialize;
 
@@ -168,6 +168,9 @@ impl Render for Status {
             .ended()
             .map(|(said, reviewable)| self.draw_scanned(said, reviewable));
         div()
+            .id("status")
+            .role(Role::Status)
+            .aria_label("Status")
             .size_full()
             .flex()
             .items_center()
@@ -189,7 +192,12 @@ impl Render for Status {
             .children(scanned)
             .when_some(self.error.read(cx).clone(), |bar, message| {
                 // What a command left out can be long: the rest is in the tooltip.
-                let line = apart(div().id("last-error")).min_w_0().text_color(danger);
+                let line = apart(div().id("last-error"))
+                    .role(Role::Alert)
+                    // Only the color says that it is one.
+                    .aria_label("Error")
+                    .min_w_0()
+                    .text_color(danger);
                 bar.child(with_tooltip(line, message.clone()).child(Label::new(message).truncate()))
             })
     }
@@ -203,7 +211,7 @@ impl Status {
             .flex()
             .items_center()
             .gap(tokens::SPACE_2)
-            .child(may_have_moved(tracks))
+            .child(Label::new(may_have_moved(tracks)).id("may-have-moved"))
             .child(control(
                 Button::new("review-moved")
                     .label("Review…")
@@ -218,7 +226,10 @@ impl Status {
         let summary = SharedString::from(said.summary.clone());
         let line = div().id("replay-gain-summary").min_w_0();
         let line = match &said.detail {
-            Some(detail) => with_tooltip(line, detail.clone().into()),
+            // The tooltip shows the detail to the pointer alone.
+            Some(detail) => with_tooltip(line, detail.clone().into())
+                .role(Role::Group)
+                .aria_label(detail.clone()),
             None => line,
         };
         let review = reviewable.then(|| {

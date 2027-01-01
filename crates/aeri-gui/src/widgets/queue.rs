@@ -16,7 +16,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollStrategy, StatefulInteractiveElement, Styled as _, TestSupportExt as _,
+    Role, ScrollStrategy, StatefulInteractiveElement, Styled as _, TestSupportExt as _,
     UniformListScrollHandle, Window, div, uniform_list,
 };
 use serde::Deserialize;
@@ -351,12 +351,20 @@ impl TrackRows for QueueView {
 impl Render for QueueView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
-        let titles = self
-            .settings
-            .columns
-            .iter()
-            .map(|column| track_rows::cell(column).child(column.title.clone()));
-        let header = track_rows::header(titles, cx);
+        let columns = &self.settings.columns;
+        let titles = columns.iter().enumerate().map(|(index, column)| {
+            track_rows::cell(column)
+                .id(("column", index))
+                .role(Role::ColumnHeader)
+                .aria_label(track_rows::column_name(&column.title, index))
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(columns.len())
+                .child(column.title.clone())
+        });
+        let header = track_rows::header(titles, cx)
+            .id("columns")
+            .role(Role::Row)
+            .aria_label("Column titles");
         let rows = if self.shown.is_empty() {
             div()
                 .size_full()

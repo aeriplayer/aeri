@@ -180,3 +180,25 @@ fn a_mode_changed_elsewhere_is_shown(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("ReplayGain: Off").is_some());
     assert!(cx.debug_bounds("ReplayGain: Album").is_none());
 }
+
+#[gpui_kit::test]
+fn the_buttons_are_in_a_toolbar_with_a_name(app: &mut TestAppContext) {
+    let rig = rig(app, seed().state, PlaybackState::Stopped);
+    let (_, cx) = app.add_window_view(|window, cx| Transport::new((), &rig.models, window, cx));
+    redraw(cx);
+
+    let tree = crate::testing::tree(cx);
+
+    assert_eq!(crate::testing::names(&tree, "Toolbar"), ["Transport"]);
+    assert_eq!(
+        crate::testing::names(&tree, "Button"),
+        [
+            "In order",
+            "Next",
+            "Play",
+            "Previous",
+            "ReplayGain: Album",
+            "Stop"
+        ]
+    );
+}

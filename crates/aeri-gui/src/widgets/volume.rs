@@ -4,6 +4,7 @@
 use aeri_core::Volume;
 use aeri_player::{PlayerState, VOLUME_STEP_DB};
 use aeri_script::Fallbacks;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window,
@@ -119,8 +120,17 @@ impl Render for VolumeSlider {
             .items_center()
             .gap(tokens::SPACE_3)
             .px(tokens::SPACE_2)
-            .child(div().flex_1().child(Slider::new(&self.slider)))
-            .child(div().w(px(56.0)).text_right().child(text))
+            .child(
+                div()
+                    .flex_1()
+                    .child(Slider::new(&self.slider).accessibility_label("Volume")),
+            )
+            .child(
+                div()
+                    .w(px(56.0))
+                    .text_right()
+                    .child(Label::new(text).id("volume-readout")),
+            )
     }
 }
 

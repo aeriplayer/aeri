@@ -539,3 +539,18 @@ fn play_next_queues_a_row_once_more_ahead_of_the_queue_each_time(app: &mut TestA
         .collect();
     assert_eq!(places, fronts.map(Some));
 }
+
+#[gpui_kit::test]
+fn the_column_titles_have_a_role_and_a_name(app: &mut TestAppContext) {
+    let columns = "columns = [{ title = 'Title', format = '{title}' }, \
+                   { title = '', format = '{artist}' }]";
+    let (_, cx) = harness(app, queued(), columns);
+
+    let tree = crate::testing::tree(cx);
+
+    assert_eq!(
+        crate::testing::names(&tree, "ColumnHeader"),
+        ["Column 2", "Title"]
+    );
+    assert!(crate::testing::names(&tree, "Row").contains(&"Column titles".to_owned()));
+}

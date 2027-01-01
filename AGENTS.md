@@ -33,6 +33,7 @@ The `mutants` hook diffs committed history against `origin/main`; to test uncomm
 - The engine is tested against `FakeSink`, and frontends against the real `Player` over it.
 - The real-time callback is tested under `aeri-audio`'s `no_alloc` guard. A change to `aeri-audio` also passes the `loom` and `miri` hooks.
 - GUI views are tested in GPUI's headless context, over a plain channel, not a live player.
+- The tests of a GUI view find what it shows by role and name, and do with keys what they do with the pointer.
 
 ## Pull requests
 

@@ -724,6 +724,21 @@ pub(crate) fn reported_focus(tree: &Value) -> &Value {
     &tree["nodes"][id]["aria"]
 }
 
+/// What a screen reader calls each node with `role`: its label, or for a `Label`, its value.
+pub(crate) fn names(tree: &Value, role: &str) -> Vec<String> {
+    let mut names: Vec<String> = of_role(tree, role)
+        .into_iter()
+        .map(|aria| name_of(aria).to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn name_of(aria: &Value) -> &str {
+    let named = aria["label"].as_str().or_else(|| aria["value"].as_str());
+    named.unwrap_or_default()
+}
+
 /// Presses Tab until the focus is back where the first press put it, and gives the role and name
 /// of everything it stopped at on the way.
 pub(crate) fn tab_round(cx: &mut VisualTestContext) -> Vec<(String, String)> {

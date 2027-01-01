@@ -84,3 +84,13 @@ fn the_volume_slider_has_no_settings() {
     assert!(VolumeSlider::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(VolumeSlider::settings(&with_key, &fallbacks).is_err());
 }
+
+#[gpui_kit::test]
+fn the_slider_and_the_readout_beside_it_have_names(app: &mut TestAppContext) {
+    let (_, _, cx) = harness(app);
+
+    let tree = crate::testing::tree(cx);
+
+    assert_eq!(crate::testing::names(&tree, "Slider"), ["Volume"]);
+    assert_eq!(crate::testing::names(&tree, "Label").len(), 1);
+}

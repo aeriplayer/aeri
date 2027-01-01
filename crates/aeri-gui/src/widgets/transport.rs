@@ -7,7 +7,8 @@ use aeri_script::Fallbacks;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::{
-    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::commands::{Command, Commands};
@@ -177,6 +178,9 @@ impl Render for Transport {
         // Selected by what it says, so that a test can read it.
         let gain_slot = gpui_kit::InteractiveElement::debug_selector(gain_slot, || gain.clone());
         div()
+            .id("transport")
+            .role(Role::Toolbar)
+            .aria_label("Transport")
             .size_full()
             .flex()
             .items_center()
