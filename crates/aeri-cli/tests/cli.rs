@@ -2032,16 +2032,52 @@ mod tests {
     }
 
     #[test]
-    fn a_lossy_file_stops_a_conversion_and_an_unknown_profile_is_named() {
+    fn a_mixed_query_converts_the_flac_files_and_copies_the_mp3_files() {
         let world = World::new();
         converts_with(&world, &makes_an_mp3());
+        world.put("no-tags.flac", "a.flac");
+        world.put("cover-embedded.mp3", "b.mp3");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+        let out = world.directory.path().join("out");
+        let to = out.to_str().expect("UTF-8");
+        let line = ["convert", "", "--to", to, "--format", "{filename}"];
+
+        let shown = world.stdout(&line);
+
+        assert!(shown.contains("a.mp3\", converted to MP3\n"), "{shown}");
+        assert!(shown.contains("b.mp3\", copied unchanged\n"), "{shown}");
+        assert!(
+            shown.contains("2 files would change; nothing was written"),
+            "{shown}"
+        );
+        assert!(!out.exists());
+
+        let mut writing = line.to_vec();
+        writing.push("--write");
+        let written = world.stdout(&writing);
+
+        assert!(
+            written.ends_with("wrote 2 files: 1 converted, 1 copied\n"),
+            "{written}"
+        );
+        assert!(out.join("a.mp3").is_file());
+        assert_eq!(
+            fs_err::read(out.join("b.mp3")).expect("copied"),
+            fs_err::read(world.music().join("b.mp3")).expect("kept")
+        );
+    }
+
+    #[test]
+    fn a_flac_and_an_mp3_that_would_get_one_name_are_both_refused() {
+        let world = World::new();
+        converts_with(&world, &makes_an_mp3());
+        world.put("no-tags.flac", "a.flac");
         world.put("no-tags.mp3", "a.mp3");
-        world.put("no-tags.flac", "b.flac");
         world.stdout(&["scan", &world.music().display().to_string()]);
         let out = world.directory.path().join("out");
         let to = out.to_str().expect("UTF-8");
 
-        let line = [
+        let output = world.aeri(&[
             "convert",
             "",
             "--to",
@@ -2049,25 +2085,81 @@ mod tests {
             "--format",
             "{filename}",
             "--write",
-        ];
+        ]);
 
-        let lossy = world.stderr_of_failure(&line);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stdout}");
+        for name in ["a.flac", "a.mp3"] {
+            let refused = stdout
+                .lines()
+                .any(|line| line.contains(name) && line.contains(": cannot be written: "));
+            assert!(refused, "{name} is not named in {stdout}");
+        }
+        assert!(
+            stderr.contains("2 of 2 files cannot be written; nothing was written"),
+            "{stderr}"
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn a_failed_copy_is_named_and_the_rest_are_made() {
+        let world = World::new();
+        let out = world.directory.path().join("out");
+        // Takes the destination of the next file, after the check has passed.
+        converts_with(
+            &world,
+            &format!(
+                "echo mine > '{}'\n{}",
+                out.join("b.mp3").display(),
+                makes_an_mp3()
+            ),
+        );
+        world.put("no-tags.flac", "a.flac");
+        world.put("no-tags.mp3", "b.mp3");
+        world.put("no-tags.mp3", "c.mp3");
+        world.stdout(&["scan", &world.music().display().to_string()]);
+
+        let output = world.aeri(&[
+            "convert",
+            "",
+            "--to",
+            out.to_str().expect("UTF-8"),
+            "--format",
+            "{filename}",
+            "--write",
+        ]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stdout}");
+        assert!(
+            stdout.ends_with("wrote 2 files: 1 converted, 1 copied\n"),
+            "{stdout}"
+        );
+        assert!(
+            stderr.contains("not copied: ") && stderr.contains("b.mp3"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("1 file could not be copied"), "{stderr}");
+        assert_eq!(fs_err::read(out.join("b.mp3")).expect("kept"), b"mine\n");
+        assert!(out.join("c.mp3").is_file());
+    }
+
+    #[test]
+    fn an_unknown_profile_is_named() {
+        let world = World::new();
+        converts_with(&world, &makes_an_mp3());
+        let out = world.directory.path().join("out");
+        let to = out.to_str().expect("UTF-8");
+
         let unknown = world.stderr_of_failure(&["convert", "", "--to", to, "--profile", "opus"]);
 
-        assert!(lossy.contains("cannot convert \""), "{lossy}");
-        assert!(
-            lossy.contains("it is MP3, so it would be copied unchanged"),
-            "{lossy}"
-        );
-        assert!(
-            lossy.contains("cannot convert 1 file; nothing was written"),
-            "{lossy}"
-        );
         assert!(
             unknown.contains("no profile named \"opus\"; there are [\"mp3\"]"),
             "{unknown}"
         );
-        assert!(!out.exists());
     }
 
     #[test]

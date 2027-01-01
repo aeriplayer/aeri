@@ -58,8 +58,8 @@ mod volume;
 
 pub use aeri_analysis::{MeasureError, ScanError};
 pub use aeri_core::{
-    ChangeSet, Codec, Converter, ConverterError, FileStamp, FolderNote, Job, JobId, JobKind,
-    KeepReason, PlaybackOrder, StayReason, StayingFile, Stopper,
+    Change, ChangeSet, Codec, Converter, ConverterError, FileChange, FileStamp, FolderNote, Job,
+    JobId, JobKind, KeepReason, PlaybackOrder, StayReason, StayingFile, Stopper,
 };
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};
