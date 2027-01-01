@@ -75,7 +75,10 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
 /// for it.
 fn destination(file: &FileChange) -> Option<&Path> {
     match file.change() {
-        Change::Move { to } | Change::Copy { to } | Change::Convert { to, .. } => Some(to),
+        Change::Move { to }
+        | Change::Copy { to }
+        | Change::CopyUnchanged { to }
+        | Change::Convert { to, .. } => Some(to),
         Change::Tags(_) | Change::FolderName { .. } => None,
     }
 }
@@ -86,6 +89,7 @@ fn moves_to(file: &FileChange) -> Option<&Path> {
         Change::Move { to } => Some(to),
         Change::Tags(_)
         | Change::Copy { .. }
+        | Change::CopyUnchanged { .. }
         | Change::Convert { .. }
         | Change::FolderName { .. } => None,
     }
@@ -129,6 +133,7 @@ impl<'a> Plan<'a> {
                 Change::Tags(_)
                 | Change::Move { .. }
                 | Change::Copy { .. }
+                | Change::CopyUnchanged { .. }
                 | Change::Convert { .. } => None,
             })
             .collect();

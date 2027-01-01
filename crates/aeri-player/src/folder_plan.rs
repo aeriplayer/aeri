@@ -32,6 +32,7 @@ pub(crate) fn with_folders(
             Change::Move { to } => Some((file.path().to_owned(), to.clone())),
             Change::Tags(_)
             | Change::Copy { .. }
+            | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
             | Change::FolderName { .. } => None,
         })
@@ -103,6 +104,7 @@ pub(crate) fn with_folders(
                 Change::Move { to } => Some((file.path().to_owned(), to.clone())),
                 Change::Tags(_)
                 | Change::Copy { .. }
+                | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
                 | Change::FolderName { .. } => None,
             }),

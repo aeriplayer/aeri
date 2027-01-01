@@ -297,6 +297,7 @@ pub(crate) fn intents_of(snapshot: &Snapshot, changes: &ChangeSet) -> BTreeMap<P
             Change::Tags(_)
             | Change::Move { .. }
             | Change::Copy { .. }
+            | Change::CopyUnchanged { .. }
             | Change::Convert { .. } => None,
         })
         .collect();
@@ -328,6 +329,7 @@ pub(crate) fn intents_of(snapshot: &Snapshot, changes: &ChangeSet) -> BTreeMap<P
             Change::Tags(_)
             | Change::Move { .. }
             | Change::Copy { .. }
+            | Change::CopyUnchanged { .. }
             | Change::Convert { .. } => None,
         });
     for track in tracks.flatten() {
