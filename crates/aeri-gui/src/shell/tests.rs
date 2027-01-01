@@ -12,7 +12,7 @@ use gpui_kit::{
     WindowBounds, WindowOptions, point, px, size,
 };
 
-use super::{Extent, Shell, shown_page};
+use super::{Extent, Shell, element_id, shown_page};
 use crate::browse::Part;
 use crate::commands::Command;
 use crate::load::{BuiltNode, load, weights_of};
@@ -623,4 +623,75 @@ fn a_stack_stays_on_its_page_when_the_widget_shown_there_changes(app: &TestAppCo
             .copied()),
         Some(1)
     );
+}
+
+#[test]
+fn each_place_in_the_tree_names_its_own_element() {
+    assert_eq!(element_id(&[]), "root");
+    assert_eq!(element_id(&[1, 0]), "root/1/0");
+}
+
+#[gpui_kit::test]
+fn a_split_keeps_its_dividers_while_they_say_what_the_file_says(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+    let dividers = |open: &Open| {
+        open.shell.read_with(open.cx, |shell, _| {
+            let BuiltNode::Split { dividers, .. } = &shell.root else {
+                panic!("the root is a split");
+            };
+            dividers.entity_id()
+        })
+    };
+    let first = dividers(&open);
+
+    // The weights in the file did not change.
+    open.change(|file| {
+        file["window"]["height"] = 500.into();
+    });
+    assert_eq!(dividers(&open), first);
+
+    // They did, to where the dividers had been dragged.
+    drag_divider(&mut open, 300.0);
+    assert_eq!(dividers(&open), first);
+}
+
+#[gpui_kit::test]
+fn a_stack_that_moves_to_another_place_stays_on_its_page(app: &TestAppContext) {
+    let mut open = open(app, PANELS);
+    open.shell.update(open.cx, |shell, _| {
+        shell.pages.insert(vec![2], 1);
+    });
+    redraw(open.cx);
+
+    open.change(|file| {
+        let stack = file["root"]["children"][2].clone();
+        file.insert("root".to_owned(), stack);
+    });
+
+    assert_eq!(
+        open.cx.read_entity(&open.shell, |shell, _| shell
+            .pages
+            .get([].as_slice())
+            .copied()),
+        Some(1)
+    );
+}
+
+#[gpui_kit::test]
+fn a_change_asked_for_before_an_outside_change_was_found_is_dropped(app: &TestAppContext) {
+    let open = open(app, ROW);
+    let outside = ROW.replace("{artist}", "{album}");
+    open.write(&outside);
+
+    open.shell.read_with(open.cx, |shell, _| {
+        for format in ["{date}", "{genre}"] {
+            shell.change(Box::new(move |file| {
+                file["root"]["children"][0]["settings"]["format"] = format.into();
+            }));
+        }
+    });
+    redraw(open.cx);
+    redraw(open.cx);
+
+    assert_eq!(open.text(), outside);
 }

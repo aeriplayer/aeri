@@ -339,3 +339,48 @@ fn chosen_files_are_the_selection_and_narrow_what_the_other_parts_choose(app: &m
     let chosen = app.read_entity(&rig.browse, |browse, _| browse.chosen().cloned());
     assert_eq!(titles(&chosen.expect("chosen")), ["Love"]);
 }
+
+#[gpui_kit::test]
+fn every_search_box_shares_one_part_and_only_the_one_that_chose_takes_it_back(
+    app: &mut TestAppContext,
+) {
+    let rig = browse_rig(app);
+    let first = Part::Search(gpui_kit::EntityId::from(10));
+    let second = Part::Search(gpui_kit::EntityId::from(11));
+    rig.browse.update(app, |browse, cx| {
+        browse.set(first, Some(query("nothing")), cx);
+        browse.set(second, Some(query("love")), cx);
+    });
+    app.run_until_parked();
+    assert_eq!(chosen_len(app, &rig.browse), 2);
+
+    rig.browse.update(app, |browse, cx| {
+        browse.forget(&[gpui_kit::EntityId::from(10)], cx);
+    });
+    app.run_until_parked();
+    assert_eq!(chosen_len(app, &rig.browse), 2);
+
+    rig.browse.update(app, |browse, cx| {
+        browse.forget(&[gpui_kit::EntityId::from(11)], cx);
+    });
+    assert!(app.read_entity(&rig.browse, |browse, _| browse.chosen().is_none()));
+}
+
+#[gpui_kit::test]
+fn what_is_left_after_a_view_goes_is_a_new_choice(app: &mut TestAppContext) {
+    let rig = browse_rig(app);
+    let filter = Part::Filter(gpui_kit::EntityId::from(10));
+    rig.browse.update(app, |browse, cx| {
+        browse.set(crate::testing::tree_part(), album("Believe"), cx);
+        browse.set(filter, Some(Query::equals(&key("genre"), "Pop")), cx);
+    });
+    app.run_until_parked();
+    let before = app.read_entity(&rig.browse, |browse, _| browse.choice());
+
+    rig.browse.update(app, |browse, cx| {
+        browse.forget(&[gpui_kit::EntityId::from(10)], cx);
+    });
+    app.run_until_parked();
+
+    assert!(app.read_entity(&rig.browse, |browse, _| browse.choice()) > before);
+}
