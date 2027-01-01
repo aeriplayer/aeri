@@ -780,6 +780,9 @@ fn report_rows(action: Action, changes: &ChangeSet, report: &ApplyReport) -> Vec
     let applied = report.applied.iter().map(|file| &*file.path);
     let written = written(action, changes.tally_of(applied)).into();
     let mut rows = vec![Row::Note(Tone::Plain, written)];
+    if let Some(error) = &report.trash_not_stored {
+        rows.extend(reasons(error));
+    }
     if report.failed.is_none() && !report.not_attempted.is_empty() {
         rows.extend(report.applied.iter().map(|file| path(&file.path)));
     }

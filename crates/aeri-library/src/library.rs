@@ -149,7 +149,7 @@ pub(crate) enum Request {
     /// copy. `done` is answered once that is published.
     Trashed {
         paths: Vec<PathBuf>,
-        done: oneshot::Sender<()>,
+        done: oneshot::Sender<Result<(), LibraryError>>,
     },
     /// Publishes the moves stored; `done` is answered once that is done.
     Publish {
@@ -804,11 +804,12 @@ pub(crate) fn serve(store: &mut Store, request: Request, notify: &Notify) -> Ove
             return Overtaken::Moved { from, to };
         }
         Request::Trashed { paths, done } => {
-            if let Err(source) = reconnect::trashed(store, &paths, notify) {
-                tracing::warn!(error = %store.error(source), "the trashed files were not stored; a scan marks those in library folders");
-            }
+            let result = reconnect::trashed(store, &paths, notify);
             changed(store);
-            if done.send(()).is_err() {
+            if done
+                .send(result.map_err(|source| store.error(source)))
+                .is_err()
+            {
                 tracing::debug!("nobody was waiting for the trashed files");
             }
         }

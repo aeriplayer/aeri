@@ -395,14 +395,22 @@ async fn review(
             output::unconverted(&failed.path, &failed.error, is_copy(&failed.path))
         )?;
     }
-    // A closed stdout must not hide what was not converted, or where a write stopped.
+    // A closed stdout must not hide what was not converted, what the library did not record,
+    // or where a write stopped.
+    let unrecorded = report.trash_not_stored.as_ref().map(output::unrecorded);
     if let Some(failed) = report.failed {
+        if let Some(line) = &unrecorded {
+            writeln!(io::stderr(), "{line}")?;
+        }
         bail!(output::Escaped(output::stopped(
             doing,
             &failed.path,
             &failed.error,
             &report.not_attempted
         )));
+    }
+    if let Some(line) = unrecorded {
+        bail!(output::Escaped(line));
     }
     if !report.unconverted.is_empty() {
         let uncopied = report.unconverted.iter().filter(|file| is_copy(&file.path));

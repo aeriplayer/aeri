@@ -29,7 +29,7 @@ fn a_write_that_is_stopped_stores_the_files_that_went_and_names_the_rest() {
     let writer_stand_in = std::thread::Builder::new().name("writer stand-in".into());
     let stored = writer_stand_in.spawn(move || match inbox.blocking_recv() {
         Some(library::Job::Request(library::Request::Trashed { paths, done })) => {
-            done.send(()).expect("the apply thread waits");
+            done.send(Ok(())).expect("the apply thread waits");
             paths
         }
         other => panic!("{other:?}"),
@@ -122,4 +122,33 @@ fn the_systems_trash_says_so_when_it_cannot_take_a_path() {
 fn a_system_with_no_trash_of_its_own_refuses_every_file() {
     assert_eq!(Trash::System.supported(), cfg!(target_os = "macos"));
     assert!(Trash::Folder("/anywhere".into()).supported());
+}
+
+#[tokio::test]
+async fn trashed_files_the_library_cannot_record_are_said_to_have_gone() {
+    let world = World::trashing();
+    let file = world.put("no-tags.flac", "a.flac");
+    world.library.scan(world.music()).await.expect("it scans");
+    world
+        .raw()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE OF missing ON track WHEN new.missing = 1
+             BEGIN SELECT RAISE(ABORT, 'disk is full'); END;",
+        )
+        .expect("the trigger is made");
+
+    let report = world.library.apply(set([trashed(&file)])).await;
+
+    let report = report.expect("it is applied");
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(report.applied.len(), 1);
+    assert!(!file.exists());
+    assert!(
+        matches!(
+            report.trash_not_stored,
+            Some(ApplyError::TrashNotStored { .. })
+        ),
+        "{:?}",
+        report.trash_not_stored
+    );
 }

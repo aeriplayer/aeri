@@ -121,6 +121,9 @@ pub struct ApplyReport {
     /// The files after those, which are as they were. Empty unless the write stopped at a file
     /// that failed, or, with `failed` unset, because it was asked to stop.
     pub not_attempted: Box<[PathBuf]>,
+    /// [`ApplyError::TrashNotStored`], when files went to the Trash and the library could not
+    /// record it. Those files are among [`applied`](Self::applied).
+    pub trash_not_stored: Option<ApplyError>,
 }
 
 /// A file that was written.
@@ -401,6 +404,17 @@ pub enum ApplyError {
         path: PathBuf,
         /// What it is.
         to: PathBuf,
+        /// Why it was not recorded.
+        source: Box<LibraryError>,
+    },
+
+    /// Files went to the Trash, and the library could not record it. A scan finds that out only
+    /// for those in library folders.
+    #[error(
+        "the library did not record what went to the Trash; scan the library folders, and for \
+         a file outside them, put it back and move it to the Trash again"
+    )]
+    TrashNotStored {
         /// Why it was not recorded.
         source: Box<LibraryError>,
     },
@@ -842,12 +856,13 @@ fn apply_all(
     }
     publish(rewrites, writer);
     // After the written files, so that a copy is matched by the tags it has now.
-    store_trashed(trashed, writer);
+    let trash_not_stored = store_trashed(trashed, writer).err();
     let report = ApplyReport {
         applied: applied.into(),
         failed,
         unconverted: unconverted.into(),
         not_attempted: files.map(|(_, file)| file.path().to_owned()).collect(),
+        trash_not_stored,
     };
     if let Err(report) = reply.send(report) {
         tracing::warn!(
@@ -1056,17 +1071,20 @@ fn trash_file<'a>(
 
 /// Has the writer mark the tracks of the trashed files missing, or give them to a kept copy,
 /// all at once, and waits until that is in the snapshot.
-fn store_trashed(paths: Vec<PathBuf>, writer: &mpsc::UnboundedSender<library::Job>) {
+fn store_trashed(
+    paths: Vec<PathBuf>,
+    writer: &mpsc::UnboundedSender<library::Job>,
+) -> Result<(), ApplyError> {
     if paths.is_empty() {
-        return;
+        return Ok(());
     }
-    if ask(writer, |done| {
+    ask(writer, |done| {
         library::Request::Trashed { paths, done }.into()
     })
-    .is_none()
-    {
-        tracing::debug!("the library writer stopped before it stored the trashed files");
-    }
+    .unwrap_or(Err(LibraryError::Stopped))
+    .map_err(|source| ApplyError::TrashNotStored {
+        source: Box::new(source),
+    })
 }
 
 /// What is looked at before the file that is now at `path` goes to the Trash, in the same order

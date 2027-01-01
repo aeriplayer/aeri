@@ -628,6 +628,11 @@ pub(crate) fn stopped(
     stops.chain(rest).collect::<Vec<_>>().join("\n")
 }
 
+/// Why the library does not have what a write did.
+pub(crate) fn unrecorded(error: &ApplyError) -> String {
+    Printable(&causes(error)).to_string()
+}
+
 /// Why a file cannot be written, one reason to a line: every problem of its tags, or else
 /// the error and its causes.
 fn reasons(error: &ApplyError) -> Vec<String> {
