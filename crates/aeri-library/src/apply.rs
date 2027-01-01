@@ -784,23 +784,13 @@ fn apply_all(
             Change::Tags(change) => {
                 write_tags(file, change, &mut seen, (&mut interner, &mut rewrites))
             }
-            Change::Move { to } => {
-                // The owner takes a track's tags from the snapshot by its path, which must not
-                // still have the one that has just left.
-                if unpublished && plan.holder(index).is_some() {
-                    publish_moves(writer);
-                    unpublished = false;
-                }
-                let from = plan.after_renames(&path);
-                prepare_transfer(&plan, index, file, (&from, to), &mut seen)
-                    .and_then(|()| relocate::perform(&from, to))
-                    .and_then(|performed| {
-                        let planned = file.stamp();
-                        let read = (&mut interner, &mut rewrites);
-                        unpublished |= store_performed(&from, planned, performed, read, writer)?;
-                        Ok(Box::default())
-                    })
-            }
+            Change::Move { to } => move_file(
+                (&plan, index, file),
+                to,
+                &mut seen,
+                (&mut interner, &mut rewrites),
+                (&mut unpublished, writer),
+            ),
             Change::Copy { to } | Change::CopyUnchanged { to } => {
                 let way = (path.as_path(), to.as_path());
                 prepare_transfer(&plan, index, file, way, &mut seen)
@@ -908,6 +898,27 @@ fn write_tags<'a>(
     let written = staged.commit()?;
     read_back(file.path(), written.stamp, interner, rewrites);
     Ok(written.normalizations)
+}
+
+/// Moves the file at `index` to `to`, and has the library record it.
+fn move_file<'a>(
+    (plan, index, file): (&Plan<'_>, usize, &'a FileChange),
+    to: &Path,
+    seen: &mut Seen<'a>,
+    read: (&mut Interner, &mut Vec<Rewrite>),
+    (unpublished, writer): (&mut bool, &mpsc::UnboundedSender<library::Job>),
+) -> Result<Box<[Normalization]>, ApplyError> {
+    // The owner takes a track's tags from the snapshot by its path, which must not still have
+    // the one that has just left.
+    if *unpublished && plan.holder(index).is_some() {
+        publish_moves(writer);
+        *unpublished = false;
+    }
+    let from = plan.after_renames(file.path());
+    prepare_transfer(plan, index, file, (&from, to), seen)?;
+    let performed = relocate::perform(&from, to)?;
+    *unpublished |= store_performed(&from, file.stamp(), performed, read, writer)?;
+    Ok(Box::default())
 }
 
 /// Gives the folder the change set names `path` the name `to` ends in, and has the library
