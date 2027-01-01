@@ -148,7 +148,7 @@ impl<'a> Aeri<'a> {
     fn notice(&self) -> Option<String> {
         let view = self.view().expect("the settings are open");
         self.app
-            .update(|cx| view.read(cx).notice.as_ref().map(ToString::to_string))
+            .update(|cx| view.read(cx).notice.said().map(ToString::to_string))
     }
 
     /// Replaces what the box of `key` holds with `text`, by typing.
@@ -473,6 +473,29 @@ fn a_save_onto_a_file_changed_outside_shows_the_files_values(app: &TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_refused_save_keeps_its_notice_when_an_earlier_saves_success_is_taken_later(
+    app: &TestAppContext,
+) {
+    let aeri = Aeri::new(app);
+    aeri.open();
+    let view = aeri.view().expect("the settings are open");
+    let refused = PlayerError::SettingsNotSaved(ConfigEditError::Changed {
+        path: aeri.settings.clone(),
+    });
+
+    app.update(|cx| {
+        view.update(cx, |view, cx| {
+            let earlier = view.notice.ask();
+            let later = view.notice.ask();
+            view.report(later, Some(Err(refused)), cx);
+            view.report(earlier, Some(Ok(())), cx);
+        });
+    });
+
+    assert!(aeri.notice().is_some(), "it says so");
+}
+
+#[gpui_kit::test]
 fn a_save_that_fails_says_why_and_puts_the_number_back(app: &TestAppContext) {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -716,7 +739,8 @@ fn a_commit_before_an_outside_edit_is_drawn_does_not_undo_it(app: &TestAppContex
             let changed = ConfigEditError::Changed {
                 path: aeri.settings.clone(),
             };
-            view.report(Some(Err(PlayerError::SettingsNotSaved(changed))), cx);
+            let save = view.notice.ask();
+            view.report(save, Some(Err(PlayerError::SettingsNotSaved(changed))), cx);
             view.commit(cx);
         });
     });

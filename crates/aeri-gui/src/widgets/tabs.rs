@@ -19,8 +19,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 
-use super::DragPreview;
 use super::add_to::{Destination, DraggedTracks};
+use super::{DragPreview, control};
 use crate::browse::Browse;
 use crate::commands::{Command, Commands, LastError, NEW_AUTOPLAYLIST, NEW_PLAYLIST};
 use crate::file_drop::{self, Onto};
@@ -549,12 +549,12 @@ impl Render for PlaylistTabs {
         let menu = div().flex_none();
         #[cfg(test)]
         let menu = menu.debug_selector(|| "add-menu".to_owned());
-        let menu = self.files_target(menu, Onto::NewPlaylists).child(
+        let menu = self.files_target(menu, Onto::NewPlaylists).child(control(
             Button::new("add-menu")
                 .label("+")
                 .ghost()
                 .dropdown_menu(move |menu, _, _| add_menu(menu, &view)),
-        );
+        ));
         let theme = cx.theme();
         let count = tabs.len();
         let add = div().id("add-playlist");

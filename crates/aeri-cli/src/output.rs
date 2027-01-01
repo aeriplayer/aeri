@@ -372,6 +372,68 @@ pub(crate) fn restored(restored: &Restored) -> String {
     }
 }
 
+/// What a change set does to its files, as the lines about it say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Doing {
+    /// Writes, renames, moves or copies them.
+    Writing,
+    /// Moves them to the Trash.
+    Trashing,
+}
+
+impl Doing {
+    /// [`would_change`], or that the files would move to the Trash.
+    pub(crate) fn would(self, tally: Tally) -> String {
+        match (self, tally.files) {
+            (Self::Writing, _) => would_change(tally),
+            (Self::Trashing, 0) => "0 files would move to the Trash".to_owned(),
+            (Self::Trashing, files) => {
+                let them = if files == 1 { "it" } else { "them" };
+                let files = counted_files(files);
+                format!(
+                    "{files} would move to the Trash; nothing was moved. Use --write to move {them}"
+                )
+            }
+        }
+    }
+
+    /// [`wrote`], or how many files moved to the Trash.
+    pub(crate) fn did(self, tally: Tally, copied: usize) -> String {
+        match self {
+            Self::Writing => wrote(tally, copied),
+            Self::Trashing => format!("moved {} to the Trash", counted_files(tally.files)),
+        }
+    }
+
+    /// [`refused`], for either.
+    pub(crate) fn refused(self, refused_part: Tally, all: Tally) -> String {
+        match self {
+            Self::Writing => refused(refused_part, all),
+            Self::Trashing => format!(
+                "{} of {} cannot be moved to the Trash; nothing was moved",
+                refused_part.files,
+                counted_files(all.files)
+            ),
+        }
+    }
+
+    /// How a line starts that says why a file is refused.
+    const fn cannot(self) -> &'static str {
+        match self {
+            Self::Writing => "cannot be written",
+            Self::Trashing => "cannot be moved to the Trash",
+        }
+    }
+
+    /// How a line starts that says where it stopped.
+    const fn stopped_at(self) -> &'static str {
+        match self {
+            Self::Writing => "the write stopped at",
+            Self::Trashing => "moving to the Trash stopped at",
+        }
+    }
+}
+
 /// What `--write` would do.
 pub(crate) fn would_change(tally: Tally) -> String {
     let (changes, them) = match tally {
@@ -405,6 +467,7 @@ pub(crate) fn would_change(tally: Tally) -> String {
 
 /// What the check found for one file, one line each; nothing for a file with nothing to say.
 pub(crate) fn checked(
+    doing: Doing,
     path: &Path,
     other_links: u64,
     result: &Result<Box<[Normalization]>, ApplyError>,
@@ -420,7 +483,7 @@ pub(crate) fn checked(
         .err()
         .into_iter()
         .flat_map(reasons)
-        .map(|reason| format!("cannot be written: {reason}"));
+        .map(|reason| format!("{}: {reason}", doing.cannot()));
     let mut said = String::new();
     for text in normalizations.chain(links).chain(errors) {
         // Writing to a String cannot fail.
@@ -448,17 +511,9 @@ pub(crate) fn left_out(path: &Path) -> String {
     format!("left out {}", Quoted(path))
 }
 
-/// Whether the file itself is why a conversion has no copy of it to place.
-fn refused_as_source(reason: PlaceError) -> bool {
-    matches!(
-        reason,
-        PlaceError::CopiedUnchanged(_) | PlaceError::UnknownLength
-    )
-}
-
 /// A file with no destination, or that cannot be converted, and why.
 pub(crate) fn unplaced(unplaced: &Unplaced) -> String {
-    let what = if refused_as_source(unplaced.reason) {
+    let what = if unplaced.reason == PlaceError::UnknownLength {
         "cannot convert"
     } else {
         "no destination for"
@@ -471,7 +526,7 @@ pub(crate) fn nothing_moved_without(unplaced: &[Unplaced]) -> String {
     let files = counted_files(unplaced.len());
     if unplaced
         .iter()
-        .all(|unplaced| refused_as_source(unplaced.reason))
+        .all(|unplaced| unplaced.reason == PlaceError::UnknownLength)
     {
         format!("cannot convert {files}; nothing was written")
     } else {
@@ -479,18 +534,24 @@ pub(crate) fn nothing_moved_without(unplaced: &[Unplaced]) -> String {
     }
 }
 
-/// A file that was not converted, and why.
-pub(crate) fn unconverted(path: &Path, error: &ApplyError) -> String {
+/// A file of a conversion that was not converted, or not copied, and why.
+pub(crate) fn unconverted(path: &Path, error: &ApplyError, copy: bool) -> String {
+    let what = if copy { "copied" } else { "converted" };
     format!(
-        "not converted: {}: {}",
+        "not {what}: {}: {}",
         Quoted(path),
         Printable(&causes(error))
     )
 }
 
 /// Why a conversion ends in failure once the rest of it is done.
-pub(crate) fn not_converted(files: usize) -> String {
-    format!("{} could not be converted", counted_files(files))
+pub(crate) fn not_converted(conversions: usize, copies: usize) -> String {
+    let parts: Vec<String> = [(conversions, "converted"), (copies, "copied")]
+        .into_iter()
+        .filter(|&(files, _)| files > 0)
+        .map(|(files, what)| format!("{} could not be {what}", counted_files(files)))
+        .collect();
+    parts.join(" and ")
 }
 
 /// A converted copy whose sample rate or channels are not the original's.
@@ -534,8 +595,14 @@ pub(crate) fn without_album_values(album: &Album) -> String {
     )
 }
 
-/// How many files were written, and how many folders renamed.
-pub(crate) fn wrote(tally: Tally) -> String {
+/// How many files were written, and how many folders renamed. `copied` of the files are ones a
+/// conversion took unchanged; when there are any, they are told from the converted.
+pub(crate) fn wrote(tally: Tally, copied: usize) -> String {
+    if copied > 0 {
+        let converted = tally.files.saturating_sub(copied);
+        let files = counted_files(tally.files);
+        return format!("wrote {files}: {converted} converted, {copied} copied");
+    }
     let renamed = || format!("renamed {}", counted_folders(tally.folders));
     match tally {
         Tally { folders: 0, files } => format!("wrote {}", counted_files(files)),
@@ -545,8 +612,13 @@ pub(crate) fn wrote(tally: Tally) -> String {
 }
 
 /// Where a write stopped, why, one reason to a line, and which files it left as they were.
-pub(crate) fn stopped(path: &Path, error: &ApplyError, not_attempted: &[PathBuf]) -> String {
-    let start = format!("the write stopped at {}", Quoted(path));
+pub(crate) fn stopped(
+    doing: Doing,
+    path: &Path,
+    error: &ApplyError,
+    not_attempted: &[PathBuf],
+) -> String {
+    let start = format!("{} {}", doing.stopped_at(), Quoted(path));
     let stops = reasons(error)
         .into_iter()
         .map(|reason| format!("{start}: {}", Printable(&reason)));
@@ -998,18 +1070,18 @@ mod tests {
         let passed = Ok(Box::from([Normalization::ReencodedUtf8]));
 
         assert_eq!(
-            checked(path, 0, &passed),
+            checked(Doing::Writing, path, 0, &passed),
             "\"/m/a.mp3\": text re-encoded as UTF-8\n"
         );
         assert_eq!(
-            checked(path, 1, &passed),
+            checked(Doing::Writing, path, 1, &passed),
             "\"/m/a.mp3\": text re-encoded as UTF-8\n\"/m/a.mp3\": 1 other link keeps the old tags\n"
         );
         assert_eq!(
-            checked(path, 2, &Ok(Box::default())),
+            checked(Doing::Writing, path, 2, &Ok(Box::default())),
             "\"/m/a.mp3\": 2 other links keep the old tags\n"
         );
-        assert_eq!(checked(path, 0, &Ok(Box::default())), "");
+        assert_eq!(checked(Doing::Writing, path, 0, &Ok(Box::default())), "");
     }
 
     /// An error with a cause, both holding control characters.
@@ -1026,7 +1098,7 @@ mod tests {
     #[test]
     fn a_file_that_cannot_be_written_is_said_with_every_cause_and_no_control_character() {
         assert_eq!(
-            checked(Path::new("a\x1b\n"), 0, &Err(hostile())),
+            checked(Doing::Writing, Path::new("a\x1b\n"), 0, &Err(hostile())),
             format!("\"a\\u{{1b}}\\n\": cannot be written: {HOSTILE}\n")
         );
     }
@@ -1036,13 +1108,13 @@ mod tests {
         let rest = [PathBuf::from("b\n"), PathBuf::from("c")];
 
         assert_eq!(
-            stopped(Path::new("a"), &hostile(), &rest),
+            stopped(Doing::Writing, Path::new("a"), &hostile(), &rest),
             format!(
                 "the write stopped at \"a\": {HOSTILE}\nnot attempted: \"b\\n\"\nnot attempted: \"c\""
             )
         );
         assert_eq!(
-            stopped(Path::new("a"), &hostile(), &[]),
+            stopped(Doing::Writing, Path::new("a"), &hostile(), &[]),
             format!("the write stopped at \"a\": {HOSTILE}")
         );
     }
@@ -1086,6 +1158,7 @@ mod tests {
         edits.set("TRACKNUMBER".into(), vec!["x\x1b\n".into()]);
 
         let said = stopped(
+            Doing::Writing,
             Path::new("a"),
             &refusal(&edits).await,
             &[PathBuf::from("b")],
@@ -1127,11 +1200,21 @@ mod tests {
             said(2, 1),
             format!("2 files would change and 1 folder would be renamed; {dry} do both")
         );
-        assert_eq!(wrote(tally(0, 0)), "wrote 0 files");
-        assert_eq!(wrote(tally(1, 0)), "wrote 1 file");
-        assert_eq!(wrote(tally(2, 0)), "wrote 2 files");
-        assert_eq!(wrote(tally(0, 1)), "renamed 1 folder");
-        assert_eq!(wrote(tally(1, 2)), "wrote 1 file and renamed 2 folders");
+        assert_eq!(wrote(tally(0, 0), 0), "wrote 0 files");
+        assert_eq!(wrote(tally(1, 0), 0), "wrote 1 file");
+        assert_eq!(wrote(tally(2, 0), 0), "wrote 2 files");
+        assert_eq!(wrote(tally(0, 1), 0), "renamed 1 folder");
+        assert_eq!(wrote(tally(1, 2), 0), "wrote 1 file and renamed 2 folders");
+        assert_eq!(
+            wrote(tally(3, 0), 1),
+            "wrote 3 files: 2 converted, 1 copied"
+        );
+        assert_eq!(not_converted(1, 0), "1 file could not be converted");
+        assert_eq!(not_converted(0, 2), "2 files could not be copied");
+        assert_eq!(
+            not_converted(2, 1),
+            "2 files could not be converted and 1 file could not be copied"
+        );
         assert_eq!(
             refused(tally(1, 0), tally(3, 0)),
             "1 of 3 files cannot be written; nothing was written"
@@ -1302,6 +1385,32 @@ mod tests {
         assert_eq!(
             [0, 1, 2].map(findings_in_all),
             ["nothing to report", "1 finding", "2 findings"]
+        );
+    }
+
+    #[test]
+    fn moving_to_the_trash_counts_the_files_it_speaks_of() {
+        let tally = |files| Tally { files, folders: 0 };
+
+        assert_eq!(
+            Doing::Trashing.would(tally(0)),
+            "0 files would move to the Trash"
+        );
+        assert_eq!(
+            Doing::Trashing.would(tally(1)),
+            "1 file would move to the Trash; nothing was moved. Use --write to move it"
+        );
+        assert_eq!(
+            Doing::Trashing.would(tally(2)),
+            "2 files would move to the Trash; nothing was moved. Use --write to move them"
+        );
+        assert_eq!(
+            Doing::Trashing.did(tally(2), 0),
+            "moved 2 files to the Trash"
+        );
+        assert_eq!(
+            Doing::Trashing.refused(tally(1), tally(3)),
+            "1 of 3 files cannot be moved to the Trash; nothing was moved"
         );
     }
 }

@@ -745,10 +745,12 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
         Change::Tags(change) => field_rows(change).collect(),
         Change::Move { to }
         | Change::Copy { to }
+        | Change::CopyUnchanged { to }
         | Change::Convert { to, .. }
         | Change::FolderName { to, .. } => {
             vec![Row::To(one_line(&to.display().to_string()).into())]
         }
+        Change::Trash => vec![Row::To("Trash".into())],
     };
     std::iter::once(path).chain(rows)
 }

@@ -253,9 +253,9 @@ pub(crate) enum Command {
     ///
     /// The originals, and the library's playlists and queue, stay as they are. A copy is given
     /// the original's tags; in the format's path, `{codec}` and the extension are the copy's.
-    /// Files are converted one after another, and one that fails does not stop the rest. No
-    /// file is replaced. For now, a file that is lossy or already in the profile's format is
-    /// refused.
+    /// A file that is lossy or already in the profile's format is copied unchanged, as `copy`
+    /// does, since encoding it again would gain nothing. Files are converted or copied one
+    /// after another, and one that fails does not stop the rest. No file is replaced.
     ///
     /// An outside program converts, and has to be installed: `ffmpeg` with the default
     /// profile, from your package manager (`brew install ffmpeg` on macOS). It is looked for on
@@ -272,6 +272,26 @@ pub(crate) enum Command {
         /// The profile of `config.toml` to convert with, in place of its default one.
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,
+    },
+
+    /// Move the files of the tracks of the library that a query matches to the system's Trash.
+    /// Shows which files would go; nothing is moved without `--write`.
+    ///
+    /// A query can name one of two copies by its path. The tracks keep their places in the
+    /// playlists and the queue, missing until their files are put back and scanned; where a
+    /// copy with the same audio and tags is kept, it takes them over. Nothing is ever deleted
+    /// for good: a file that is read-only, a link, or changed since it was read is refused, as
+    /// is one on a disk with no Trash.
+    ///
+    /// Works on macOS. Linux is not supported yet.
+    Trash {
+        /// Which tracks, as `aeri search` takes it.
+        #[arg(value_name = "QUERY", allow_hyphen_values = true)]
+        query: String,
+
+        /// Move the files, in place of only showing them.
+        #[arg(long)]
+        write: bool,
     },
 
     /// Measure how loud the tracks and albums of the library that a query matches are, and show
@@ -1006,6 +1026,7 @@ mod tests {
             Command::Search { query, .. }
             | Command::Tag { query, .. }
             | Command::Replaygain { query, .. }
+            | Command::Trash { query, .. }
             | Command::Autoplaylist { query, .. }
             | Command::Rename {
                 files: Files { query, .. },
@@ -1027,7 +1048,8 @@ mod tests {
     }
 
     /// Each command that takes a query, up to the query, then an option it may be followed by.
-    const QUERIED: [(&[&str], &str); 8] = [
+    const QUERIED: [(&[&str], &str); 9] = [
+        (&["trash"], "--write"),
         (&["search"], "--format=x"),
         (&["tag", "--remove", "MOOD"], "--write"),
         (&["replaygain"], "--write"),

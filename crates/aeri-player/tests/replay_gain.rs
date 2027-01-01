@@ -486,8 +486,10 @@ mod tests {
                 }
                 Change::Move { .. }
                 | Change::Copy { .. }
+                | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
-                | Change::FolderName { .. } => {
+                | Change::FolderName { .. }
+                | Change::Trash => {
                     panic!("a ReplayGain scan moves nothing: {file:?}")
                 }
             })

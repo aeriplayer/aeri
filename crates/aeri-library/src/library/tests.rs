@@ -553,6 +553,46 @@ fn closing_during_an_add_reads_no_further_file_and_stores_none() {
 }
 
 #[test]
+fn a_file_trashed_after_an_add_read_it_gets_a_track_marked_missing() {
+    let world = crate::testing::World::new();
+    let path = world.put("id3v24-multi-artist.mp3", "a.mp3");
+    let held = crate::testing::Held::at_first_read(&world.music());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let library = world.library.clone();
+    let added = path.clone();
+    let running = runtime.spawn(async move { library.tracks(vec![added]).await });
+    runtime.block_on(tokio::task::yield_now());
+    held.first();
+
+    // What the apply thread does once the system has taken a file.
+    fs_err::remove_file(&path).expect("it is gone");
+    let (done, stored) = oneshot::channel();
+    world
+        .library
+        .inner
+        .jobs
+        .send(
+            Request::Trashed {
+                paths: vec![path.clone()],
+                done,
+            }
+            .into(),
+        )
+        .expect("the writer is running");
+    stored.blocking_recv().expect("the writer answers");
+    drop(held);
+    let tracks = runtime
+        .block_on(running)
+        .expect("joined")
+        .expect("it resolves");
+
+    assert_eq!(tracks[0].source, Source::File(path));
+    assert_eq!(world.snapshot().len(), 0);
+}
+
+#[test]
 fn closing_waits_for_the_read_an_add_has_under_way() {
     use std::sync::atomic::{AtomicBool, Ordering};
 

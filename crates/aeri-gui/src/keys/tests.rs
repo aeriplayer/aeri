@@ -1,15 +1,18 @@
 use aeri_core::Volume;
 use aeri_layout::{DEFAULT_KEYS, Keymap};
+use aeri_player::PlaybackOrder;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{AppContext as _, Entity, ParentElement as _, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Entity, ParentElement as _, TestAppContext, VisualTestContext, WindowOptions,
+};
 
 use super::{CONTEXTS, bindings, handle, spelled};
 use crate::actions;
 use crate::commands::Command;
 use crate::models::Request;
 use crate::testing::{
-    Rig, Rooted, bind_default_keys, browse_rig, key_down, key_up, redraw, tap,
+    Rig, Rooted, bind_default_keys, browse_rig, key_down, key_up, opened, redraw, tap,
     window_showing_nothing,
 };
 use crate::tokens;
@@ -17,6 +20,7 @@ use crate::widget::Widget as _;
 use crate::widgets::search::Search;
 use crate::widgets::tabs::PlaylistTabs;
 use crate::widgets::track_rows::CONTEXT as PLAYLIST_CONTEXT;
+use crate::widgets::transport::Transport;
 
 fn keymap(source: &str) -> Keymap {
     Keymap::parse(source, &actions::ids(), &CONTEXTS).expect("the keymap parses")
@@ -185,9 +189,24 @@ fn secondary_t_makes_a_playlist(app: &mut TestAppContext) {
 
 #[test]
 fn each_context_has_its_own_predicate() {
-    assert_eq!(super::predicate("playlist"), PLAYLIST_CONTEXT);
-    assert_eq!(super::predicate("text"), "Input");
-    assert_eq!(super::predicate("global"), "!Input && !Dialog");
+    assert_eq!(super::predicate("playlist", "space"), PLAYLIST_CONTEXT);
+    assert_eq!(super::predicate("text", "enter"), "Input");
+    assert_eq!(super::predicate("global", "q"), "!Input && !Dialog");
+    // Only the press of a control itself gives way to the control.
+    for key in ["space", "enter", "space x"] {
+        assert_eq!(
+            super::predicate("global", key),
+            "!Input && !Dialog && !Control && !PopupMenu",
+            "{key}"
+        );
+    }
+    for key in ["shift-space", "ctrl-enter", "x space"] {
+        assert_eq!(
+            super::predicate("global", key),
+            "!Input && !Dialog",
+            "{key}"
+        );
+    }
 }
 
 /// How often Enter confirmed a dialog with the focus in a text box: pressed, repeated twice, let
@@ -233,4 +252,92 @@ fn an_enter_held_in_a_dialogs_text_box_confirms_once_when_repeats_are_not_marked
     app: &TestAppContext,
 ) {
     assert_eq!(confirms_from_a_text_box(app, false), [1, 2]);
+}
+
+/// The transport in a window with `extra` bound after the default keys.
+fn transport_harness<'a>(app: &'a TestAppContext, extra: &str) -> (Rig, &'a mut VisualTestContext) {
+    let rig = browse_rig(app);
+    let parsed = keymap(&format!("{DEFAULT_KEYS}\n{extra}"));
+    app.update(|cx| super::bind(&parsed, cx).expect("the keys are spelled right"));
+    let models = rig.models.clone();
+    app.update(|cx| handle(&models, cx));
+    // With the component library's root, which has Tab move the focus and dialogs and menus
+    // open over the window.
+    let window = opened(app, WindowOptions::default(), move |window, cx| {
+        let transport = cx.new(|cx| Transport::new((), &models, window, cx));
+        cx.new(|cx| Rooted::new(transport.into(), window, cx))
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    redraw(cx);
+    (rig, cx)
+}
+
+/// The transport's buttons, by how often Tab is pressed to reach them. A click gives a button no
+/// focus.
+const STOP: usize = 3;
+const ORDER: usize = 5;
+
+fn focus(cx: &mut VisualTestContext, tabs: usize) {
+    for _ in 0..tabs {
+        cx.simulate_keystrokes("tab");
+        redraw(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn space_and_enter_press_the_focused_button(app: &TestAppContext) {
+    let (rig, cx) = transport_harness(app, "");
+    focus(cx, STOP);
+
+    tap(cx, "space");
+    tap(cx, "enter");
+
+    assert_eq!(rig.sent(), [Command::Stop, Command::Stop]);
+}
+
+#[gpui_kit::test]
+fn a_global_enter_does_not_take_it_from_a_focused_button(app: &TestAppContext) {
+    let enter = "[[binding]]\nkey = \"enter\"\naction = \"next\"\ncontext = \"global\"\n";
+    let (rig, cx) = transport_harness(app, enter);
+
+    tap(cx, "enter");
+    focus(cx, STOP);
+    tap(cx, "enter");
+
+    assert_eq!(rig.sent(), [Command::Next, Command::Stop]);
+}
+
+#[gpui_kit::test]
+fn another_key_pauses_with_a_button_focused(app: &TestAppContext) {
+    let k = "[[binding]]\nkey = \"k\"\naction = \"toggle-pause\"\ncontext = \"global\"\n";
+    let (rig, cx) = transport_harness(app, k);
+    focus(cx, STOP);
+
+    tap(cx, "k");
+
+    assert_eq!(rig.sent(), [Command::Play]);
+}
+
+#[gpui_kit::test]
+fn space_opens_a_focused_menu_button_and_picks_an_item_without_pausing(app: &TestAppContext) {
+    let (rig, cx) = transport_harness(app, "");
+    focus(cx, ORDER);
+
+    tap(cx, "space");
+    tap(cx, "down");
+    tap(cx, "down");
+    tap(cx, "space");
+
+    assert_eq!(rig.sent(), [Command::SetOrder(PlaybackOrder::RepeatTrack)]);
+}
+
+#[gpui_kit::test]
+fn a_menu_opened_by_a_click_leaves_space_pausing_once_closed(app: &TestAppContext) {
+    let (rig, cx) = transport_harness(app, "");
+    let at = cx.debug_bounds("order").expect("drawn").center();
+    crate::testing::click(cx, at);
+    redraw(cx);
+    tap(cx, "escape");
+    tap(cx, "space");
+    assert_eq!(rig.sent(), [Command::Play]);
 }

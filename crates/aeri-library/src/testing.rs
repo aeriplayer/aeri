@@ -231,6 +231,16 @@ impl World {
         Self { directory, library }
     }
 
+    /// As [`new`](Self::new), with a folder beside the music for a Trash.
+    pub(crate) fn trashing() -> Self {
+        let directory = tempfile::tempdir().expect("the temporary directory is created");
+        fs_err::create_dir(directory.path().join("music")).expect("the music directory is made");
+        let database = directory.path().join("library.db");
+        let trash = directory.path().join("trash");
+        let library = Library::open_with_trash(&database, trash, silent()).expect("it opens");
+        Self { directory, library }
+    }
+
     /// The music directory as the library knows it: resolved.
     pub(crate) fn music(&self) -> PathBuf {
         fs_err::canonicalize(self.directory.path().join("music")).expect("the directory exists")

@@ -1,6 +1,7 @@
 //! The commands that read or change the library and play nothing: `scan`, `tag`, `convert`,
 //! `replaygain`, `health`, `reconnect`, `import`, `export`, and reading the paths `play` is given.
 
+use std::collections::HashSet;
 use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -8,15 +9,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use aeri_player::{
-    ChangeSet, FileAction, Job, JobKind, PlayerError, PlaylistId, ReplayGainOptions,
-    ReplayGainPlan, TagEdits, TagSelection,
+    Change, ChangeSet, FileAction, FileChange, Job, JobKind, PlayerError, PlaylistId,
+    ReplayGainOptions, ReplayGainPlan, TagEdits, TagSelection,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::sync::watch;
 
 use crate::args::Files;
 use crate::log;
-use crate::output;
+use crate::output::{self, Doing};
 use crate::script;
 
 /// Puts `copy` back in place of the database, or with none lists the copies.
@@ -179,7 +180,21 @@ pub(crate) async fn tag(
         .iter()
         .filter_map(|track| track.source.file().map(Path::to_owned));
     let changes = TagSelection::new(&snapshot, paths)?.plan(edits);
-    review(player, changes, write, skip_unwritable).await
+    review(player, changes, Doing::Writing, write, skip_unwritable).await
+}
+
+/// Shows which files of the tracks `query` matches would go to the Trash, checks each, and with
+/// `write` moves them there, as [`review`] does.
+pub(crate) async fn trash(player: &aeri_player::Player, query: &str, write: bool) -> Result<()> {
+    let query = script::query(query, &player.fallbacks())?;
+    // The paths and their stamps must come from this one snapshot.
+    let snapshot = player.library().borrow().clone();
+    let paths = aeri_script::search(&query, snapshot.tracks())
+        .iter()
+        .filter_map(|track| track.source.file().map(Path::to_owned))
+        .collect();
+    let changes = player.plan_trash(snapshot, paths).await?;
+    review(player, changes, Doing::Trashing, write, false).await
 }
 
 /// Shows where the converted copies of the tracks the query matches would go, with the profile
@@ -232,7 +247,7 @@ pub(crate) async fn relocate(
         }
         bail!(output::nothing_moved_without(&plan.unplaced));
     }
-    review(player, plan.changes, write, false).await
+    review(player, plan.changes, Doing::Writing, write, false).await
 }
 
 /// Measures what [`ReplayGainPlan`] takes from the tracks `query` matches, names the files that
@@ -273,7 +288,14 @@ pub(crate) async fn replaygain(
     for album in report.albums_without_values() {
         writeln!(io::stderr(), "{}", output::without_album_values(album))?;
     }
-    review(player, report.changes(), write, skip_unwritable).await
+    review(
+        player,
+        report.changes(),
+        Doing::Writing,
+        write,
+        skip_unwritable,
+    )
+    .await
 }
 
 /// Waits for `scan`, showing on one line of `out` how far the loudness scan in `jobs` is, and
@@ -313,12 +335,13 @@ async fn showing_progress<T>(
 async fn review(
     player: &aeri_player::Player,
     changes: ChangeSet,
+    doing: Doing,
     write: bool,
     skip_unwritable: bool,
 ) -> Result<()> {
     write!(io::stdout(), "{changes}")?;
     if changes.is_empty() {
-        writeln!(io::stdout(), "{}", output::would_change(changes.tally()))?;
+        writeln!(io::stdout(), "{}", doing.would(changes.tally()))?;
         return Ok(());
     }
 
@@ -328,7 +351,7 @@ async fn review(
         write!(
             io::stdout(),
             "{}",
-            output::checked(&file.path, file.other_links, &file.result)
+            output::checked(doing, &file.path, file.other_links, &file.result)
         )?;
     }
     let writable = report.writable_part(&changes);
@@ -336,20 +359,29 @@ async fn review(
     if unwritable > 0 && (!skip_unwritable || writable.is_empty()) {
         let refused = report.files.iter().filter(|file| file.result.is_err());
         let refused = changes.tally_of(refused.map(|file| &*file.path));
-        bail!(output::refused(refused, changes.tally()));
+        bail!(doing.refused(refused, changes.tally()));
     }
     for file in report.files.iter().filter(|file| file.result.is_err()) {
         writeln!(io::stderr(), "{}", output::left_out(&file.path))?;
     }
     if !write {
-        writeln!(io::stdout(), "{}", output::would_change(writable.tally()))?;
+        writeln!(io::stdout(), "{}", doing.would(writable.tally()))?;
         return Ok(());
     }
 
     let writable = Arc::new(writable);
     let report = player.apply(Arc::clone(&writable)).await?;
     let tally = writable.tally_of(report.applied.iter().map(|file| &*file.path));
-    let mut said = writeln!(io::stdout(), "{}", output::wrote(tally));
+    // The files a conversion takes as they are, which its report tells from the converted.
+    let unchanged: HashSet<&Path> = writable
+        .files()
+        .iter()
+        .filter(|file| matches!(file.change(), Change::CopyUnchanged { .. }))
+        .map(FileChange::path)
+        .collect();
+    let is_copy = |path: &Path| unchanged.contains(path);
+    let written = report.applied.iter().filter(|file| is_copy(&file.path));
+    let mut said = writeln!(io::stdout(), "{}", doing.did(tally, written.count()));
     for applied in &report.applied {
         if let Some(change) = applied.stream_change {
             let line = output::stream_change(&applied.path, change);
@@ -360,19 +392,25 @@ async fn review(
         writeln!(
             io::stderr(),
             "{}",
-            output::unconverted(&failed.path, &failed.error)
+            output::unconverted(&failed.path, &failed.error, is_copy(&failed.path))
         )?;
     }
     // A closed stdout must not hide what was not converted, or where a write stopped.
     if let Some(failed) = report.failed {
         bail!(output::Escaped(output::stopped(
+            doing,
             &failed.path,
             &failed.error,
             &report.not_attempted
         )));
     }
     if !report.unconverted.is_empty() {
-        bail!(output::not_converted(report.unconverted.len()));
+        let uncopied = report.unconverted.iter().filter(|file| is_copy(&file.path));
+        let uncopied = uncopied.count();
+        bail!(output::not_converted(
+            report.unconverted.len() - uncopied,
+            uncopied
+        ));
     }
     Ok(said?)
 }

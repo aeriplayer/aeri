@@ -468,7 +468,9 @@ fn keep(
             // was reconnected meanwhile.
             let at = scan::followed(&path, opened, moves).unwrap_or_else(|| path.clone());
             let at = since_moved(&transaction, &store.moves, &at)?.unwrap_or(at);
-            let newer = if let Some(found) = found {
+            // A file with no row that aeri has trashed since is gone, whatever was read of it.
+            let trashed = row.is_none() && meanwhile.trashed.contains(&at) && !at.exists();
+            let newer = if let Some(found) = found.filter(|_| !trashed) {
                 let mut planned = Planned {
                     path,
                     row,

@@ -11,11 +11,13 @@ use crate::library::Notify;
 use crate::read::read_track;
 use crate::scan::ScanReport;
 use crate::testing::{World, arrived_change, next_change, on_read_under, panic_on_read};
+use crate::trash::Trash;
 use crate::watch::QUIET;
 use crate::write::{TagProblem, WriteError};
 use crate::{Library, LibraryEvent};
 
 mod moves;
+mod trash;
 
 fn stamp(path: &Path) -> FileStamp {
     FileStamp::of(&fs_err::metadata(path).expect("it is there")).expect("it has a time")
@@ -319,7 +321,7 @@ fn a_write_nobody_awaits_writes_nothing() {
         reply,
         stopper: Stopper::default(),
     }
-    .run(&writer, &notify);
+    .run(&writer, &notify, &Trash::System);
 
     assert_eq!(bytes(&file), before);
     assert!(inbox.try_recv().is_err());
@@ -711,9 +713,9 @@ fn a_check_and_a_write_nobody_awaits_end_their_jobs() {
         stopper: Stopper::default(),
     };
 
-    check.run(&writer, &notify);
+    check.run(&writer, &notify, &Trash::System);
     assert_eq!(told_of(&mut events).1, [(0, 1)]);
-    apply.run(&writer, &notify);
+    apply.run(&writer, &notify, &Trash::System);
     assert_eq!(told_of(&mut events).1, [(0, 1)]);
 }
 

@@ -2,7 +2,8 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Window, div,
 };
 
 use crate::tokens;
@@ -23,6 +24,16 @@ pub(crate) mod text;
 pub(crate) mod track_rows;
 pub(crate) mod transport;
 mod volume;
+
+/// Has Space and Enter press `control` while it has the focus, whatever `keys.toml` binds them
+/// to in `global`. Every button and tab bar outside a dialog goes in one; a dialog has no
+/// `global` keys.
+pub(crate) fn control(control: impl IntoElement) -> Div {
+    div()
+        .flex_none()
+        .key_context(crate::keys::CONTROL_CONTEXT)
+        .child(control)
+}
 
 /// What follows the pointer while something in a widget is dragged.
 struct DragPreview(SharedString);

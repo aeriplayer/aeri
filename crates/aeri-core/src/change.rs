@@ -68,6 +68,20 @@ impl FileChange {
         })
     }
 
+    /// As [`copied`](Self::copied), for a file that a conversion takes as it is. As with
+    /// [`converted`](Self::converted), a failure of it stops no other change.
+    ///
+    /// `None` when `to` equals `path`.
+    #[must_use]
+    pub fn copied_unchanged(path: PathBuf, stamp: FileStamp, to: PathBuf) -> Option<Self> {
+        (path.as_os_str() != to.as_os_str()).then_some(Self {
+            path,
+            stamp,
+            change: Change::CopyUnchanged { to },
+            along: false,
+        })
+    }
+
     /// Makes a converted copy of the file at `path` at `to`, and leaves the original as it is.
     ///
     /// `None` when `to` equals `path`.
@@ -87,6 +101,17 @@ impl FileChange {
             },
             along: false,
         })
+    }
+
+    /// Moves the file at `path` to the system's Trash.
+    #[must_use]
+    pub fn trashed(path: PathBuf, stamp: FileStamp) -> Self {
+        Self {
+            path,
+            stamp,
+            change: Change::Trash,
+            along: false,
+        }
     }
 
     /// Gives the folder at `path` the name `to` has, which differs from it in case or Unicode
@@ -184,6 +209,13 @@ pub enum Change {
         /// The absolute path the copy is to have, name and all.
         to: PathBuf,
     },
+    /// A [`Copy`](Self::Copy) that is part of a conversion: the file is lossy, or already in
+    /// the profile's format, so encoding it would gain nothing. Unlike a `Copy`, one that fails
+    /// does not stop the write.
+    CopyUnchanged {
+        /// The absolute path the copy is to have, name and all.
+        to: PathBuf,
+    },
     /// Makes a copy of the file in another format, by a program. The file itself stays as it
     /// is.
     Convert {
@@ -192,6 +224,8 @@ pub enum Change {
         /// What the copy is made from and by.
         conversion: Box<Conversion>,
     },
+    /// Moves the file to the system's Trash, where it stays until the user empties it.
+    Trash,
     /// Changes the case or Unicode form of a folder's name, on a disk that has one folder for
     /// both. Made by [`FileChange::folder_name`], and written before any [`Move`](Self::Move)
     /// of its set.
@@ -368,7 +402,8 @@ impl fmt::Display for StayReason {
 /// for folders.
 ///
 /// Its [`Display`](fmt::Display) form lists each file's path and then its changed fields, or the
-/// path it moves or is copied to, then each file that stays and why, and then each folder and
+/// path it moves or is copied to, saying of a conversion's files whether each is converted or
+/// copied unchanged, then each file that stays and why, and then each folder and
 /// what happens to it, one line each, with every line ended. Paths, names and values come from
 /// outside aeri, so they are escaped and can send no control character to a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -438,7 +473,9 @@ impl ChangeSet {
                 Change::Tags(_)
                 | Change::Move { .. }
                 | Change::Copy { .. }
-                | Change::Convert { .. } => false,
+                | Change::CopyUnchanged { .. }
+                | Change::Convert { .. }
+                | Change::Trash => false,
             })
             .map(FileChange::path)
             .collect();
@@ -509,6 +546,12 @@ impl fmt::Display for ChangeSet {
                     f.write_str("  → ")?;
                     fmt::Debug::fmt(to, f)?;
                     f.write_str("\n")?;
+                }
+                Change::Trash => f.write_str("  → Trash\n")?,
+                Change::CopyUnchanged { to } => {
+                    f.write_str("  → ")?;
+                    fmt::Debug::fmt(to, f)?;
+                    f.write_str(", copied unchanged\n")?;
                 }
                 Change::Convert { to, conversion } => {
                     f.write_str("  → ")?;
@@ -600,8 +643,10 @@ mod tests {
             Change::Tags(tags) => tags,
             Change::Move { .. }
             | Change::Copy { .. }
+            | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
-            | Change::FolderName { .. } => {
+            | Change::FolderName { .. }
+            | Change::Trash => {
                 panic!("{file:?} moves")
             }
         }
@@ -626,6 +671,21 @@ mod tests {
         let file = FileChange::tags(PathBuf::from("a.flac"), STAMP, same.clone(), same);
 
         assert_eq!(file, None);
+    }
+
+    #[test]
+    fn a_copy_of_a_conversion_says_it_is_unchanged() {
+        let onto_itself = FileChange::copied_unchanged("/m/a".into(), STAMP, "/m/a".into());
+        let file = FileChange::copied_unchanged("/m/a".into(), STAMP, "/n/a".into())
+            .expect("another path");
+
+        let set = ChangeSet::new([file]).expect("one path");
+
+        assert_eq!(onto_itself, None);
+        assert_eq!(
+            set.to_string(),
+            "\"/m/a\"\n  → \"/n/a\", copied unchanged\n"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ mod tests {
     use aeri_engine::FakeSink;
     use aeri_player::{
         ApplyError, ApplyReport, ChangeSet, Codec, Converter, CopyFault, FileAction, FilePlan,
-        Normalization, PlaceError, Player, WriteError,
+        Normalization, Player, WriteError,
     };
     use aeri_script::Format;
     use tempfile::TempDir;
@@ -247,27 +247,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lossy_file_is_not_planned_and_says_why() {
+    async fn a_lossy_file_is_planned_as_a_copy_under_its_own_codec_and_extension() {
         let world = World::new(&makes("no-tags.mp3"));
         let original = world.put("no-tags.mp3", "a.mp3");
         world.scan(world.root().join("music")).await;
 
-        let plan = world.plan(&[&original], "{filename}").await;
+        let plan = world.plan(&[&original], r"{filename} \[{codec}\]").await;
+        let report = world.apply(Arc::new(plan.changes.clone())).await;
 
-        assert!(plan.changes.is_empty());
-        let [unplaced] = &*plan.unplaced else {
-            panic!("{plan:?}");
-        };
-        assert_eq!(unplaced.reason, PlaceError::CopiedUnchanged(Codec::Mp3));
+        let copy = world.out("a [MP3].mp3");
+        assert_eq!(
+            plan.changes.to_string(),
+            format!("{original:?}\n  → {copy:?}, copied unchanged\n")
+        );
+        assert_eq!(report.applied.len(), 1, "{report:?}");
+        assert_eq!(
+            fs_err::read(&copy).expect("copied"),
+            fs_err::read(&original).expect("kept")
+        );
     }
 
     #[tokio::test]
-    async fn neither_a_lossy_file_nor_one_already_in_the_format_is_converted() {
+    async fn a_file_already_in_the_profiles_format_is_copied_without_the_program() {
         let world = World::new("true");
         let flac = world.put("no-tags.flac", "a.flac");
-        let mp3 = world.put("no-tags.mp3", "b.mp3");
         world.scan(world.root().join("music")).await;
-        let command = ["enc", "{in}", "{out}"].map(str::to_owned);
+        let command = ["aeri-no-such-encoder", "{in}", "{out}"].map(str::to_owned);
         let action = FileAction::Convert {
             to: world.root().join("out"),
             converter: Arc::new(Converter::new("flac", &command).expect("a command")),
@@ -277,20 +282,15 @@ mod tests {
 
         let plan = world
             .player
-            .plan_files(snapshot, vec![flac, mp3], action, format)
+            .plan_files(snapshot, vec![flac.clone()], action, format)
             .await
             .expect("plans");
+        let report = world.apply(Arc::new(plan.changes)).await;
 
-        assert!(plan.changes.is_empty());
-        let said = plan.unplaced[0].reason.to_string();
-        assert!(said.starts_with("it is FLAC, so"), "{said}");
-        let reasons: Vec<&PlaceError> = plan.unplaced.iter().map(|file| &file.reason).collect();
+        assert_eq!(report.applied.len(), 1, "{report:?}");
         assert_eq!(
-            reasons,
-            [
-                &PlaceError::CopiedUnchanged(Codec::Flac),
-                &PlaceError::CopiedUnchanged(Codec::Mp3),
-            ]
+            fs_err::read(world.out("a.flac")).expect("copied"),
+            fs_err::read(&flac).expect("kept")
         );
     }
 

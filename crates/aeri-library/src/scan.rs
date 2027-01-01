@@ -107,12 +107,15 @@ pub(crate) struct Meanwhile {
     pub(crate) written: HashMap<PathBuf, Rewrite>,
     /// What aeri has moved, in the order it did.
     pub(crate) moves: Vec<(PathBuf, PathBuf)>,
+    /// What aeri has moved to the Trash.
+    pub(crate) trashed: HashSet<PathBuf>,
 }
 
 impl Meanwhile {
     pub(crate) fn hear(&mut self, overtaken: &Overtaken) {
         match overtaken {
             Overtaken::Nothing => {}
+            Overtaken::Trashed(paths) => self.trashed.extend(paths.iter().cloned()),
             Overtaken::Written(rewrites) => {
                 for rewrite in rewrites {
                     if let aeri_core::Source::File(path) = &rewrite.read.track.source {
@@ -854,7 +857,7 @@ fn apply(store: &mut Store, batch: Batch, tally: &mut Tally) -> rusqlite::Result
     let Tally {
         report,
         arrived,
-        meanwhile: Meanwhile { written, moves },
+        meanwhile: Meanwhile { written, moves, .. },
     } = tally;
     report.unchanged += batch.unchanged;
     report.unreadable += batch.unreadable;

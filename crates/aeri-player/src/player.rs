@@ -12,7 +12,9 @@ use aeri_core::{
     ChangeSet, Job, JobKind, PlaybackOrder, PlaybackState, ReplayGainMode, Stopper, Track, Volume,
 };
 use aeri_engine::{Engine, EngineError};
-use aeri_library::{ApplyReport, CheckReport, Cover, DoubtfulMatch, Library, ScanReport, Snapshot};
+use aeri_library::{
+    ApplyReport, CheckReport, Cover, DoubtfulMatch, Library, LibraryError, ScanReport, Snapshot,
+};
 use aeri_script::{Fallbacks, Format, Query, SortKey};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -90,6 +92,18 @@ fn settings_beside(database: &Path) -> Result<PathBuf, settings::SettingsError> 
     Ok(path)
 }
 
+/// Opens the library of a player for tests, whose Trash is a folder beside the database, named
+/// after it with `.trash` added: a test leaves the tester's own Trash alone.
+#[cfg(feature = "test-util")]
+fn open_for_tests(
+    database: &Path,
+    events: mpsc::UnboundedSender<Message>,
+) -> Result<Library, LibraryError> {
+    let mut trash = database.as_os_str().to_owned();
+    trash.push(".trash");
+    Library::open_with_trash(database, trash.into(), events)
+}
+
 #[derive(Debug)]
 struct Inner {
     inbox: mpsc::UnboundedSender<Message>,
@@ -136,7 +150,9 @@ impl Player {
         Self::start(
             lock,
             settings,
-            |events| Engine::with_default_output(fade, events),
+            (Library::open, |events| {
+                Engine::with_default_output(fade, events)
+            }),
             Analyzer::new(),
             RandomState::new().hash_one(()),
         )
@@ -178,10 +194,10 @@ impl Player {
         Self::start(
             lock,
             settings::load(settings)?,
-            |events| {
+            (open_for_tests, |events| {
                 let open = Box::new(aeri_engine::fake_open);
                 Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
-            },
+            }),
             Analyzer::with_opener(Arc::new(aeri_engine::fake_open)),
             seed,
         )
@@ -206,10 +222,10 @@ impl Player {
         Self::start(
             lock,
             settings::load(&settings_beside(database)?)?,
-            |events| {
+            (open_for_tests, |events| {
                 let open = Box::new(move |source: &aeri_core::Source| for_engine(source));
                 Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
-            },
+            }),
             Analyzer::with_opener(open),
             seed,
         )
@@ -218,12 +234,15 @@ impl Player {
     fn start(
         lock: DatabaseLock,
         settings: Loaded,
-        make_engine: impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
+        (open_library, make_engine): (
+            impl FnOnce(&Path, mpsc::UnboundedSender<Message>) -> Result<Library, LibraryError>,
+            impl FnOnce(mpsc::UnboundedSender<Message>) -> Result<Engine, EngineError>,
+        ),
         analyzer: Analyzer,
         seed: u64,
     ) -> Result<Self, PlayerError> {
         let (inbox, receiver) = mpsc::unbounded_channel();
-        let library = Library::open(lock.database(), inbox.clone())?;
+        let library = open_library(lock.database(), inbox.clone())?;
         let restored = persist::restore(seed, library.session()?, &settings.parsed.fallbacks);
         let engine = make_engine(inbox.clone())?;
         let playback = engine.subscribe();
@@ -633,6 +652,25 @@ impl Player {
         Ok(planned?)
     }
 
+    /// What moves the files at `paths` to the system's Trash, as `snapshot` has them. Nothing
+    /// is changed: the change set is for [`check`](Self::check) and [`apply`](Self::apply),
+    /// after which the tracks of the files that went are missing and keep their places, or have
+    /// gone to a kept copy. A path given twice counts once.
+    ///
+    /// Take `paths` from `snapshot`, which gives each file's stamp.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Unplannable`] when `snapshot` lacks a track or a stamp for any of the
+    /// paths, [`PlayerError::ReadPaths`] when the thread that plans fails.
+    pub async fn plan_trash(
+        &self,
+        snapshot: Arc<Snapshot>,
+        paths: Vec<PathBuf>,
+    ) -> Result<ChangeSet, PlayerError> {
+        Ok(on_reader_thread(move || crate::trash_plan::plan(&snapshot, paths)).await??)
+    }
+
     /// `changes` without the files at `left_out`, planned again: a folder's other files stay if
     /// one of its audio files does, and only folders that are still emptied are removed. A
     /// change of tags, or a copy, is only filtered.
@@ -672,7 +710,8 @@ impl Player {
 
     /// Carries out `changes`, stopping at the first file that fails, as [`Library::apply`]
     /// does. A moved file's entries keep their ids and take its new path, in the playlists, the
-    /// queue and where playback is, and what is playing plays on.
+    /// queue and where playback is, and what is playing plays on. A trashed file's entries stay,
+    /// or go to a copy the library keeps.
     ///
     /// # Errors
     ///
