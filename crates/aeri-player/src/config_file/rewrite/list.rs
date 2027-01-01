@@ -1,8 +1,13 @@
 //! Values: how a changed one is written, and above all a bracketed list, `[...]` or `{...}`,
 //! changed element by element so that each keeps its own comments.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::ops::Range;
+
 use toml::{Table, Value};
 
+use super::moves::{Moves, Piece};
 use super::{same, split_comments};
 
 /// What happened to an element of the old list, or where a new one comes.
@@ -17,8 +22,8 @@ pub(super) enum Change {
 }
 
 /// How `old` became `new`: the most elements stay as they were, and between those, old and new are
-/// paired in order.
-pub(super) fn align(old: &[Value], new: &[Value]) -> Vec<Change> {
+/// paired in order. A pair of which either one moves is no pair: one goes and one comes.
+pub(super) fn align(moves: &Moves<'_>, old: &[Value], new: &[Value]) -> Vec<Change> {
     // `common[i][j]` is how many elements `old[i..]` and `new[j..]` have in common, in order.
     let mut common = vec![vec![0_usize; new.len() + 1]; old.len() + 1];
     for (i, a) in old.iter().enumerate().rev() {
@@ -50,7 +55,11 @@ pub(super) fn align(old: &[Value], new: &[Value]) -> Vec<Change> {
     let (mut i, mut j) = (0, 0);
     for (next_i, next_j) in kept.into_iter().chain([(old.len(), new.len())]) {
         while i < next_i && j < next_j {
-            changes.push(Change::Changed(i, j));
+            if moves.replaced(&old[i], &new[j]) {
+                changes.extend([Change::Removed(i), Change::Added(j)]);
+            } else {
+                changes.push(Change::Changed(i, j));
+            }
             i += 1;
             j += 1;
         }
@@ -66,6 +75,7 @@ pub(super) fn align(old: &[Value], new: &[Value]) -> Vec<Change> {
 
 /// The text for `new` where `node`, which reads as `old`, stands in `text`.
 pub(super) fn value(
+    moves: &mut Moves<'_>,
     text: &str,
     node: &toml_edit::Value,
     old: &Value,
@@ -78,20 +88,16 @@ pub(super) fn value(
     match (node, old, new) {
         (toml_edit::Value::Array(array), Value::Array(old), Value::Array(new)) => {
             let nodes: Vec<&toml_edit::Value> = array.iter().collect();
-            let ends = nodes
-                .iter()
-                .map(|node| Some(node.span()?.end))
-                .collect::<Option<Vec<_>>>()?;
-            let list = List::read(text.get(span.clone())?, span.start, &ends)?;
+            let list = List::of(text, span, &nodes)?;
             let mut out = Vec::new();
-            for change in align(old, new) {
+            for change in align(moves, old, new) {
                 out.push(match change {
                     Change::Kept(i) => Element::Old(i, None),
                     Change::Removed(i) => Element::Gone(i),
-                    Change::Added(j) => Element::New(render(new.get(j)?)),
+                    Change::Added(j) => Element::New(moves.item(new.get(j)?).piece),
                     Change::Changed(i, j) => {
                         let node = nodes.get(i)?;
-                        let body = value(text, node, old.get(i)?, new.get(j)?)?;
+                        let body = value(moves, text, node, old.get(i)?, new.get(j)?)?;
                         Element::Old(i, Some(body))
                     }
                 });
@@ -99,37 +105,39 @@ pub(super) fn value(
             Some(list.write(out))
         }
         (toml_edit::Value::InlineTable(table), Value::Table(old), Value::Table(new)) => {
-            let mut entries: Vec<(Vec<&str>, &toml_edit::Value)> = table
-                .get_values()
-                .into_iter()
-                .map(|(keys, node)| (keys.iter().map(|key| key.get()).collect(), node))
-                .collect();
-            entries.sort_by_key(|(_, node)| node.span().map(|span| span.end));
-            let ends = entries
-                .iter()
-                .map(|(_, node)| Some(node.span()?.end))
-                .collect::<Option<Vec<_>>>()?;
-            let list = List::read(text.get(span.clone())?, span.start, &ends)?;
+            let entries = keyed(table);
+            let nodes: Vec<&toml_edit::Value> = entries.iter().map(|(_, node)| *node).collect();
+            let list = List::of(text, span.clone(), &nodes)?;
 
             let mut out = Vec::new();
             for (i, (path, node)) in entries.iter().enumerate() {
-                out.push(match (get(old, path), get(new, path)) {
+                match (get(old, path), get(new, path)) {
                     (Some(was), Some(is)) => {
                         // The key as it is spelled, then the value.
                         let key = list.elements.get(i)?.body;
                         let value_start = node.span()?.start - span.start;
                         let key =
                             key.get(..value_start.checked_sub(list.elements.get(i)?.start)?)?;
-                        Element::Old(i, Some(format!("{key}{}", value(text, node, was, is)?)))
+                        if !same(was, is) && moves.replaced(was, is) {
+                            out.push(Element::Gone(i));
+                            out.push(Element::New(moves.write(is).piece.keyed(key)));
+                        } else {
+                            let body = value(moves, text, node, was, is)?;
+                            out.push(Element::Old(i, Some(format!("{key}{body}"))));
+                        }
                     }
-                    _ => Element::Gone(i),
-                });
+                    _ => out.push(Element::Gone(i)),
+                }
             }
             let paths: Vec<&[&str]> = entries.iter().map(|(path, _)| path.as_slice()).collect();
-            added(&mut out, &mut Vec::new(), &paths, new, new);
+            let said = Said {
+                paths: &paths,
+                root: new,
+            };
+            added(moves, &mut out, &mut Vec::new(), &said, new);
             Some(list.write(out))
         }
-        _ => Some(render(new)),
+        _ => Some(moves.write(new).piece.body),
     }
 }
 
@@ -143,38 +151,98 @@ fn get<'t>(table: &'t Table, path: &[&str]) -> Option<&'t Value> {
     }
 }
 
-/// The entries of `table`, at `prefix` in `root`, that no entry of the inline table already says.
+/// The keys an inline table already has, and the table it is to say.
+struct Said<'s> {
+    paths: &'s [&'s [&'s str]],
+    root: &'s Table,
+}
+
+/// The entries of `table`, at `prefix`, that no entry of the inline table already says.
 fn added<'t>(
+    moves: &mut Moves<'_>,
     out: &mut Vec<Element>,
     prefix: &mut Vec<&'t str>,
-    paths: &[&[&str]],
-    root: &Table,
+    said: &Said<'_>,
     table: &'t Table,
 ) {
     for (name, value) in table {
         prefix.push(name);
-        if !paths.contains(&prefix.as_slice()) {
+        if !said.paths.contains(&prefix.as_slice()) {
             // A table that dotted keys already open, and go on holding, takes more of them.
-            let open = paths
+            let open = said
+                .paths
                 .iter()
-                .any(|path| path.starts_with(prefix) && get(root, path).is_some());
+                .any(|path| path.starts_with(prefix) && get(said.root, path).is_some());
             match value {
-                Value::Table(inner) if open => added(out, prefix, paths, root, inner),
+                Value::Table(inner) if open => added(moves, out, prefix, said, inner),
                 _ => {
                     let key: Vec<String> = prefix
                         .iter()
                         .map(|name| toml_edit::Key::new(*name).to_string())
                         .collect();
-                    out.push(Element::New(format!(
-                        "{} = {}",
-                        key.join("."),
-                        render(value)
-                    )));
+                    let key = format!("{} = ", key.join("."));
+                    out.push(Element::New(moves.write(value).piece.keyed(&key)));
                 }
             }
         }
         prefix.pop();
     }
+}
+
+/// The entries of an inline table, dotted keys flat, as they are written.
+fn keyed(table: &toml_edit::InlineTable) -> Vec<(Vec<&str>, &toml_edit::Value)> {
+    let mut entries: Vec<(Vec<&str>, &toml_edit::Value)> = table
+        .get_values()
+        .into_iter()
+        .map(|(keys, node)| (keys.iter().map(|key| key.get()).collect(), node))
+        .collect();
+    entries.sort_by_key(|(_, node)| node.span().map(|span| span.end));
+    entries
+}
+
+/// An inline table's key path, value and comments.
+type Entry<'d> = (Vec<&'d str>, &'d toml_edit::Value, Piece);
+
+/// Each entry of an inline table with the comments around it.
+pub(super) fn entries<'d>(text: &str, table: &'d toml_edit::InlineTable) -> Option<Vec<Entry<'d>>> {
+    let entries = keyed(table);
+    let nodes: Vec<&toml_edit::Value> = entries.iter().map(|(_, node)| *node).collect();
+    let list = List::of(text, table.span()?, &nodes)?;
+    Some(
+        entries
+            .into_iter()
+            .zip(&list.elements)
+            .map(|((keys, node), written)| (keys, node, written.piece(String::new())))
+            .collect(),
+    )
+}
+
+/// Each `key = value` of an inline table, as it is written.
+pub(super) fn lines(text: &str, table: &toml_edit::InlineTable) -> Option<Vec<Piece>> {
+    let nodes: Vec<&toml_edit::Value> = keyed(table).into_iter().map(|(_, node)| node).collect();
+    let list = List::of(text, table.span()?, &nodes)?;
+    Some(
+        list.elements
+            .iter()
+            .map(|written| written.piece(written.body.to_owned()))
+            .collect(),
+    )
+}
+
+/// Each item of an array with the comments around it.
+pub(super) fn items<'d>(
+    text: &str,
+    array: &'d toml_edit::Array,
+) -> Option<Vec<(&'d toml_edit::Value, Piece)>> {
+    let nodes: Vec<&toml_edit::Value> = array.iter().collect();
+    let list = List::of(text, array.span()?, &nodes)?;
+    Some(
+        nodes
+            .into_iter()
+            .zip(&list.elements)
+            .map(|(node, written)| (node, written.piece(String::new())))
+            .collect(),
+    )
 }
 
 /// `value` written afresh, on one line.
@@ -216,6 +284,13 @@ struct Written<'t> {
     tail: &'t str,
 }
 
+impl Written<'_> {
+    /// `body` with the comments around this element.
+    fn piece(&self, body: String) -> Piece {
+        Piece::commented(body, self.lead, &[self.gap, self.tail])
+    }
+}
+
 #[derive(Debug)]
 struct List<'t> {
     open: &'t str,
@@ -234,7 +309,7 @@ enum Element {
     /// An old one, with its new text if it changed.
     Old(usize, Option<String>),
     Gone(usize),
-    New(String),
+    New(Piece),
 }
 
 /// How much of `text` is space, commas and comments.
@@ -268,6 +343,15 @@ fn line(text: &str) -> (&str, &str) {
 }
 
 impl<'t> List<'t> {
+    /// Reads the list at `span` of `file`, whose elements are `nodes`.
+    fn of(file: &'t str, span: Range<usize>, nodes: &[&toml_edit::Value]) -> Option<Self> {
+        let ends = nodes
+            .iter()
+            .map(|node| Some(node.span()?.end))
+            .collect::<Option<Vec<_>>>()?;
+        Self::read(file.get(span.clone())?, span.start, &ends)
+    }
+
     /// Reads the list that is `text`, which starts at `offset` in its file and whose elements end
     /// at `ends` there.
     fn read(text: &'t str, offset: usize, ends: &[usize]) -> Option<Self> {
@@ -343,7 +427,7 @@ impl<'t> List<'t> {
         // Comments that a removed element did not take with it.
         let mut left = String::new();
         for element in elements {
-            let (lead, body, gap, tail) = match element {
+            let (lead, body, gap, tail): (Cow<'_, str>, _, _, Cow<'_, str>) = match element {
                 Element::Gone(index) => {
                     left.push_str(split_comments(self.elements[index].lead).0);
                     continue;
@@ -351,24 +435,47 @@ impl<'t> List<'t> {
                 Element::Old(index, body) => {
                     let old = &self.elements[index];
                     let body = body.unwrap_or_else(|| old.body.to_owned());
-                    (old.lead, body, old.gap, old.tail)
+                    (old.lead.into(), body, old.gap, old.tail.into())
                 }
-                Element::New(body) if multiline => (indent, body, "", "\n"),
-                Element::New(body) => (next_space, body, "", ""),
+                Element::New(piece) if piece.commentless() => {
+                    if multiline {
+                        (indent.into(), piece.body, "", "\n".into())
+                    } else {
+                        (next_space.into(), piece.body, "", "".into())
+                    }
+                }
+                // Comments need lines of their own, even in a list on one line.
+                Element::New(piece) => {
+                    let indent = if multiline { indent } else { "  " };
+                    let mut lead = String::new();
+                    if !multiline && !piece.lead.is_empty() {
+                        lead.push('\n');
+                    }
+                    for line in &piece.lead {
+                        let _ = writeln!(lead, "{indent}{line}");
+                    }
+                    lead.push_str(indent);
+                    let tail = match &piece.comment {
+                        Some(comment) => format!(" {comment}\n"),
+                        None if multiline => "\n".to_owned(),
+                        None => String::new(),
+                    };
+                    (lead.into(), piece.body, "", tail.into())
+                }
             };
             // Space on one line goes by place, not by element.
-            let space = if !plain(lead) {
-                lead
+            let space = if !plain(&lead) {
+                &*lead
             } else if out.is_empty() {
                 if plain(first_space) {
                     first_space
                 } else {
-                    lead
+                    &*lead
                 }
             } else if !multiline && plain(next_space) {
                 next_space
             } else {
-                lead
+                &*lead
             };
             left.push_str(space);
             left.push_str(&body);
@@ -383,7 +490,7 @@ impl<'t> List<'t> {
             if index + 1 < count || self.trailing_comma {
                 text.push(',');
             }
-            text.push_str(tail);
+            text.push_str(&tail);
         }
         text.push_str(&left);
         if count == 0 && plain(&text[1..]) && plain(self.closing) {

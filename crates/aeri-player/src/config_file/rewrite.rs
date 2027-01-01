@@ -6,7 +6,8 @@
 //! again. A file is a list of statements, each a `[header]` or a `key = value` with the comments
 //! above it and at the end of its line; a bracketed value is a list of elements in the same way
 //! (the `list` module). A comment with a blank line under it belongs to no statement, and stays
-//! when its neighbor is deleted.
+//! when its neighbor is deleted. A value that moves takes the rest of its comments along (the
+//! `moves` module).
 
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -15,7 +16,11 @@ use toml::{Table, Value};
 use toml_edit::{Document, Item, Key};
 
 mod list;
+mod moves;
 
+use moves::{Moves, Piece};
+
+#[cfg(test)]
 pub(super) use list::render;
 
 /// `text` changed to read as `wanted`, with `\n` line endings and no byte-order mark. `None` when
@@ -32,7 +37,8 @@ pub(super) fn rewrite(text: &str, wanted: &Table) -> Option<String> {
     collect(&text, document.as_table(), &mut Vec::new(), &mut statements)?;
     statements.sort_by_key(|statement| statement.span.start);
 
-    let mut edits = Edits::new(&text, statements);
+    let moves = Moves::new(&text, &statements, &current, wanted);
+    let mut edits = Edits::new(&text, statements, moves);
     edits.table(&[], &current, wanted)?;
     let after = edits.apply();
 
@@ -157,6 +163,7 @@ enum New {
 #[derive(Debug)]
 struct Edits<'d> {
     text: &'d str,
+    moves: Moves<'d>,
     statements: Vec<Statement<'d>>,
     deleted: Vec<bool>,
     replaced: Vec<Option<String>>,
@@ -164,9 +171,10 @@ struct Edits<'d> {
 }
 
 impl<'d> Edits<'d> {
-    fn new(text: &'d str, statements: Vec<Statement<'d>>) -> Self {
+    fn new(text: &'d str, statements: Vec<Statement<'d>>, moves: Moves<'d>) -> Self {
         Self {
             text,
+            moves,
             deleted: vec![false; statements.len()],
             replaced: vec![None; statements.len()],
             statements,
@@ -198,18 +206,37 @@ impl<'d> Edits<'d> {
             .find_map(|(index, statement)| {
                 (statement.path == path).then_some((index, statement.value?))
             });
+        let moved = !same(old, new) && self.moves.replaced(old, new);
         if let Some((index, node)) = entry {
             let span = &self.statements.get(index)?.span;
             let value = node.span()?;
             let mut body = self.text.get(span.start..value.start)?.to_owned();
-            body.push_str(&list::value(self.text, node, old, new)?);
+            if moved {
+                // A line of its own, where this one was.
+                let key = body.trim_start_matches([' ', '\t']);
+                let indent = body.get(..body.len() - key.len())?;
+                let line = self.moves.write(new).piece.keyed(key).lines(indent);
+                *self.deleted.get_mut(index)? = true;
+                self.new.push((At::After(index), New::Entry(line)));
+                return Some(());
+            }
+            body.push_str(&list::value(&mut self.moves, self.text, node, old, new)?);
             *self.replaced.get_mut(index)? = Some(body);
             return Some(());
         }
         match (old, new) {
+            // The header stays, with its comments, and what is under it makes way.
+            (Value::Table(_), Value::Table(table)) if moved && self.header(&path).is_some() => {
+                let header = self.header(&path)?;
+                self.delete(&path);
+                *self.deleted.get_mut(header)? = false;
+                let lines = self.lines(table);
+                self.new.push((At::After(header), New::Entry(lines)));
+                Some(())
+            }
             // A table with no header exists only through what is in it.
             (Value::Table(old), Value::Table(new))
-                if self.header(&path).is_some() || !new.is_empty() =>
+                if !moved && (self.header(&path).is_some() || !new.is_empty()) =>
             {
                 self.table(&path, old, new)
             }
@@ -229,11 +256,13 @@ impl<'d> Edits<'d> {
     fn tables(&mut self, path: &[Step], old: &[Value], new: &[Value]) -> Option<()> {
         // Where the next element that stays or goes begins, for one added above it.
         let mut next = 0;
-        for change in list::align(old, new) {
+        for change in list::align(&self.moves, old, new) {
             match change {
                 list::Change::Kept(index) => next = index + 1,
-                // What follows it is one that stays, or nothing: never one added.
-                list::Change::Removed(index) => self.delete(&step(path, Step::Index(index))),
+                list::Change::Removed(index) => {
+                    self.delete(&step(path, Step::Index(index)));
+                    next = index + 1;
+                }
                 list::Change::Changed(index, to) => {
                     let element = step(path, Step::Index(index));
                     let (Value::Table(old), Value::Table(new)) = (old.get(index)?, new.get(to)?)
@@ -254,7 +283,7 @@ impl<'d> Edits<'d> {
                     let Value::Table(table) = new.get(to)? else {
                         return None;
                     };
-                    let section = section(&format!("[[{}]]", dotted(path)?), table);
+                    let section = self.section(&format!("[[{}]]", dotted(path)?), table);
                     self.new.push((at, New::Section(section)));
                 }
             }
@@ -289,13 +318,13 @@ impl<'d> Edits<'d> {
             let key = Key::new(name).to_string();
             match value {
                 Value::Table(table) => {
-                    let section = section(&format!("[{key}]"), table);
+                    let section = self.section(&format!("[{key}]"), table);
                     self.new.push((At::End, New::Section(section)));
                     return Some(());
                 }
                 Value::Array(array) if !array.is_empty() && array.iter().all(Value::is_table) => {
                     for element in array {
-                        let section = section(&format!("[[{key}]]"), element.as_table()?);
+                        let section = self.section(&format!("[[{key}]]"), element.as_table()?);
                         self.new.push((At::End, New::Section(section)));
                     }
                     return Some(());
@@ -330,7 +359,9 @@ impl<'d> Edits<'d> {
             .map_or("", |body| {
                 &body[..body.len() - body.trim_start_matches([' ', '\t']).len()]
             });
-        let line = format!("{indent}{} = {}\n", key.join("."), render(value));
+        let key = format!("{} = ", key.join("."));
+        let indent = indent.to_owned();
+        let line = self.moves.write(value).piece.keyed(&key).lines(&indent);
         let at = match (sibling, header) {
             (Some((index, _)), _) | (None, Some(index)) => At::After(index),
             (None, None) if self.statements.is_empty() => At::End,
@@ -338,6 +369,35 @@ impl<'d> Edits<'d> {
         };
         self.new.push((at, New::Entry(line)));
         Some(())
+    }
+
+    /// The lines that make `table` under a header.
+    fn lines(&mut self, table: &Table) -> String {
+        let fragment = self.moves.write(&Value::Table(table.clone()));
+        let mut lines = String::new();
+        // Comments it had around it go above what is in it.
+        let around = fragment.piece.lead.iter().chain(&fragment.piece.comment);
+        for comment in around {
+            let _ = writeln!(lines, "{comment}");
+        }
+        for entry in fragment.entries.unwrap_or_default() {
+            lines.push_str(&entry.lines(""));
+        }
+        lines
+    }
+
+    /// `[header]` and the lines of `table` under it.
+    fn section(&mut self, header: &str, table: &Table) -> String {
+        let fragment = self.moves.write(&Value::Table(table.clone()));
+        let header = Piece {
+            body: header.to_owned(),
+            ..fragment.piece
+        };
+        let mut section = header.lines("");
+        for entry in fragment.entries.unwrap_or_default() {
+            section.push_str(&entry.lines(""));
+        }
+        section
     }
 
     fn apply(&self) -> String {
@@ -446,15 +506,6 @@ fn split_comments(lead: &str) -> (&str, &str) {
         }
     }
     lead.split_at(own)
-}
-
-/// `[header]` and the lines of `table` under it.
-fn section(header: &str, table: &Table) -> String {
-    let mut section = format!("{header}\n");
-    for (name, value) in table {
-        let _ = writeln!(section, "{} = {}", Key::new(name), render(value));
-    }
-    section
 }
 
 fn dotted_keys(path: &[Step]) -> Option<Vec<String>> {
