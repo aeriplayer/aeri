@@ -168,6 +168,8 @@ pub(crate) struct Shell {
     changes: UnboundedSender<change::Asked>,
     /// How often the file was found written by something else, and read again.
     reread: u64,
+    /// What was said of the last change that was not saved, until one is.
+    unsaved: Option<SharedString>,
 }
 
 impl Shell {
@@ -208,6 +210,7 @@ impl Shell {
             menu_row: None,
             changes,
             reread: 0,
+            unsaved: None,
         };
         // The models notify only when they change, and nothing has yet.
         shell.retitle(window, cx);
@@ -268,12 +271,26 @@ impl Shell {
         ));
     }
 
-    /// Says what went wrong where a command's error is said.
-    fn report(&self, problem: String, cx: &mut Context<Self>) {
+    /// Says why a change was not saved, where a command's error is said.
+    fn report(&mut self, problem: String, cx: &mut Context<Self>) {
         tracing::warn!("{problem}");
+        let problem = SharedString::from(problem);
+        self.unsaved = Some(problem.clone());
         self.models.error.update(cx, |error, cx| {
-            *error = Some(problem.into());
+            *error = Some(problem);
             cx.notify();
+        });
+    }
+
+    /// Takes back what [`Shell::report`] said, unless something else has been said since.
+    fn retract(&mut self, cx: &mut Context<Self>) {
+        let Some(unsaved) = self.unsaved.take() else {
+            return;
+        };
+        self.models.error.update(cx, |error, cx| {
+            if error.take_if(|said| *said == unsaved).is_some() {
+                cx.notify();
+            }
         });
     }
 

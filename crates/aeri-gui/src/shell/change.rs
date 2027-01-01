@@ -85,8 +85,9 @@ pub(super) fn writer(
                         )),
                     },
                 };
-                if let Some(problem) = problem {
-                    shell.report(problem, cx);
+                match problem {
+                    Some(problem) => shell.report(problem, cx),
+                    None => shell.retract(cx),
                 }
             });
             if shown.is_err() {
