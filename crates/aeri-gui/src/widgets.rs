@@ -13,6 +13,7 @@ mod cover;
 mod filter;
 mod health;
 mod library_tree;
+pub(crate) mod list;
 pub(crate) mod playlist;
 mod queue;
 pub(crate) mod search;

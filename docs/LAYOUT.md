@@ -137,6 +137,20 @@ context = "global"
 | `open-settings` | Open the settings window | `secondary-,`, global and text |
 | `quit` | Quit aeri, unless a write is still running | `secondary-q`, global and text |
 
+### Keys built into lists
+
+The playlist view and the queue are each one Tab stop with a current row, which is framed while the list has the focus. These keys work there whether or not `keys.toml` names them:
+
+| Key | Does |
+| --- | --- |
+| `up`, `down` | Move the selection, as `select-previous` and `select-next` do |
+| `home`, `end` | Select the first or the last row |
+| `pageup`, `pagedown` | Move the selection by the rows in view |
+| `enter` | Play the current row, as `activate` does |
+| `shift-f10`, `menu`, and on macOS `ctrl-enter` | Open the menu of the current row |
+
+**Which key wins.** A key bound to `playlist` wins over a built-in one, and a built-in one wins over the same key bound to `global`.
+
 `open-settings` and `quit` are also in the menu bar, which is the system's on macOS and a row above the layout on Linux, whatever the layout holds. A `keys.toml` written before these actions existed does not bind them: add the bindings, or use the menu.
 
 ## The log

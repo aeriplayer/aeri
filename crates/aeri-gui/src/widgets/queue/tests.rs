@@ -272,9 +272,22 @@ fn delete_with_nothing_selected_sends_nothing(app: &mut TestAppContext) {
     click(cx, row(0));
     publish(&harness, cx, play_front);
 
-    cx.simulate_keystrokes("delete enter");
+    cx.simulate_keystrokes("delete");
 
     assert_eq!(harness.sent(), []);
+}
+
+#[gpui_kit::test]
+fn enter_plays_the_current_row_when_nothing_is_selected(app: &mut TestAppContext) {
+    let state = queued();
+    let next = places(&state)[1];
+    let (harness, cx) = harness(app, state, "");
+    click(cx, row(0));
+    publish(&harness, cx, play_front);
+
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(harness.sent(), [Command::PlayQueued { place: next }]);
 }
 
 #[gpui_kit::test]

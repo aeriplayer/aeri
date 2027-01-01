@@ -1,5 +1,6 @@
 //! What the playlist view and the queue share: columns of formats, the rows drawn from them,
-//! selecting rows by pointer and keys, and what acts on the selected files.
+//! selecting rows by pointer and keys, and what acts on the selected files. Each is a
+//! [list](mod@super::list).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -12,12 +13,13 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ClickEvent, Context, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use serde::Deserialize;
 
+use super::list::{self, ListView, RowFacts};
 use crate::actions::{
     AddToQueue, EditTags, ExtendNext, ExtendPrevious, MoveOrRename, PlayNext, ScanReplayGain,
     SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
@@ -150,15 +152,8 @@ pub(crate) fn drag_label(count: usize) -> SharedString {
 }
 
 /// A view that lists tracks in rows that can be selected.
-pub(crate) trait TrackRows: Sized + 'static {
-    /// Brings the rows and the selection up to what there is to show.
-    fn sync(&mut self, cx: &gpui_kit::App);
-    /// How many tracks are listed.
-    fn len(&self) -> usize;
+pub(crate) trait TrackRows: ListView {
     fn selection(&mut self) -> &mut Selection;
-    fn focus_handle(&self) -> &FocusHandle;
-    /// Scrolls so that the track at `position` is in view.
-    fn reveal(&self, position: usize);
     /// The files of the selected rows.
     fn selected_files(&self, cx: &gpui_kit::App) -> Vec<PathBuf>;
     fn models(&self) -> &Models;
@@ -178,13 +173,17 @@ pub(crate) struct Listed<'a> {
     pub(crate) marked: bool,
 }
 
-/// One track's row under [`header`]: the columns rendered for its track, selected by pointer.
+/// Where rows are drawn: the window and the context of their view.
+pub(crate) type Drawing<'a, 'b, V> = (&'a Window, &'a Context<'b, V>);
+
+/// One track's row under [`header`]: the columns rendered for its track, selected by pointer,
+/// and named to a screen reader by what the columns show.
 pub(crate) fn track_row<V: TrackRows>(
+    view: &V,
     id: impl Into<ElementId>,
     listed: Listed<'_>,
     columns: &[Column],
-    scratch: &mut String,
-    cx: &Context<V>,
+    (window, cx): Drawing<'_, '_, V>,
 ) -> Stateful<Div> {
     let Listed {
         track,
@@ -192,13 +191,21 @@ pub(crate) fn track_row<V: TrackRows>(
         selected,
         marked,
     } = listed;
-    let cells = columns.iter().map(|column| {
-        scratch.clear();
-        if let Some(track) = track {
-            column.format.render_into(track, scratch);
-        }
-        cell(column).child(SharedString::from(scratch.clone()))
-    });
+    let texts: Vec<String> = columns
+        .iter()
+        .map(|column| {
+            let mut text = String::new();
+            if let Some(track) = track {
+                column.format.render_into(track, &mut text);
+            }
+            text
+        })
+        .collect();
+    let name = row_name(&texts, marked);
+    let cells = columns
+        .iter()
+        .zip(texts)
+        .map(|(column, text)| cell(column).child(SharedString::from(text)));
     let theme = cx.theme();
     let (hover, accent, selected_color) = (theme.list_hover, theme.primary, theme.list_active);
     let row = div()
@@ -229,11 +236,30 @@ pub(crate) fn track_row<V: TrackRows>(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| right_mouse_down(this, position, window, cx)),
         );
-    if marked {
+    let row = if marked {
         row.font_weight(gpui_kit::FontWeight::SEMIBOLD)
     } else {
         row
+    };
+    let facts = RowFacts {
+        name,
+        position,
+        selected,
+    };
+    list::row(row, view, facts, window, cx)
+}
+
+/// A row's name: what its columns show, and that it is playing when it is.
+fn row_name(texts: &[String], playing: bool) -> SharedString {
+    let mut parts: Vec<&str> = texts
+        .iter()
+        .map(String::as_str)
+        .filter(|text| !text.is_empty())
+        .collect();
+    if playing {
+        parts.push("playing");
     }
+    parts.join(", ").into()
 }
 
 fn mouse_down<V: TrackRows>(
@@ -243,7 +269,7 @@ fn mouse_down<V: TrackRows>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    window.focus(view.focus_handle(), cx);
+    window.focus(view.list().focus_handle(), cx);
     if event.modifiers.shift {
         view.selection().extend(position);
     } else if event.modifiers.secondary(cx) {
@@ -261,10 +287,22 @@ fn right_mouse_down<V: TrackRows>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    window.focus(view.focus_handle(), cx);
+    window.focus(view.list().focus_handle(), cx);
+    context_row(view, position);
+    cx.notify();
+}
+
+/// Selects the row at `position` alone, unless it is one of those selected.
+pub(crate) fn context_row<V: TrackRows>(view: &mut V, position: usize) {
     if !view.selection().contains(position) {
         view.selection().click(position);
     }
+}
+
+/// Selects the row at `position` alone, as a click does, and scrolls to it.
+pub(crate) fn go_to<V: TrackRows>(view: &mut V, position: usize, cx: &mut Context<V>) {
+    view.selection().click(position);
+    view.reveal(position);
     cx.notify();
 }
 
@@ -311,16 +349,15 @@ fn files<V: TrackRows>(view: &mut V, cx: &Context<V>) -> Option<Vec<PathBuf>> {
     Some(view.selected_files(cx)).filter(|files| !files.is_empty())
 }
 
-/// `element` as a list of rows that has focus: the playlist's keys apply in it, to select rows,
+/// `element` as a list of rows called `name`: the playlist's keys apply in it, to select rows,
 /// to seek, and to edit, move and scan the selected files.
-pub(crate) fn keyed<V: TrackRows, E: InteractiveElement>(
-    element: E,
-    focus: &FocusHandle,
+pub(crate) fn keyed<V: TrackRows>(
+    element: Stateful<Div>,
+    view: &V,
+    name: SharedString,
     cx: &Context<V>,
-) -> E {
-    element
-        .key_context(CONTEXT)
-        .track_focus(focus)
+) -> Stateful<Div> {
+    list::keyed(element, view, CONTEXT, name, cx)
         .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
             this.sync(cx);
             let len = this.len();

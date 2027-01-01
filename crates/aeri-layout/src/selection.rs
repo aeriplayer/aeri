@@ -16,12 +16,13 @@ pub enum Drop {
 /// The selected entries, by position in the playlist. A selection belongs to a view and is not
 /// stored.
 ///
-/// The anchor is where a shift-click or shift-arrow range starts, and the focus is where the
-/// keyboard goes on from.
+/// The anchor is where a shift-click or shift-arrow range starts, and the focus is the current
+/// entry, where the keyboard goes on from. There is a focus only once an entry has been picked,
+/// and it stays when the entry is taken out of the selection again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     anchor: usize,
-    focus: usize,
+    focus: Option<usize>,
     picked: BTreeSet<usize>,
 }
 
@@ -49,10 +50,18 @@ impl Selection {
         self.picked.iter().copied()
     }
 
-    /// The position the keyboard goes on from, when something is selected.
+    /// The position the keyboard goes on from, once an entry has been picked.
     #[must_use]
-    pub fn focus(&self) -> Option<usize> {
-        (!self.picked.is_empty()).then_some(self.focus)
+    pub const fn focus(&self) -> Option<usize> {
+        self.focus
+    }
+
+    /// The current entry among `len`: the focus, and the first entry before there is one. `None`
+    /// when there are no entries.
+    #[must_use]
+    pub fn current(&self, len: usize) -> Option<usize> {
+        let last = len.checked_sub(1)?;
+        Some(self.focus.unwrap_or(0).min(last))
     }
 
     /// Selects the entry at `position` alone.
@@ -60,7 +69,7 @@ impl Selection {
         self.picked.clear();
         self.picked.insert(position);
         self.anchor = position;
-        self.focus = position;
+        self.focus = Some(position);
     }
 
     /// Adds the entry at `position`, or takes it out when it is selected.
@@ -69,7 +78,7 @@ impl Selection {
             self.picked.insert(position);
         }
         self.anchor = position;
-        self.focus = position;
+        self.focus = Some(position);
     }
 
     /// Selects everything from the anchor to `position`; with nothing selected, `position`
@@ -81,28 +90,28 @@ impl Selection {
         }
         let (low, high) = (self.anchor.min(position), self.anchor.max(position));
         self.picked = (low..=high).collect();
-        self.focus = position;
+        self.focus = Some(position);
     }
 
     /// Selects all of `len` entries.
     pub fn all(&mut self, len: usize) {
         self.picked = (0..len).collect();
         self.anchor = 0;
-        self.focus = len.saturating_sub(1);
+        self.focus = len.checked_sub(1);
     }
 
-    /// Selects nothing.
+    /// Selects nothing and forgets the focus: for when other entries are shown.
     pub fn clear(&mut self) {
-        self.picked.clear();
+        *self = Self::default();
     }
 
     /// Moves the focus by `delta` entries among `len`, stopping at the ends, and selects it
-    /// alone, or with everything from the anchor when `extend` is set. With nothing selected,
+    /// alone, or with everything from the anchor when `extend` is set. Before there is a focus,
     /// down goes to the first entry and up to the last. Returns the new focus, or `None` when
     /// there are no entries.
     pub fn step(&mut self, delta: isize, extend: bool, len: usize) -> Option<usize> {
         let last = len.checked_sub(1)?;
-        let to = match self.focus() {
+        let to = match self.focus {
             Some(focus) => focus.saturating_add_signed(delta).min(last),
             None if delta < 0 => last,
             None => 0,
@@ -122,9 +131,12 @@ impl Selection {
         self.anchor = map(self.anchor)
             .or_else(|| picked.first().copied())
             .unwrap_or_default();
-        self.focus = map(self.focus)
-            .or_else(|| picked.last().copied())
-            .unwrap_or_default();
+        // A focus whose entry is gone, with nothing selected to go to, stays where it was.
+        self.focus = self.focus.map(|focus| {
+            map(focus)
+                .or_else(|| picked.last().copied())
+                .unwrap_or(focus)
+        });
         self.picked = picked;
     }
 
@@ -179,6 +191,47 @@ mod tests {
 
         assert!(!selection.is_empty());
         assert_eq!(selection.len(), 2);
+    }
+
+    #[test]
+    fn the_current_entry_is_the_first_before_one_is_picked() {
+        let selection = Selection::default();
+
+        assert_eq!(selection.current(3), Some(0));
+        assert_eq!(selection.current(0), None);
+    }
+
+    #[test]
+    fn the_current_entry_stays_when_it_is_taken_out_of_the_selection() {
+        let mut selection = selecting(&[2]);
+
+        selection.toggle(2);
+
+        assert!(selection.is_empty());
+        assert_eq!(selection.current(5), Some(2));
+        assert_eq!(selection.current(2), Some(1), "no further than the last");
+        assert_eq!(selection.step(1, false, 5), Some(3));
+    }
+
+    #[test]
+    fn remapping_moves_the_current_entry_when_nothing_is_selected() {
+        let mut selection = selecting(&[3]);
+        selection.toggle(3);
+
+        selection.remap(|at| at.checked_sub(1));
+        assert_eq!(selection.focus(), Some(2));
+
+        selection.remap(|_| None);
+        assert_eq!(selection.focus(), Some(2), "gone, so the place is kept");
+    }
+
+    #[test]
+    fn clearing_forgets_the_current_entry() {
+        let mut selection = selecting(&[2]);
+
+        selection.clear();
+
+        assert_eq!(selection.focus(), None);
     }
 
     #[test]

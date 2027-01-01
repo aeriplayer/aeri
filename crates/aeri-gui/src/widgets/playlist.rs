@@ -15,15 +15,18 @@ use aeri_script::{Direction, Fallbacks, Format, SortKey};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div,
+    AnyElement, App, Context, Div, Entity, ExternalPaths, FontWeight, InteractiveElement,
+    IntoElement, ParentElement as _, Render, Role, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div,
     uniform_list,
 };
 use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
-use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, cell, drag_label, script};
+use super::list::{self, ListState, ListView, RowMenu};
+use super::track_rows::{
+    self, Column, ColumnFile, Drawing, Listed, TrackRows, cell, drag_label, script,
+};
 use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
@@ -135,7 +138,7 @@ pub(crate) struct PlaylistView {
     browse: Entity<Browse>,
     commands: Commands,
     models: Models,
-    focus: FocusHandle,
+    list: ListState,
     scroll: UniformListScrollHandle,
     shown: Option<Shown>,
     /// The browser's choice the selection of the library's tracks was last shown for.
@@ -175,7 +178,7 @@ impl Widget for PlaylistView {
             browse: models.browse.clone(),
             commands: models.commands.clone(),
             models: models.clone(),
-            focus: cx.focus_handle(),
+            list: ListState::new(cx),
             scroll: UniformListScrollHandle::new(),
             shown: None,
             choice: None,
@@ -222,7 +225,15 @@ fn follow<'a>(was: Found<'a>, now: Found<'a>) -> impl Fn(usize) -> Option<usize>
     }
 }
 
-impl TrackRows for PlaylistView {
+impl ListView for PlaylistView {
+    fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    fn list_mut(&mut self) -> &mut ListState {
+        &mut self.list
+    }
+
     fn sync(&mut self, cx: &App) {
         self.sync_shown(cx);
     }
@@ -231,12 +242,12 @@ impl TrackRows for PlaylistView {
         self.shown.as_ref().map_or(0, |shown| shown.source.len())
     }
 
-    fn selection(&mut self) -> &mut Selection {
-        &mut self.selection
+    fn current(&self) -> Option<usize> {
+        self.selection.current(ListView::len(self))
     }
 
-    fn focus_handle(&self) -> &FocusHandle {
-        &self.focus
+    fn go_to(&mut self, position: usize, cx: &mut Context<Self>) {
+        track_rows::go_to(self, position, cx);
     }
 
     fn reveal(&self, position: usize) {
@@ -244,6 +255,46 @@ impl TrackRows for PlaylistView {
             self.scroll
                 .scroll_to_item(row_of(&shown.rows, position), ScrollStrategy::Nearest);
         }
+    }
+
+    /// A page is the rows in view, headers among them.
+    fn page_from(&self, from: usize, forward: bool) -> usize {
+        let Some(shown) = &self.shown else {
+            return from;
+        };
+        let (row, page) = (row_of(&shown.rows, from), list::rows_per_page(&self.scroll));
+        let row = if forward {
+            (row + page).min(shown.rows.len().saturating_sub(1))
+        } else {
+            row.saturating_sub(page)
+        };
+        match shown.rows.get(row) {
+            Some(&(Row::Header(at) | Row::Entry(at))) => at,
+            None => from,
+        }
+    }
+
+    fn context_row(&mut self, position: usize) {
+        track_rows::context_row(self, position);
+    }
+
+    fn menu(&self, cx: &Context<Self>) -> RowMenu {
+        let view = cx.entity().downgrade();
+        let add: AddTracks = Rc::new(move |to, cx| {
+            view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
+        });
+        let session = self.session.clone();
+        Rc::new(move |menu, window, cx| {
+            let add = Rc::clone(&add);
+            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
+            track_rows::menu_items(menu)
+        })
+    }
+}
+
+impl TrackRows for PlaylistView {
+    fn selection(&mut self) -> &mut Selection {
+        &mut self.selection
     }
 
     fn selected_files(&self, _: &App) -> Vec<PathBuf> {
@@ -330,8 +381,8 @@ impl PlaylistView {
                 });
             }
             (Some(Source::Selection(was)), Some(Source::Selection(now))) if same_choice => {
-                // Looking ids up sorts the library by path, which nothing selected is not worth.
-                let selected = self.selection.positions().next().is_some();
+                // Looking ids up sorts the library by path, which an untouched list is not worth.
+                let selected = self.selection.focus().is_some();
                 let ids = |library: &Option<Arc<Snapshot>>| library.clone().filter(|_| selected);
                 let was_found_in = ids(&was_found_in);
                 let found_in = ids(&self.found_in);
@@ -417,7 +468,7 @@ impl PlaylistView {
 
     fn activate(&mut self, _: &Activate, _: &mut Window, cx: &mut Context<Self>) {
         self.sync(cx);
-        if let Some(focus) = self.selection.focus() {
+        if let Some(focus) = self.current() {
             self.activate_at(focus, cx);
         }
     }
@@ -556,7 +607,12 @@ impl PlaylistView {
         track_rows::header(cells, cx)
     }
 
-    fn rows_in(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn rows_in(
+        &mut self,
+        range: Range<usize>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         self.sync(cx);
         let Some(shown) = self.shown.as_ref() else {
             return Vec::new();
@@ -575,7 +631,7 @@ impl PlaylistView {
                 Some(Row::Header(first)) => self.group_row(index, first, &source, cx),
                 Some(Row::Entry(at)) => {
                     let marked = is_current(current, source.playlist(), at);
-                    self.entry_row(Place { index, at, marked }, &source, cx)
+                    self.entry_row(Place { index, at, marked }, &source, (window, cx))
                 }
             };
             elements.push(element);
@@ -612,16 +668,28 @@ impl PlaylistView {
             .text_color(theme.muted_foreground)
             .border_b_1()
             .border_color(theme.table_row_border)
-            .child(SharedString::from(self.scratch.clone()));
+            .child(SharedString::from(self.scratch.clone()))
+            .role(Role::Heading)
+            .aria_label(if self.scratch.is_empty() {
+                SharedString::from("Untitled group")
+            } else {
+                SharedString::from(self.scratch.clone())
+            });
         self.drop_zone(row, source, first, cx).into_any_element()
     }
 
-    fn entry_row(&mut self, place: Place, source: &Source, cx: &Context<Self>) -> AnyElement {
+    fn entry_row(
+        &self,
+        place: Place,
+        source: &Source,
+        (window, cx): Drawing<'_, '_, Self>,
+    ) -> AnyElement {
         let Place { index, at, marked } = place;
         let Some(track) = source.track(at) else {
             return div().into_any_element();
         };
         let row = track_rows::track_row(
+            self,
             ("entry", index),
             Listed {
                 track: Some(track),
@@ -630,8 +698,7 @@ impl PlaylistView {
                 marked,
             },
             &self.settings.columns,
-            &mut self.scratch,
-            cx,
+            (window, cx),
         );
         let view = cx.entity().downgrade();
         let add: AddTracks = Rc::new(move |to, cx| {
@@ -644,16 +711,12 @@ impl PlaylistView {
                 .map(|playlist| Rearranged::Playlist(playlist.id())),
             add: Rc::clone(&add),
         };
-        let (view, session) = (cx.entity(), self.session.clone());
+        let (view, menu) = (cx.entity(), self.menu(cx));
         let row = self.drop_zone(row, source, at, cx);
         add_to::draggable(row, tracks, move |cx| {
             drag_label(view.read(cx).selection.len())
         })
-        .context_menu(move |menu, window, cx| {
-            let add = Rc::clone(&add);
-            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
-            track_rows::menu_items(menu)
-        })
+        .context_menu(move |popup, window, cx| menu(popup, window, cx))
         .into_any_element()
     }
 }
@@ -703,7 +766,7 @@ impl Render for PlaylistView {
         let list = uniform_list(
             "playlist-rows",
             rows + 1,
-            cx.processor(|this, range, _, cx| this.rows_in(range, cx)),
+            cx.processor(|this, range, window, cx| this.rows_in(range, window, cx)),
         )
         .track_scroll(&self.scroll)
         .flex_1();
@@ -711,7 +774,12 @@ impl Render for PlaylistView {
             Some(onto) => self.files_target(list, onto),
             None => list,
         };
-        let view = track_rows::keyed(div().id("playlist"), &self.focus, cx)
+        let name = match self.shown.as_ref().map(|shown| &shown.source) {
+            Some(Source::Playlist(playlist)) => playlist.name().to_owned().into(),
+            Some(Source::Selection(_)) => SharedString::from("Library tracks"),
+            None => SharedString::from("Playlist"),
+        };
+        let view = track_rows::keyed(div().id("playlist"), self, name, cx)
             .size_full()
             .flex()
             .flex_col()
