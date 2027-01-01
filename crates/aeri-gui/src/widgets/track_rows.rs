@@ -1,6 +1,6 @@
 //! What the playlist view and the queue share: columns of formats, the rows drawn from them,
-//! selecting rows by pointer and keys, and what acts on the selected files. Each is a
-//! [list](mod@super::list).
+//! selecting rows by pointer and keys, separate ones among them, and what acts on the selected
+//! files. Each is a [list](mod@super::list).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,8 +13,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, SharedString, Stateful,
+    Action, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use serde::Deserialize;
@@ -25,6 +25,7 @@ use crate::actions::{
     SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
 };
 use crate::commands::Command;
+use crate::keys::MENU_CONTEXT;
 use crate::models::Models;
 use crate::relocate;
 use crate::replay_gain;
@@ -37,6 +38,36 @@ pub(crate) const CONTEXT: &str = "Playlist";
 
 /// How far the arrow keys seek.
 const SEEK_STEP: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri_rows, no_json)]
+struct ToggleCurrent;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri_rows, no_json)]
+struct FocusPrevious;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri_rows, no_json)]
+struct FocusNext;
+
+/// The keys that select separate rows, whether or not `keys.toml` names them. Bind them where
+/// the built-in keys of lists are bound.
+pub(crate) fn bindings() -> [KeyBinding; 3] {
+    let context = format!("{CONTEXT} && !{MENU_CONTEXT}");
+    let context = Some(context.as_str());
+    // What `keys.toml` writes as `secondary`, which GPUI does not read here.
+    let (up, down) = if cfg!(target_os = "macos") {
+        ("cmd-shift-up", "cmd-shift-down")
+    } else {
+        ("ctrl-shift-up", "ctrl-shift-down")
+    };
+    [
+        KeyBinding::new("shift-space", ToggleCurrent, context),
+        KeyBinding::new(up, FocusPrevious, context),
+        KeyBinding::new(down, FocusNext, context),
+    ]
+}
 
 #[derive(Deserialize, Clone, Copy, Default)]
 #[serde(rename_all = "lowercase")]
@@ -336,6 +367,26 @@ fn step<V: TrackRows>(view: &mut V, delta: isize, extend: bool, cx: &mut Context
     cx.notify();
 }
 
+/// Adds the current row to the selection, or takes it out, as a secondary-click does.
+fn toggle_current<V: TrackRows>(view: &mut V, cx: &mut Context<V>) {
+    view.sync(cx);
+    if let Some(current) = view.current() {
+        view.selection().toggle(current);
+        view.reveal(current);
+        cx.notify();
+    }
+}
+
+/// Moves the current row by `delta` and leaves the selection as it is.
+fn move_focus<V: TrackRows>(view: &mut V, delta: isize, cx: &mut Context<V>) {
+    view.sync(cx);
+    let len = view.len();
+    if let Some(to) = view.selection().move_focus(delta, len) {
+        view.reveal(to);
+        cx.notify();
+    }
+}
+
 fn seek<V: TrackRows>(view: &V, to: Seek, cx: &mut Context<V>) {
     view.models().commands.send(Command::Seek(to), cx);
 }
@@ -365,6 +416,9 @@ pub(crate) fn keyed<V: TrackRows>(
         .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| step(this, -1, false, cx)))
         .on_action(cx.listener(|this, _: &ExtendNext, _, cx| step(this, 1, true, cx)))
         .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| step(this, -1, true, cx)))
+        .on_action(cx.listener(|this, _: &ToggleCurrent, _, cx| toggle_current(this, cx)))
+        .on_action(cx.listener(|this, _: &FocusNext, _, cx| move_focus(this, 1, cx)))
+        .on_action(cx.listener(|this, _: &FocusPrevious, _, cx| move_focus(this, -1, cx)))
         .on_action(cx.listener(|this, _: &SeekForward, _, cx| {
             seek(this, Seek::Forward(SEEK_STEP), cx);
         }))
