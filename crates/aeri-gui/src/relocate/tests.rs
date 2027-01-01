@@ -30,6 +30,8 @@ use crate::testing::{
 use crate::widget::Widget as _;
 use crate::widgets::playlist::PlaylistView;
 
+mod convert;
+
 const SETTINGS: &str = r#"columns = [{ title = "Title", format = "{title}" }]"#;
 
 const ROW: f32 = 22.0;

@@ -1369,3 +1369,14 @@ fn quit_waits_for_the_report_of_a_write(app: &TestAppContext) {
     assert!(dialog_is_open(cx));
     drop(report);
 }
+
+#[test]
+fn a_conversion_counts_the_copies_apart() {
+    assert_eq!(super::with_copies(3, 1), "2 files converted, 1 copied");
+    assert_eq!(super::with_copies(2, 2), "2 files copied");
+    assert_eq!(super::not_converted(0, 2), "2 files could not be copied");
+    assert_eq!(
+        super::not_converted(2, 1),
+        "2 files could not be converted and 1 file could not be copied"
+    );
+}

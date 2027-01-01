@@ -496,6 +496,162 @@ async fn edits_sent_during_a_rescan_are_stored_when_the_library_closes_before_it
 }
 
 #[test]
+fn closing_during_an_add_reads_no_further_file_and_stores_none() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let world = crate::testing::World::new();
+    let cores = std::thread::available_parallelism().expect("known").get();
+    let paths: Vec<PathBuf> = (0..cores * 4)
+        .map(|number| world.put("id3v24-multi-artist.mp3", &format!("{number}.mp3")))
+        .collect();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (reading, started) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    on_read_under(&world.music(), {
+        let reads = Arc::clone(&reads);
+        move || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            reading.send(()).ok();
+            // Until the test drops its end.
+            let _gone = released.lock().expect("not poisoned").recv();
+        }
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let jobs = world.library.inner.jobs.clone();
+    let library = world.library.clone();
+    let running = runtime.spawn(async move { library.tracks(paths).await });
+    runtime.block_on(tokio::task::yield_now());
+    started.recv_timeout(PATIENCE).expect("the add reads");
+    // What the drop below sends, sent first so that the writer has stopped the add before a
+    // read goes on.
+    jobs.send(Job::Shutdown).expect("the writer is running");
+    while !jobs.is_closed() {
+        std::thread::yield_now();
+    }
+
+    drop(release);
+    let answered = runtime.block_on(running).expect("joined");
+
+    assert!(
+        matches!(answered, Err(LibraryError::Stopped)),
+        "{answered:?}"
+    );
+    assert!(
+        reads.load(Ordering::SeqCst) <= cores,
+        "{reads:?} files read"
+    );
+    assert_eq!(
+        world
+            .raw()
+            .query_row("SELECT count(*) FROM track", [], |row| row.get::<_, i64>(0))
+            .expect("counted"),
+        0
+    );
+}
+
+/// Adds a file that aeri trashes once the add has read it, and that is put back before the add
+/// stores it when `put_back`. Returns the added track's source, its path, and the tracks present.
+fn add_and_trash(put_back: bool) -> (Source, PathBuf, usize) {
+    let world = crate::testing::World::new();
+    let path = world.put("id3v24-multi-artist.mp3", "a.mp3");
+    let held = crate::testing::Held::at_first_read(&world.music());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let library = world.library.clone();
+    let added = path.clone();
+    let running = runtime.spawn(async move { library.tracks(vec![added]).await });
+    runtime.block_on(tokio::task::yield_now());
+    held.first();
+
+    // What the apply thread does once the system has taken a file.
+    fs_err::remove_file(&path).expect("it is gone");
+    let (done, stored) = oneshot::channel();
+    world
+        .library
+        .inner
+        .jobs
+        .send(
+            Request::Trashed {
+                paths: vec![path.clone()],
+                done,
+            }
+            .into(),
+        )
+        .expect("the writer is running");
+    stored
+        .blocking_recv()
+        .expect("the writer answers")
+        .expect("it is stored");
+    if put_back {
+        world.put("id3v24-multi-artist.mp3", "a.mp3");
+    }
+    drop(held);
+    let tracks = runtime
+        .block_on(running)
+        .expect("joined")
+        .expect("it resolves");
+
+    (tracks[0].source.clone(), path, world.snapshot().len())
+}
+
+#[test]
+fn a_file_trashed_after_an_add_read_it_gets_a_track_marked_missing() {
+    let (source, path, present) = add_and_trash(false);
+
+    assert_eq!(source, Source::File(path));
+    assert_eq!(present, 0);
+}
+
+#[test]
+fn a_file_put_back_from_the_trash_before_an_add_stores_it_is_there() {
+    let (source, path, present) = add_and_trash(true);
+
+    assert_eq!(source, Source::File(path));
+    assert_eq!(present, 1);
+}
+
+#[test]
+fn closing_waits_for_the_read_an_add_has_under_way() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let world = crate::testing::World::new();
+    let path = world.put("id3v24-multi-artist.mp3", "a.mp3");
+    let read = Arc::new(AtomicBool::new(false));
+    let (reading, started) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    on_read_under(&world.music(), {
+        let read = Arc::clone(&read);
+        move || {
+            reading.send(()).ok();
+            // Until the test drops its end.
+            let _gone = released.lock().expect("not poisoned").recv();
+            // Long enough that a close that did not wait would be done first.
+            thread::sleep(Duration::from_millis(200));
+            read.store(true, Ordering::SeqCst);
+        }
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let library = world.library.clone();
+    runtime.spawn(async move { library.tracks(vec![path]).await });
+    runtime.block_on(tokio::task::yield_now());
+    started.recv_timeout(PATIENCE).expect("the add reads");
+
+    drop(release);
+    // Drops the add's handle, so that the world's is the last.
+    drop(runtime);
+    drop(world.library);
+
+    assert!(read.load(Ordering::SeqCst));
+}
+
+#[test]
 fn a_clone_keeps_the_writer_running_until_the_last_handle_goes() {
     let tree = Tree::new();
     let library = Library::open(&tree.database(), silent()).expect("a new database opens");
