@@ -286,6 +286,7 @@ impl SettingsView {
         }
         self.table.seen = Some(table.clone());
         self.table.saving += 1;
+        let save = self.notice.ask();
         let answer = self
             .commands
             .change_setting(SettingsChange::Fallbacks(table), cx);
@@ -294,7 +295,7 @@ impl SettingsView {
             // A window that has closed has nobody to tell; the player logs what failed.
             drop(this.update(cx, |this, cx| {
                 this.table.saving -= 1;
-                if this.report(answer, cx) == Outcome::Failed {
+                if this.report(save, answer, cx) == Outcome::Failed {
                     this.table.seen = match cause {
                         Cause::Typed => Some(this.receiver.borrow().saved.fallbacks.clone()),
                         Cause::Button => None,

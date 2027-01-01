@@ -21,6 +21,8 @@ use gpui_kit::{
 };
 use tokio::sync::watch;
 
+use self::notice::{Notice, Save};
+
 use crate::actions::OpenSettings;
 use crate::commands::{Answer, Commands};
 use crate::models::Models;
@@ -28,6 +30,7 @@ use crate::startup::chain;
 use crate::tokens;
 
 mod fallbacks;
+mod notice;
 
 const WIDTH: f32 = 720.0;
 /// The width of a number's box with its button, and of what is said under them.
@@ -261,8 +264,7 @@ pub(crate) struct SettingsView {
     fields: [Field; 3],
     /// The rows of the fallback table.
     table: fallbacks::Rows,
-    /// Why the last save failed, until one succeeds.
-    notice: Option<SharedString>,
+    notice: Notice,
     focus: FocusHandle,
     _observed: [Subscription; 2],
 }
@@ -300,7 +302,7 @@ impl SettingsView {
             fallbacks: models.fallbacks.clone(),
             fields,
             table: fallbacks::Rows::default(),
-            notice: None,
+            notice: Notice::default(),
             focus,
             _observed: observed,
         };
@@ -370,31 +372,33 @@ impl SettingsView {
         };
         field.seen = Some(text);
         field.saving += 1;
+        let save = self.notice.ask();
         let answer = self.commands.change_setting(change, cx);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             // A window that has closed has nobody to tell; the player logs what failed.
-            drop(this.update(cx, |this, cx| this.saved(key, answer, cx)));
+            drop(this.update(cx, |this, cx| this.saved(key, save, answer, cx)));
         })
         .detach();
     }
 
-    fn saved(&mut self, key: Key, answer: Answer<()>, cx: &mut Context<Self>) {
+    fn saved(&mut self, key: Key, save: Save, answer: Answer<()>, cx: &mut Context<Self>) {
         let file = key.text(&self.receiver.borrow().saved);
         self.fields[key as usize].saving -= 1;
-        if self.report(answer, cx) == Outcome::Failed {
+        if self.report(save, answer, cx) == Outcome::Failed {
             // A number goes back to the file's; text stays, to be saved again.
             self.fields[key as usize].seen = key.longest().is_none().then_some(file);
         }
         cx.notify();
     }
 
-    /// Says how a save went. A file found changed is read again, and everything follows it.
-    fn report(&mut self, answer: Answer<()>, cx: &App) -> Outcome {
+    /// Says how `save` went. A file found changed is read again, and everything follows it.
+    fn report(&mut self, save: Save, answer: Answer<()>, cx: &App) -> Outcome {
         match answer {
-            Some(Ok(())) => self.notice = None,
+            Some(Ok(())) => self.notice.succeeded(save),
             Some(Err(PlayerError::SettingsNotSaved(ConfigEditError::Changed { .. }))) => {
-                self.notice = Some(
+                self.notice.failed(
+                    save,
                     "config.toml was changed outside aeri, so your change was not saved. These \
                      are the values in the file."
                         .into(),
@@ -406,7 +410,8 @@ impl SettingsView {
                 self.reload(cx);
             }
             Some(Err(error)) => {
-                self.notice = Some(format!("Not saved: {}", chain(&error)).into());
+                self.notice
+                    .failed(save, format!("Not saved: {}", chain(&error)).into());
                 return Outcome::Failed;
             }
             None => {}
@@ -554,7 +559,8 @@ impl Render for SettingsView {
             .children(problem.map(|text| banner("settings-problem", text, cx)))
             .children(
                 self.notice
-                    .clone()
+                    .said()
+                    .cloned()
                     .map(|text| banner("settings-notice", text, cx)),
             )
             .child(div().flex_1().min_h_0().child(pages))
