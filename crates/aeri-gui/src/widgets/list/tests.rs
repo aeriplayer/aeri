@@ -12,8 +12,8 @@ use gpui_kit::component::button::Button;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
-    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-    WindowOptions, div, point, px,
+    ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
+    VisualTestContext, Window, WindowOptions, div, point, px,
 };
 use serde_json::Value;
 
@@ -306,11 +306,11 @@ fn built_in_keys_move_and_play<V: Tested>(app: &TestAppContext) {
     };
 
     keys(cx, "down");
-    assert_eq!(at(cx), 0);
+    assert_eq!(at(cx), 1, "on from the framed row");
     keys(cx, "down down");
-    assert_eq!(at(cx), 2);
+    assert_eq!(at(cx), 3);
     keys(cx, "up");
-    assert_eq!(at(cx), 1);
+    assert_eq!(at(cx), 2);
     keys(cx, "end");
     assert_eq!(at(cx), LONG - 1);
     assert!(marked_row(cx).is_some(), "the list scrolled to it");
@@ -345,6 +345,30 @@ fn the_built_in_keys_work_in_the_playlist_without_an_entry(app: &TestAppContext)
 #[gpui_kit::test]
 fn the_built_in_keys_work_in_the_queue_without_an_entry(app: &TestAppContext) {
     built_in_keys_move_and_play::<QueueView>(app);
+}
+
+fn the_first_arrow_starts_from_the_framed_row<V: Tested>(
+    app: &TestAppContext,
+    stroke: &str,
+    selected: &[usize],
+) {
+    let (harness, cx) = open::<V>(app, false, SPARSE_KEYS);
+    keys(cx, "tab tab");
+    assert_eq!(marked_row(cx).map(|_| harness.current(cx)), Some(Some(0)));
+
+    keys(cx, stroke);
+
+    assert_eq!(harness.selected(cx), selected);
+}
+
+#[gpui_kit::test]
+fn up_on_a_playlist_just_reached_stays_on_the_framed_row(app: &TestAppContext) {
+    the_first_arrow_starts_from_the_framed_row::<PlaylistView>(app, "up", &[0]);
+}
+
+#[gpui_kit::test]
+fn down_on_a_queue_just_reached_goes_on_from_the_framed_row(app: &TestAppContext) {
+    the_first_arrow_starts_from_the_framed_row::<QueueView>(app, "down", &[1]);
 }
 
 /// Picks `Add to queue`, the third item, from the menu that is open.
@@ -423,6 +447,62 @@ fn a_menu_key_opens_the_playlist_rows_menu_and_gives_the_focus_back(app: &TestAp
 #[gpui_kit::test]
 fn a_menu_key_opens_the_queue_rows_menu_and_gives_the_focus_back(app: &TestAppContext) {
     menu_keys_open_the_current_rows_menu::<QueueView>(app);
+}
+
+/// Turns the wheel over the list's last rows, away from a menu opened at its first.
+fn turn_wheel(cx: &mut VisualTestContext) {
+    let bottom = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("after").bounds().top()
+    });
+    cx.simulate_event(ScrollEvent {
+        position: point(px(900.0), bottom - px(5.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+        ..ScrollEvent::default()
+    });
+    redraw(cx);
+}
+
+fn the_wheel_leaves_the_list_still_under_a_menu<V: Tested>(app: &TestAppContext, right: bool) {
+    let (_, cx) = open::<V>(app, true, SPARSE_KEYS);
+    keys(cx, "tab tab");
+    if right {
+        let at = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("current-row").bounds().center()
+        });
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        redraw(cx);
+    } else {
+        keys(cx, "shift-f10");
+    }
+    assert!(menu_is_open(cx));
+    let before = marked_row(cx).expect("the current row shows");
+
+    turn_wheel(cx);
+
+    assert_eq!(marked_row(cx), Some(before));
+}
+
+#[gpui_kit::test]
+fn the_wheel_does_not_scroll_behind_a_menu_opened_by_a_key(app: &TestAppContext) {
+    the_wheel_leaves_the_list_still_under_a_menu::<QueueView>(app, false);
+}
+
+#[gpui_kit::test]
+fn the_wheel_does_not_scroll_behind_a_menu_opened_by_a_right_click(app: &TestAppContext) {
+    the_wheel_leaves_the_list_still_under_a_menu::<QueueView>(app, true);
+}
+
+#[gpui_kit::test]
+fn the_wheel_scrolls_a_list_with_no_menu(app: &TestAppContext) {
+    let (_, cx) = open::<QueueView>(app, true, SPARSE_KEYS);
+    keys(cx, "tab tab");
+
+    turn_wheel(cx);
+
+    assert_eq!(marked_row(cx), None, "its row has left the view");
 }
 
 fn a_menu_key_selects_the_current_row_first<V: Tested>(app: &TestAppContext) {
@@ -541,7 +621,7 @@ fn the_row_that_is_playing_says_so(app: &TestAppContext) {
 #[gpui_kit::test]
 fn the_queues_current_row_stays_on_its_track_as_the_front_leaves(app: &TestAppContext) {
     let (harness, cx) = open::<QueueView>(app, false, SPARSE_KEYS);
-    keys(cx, "tab tab down down");
+    keys(cx, "tab tab down");
     // Taken out of the selection, so that only the current row says where the keys are.
     click(cx, point(px(100.0), px(0.0)));
     cx.update_entity(&harness.view, |view, cx| {
@@ -615,7 +695,7 @@ fn a_lists_built_in_key_wins_over_a_global_one_and_loses_to_its_own(app: &TestAp
     keys(cx, "tab tab");
 
     keys(cx, "down");
-    assert_eq!(harness.selected(cx), [0]);
+    assert_eq!(harness.selected(cx), [1]);
     keys(cx, "end");
     assert_eq!(harness.selected(cx), [4]);
     keys(cx, "home");

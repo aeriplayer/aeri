@@ -23,10 +23,8 @@ use gpui_kit::{
 use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
-use super::list::{self, ListState, ListView, RowMenu};
-use super::track_rows::{
-    self, Column, ColumnFile, Drawing, Listed, TrackRows, cell, drag_label, script,
-};
+use super::list::{self, Drawing, ListState, ListView, RowMenu};
+use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, cell, drag_label, script};
 use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::browse::Browse;
 use crate::commands::{Command, Commands};
@@ -753,7 +751,7 @@ const fn can_sort(sortable: bool, has_key: bool) -> bool {
 }
 
 impl Render for PlaylistView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
         let rows = self.shown.as_ref().map_or(0, |shown| shown.rows.len());
         // The space under the rows takes files to the end. With no playlist, all of the view
@@ -779,7 +777,7 @@ impl Render for PlaylistView {
             Some(Source::Selection(_)) => SharedString::from("Library tracks"),
             None => SharedString::from("Playlist"),
         };
-        let view = track_rows::keyed(div().id("playlist"), self, name, cx)
+        let view = track_rows::keyed(div().id("playlist"), self, name, (window, cx))
             .size_full()
             .flex()
             .flex_col()

@@ -22,8 +22,8 @@ use gpui_kit::{
 use serde::Deserialize;
 
 use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
-use super::list::{self, ListState, ListView, RowMenu};
-use super::track_rows::{self, Column, ColumnFile, Drawing, Listed, TrackRows};
+use super::list::{self, Drawing, ListState, ListView, RowMenu};
+use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows};
 use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::commands::Command;
 use crate::models::Models;
@@ -344,7 +344,7 @@ impl TrackRows for QueueView {
 }
 
 impl Render for QueueView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
         let titles = self
             .settings
@@ -385,7 +385,7 @@ impl Render for QueueView {
             })
             .on_drop(cx.listener(|this, drag, _, cx| this.dropped(drag, None, cx)))
             .child(rows);
-        track_rows::keyed(div().id("queue"), self, "Queue".into(), cx)
+        track_rows::keyed(div().id("queue"), self, "Queue".into(), (window, cx))
             .size_full()
             .flex()
             .flex_col()

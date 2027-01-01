@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
-use super::list::{self, ListView, RowFacts};
+use super::list::{self, Drawing, ListView, RowFacts};
 use crate::actions::{
     AddToQueue, EditTags, ExtendNext, ExtendPrevious, MoveOrRename, PlayNext, ScanReplayGain,
     SeekBack, SeekForward, SelectAll, SelectNext, SelectPrevious,
@@ -172,9 +172,6 @@ pub(crate) struct Listed<'a> {
     /// Whether it is what is playing.
     pub(crate) marked: bool,
 }
-
-/// Where rows are drawn: the window and the context of their view.
-pub(crate) type Drawing<'a, 'b, V> = (&'a Window, &'a Context<'b, V>);
 
 /// One track's row under [`header`]: the columns rendered for its track, selected by pointer,
 /// and named to a screen reader by what the columns show.
@@ -355,9 +352,9 @@ pub(crate) fn keyed<V: TrackRows>(
     element: Stateful<Div>,
     view: &V,
     name: SharedString,
-    cx: &Context<V>,
+    (window, cx): Drawing<'_, '_, V>,
 ) -> Stateful<Div> {
-    list::keyed(element, view, CONTEXT, name, cx)
+    list::keyed(element, view, CONTEXT, name, (window, cx))
         .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
             this.sync(cx);
             let len = this.len();

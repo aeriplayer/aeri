@@ -105,18 +105,17 @@ impl Selection {
         *self = Self::default();
     }
 
-    /// Moves the focus by `delta` entries among `len`, stopping at the ends, and selects it
-    /// alone, or with everything from the anchor when `extend` is set. Before there is a focus,
-    /// down goes to the first entry and up to the last. Returns the new focus, or `None` when
-    /// there are no entries.
+    /// Moves from the [current](Self::current) entry by `delta` among `len`, stopping at the
+    /// ends, and selects where that lands alone, or when `extend` is set everything from the
+    /// anchor to it; with nothing selected, the anchor is the entry it moved from. Returns the
+    /// new focus, or `None` when there are no entries.
     pub fn step(&mut self, delta: isize, extend: bool, len: usize) -> Option<usize> {
-        let last = len.checked_sub(1)?;
-        let to = match self.focus {
-            Some(focus) => focus.saturating_add_signed(delta).min(last),
-            None if delta < 0 => last,
-            None => 0,
-        };
+        let from = self.current(len)?;
+        let to = from.saturating_add_signed(delta).min(len - 1);
         if extend {
+            if self.picked.is_empty() {
+                self.click(from);
+            }
             self.extend(to);
         } else {
             self.click(to);
@@ -318,12 +317,23 @@ mod tests {
     }
 
     #[test]
-    fn an_arrow_with_nothing_selected_goes_to_the_nearer_end_of_its_direction() {
+    fn an_arrow_before_an_entry_is_picked_starts_from_the_first() {
         let mut down = Selection::default();
         let mut up = Selection::default();
 
-        assert_eq!(down.step(1, false, 4), Some(0));
-        assert_eq!(up.step(-1, false, 4), Some(3));
+        assert_eq!(down.step(1, false, 4), Some(1));
+        assert_eq!(up.step(-1, false, 4), Some(0));
+        assert_eq!(selected(&up), [0]);
+    }
+
+    #[test]
+    fn a_shift_arrow_with_nothing_selected_selects_from_the_current_entry() {
+        let mut selection = selecting(&[2]);
+        selection.toggle(2);
+
+        selection.step(1, true, 5);
+
+        assert_eq!(selected(&selection), [2, 3]);
     }
 
     #[test]

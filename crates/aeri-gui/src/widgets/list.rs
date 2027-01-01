@@ -131,15 +131,19 @@ pub(crate) fn rows_per_page(scroll: &UniformListScrollHandle) -> usize {
         .max(1)
 }
 
+/// Where a list is drawn: the window and the context of its view.
+pub(crate) type Drawing<'a, 'b, V> = (&'a Window, &'a Context<'b, V>);
+
 /// `element` as a list called `name`, with `context` as a further keymap context of its own.
 pub(crate) fn keyed<V: ListView>(
     element: Stateful<gpui_kit::Div>,
     view: &V,
     context: &str,
     name: SharedString,
-    cx: &Context<V>,
+    (window, cx): Drawing<'_, '_, V>,
 ) -> Stateful<gpui_kit::Div> {
     let state = view.list();
+    let size = window.viewport_size();
     let menu = state.menu.as_ref().map(|open| (open.menu.clone(), open.at));
     // A pane too small to show a row draws no mark to open the menu. A deferred element is
     // painted after the rows, so the request ends with the frame that should have opened it.
@@ -180,16 +184,21 @@ pub(crate) fn keyed<V: ListView>(
             cx.notify();
         }))
         .when_some(menu, |element, (menu, at)| {
-            element.child(
-                deferred(
+            // Over all of the window, as under a right click's menu: nothing behind scrolls.
+            let blocker = div()
+                .w(size.width)
+                .h(size.height)
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(
                     anchored()
                         .position(at)
                         .snap_to_window_with_margin(px(8.0))
                         .child(menu),
-                )
-                .with_priority(gpui_kit::base::layer_priority(
-                    gpui_kit::base::POPUP_PRIORITY,
-                )),
+                );
+            element.child(
+                deferred(anchored().position(Point::default()).child(blocker)).with_priority(
+                    gpui_kit::base::layer_priority(gpui_kit::base::POPUP_PRIORITY),
+                ),
             )
         })
 }
