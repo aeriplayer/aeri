@@ -1,10 +1,11 @@
 use aeri_layout::Layout;
 use aeri_script::{Fallbacks, Query};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Entity, EntityId, Pixels, Point, TestAppContext, VisualTestContext};
+use gpui_kit::{EntityId, Pixels, Point, TestAppContext, VisualTestContext};
 
 use crate::actions::EditLayout;
 use crate::browse::Part;
+use crate::commands::Command;
 use crate::shell::tests::{Open, PANELS, ROW, drag_divider, open};
 use crate::testing::{click, redraw, settle, tap, tree};
 use crate::widgets::REGISTRY;
@@ -341,32 +342,14 @@ fn removing_the_first_of_two_identical_filters_leaves_the_seconds_view_and_choic
 
 #[gpui_kit::test]
 fn clicks_in_edit_mode_do_not_reach_the_widget(app: &TestAppContext) {
-    let mut open = open(app, PANELS);
-    let input = |open: &mut Open| {
-        let search: Entity<crate::widgets::search::Search> = open.view(0);
-        search.read_with(open.cx, |search, _| search.input.clone())
-    };
-    let input = input(&mut open);
-    let focused = |open: &mut Open| {
-        open.cx.update(|window, cx| {
-            use gpui_kit::Focusable as _;
-            input.read(cx).focus_handle(cx).is_focused(window)
-        })
-    };
-    // The search box fills the top of the first of three panes.
-    let at = gpui_kit::point(gpui_kit::px(150.0), gpui_kit::px(20.0));
-    click(open.cx, at);
-    redraw(open.cx);
-    assert!(focused(&mut open), "the click reaches the box");
+    let mut open = open(app, "[root]\nkind = \"widget\"\nwidget = \"transport\"\n");
+    click_button(&mut open, "next");
+    assert_eq!(open.rig.sent(), [Command::Next], "the click reaches it");
     edit_mode(&mut open);
-    assert!(!focused(&mut open), "edit mode takes the focus from it");
-    // Below the edit bar, and away from the pane's button.
-    let at = gpui_kit::point(gpui_kit::px(280.0), gpui_kit::px(55.0));
 
-    click(open.cx, at);
-    redraw(open.cx);
+    click_button(&mut open, "next");
 
-    assert!(!focused(&mut open));
+    assert_eq!(open.rig.sent(), [Command::Next]);
 }
 
 #[gpui_kit::test]
