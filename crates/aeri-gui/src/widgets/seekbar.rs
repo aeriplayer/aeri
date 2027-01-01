@@ -37,12 +37,12 @@ impl Widget for Seekbar {
     }
 
     fn new((): (), models: &Models, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (end, at) = scale(timing(models.playback.read(cx)));
+        let Scale { end, step, at } = scale(timing(models.playback.read(cx)));
         let slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
                 .max(end)
-                .step(1.0)
+                .step(step)
                 .default_value(at)
         });
         cx.subscribe(&slider, |this, _, event: &SliderEvent, cx| {
@@ -72,16 +72,32 @@ fn timing(state: &PlaybackState) -> Option<(Option<Duration>, Duration)> {
     }
 }
 
-/// Where the slider ends and where it stands, in whole seconds of playback as the readout
-/// counts them. A track with no length has a slider of one second, which is disabled: a range of
-/// nothing has no place for the thumb.
-fn scale(timing: Option<(Option<Duration>, Duration)>) -> (f32, f32) {
+/// The slider's numbers, in seconds of playback.
+struct Scale {
+    end: f32,
+    /// What a key or a drag moves by: a two-hundredth of the track, in whole seconds.
+    step: f32,
+    /// Where playback is, in the whole seconds the readout counts.
+    at: f32,
+}
+
+/// A track with no length has a slider of one second, which is disabled: a range of nothing has
+/// no place for the thumb.
+fn scale(timing: Option<(Option<Duration>, Duration)>) -> Scale {
     match timing {
-        Some((Some(length), position)) if !length.is_zero() => (
-            length.as_secs_f32(),
-            Duration::from_secs(position.as_secs()).as_secs_f32(),
-        ),
-        _ => (1.0, 0.0),
+        Some((Some(length), position)) if !length.is_zero() => {
+            let end = length.as_secs_f32();
+            Scale {
+                end,
+                step: (end / 200.0).round().max(1.0),
+                at: Duration::from_secs(position.as_secs()).as_secs_f32(),
+            }
+        }
+        _ => Scale {
+            end: 1.0,
+            step: 1.0,
+            at: 0.0,
+        },
     }
 }
 
@@ -114,9 +130,10 @@ impl Seekbar {
     /// Moves the slider to where playback is, unless it is held.
     fn follow(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.is_none() {
-            let (end, at) = scale(self.timing(cx));
+            let Scale { end, step, at } = scale(self.timing(cx));
             self.slider.update(cx, |slider, cx| {
                 slider.set_max(end, window, cx);
+                slider.set_step(step, window, cx);
                 slider.set_value(at, window, cx);
             });
         }

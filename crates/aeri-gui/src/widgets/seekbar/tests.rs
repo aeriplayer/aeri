@@ -179,3 +179,17 @@ fn the_slider_says_the_time_in_seconds_and_keys_seek(app: &TestAppContext) {
         [Command::Seek(Seek::To(Duration::from_secs(11)))]
     );
 }
+
+#[gpui_kit::test]
+fn a_key_moves_a_two_hundredth_of_a_long_track_in_whole_seconds(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app, PlaybackState::Stopped);
+    rig.playback.update(cx, |state, cx| {
+        *state = playing(10, 3_600);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let step = cx.read_entity(&view, |view, cx| view.slider.read(cx).step_value());
+
+    assert!((step - 18.0).abs() < 1e-6, "{step}");
+}
