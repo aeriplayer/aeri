@@ -28,6 +28,7 @@ use crate::commands::{Answer, Commands};
 use crate::models::Models;
 use crate::startup::chain;
 use crate::tokens;
+use crate::widgets;
 
 mod fallbacks;
 mod notice;
@@ -490,7 +491,7 @@ impl SettingsView {
                             .items_center()
                             .gap_2()
                             .child(control)
-                            .child(reset),
+                            .child(widgets::control(reset)),
                     )
                     .when_some(mistake.clone(), |column, mistake| {
                         column.child(Label::new(mistake).text_color(cx.theme().danger))
