@@ -283,6 +283,7 @@ fn report(files: &[FileChange], outcomes: Vec<Option<Outcome>>) -> ApplyReport {
         failed: None,
         unconverted: unconverted.into(),
         not_attempted: not_attempted.into(),
+        trash_not_stored: None,
     }
 }
 

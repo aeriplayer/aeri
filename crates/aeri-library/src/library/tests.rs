@@ -582,7 +582,10 @@ fn add_and_trash(put_back: bool) -> (Source, PathBuf, usize) {
             .into(),
         )
         .expect("the writer is running");
-    stored.blocking_recv().expect("the writer answers");
+    stored
+        .blocking_recv()
+        .expect("the writer answers")
+        .expect("it is stored");
     if put_back {
         world.put("id3v24-multi-artist.mp3", "a.mp3");
     }

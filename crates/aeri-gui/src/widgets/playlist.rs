@@ -288,17 +288,8 @@ impl ListView for PlaylistView {
         track_rows::context_row(self, position);
     }
 
-    fn menu(&self, cx: &Context<Self>) -> RowMenu {
-        let view = cx.entity().downgrade();
-        let add: AddTracks = Rc::new(move |to, cx| {
-            view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
-        });
-        let session = self.session.clone();
-        Rc::new(move |menu, window, cx| {
-            let add = Rc::clone(&add);
-            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
-            track_rows::menu_items(menu)
-        })
+    fn menu(&self, cx: &Context<Self>) -> Option<RowMenu> {
+        Some(self.row_menu(cx))
     }
 }
 
@@ -344,6 +335,20 @@ impl TrackRows for PlaylistView {
 }
 
 impl PlaylistView {
+    /// The menu of a row, for a right click and for the keys alike.
+    fn row_menu(&self, cx: &Context<Self>) -> RowMenu {
+        let view = cx.entity().downgrade();
+        let add: AddTracks = Rc::new(move |to, cx| {
+            view.update(cx, |this, cx| this.add_selected(to, cx)).ok();
+        });
+        let session = self.session.clone();
+        Rc::new(move |menu, window, cx| {
+            let add = Rc::clone(&add);
+            let menu = add_to::submenu(menu, &session, window, cx, move |to, cx| add(to, cx));
+            track_rows::menu_items(menu)
+        })
+    }
+
     /// What to show: the selection while that is chosen, else the playlist chosen, else the
     /// active one, else the first.
     fn source_to_show(&self, cx: &App) -> Option<Source> {
@@ -735,7 +740,7 @@ impl PlaylistView {
                 .map(|playlist| Rearranged::Playlist(playlist.id())),
             add: Rc::clone(&add),
         };
-        let (view, menu) = (cx.entity(), self.menu(cx));
+        let (view, menu) = (cx.entity(), self.row_menu(cx));
         let row = self.drop_zone(row, source, at, cx);
         add_to::draggable(row, tracks, move |cx| {
             drag_label(view.read(cx).selection.len())

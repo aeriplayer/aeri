@@ -731,26 +731,21 @@ impl ListView for PlaylistTabs {
         if forward { usize::MAX } else { 0 }
     }
 
-    /// A right click on a tab does not show its playlist, and neither does the menu key.
-    fn context_row(&mut self, _: usize) {}
-
-    fn menu(&self, cx: &Context<Self>) -> RowMenu {
+    fn menu(&self, cx: &Context<Self>) -> Option<RowMenu> {
         let view = cx.entity().downgrade();
         let playlists = &self.session.read(cx).playlists;
         let shown = playlists
             .iter()
             .enumerate()
             .find(|(_, list)| Some(list.id()) == self.shown);
-        let tab = shown.map(|(at, list)| {
+        shown.map(|(at, list)| {
+            let (id, auto) = (list.id(), list.is_autoplaylist());
             let place = Place {
                 first: at == 0,
                 last: at + 1 == playlists.len(),
             };
-            (list.id(), list.is_autoplaylist(), place)
-        });
-        Rc::new(move |menu, _, _| match tab {
-            Some((id, auto, place)) => tab_menu(menu, &view, id, auto, place),
-            None => menu,
+            let menu: RowMenu = Rc::new(move |menu, _, _| tab_menu(menu, &view, id, auto, place));
+            menu
         })
     }
 }

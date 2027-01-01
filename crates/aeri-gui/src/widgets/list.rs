@@ -138,9 +138,11 @@ pub(crate) trait ListView: Sized + 'static {
     /// The row a page after `from`, or before it when `forward` is not set.
     fn page_from(&self, from: usize, forward: bool) -> usize;
     /// Does what a right click on the row at `position` does before its menu opens.
-    fn context_row(&mut self, position: usize);
-    /// The menu of the current row.
-    fn menu(&self, cx: &Context<Self>) -> RowMenu;
+    fn context_row(&mut self, _position: usize) {}
+    /// The menu of the current row, unless rows have none.
+    fn menu(&self, _cx: &Context<Self>) -> Option<RowMenu> {
+        None
+    }
 }
 
 /// How many rows of one height `scroll`'s list shows at once, and at least one.
@@ -215,7 +217,7 @@ pub(crate) fn keyed<V: ListView>(
                 return;
             }
             this.sync(cx);
-            let Some(current) = this.current() else {
+            let Some(current) = this.current().filter(|_| this.menu(cx).is_some()) else {
                 cx.propagate();
                 return;
             };
@@ -341,7 +343,9 @@ fn open_menu<V: ListView>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    let build = view.menu(cx);
+    let Some(build) = view.menu(cx) else {
+        return;
+    };
     let focus = view.list().focus.clone();
     let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
         build(menu.action_context(focus), window, cx)
