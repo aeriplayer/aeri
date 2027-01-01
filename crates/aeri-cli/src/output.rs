@@ -1373,4 +1373,27 @@ mod tests {
             ["nothing to report", "1 finding", "2 findings"]
         );
     }
+
+    #[test]
+    fn moving_to_the_trash_counts_the_files_it_speaks_of() {
+        let tally = |files| Tally { files, folders: 0 };
+
+        assert_eq!(
+            Doing::Trashing.would(tally(0)),
+            "0 files would move to the Trash"
+        );
+        assert_eq!(
+            Doing::Trashing.would(tally(1)),
+            "1 file would move to the Trash; nothing was moved. Use --write to move it"
+        );
+        assert_eq!(
+            Doing::Trashing.would(tally(2)),
+            "2 files would move to the Trash; nothing was moved. Use --write to move them"
+        );
+        assert_eq!(Doing::Trashing.did(tally(2)), "moved 2 files to the Trash");
+        assert_eq!(
+            Doing::Trashing.refused(tally(1), tally(3)),
+            "1 of 3 files cannot be moved to the Trash; nothing was moved"
+        );
+    }
 }

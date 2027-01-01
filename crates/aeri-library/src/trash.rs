@@ -48,21 +48,24 @@ impl Trash {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// One function for every system, so that the test of it covers whichever is compiled.
 fn system(path: &Path) -> io::Result<()> {
-    use objc2_foundation::{NSFileManager, NSURL};
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSFileManager, NSURL};
 
-    let url = NSURL::from_file_path(path).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "the system takes no such path")
-    })?;
-    NSFileManager::defaultManager()
-        .trashItemAtURL_resultingItemURL_error(&url, None)
-        .map_err(|error| io::Error::other(error.localizedDescription().to_string()))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn system(_path: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+        let url = NSURL::from_file_path(path).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "the system takes no such path")
+        })?;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, None)
+            .map_err(|error| io::Error::other(error.localizedDescription().to_string()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[cfg(any(test, feature = "test-util"))]
