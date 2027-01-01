@@ -652,8 +652,10 @@ impl Player {
         Ok(planned?)
     }
 
-    /// What moves the files at `paths` to the system's Trash, as `snapshot` has them. Nothing
-    /// is changed: the change set is for [`check`](Self::check) and [`apply`](Self::apply),
+    /// What moves the files at `paths` to the system's Trash, as `snapshot` has them. A folder
+    /// goes whole, as one change, when every audio file in it and below it on the disk is among
+    /// them and it is strictly inside a library folder; the change set says which folders keep
+    /// other files. Nothing is changed: the change set is for [`check`](Self::check) and [`apply`](Self::apply),
     /// after which the tracks of the files that went are missing and keep their places, or have
     /// gone to a kept copy. A path given twice counts once.
     ///

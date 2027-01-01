@@ -722,7 +722,8 @@ mod folders {
                     | Change::Copy { .. }
                     | Change::CopyUnchanged { .. }
                     | Change::Convert { .. }
-                    | Change::Trash => {
+                    | Change::Trash
+                    | Change::TrashFolder { .. } => {
                         panic!("{file:?} is not a move")
                     }
                 })

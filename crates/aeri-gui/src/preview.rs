@@ -6,6 +6,7 @@
 //! blocks it in the same way. The preview calls what accepting it does by its [`Action`].
 
 use std::collections::BTreeSet;
+use std::iter;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -751,8 +752,17 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
             vec![Row::To(one_line(&to.display().to_string()).into())]
         }
         Change::Trash => vec![Row::To("Trash".into())],
+        Change::TrashFolder { files } => {
+            let within = files.keys().map(|within| {
+                let within = within.strip_prefix(file.path()).unwrap_or(within);
+                Row::Note(Tone::Plain, one_line(&within.display().to_string()).into())
+            });
+            iter::once(Row::To("Trash, with everything in it".into()))
+                .chain(within)
+                .collect()
+        }
     };
-    std::iter::once(path).chain(rows)
+    iter::once(path).chain(rows)
 }
 
 fn field_rows(change: &TagChange) -> impl Iterator<Item = Row> {

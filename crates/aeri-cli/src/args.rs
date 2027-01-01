@@ -277,6 +277,10 @@ pub(crate) enum Command {
     /// Move the files of the tracks of the library that a query matches to the system's Trash.
     /// Shows which files would go; nothing is moved without `--write`.
     ///
+    /// A folder inside a library folder goes as one item, with everything in it, when every
+    /// audio file in it and below it is matched, so that an album can be restored in one piece.
+    /// A library folder never goes, and outside one only the matched files go.
+    ///
     /// A query can name one of two copies by its path. The tracks keep their places in the
     /// playlists and the queue, missing until their files are put back and scanned; where a
     /// copy with the same audio and tags is kept, it takes them over. Nothing is ever deleted

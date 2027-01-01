@@ -10,7 +10,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use aeri_core::{FileChange, PlaybackState, Source};
+    use aeri_core::{Change, FileChange, FolderNote, PlaybackState, Source};
     use aeri_engine::{FakeSink, FakeSinkObserver};
     use aeri_player::{
         ApplyError, ApplyReport, ChangeSet, EntryId, FileStamp, Item, Player, PlayerError,
@@ -257,9 +257,9 @@ mod tests {
         assert!(exists(&sine) && exists(&other), "a check moves nothing");
         let report = world.apply(&changes).await;
 
-        assert_done(&report, 2);
+        assert_done(&report, 1);
         assert!(!exists(&sine) && !exists(&other));
-        assert_eq!(names(&world.trash()), ["sine.flac", "sine.mp3"]);
+        assert_eq!(names(&world.trash()), ["alpha"]);
         assert_eq!(world.library(), Vec::<PathBuf>::new());
         assert_eq!(world.entries(list), both);
         assert_eq!(world.queued(), [Some(ids[1])]);
@@ -269,9 +269,7 @@ mod tests {
         assert_eq!(world.entries(list), both);
         assert_eq!(world.queued(), [Some(ids[1])]);
 
-        for (file, path) in [("sine.flac", &sine), ("sine.mp3", &other)] {
-            fs_err::rename(world.trash().join(file), path).expect("put back");
-        }
+        fs_err::rename(world.trash().join("alpha"), world.path("alpha")).expect("put back");
         world.scan().await;
 
         assert_eq!(world.library(), [sine.clone(), other.clone()]);
@@ -302,7 +300,7 @@ mod tests {
         assert_eq!(world.entries(list), [(ids[0], two.clone())]);
 
         // The copy put back is then a track of its own, and the entry stays where it went.
-        fs_err::rename(world.trash().join("sine.flac"), &one).expect("put back");
+        fs_err::rename(world.trash().join("one"), world.path("one")).expect("put back");
         world.scan().await;
         assert_eq!(world.library(), [one, two.clone()]);
         assert_eq!(world.entries(list), [(ids[0], two)]);
@@ -449,5 +447,251 @@ mod tests {
                 state.current.as_ref().and_then(entry_of) == Some(ids[0])
             })
             .await;
+    }
+
+    /// The items of a change set, each as its path under `music`, a folder ending in `/`.
+    fn items(world: &World, changes: &ChangeSet) -> Vec<String> {
+        changes
+            .files()
+            .iter()
+            .map(|file| {
+                let path = file
+                    .path()
+                    .strip_prefix(world.music())
+                    .unwrap_or_else(|_| file.path());
+                match file.change() {
+                    Change::TrashFolder { .. } => format!("{}/", path.display()),
+                    _ => path.display().to_string(),
+                }
+            })
+            .collect()
+    }
+
+    /// The folders a change set says keep other files, under `music`.
+    fn keeping(world: &World, changes: &ChangeSet) -> Vec<PathBuf> {
+        changes
+            .folders()
+            .iter()
+            .map(|note| match note {
+                FolderNote::OthersStay(folder) => folder
+                    .strip_prefix(world.music())
+                    .unwrap_or(folder)
+                    .to_owned(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn write(world: &World, file: &str) -> PathBuf {
+        let to = world.path(file);
+        fs_err::create_dir_all(to.parent().expect("a folder")).expect("a directory");
+        fs_err::write(&to, file).expect("it is written");
+        to
+    }
+
+    #[tokio::test]
+    async fn a_whole_album_goes_as_one_and_comes_back_as_one() {
+        let world = World::new();
+        let one = world.put("artist/album/cd1/one.flac");
+        let two = world.put("artist/album/cd2/two.mp3");
+        write(&world, "artist/album/cover.jpg");
+        write(&world, "artist/album/.hidden");
+        write(&world, "artist/album/.DS_Store");
+        write(&world, "artist/album/scans/booklet.pdf");
+        // Audio that was not chosen keeps the artist.
+        // Other audio than `one`'s, which would otherwise take over its entries.
+        world.put_fixture("flac-picard-totals.flac", "artist/other/three.flac");
+        world.scan().await;
+        let (list, ids) = world.playlist("mine", &[&one, &two]).await;
+
+        let changes = world.plan(&[&one, &two]).await;
+
+        assert_eq!(items(&world, &changes), ["artist/album/"]);
+        assert_eq!(keeping(&world, &changes), [PathBuf::from("artist")]);
+        let shown = changes.to_string();
+        let album = world.path("artist/album");
+        assert!(
+            shown.starts_with(&format!(
+                "{album:?}\n  → Trash, with everything in it:\n    \".hidden\"\n    \"cd1/one.flac\"\n    \
+                 \"cd2/two.mp3\"\n    \"cover.jpg\"\n    \"scans/booklet.pdf\"\n"
+            )),
+            "{shown}"
+        );
+        assert!(world.refusals(&changes).await.iter().all(Option::is_none));
+        assert!(exists(&one), "a check moves nothing");
+
+        assert_done(&world.apply(&changes).await, 1);
+
+        assert!(!exists(&album));
+        assert_eq!(
+            names(&world.trash().join("album")),
+            [".DS_Store", ".hidden", "cd1", "cd2", "cover.jpg", "scans"]
+        );
+        assert_eq!(world.library(), [world.path("artist/other/three.flac")]);
+        assert_eq!(
+            world.entries(list),
+            [(ids[0], one.clone()), (ids[1], two.clone())]
+        );
+
+        fs_err::rename(world.trash().join("album"), &album).expect("put back");
+        world.scan().await;
+
+        assert_eq!(world.library().len(), 3);
+        assert_eq!(world.entries(list), [(ids[0], one), (ids[1], two)]);
+    }
+
+    #[tokio::test]
+    async fn leaving_out_a_refused_folder_keeps_the_rest_of_the_plan() {
+        let world = World::new();
+        let one = world.put("album/one.flac");
+        let loose = world.put_fixture("flac-picard-totals.flac", "loose.flac");
+        world.scan().await;
+        let changes = world.plan(&[&one, &loose]).await;
+
+        let rest = world
+            .player
+            .leave_out(changes, vec![world.path("album")])
+            .await
+            .expect("it is planned");
+
+        assert_eq!(items(&world, &rest), ["loose.flac"]);
+    }
+
+    #[tokio::test]
+    async fn an_artist_whose_albums_are_all_chosen_goes_as_one() {
+        let world = World::new();
+        let one = world.put("artist/first/one.flac");
+        let two = world.put("artist/second/two.mp3");
+        write(&world, "artist/artist.jpg");
+        world.scan().await;
+
+        let changes = world.plan(&[&one, &two]).await;
+
+        assert_eq!(items(&world, &changes), ["artist/"]);
+        assert!(changes.folders().is_empty(), "{:?}", changes.folders());
+    }
+
+    #[tokio::test]
+    async fn audio_the_library_does_not_have_keeps_its_folder() {
+        let world = World::new();
+        let chosen = world.put("album/one.flac");
+        write(&world, "album/cover.jpg");
+        world.scan().await;
+        world.put("album/extras/late.flac");
+
+        let changes = world.plan(&[&chosen]).await;
+
+        assert_eq!(items(&world, &changes), ["album/one.flac"]);
+        assert_eq!(keeping(&world, &changes), [PathBuf::from("album")]);
+    }
+
+    #[tokio::test]
+    async fn a_library_folder_never_goes_and_says_that_other_files_stay() {
+        let world = World::new();
+        let loose = world.put("loose.flac");
+        write(&world, "cover.jpg");
+        let inner = world.put("inner/one.mp3");
+        write(&world, "inner/cover.jpg");
+        world.scan().await;
+        world.player.scan(world.path("inner")).await.expect("scans");
+
+        let changes = world.plan(&[&loose, &inner]).await;
+
+        assert_eq!(items(&world, &changes), ["inner/one.mp3", "loose.flac"]);
+        assert_eq!(keeping(&world, &changes), [PathBuf::new(), "inner".into()]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_outside_every_library_folder_does_not_go() {
+        let world = World::new();
+        let outside = world.directory.path().join("downloads");
+        fs_err::create_dir(&outside).expect("made");
+        let outside = fs_err::canonicalize(outside).expect("it exists");
+        let file = outside.join("one.flac");
+        fs_err::copy(world.put("spare.flac"), &file).expect("copied");
+        fs_err::write(outside.join("taxes.pdf"), "mine").expect("written");
+        world.playlist("mine", &[&file]).await;
+
+        let changes = world.plan(&[&file]).await;
+
+        assert_eq!(items(&world, &changes), [file.display().to_string()]);
+        assert_eq!(keeping(&world, &changes), [outside]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_reached_through_a_link_does_not_go() {
+        let world = World::new();
+        let track = world.put("artist/album/one.flac");
+        world.scan().await;
+        // The artist is moved out of the library folder after the scan, and linked from there.
+        let elsewhere = world.directory.path().join("elsewhere");
+        fs_err::rename(world.path("artist"), &elsewhere).expect("moved");
+        symlink(&elsewhere, world.path("artist")).expect("linked");
+
+        let changes = world.plan(&[&track]).await;
+
+        assert_eq!(items(&world, &changes), ["artist/album/one.flac"]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_listed_whole_does_not_go() {
+        let world = World::new();
+        let chosen = world.put("album/one.flac");
+        write(&world, "album/locked/scan.jpg");
+        world.scan().await;
+        let locked = world.path("album/locked");
+        fs_err::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("locked");
+
+        let changes = world.plan(&[&chosen]).await;
+        fs_err::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("unlocked");
+
+        assert_eq!(items(&world, &changes), ["album/one.flac"]);
+        assert_eq!(keeping(&world, &changes), [PathBuf::from("album")]);
+        assert_eq!(changes.staying().len(), 1);
+        assert_eq!(changes.staying()[0].path, locked);
+    }
+
+    /// Something done to a folder, given one of its files.
+    type Meddling<'a> = &'a dyn Fn(&Path);
+
+    #[tokio::test]
+    async fn a_folder_that_is_not_as_previewed_is_refused_whole() {
+        let lock = |path: &Path| {
+            fs_err::set_permissions(path, std::fs::Permissions::from_mode(0o444)).expect("locked");
+        };
+        let add = |path: &Path| {
+            fs_err::write(path.with_file_name("new.txt"), "new").expect("written");
+        };
+        let remove = |path: &Path| fs_err::remove_file(path).expect("removed");
+        let edit = |path: &Path| fs_err::write(path, "another length").expect("written");
+        let link = |path: &Path| {
+            symlink(path, path.with_file_name("link")).expect("linked");
+        };
+        let meddlings: [(&str, Meddling); 5] = [
+            ("read-only", &lock),
+            ("added", &add),
+            ("removed", &remove),
+            ("edited", &edit),
+            ("linked", &link),
+        ];
+        for (what, meddle) in meddlings {
+            let world = World::new();
+            let track = world.put("album/one.flac");
+            let cover = write(&world, "album/cover.jpg");
+            world.scan().await;
+            let changes = world.plan(&[&track]).await;
+            meddle(&cover);
+
+            let refused = world.refusals(&changes).await;
+            let report = world.apply(&changes).await;
+
+            assert!(
+                matches!(refused.as_slice(), [Some(_)]),
+                "{what}: {refused:?}"
+            );
+            assert!(report.failed.is_some(), "{what}");
+            assert!(exists(&track), "{what}");
+            assert!(!exists(&world.trash()), "{what}");
+        }
     }
 }
