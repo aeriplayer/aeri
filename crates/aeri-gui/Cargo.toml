@@ -35,9 +35,10 @@ name    = "icons"
 harness = false
 
 [dev-dependencies]
-aeri-player        = { workspace = true, features = ["test-util"] }
-gpui-kit           = { workspace = true, features = ["test-support"] }
-log.workspace      = true
-proptest.workspace = true
-tempfile.workspace = true
-tokio              = { workspace = true, features = ["macros", "rt"] }
+aeri-player          = { workspace = true, features = ["test-util"] }
+gpui-kit             = { workspace = true, features = ["test-support"] }
+log.workspace        = true
+proptest.workspace   = true
+serde_json.workspace = true
+tempfile.workspace   = true
+tokio                = { workspace = true, features = ["macros", "rt"] }
