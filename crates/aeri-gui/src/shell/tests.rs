@@ -603,3 +603,24 @@ fn tab_goes_through_the_whole_window_and_space_presses_what_it_stops_at(app: &Te
         assert_eq!(pauses, usize::from(expected), "{role} {name}");
     }
 }
+
+#[gpui_kit::test]
+fn a_stack_stays_on_its_page_when_the_widget_shown_there_changes(app: &TestAppContext) {
+    let mut open = open(app, TABS);
+    open.shell.update(open.cx, |shell, _| {
+        shell.pages.insert(Vec::new(), 1);
+    });
+    redraw(open.cx);
+
+    open.change(|file| {
+        file["root"]["children"][1]["settings"]["format"] = "{album}".into();
+    });
+
+    assert_eq!(
+        open.cx.read_entity(&open.shell, |shell, _| shell
+            .pages
+            .get([].as_slice())
+            .copied()),
+        Some(1)
+    );
+}

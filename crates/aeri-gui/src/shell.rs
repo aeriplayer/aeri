@@ -118,29 +118,32 @@ fn on_screen(
     }
 }
 
-/// Makes each tab stack in `node` show the first of its pages that holds one of `views`.
+/// Makes each tab stack in `node` show the first of its pages that holds one of `views`, and
+/// else the page that the stack at its place showed, which `before` says.
 fn keep_pages(
     node: &BuiltNode,
     place: &[usize],
     views: &HashSet<EntityId>,
+    before: &HashMap<Vec<usize>, usize>,
     pages: &mut HashMap<Vec<usize>, usize>,
 ) {
     match node {
         BuiltNode::View(_) => {}
         BuiltNode::Split { panes, .. } => {
             for (index, (_, pane)) in panes.iter().enumerate() {
-                keep_pages(pane, &within(place, index), views, pages);
+                keep_pages(pane, &within(place, index), views, before, pages);
             }
         }
         BuiltNode::Tabs { pages: held } => {
             let kept = held
                 .iter()
-                .position(|(_, page)| page.views().iter().any(|view| views.contains(view)));
+                .position(|(_, page)| page.views().iter().any(|view| views.contains(view)))
+                .or_else(|| before.get(place).copied());
             if let Some(kept) = kept {
                 pages.insert(place.to_vec(), kept);
             }
             for (index, (_, page)) in held.iter().enumerate() {
-                keep_pages(page, &within(place, index), views, pages);
+                keep_pages(page, &within(place, index), views, before, pages);
             }
         }
     }
@@ -246,8 +249,8 @@ impl Shell {
         on_screen(&self.root, &[], &self.pages, &mut seen);
         let mut reuse = Reuse::of(&self.root);
         self.root = root.build(&mut reuse, &self.models, window, cx);
-        self.pages.clear();
-        keep_pages(&self.root, &[], &seen, &mut self.pages);
+        let before = std::mem::take(&mut self.pages);
+        keep_pages(&self.root, &[], &seen, &before, &mut self.pages);
         let gone = reuse.left();
         self.models
             .browse
