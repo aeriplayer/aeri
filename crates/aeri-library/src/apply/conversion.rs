@@ -133,7 +133,8 @@ impl<'a> Copying<'a> {
                 | Change::Move { .. }
                 | Change::Copy { .. }
                 | Change::FolderName { .. }
-                | Change::Trash => return Ok(None),
+                | Change::Trash
+                | Change::TrashFolder { .. } => return Ok(None),
             };
             prepare_transfer(plan, index, file, (file.path(), to), seen)?;
             let ready = conversion.map(|it| convert::check(it)).transpose()?;
