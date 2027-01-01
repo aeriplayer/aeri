@@ -750,6 +750,7 @@ fn file_rows(file: &FileChange) -> impl Iterator<Item = Row> {
         | Change::FolderName { to, .. } => {
             vec![Row::To(one_line(&to.display().to_string()).into())]
         }
+        Change::Trash => vec![Row::To("Trash".into())],
     };
     std::iter::once(path).chain(rows)
 }

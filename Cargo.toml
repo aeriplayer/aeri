@@ -74,6 +74,13 @@ nice-assert-no-alloc = { version = "1.0.0", default-features = false, features =
     "warn_debug",
     "warn_release",
 ] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSURL",
+    "std",
+] }
 notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
 pipewire = { version = "0.10.1", default-features = false, features = ["v0_3_49"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

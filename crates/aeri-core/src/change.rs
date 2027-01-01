@@ -103,6 +103,17 @@ impl FileChange {
         })
     }
 
+    /// Moves the file at `path` to the system's Trash.
+    #[must_use]
+    pub fn trashed(path: PathBuf, stamp: FileStamp) -> Self {
+        Self {
+            path,
+            stamp,
+            change: Change::Trash,
+            along: false,
+        }
+    }
+
     /// Gives the folder at `path` the name `to` has, which differs from it in case or Unicode
     /// form alone. `tracks` are the audio files in it and below it: all of them must still be
     /// all there are when the name changes, so that no other file gets another path.
@@ -213,6 +224,8 @@ pub enum Change {
         /// What the copy is made from and by.
         conversion: Box<Conversion>,
     },
+    /// Moves the file to the system's Trash, where it stays until the user empties it.
+    Trash,
     /// Changes the case or Unicode form of a folder's name, on a disk that has one folder for
     /// both. Made by [`FileChange::folder_name`], and written before any [`Move`](Self::Move)
     /// of its set.
@@ -461,7 +474,8 @@ impl ChangeSet {
                 | Change::Move { .. }
                 | Change::Copy { .. }
                 | Change::CopyUnchanged { .. }
-                | Change::Convert { .. } => false,
+                | Change::Convert { .. }
+                | Change::Trash => false,
             })
             .map(FileChange::path)
             .collect();
@@ -533,6 +547,7 @@ impl fmt::Display for ChangeSet {
                     fmt::Debug::fmt(to, f)?;
                     f.write_str("\n")?;
                 }
+                Change::Trash => f.write_str("  → Trash\n")?,
                 Change::CopyUnchanged { to } => {
                     f.write_str("  → ")?;
                     fmt::Debug::fmt(to, f)?;
@@ -630,7 +645,8 @@ mod tests {
             | Change::Copy { .. }
             | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
-            | Change::FolderName { .. } => {
+            | Change::FolderName { .. }
+            | Change::Trash => {
                 panic!("{file:?} moves")
             }
         }

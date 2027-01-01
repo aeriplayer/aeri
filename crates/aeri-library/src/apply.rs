@@ -11,6 +11,9 @@
 //! of name is one step on the disk, so all its tracks are stored and published together, before
 //! any file moves.
 //!
+//! Trashed files are stored together, after the last of them: only then can the matching see that
+//! both of two copies went.
+//!
 //! Each check and write is a job its owner is told of, from here. The thread looks at the job's
 //! [`Stopper`] before each file, so a job ends between two files once asked.
 //!
@@ -42,6 +45,7 @@ use crate::library::{self, Notify};
 use crate::read;
 use crate::running::Running;
 use crate::scan::{self, Rewrite};
+use crate::trash::Trash;
 use crate::write::{Normalization, TagsError, WritableTags, WriteError, check, stage};
 
 #[cfg(test)]
@@ -401,6 +405,29 @@ pub enum ApplyError {
         source: Box<LibraryError>,
     },
 
+    /// This system has no Trash that aeri can use.
+    #[error(
+        "{} stays: moving files to the Trash is not supported on Linux yet",
+        .path.display()
+    )]
+    TrashUnsupported {
+        /// The file.
+        path: PathBuf,
+    },
+
+    /// The system refused to move the file to the Trash, which it does on a disk with none.
+    /// The file is where it was.
+    #[error(
+        "cannot move {} to the Trash; if its disk has no Trash, remove the file yourself",
+        .path.display()
+    )]
+    Trash {
+        /// The file.
+        path: PathBuf,
+        /// What the system reported.
+        source: io::Error,
+    },
+
     /// The file's tags cannot be written.
     #[error(transparent)]
     Write(#[from] WriteError),
@@ -469,18 +496,18 @@ pub(crate) enum Job {
 }
 
 impl Job {
-    fn run(self, writer: &mpsc::UnboundedSender<library::Job>, notify: &Notify) {
+    fn run(self, writer: &mpsc::UnboundedSender<library::Job>, notify: &Notify, trash: &Trash) {
         match self {
             Self::Check {
                 changes,
                 reply,
                 stopper,
-            } => check_all(&changes, reply, &stopper, notify),
+            } => check_all(&changes, reply, &stopper, notify, trash),
             Self::Apply {
                 changes,
                 reply,
                 stopper,
-            } => apply_all(&changes, reply, &stopper, writer, notify),
+            } => apply_all(&changes, reply, &stopper, (writer, trash), notify),
         }
     }
 }
@@ -490,9 +517,10 @@ pub(crate) fn serve(
     jobs: Receiver<Job>,
     writer: &mpsc::UnboundedSender<library::Job>,
     notify: &Notify,
+    trash: &Trash,
 ) {
     for job in jobs {
-        job.run(writer, notify);
+        job.run(writer, notify, trash);
     }
 }
 
@@ -597,6 +625,7 @@ fn check_all(
     reply: oneshot::Sender<CheckReport>,
     stopper: &Stopper,
     notify: &Notify,
+    trash: &Trash,
 ) {
     let kind = |changes| JobKind::Check { changes };
     let mut running = running(notify, changes, kind, stopper);
@@ -635,6 +664,10 @@ fn check_all(
                 prepare_folder(&plan, file.path(), &to, tracks)?;
                 Ok(Box::default())
             }
+            Change::Trash => {
+                prepare_trash(trash, file, file.path(), &mut seen)?;
+                Ok(Box::default())
+            }
         });
         checked.push(Checked {
             path: file.path().to_owned(),
@@ -644,7 +677,8 @@ fn check_all(
                 | Change::Copy { .. }
                 | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
-                | Change::FolderName { .. } => 0,
+                | Change::FolderName { .. }
+                | Change::Trash => 0,
             },
             result,
         });
@@ -700,13 +734,22 @@ fn as_this_files_error<T>(
     })
 }
 
+/// Whether `change` reads its file and no more, as a conversion does, so that when it fails the
+/// others can still be made.
+fn only_reads(change: &Change) -> bool {
+    matches!(
+        change,
+        Change::Convert { .. } | Change::CopyUnchanged { .. }
+    )
+}
+
 /// Writes or moves each file until one fails, it is asked to stop or nobody awaits the report
 /// any more.
 fn apply_all(
     changes: &Arc<ChangeSet>,
     reply: oneshot::Sender<ApplyReport>,
     stopper: &Stopper,
-    writer: &mpsc::UnboundedSender<library::Job>,
+    (writer, trash): (&mpsc::UnboundedSender<library::Job>, &Trash),
     notify: &Notify,
 ) {
     let kind = |changes| JobKind::Write { changes };
@@ -720,6 +763,7 @@ fn apply_all(
     let mut applied = Vec::new();
     let mut failed = None;
     let mut unconverted = Vec::new();
+    let mut trashed = Vec::new();
     let mut files = plan
         .order
         .iter()
@@ -767,6 +811,10 @@ fn apply_all(
             Change::FolderName { to, tracks } => {
                 change_folder(&plan, &path, (to, tracks), &mut unpublished, writer)
             }
+            Change::Trash => {
+                let from = plan.after_renames(&path);
+                trash_file(trash, file, from, &mut seen, &mut trashed)
+            }
         };
         match written {
             Ok(normalizations) => {
@@ -777,13 +825,7 @@ fn apply_all(
                 });
                 running.advance(1);
             }
-            // A conversion reads its original and no more, so the others can still be made.
-            Err(error)
-                if matches!(
-                    file.change(),
-                    Change::Convert { .. } | Change::CopyUnchanged { .. }
-                ) =>
-            {
+            Err(error) if only_reads(file.change()) => {
                 unconverted.push(Failed { path, error });
                 running.advance(1);
             }
@@ -799,6 +841,8 @@ fn apply_all(
         publish_moves(writer);
     }
     publish(rewrites, writer);
+    // After the written files, so that a copy is matched by the tags it has now.
+    store_trashed(trashed, writer);
     let report = ApplyReport {
         applied: applied.into(),
         failed,
@@ -993,6 +1037,57 @@ fn publish(rewrites: Vec<Rewrite>, writer: &mpsc::UnboundedSender<library::Job>)
     }
 }
 
+/// Moves the file that is now at `from` to the Trash, and adds it to `trashed`.
+fn trash_file<'a>(
+    trash: &Trash,
+    file: &'a FileChange,
+    from: PathBuf,
+    seen: &mut Seen<'a>,
+    trashed: &mut Vec<PathBuf>,
+) -> Result<Box<[Normalization]>, ApplyError> {
+    prepare_trash(trash, file, &from, seen)?;
+    trash.put(&from).map_err(|source| ApplyError::Trash {
+        path: file.path().to_owned(),
+        source,
+    })?;
+    trashed.push(from);
+    Ok(Box::default())
+}
+
+/// Has the writer mark the tracks of the trashed files missing, or give them to a kept copy,
+/// all at once, and waits until that is in the snapshot.
+fn store_trashed(paths: Vec<PathBuf>, writer: &mpsc::UnboundedSender<library::Job>) {
+    if paths.is_empty() {
+        return;
+    }
+    if ask(writer, |done| {
+        library::Request::Trashed { paths, done }.into()
+    })
+    .is_none()
+    {
+        tracing::debug!("the library writer stopped before it stored the trashed files");
+    }
+}
+
+/// What is looked at before the file that is now at `path` goes to the Trash, in the same order
+/// for a check and a write.
+fn prepare_trash<'a>(
+    trash: &Trash,
+    file: &'a FileChange,
+    path: &Path,
+    seen: &mut Seen<'a>,
+) -> Result<(), ApplyError> {
+    if !trash.supported() {
+        return Err(ApplyError::TrashUnsupported {
+            path: file.path().to_owned(),
+        });
+    }
+    let (_, resolved) = relocate::as_planned(path, file.stamp(), true)?;
+    first_time(&resolved, file.path(), seen)?;
+    seen.insert(resolved, file.path());
+    Ok(())
+}
+
 /// Each file of the job so far, resolved, under the path its change names it by.
 type Seen<'a> = HashMap<PathBuf, &'a Path>;
 
@@ -1070,9 +1165,11 @@ fn prepare_transfer<'a>(
         Change::Copy { .. } | Change::CopyUnchanged { .. } | Change::Convert { .. } => {
             Transfer::Copy
         }
-        Change::Move { .. } | Change::Tags(_) | Change::FolderName { .. } => Transfer::Move {
-            freed: plan.holder(index).is_some(),
-        },
+        Change::Move { .. } | Change::Tags(_) | Change::FolderName { .. } | Change::Trash => {
+            Transfer::Move {
+                freed: plan.holder(index).is_some(),
+            }
+        }
     };
     relocate::prepare(path, file.stamp(), to, transfer)?;
     if let Some(resolved) = resolved {

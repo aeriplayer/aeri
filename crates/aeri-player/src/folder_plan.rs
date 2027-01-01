@@ -34,7 +34,8 @@ pub(crate) fn with_folders(
             | Change::Copy { .. }
             | Change::CopyUnchanged { .. }
             | Change::Convert { .. }
-            | Change::FolderName { .. } => None,
+            | Change::FolderName { .. }
+            | Change::Trash => None,
         })
         .collect();
     let candidates = candidates(snapshot.folders(), &moves);
@@ -106,7 +107,8 @@ pub(crate) fn with_folders(
                 | Change::Copy { .. }
                 | Change::CopyUnchanged { .. }
                 | Change::Convert { .. }
-                | Change::FolderName { .. } => None,
+                | Change::FolderName { .. }
+                | Change::Trash => None,
             }),
     );
 

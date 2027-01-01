@@ -119,6 +119,11 @@ mod tests {
             path
         }
 
+        /// The folder that is the Trash of the aeri this world runs.
+        fn trash(&self) -> std::path::PathBuf {
+            self.directory.path().join("trash")
+        }
+
         fn command(&self, args: &[&str]) -> Command {
             let database = self.directory.path().join("library.db");
             let config = self.directory.path().join("config.toml");
@@ -129,7 +134,10 @@ mod tests {
                 config.to_str().expect("UTF-8"),
             ];
             line.extend(args);
-            command(&line)
+            let mut command = command(&line);
+            // A test leaves the tester's own Trash alone.
+            command.env("AERI_TEST_TRASH", self.trash());
+            command
         }
 
         fn aeri(&self, args: &[&str]) -> Output {
@@ -1566,6 +1574,65 @@ mod tests {
         world.stdout(&["move", "ext:flac", "--format", BY_NAME, "--write"]);
 
         assert!(moved.exists() && !flac.exists());
+    }
+
+    #[test]
+    fn trashing_is_shown_and_done_only_with_write() {
+        let (world, [flac, mp3]) = loose();
+
+        let shown = world.stdout(&["trash", "ext:flac"]);
+
+        let change = format!("\"{}\"\n  → Trash\n", flac.display());
+        assert!(shown.contains(&change), "{shown}");
+        assert!(
+            shown.contains("1 file would move to the Trash; nothing was moved"),
+            "{shown}"
+        );
+        assert!(flac.exists() && !world.trash().exists());
+
+        let written = world.stdout(&["trash", "ext:flac", "--write"]);
+
+        assert!(
+            written.ends_with("moved 1 file to the Trash\n"),
+            "{written}"
+        );
+        assert!(!flac.exists() && mp3.exists());
+        let name = flac.file_name().expect("a file");
+        assert!(world.trash().join(name).exists());
+        let found = world.stdout(&["search", "", "--format", "{filename}"]);
+        assert_eq!(found.lines().count(), 1, "{found}");
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_trashed_and_the_command_says_why() {
+        let (world, [flac, _]) = loose();
+        let mut permissions = fs_err::metadata(&flac).expect("there").permissions();
+        permissions.set_readonly(true);
+        fs_err::set_permissions(&flac, permissions).expect("locked");
+
+        let output = world.aeri(&["trash", "ext:flac", "--write"]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "aeri exited successfully");
+        assert!(
+            stdout.contains("cannot be moved to the Trash: "),
+            "{stdout}"
+        );
+        assert!(
+            stderr.contains("1 of 1 file cannot be moved to the Trash; nothing was moved"),
+            "{stderr}"
+        );
+        assert!(flac.exists());
+    }
+
+    #[test]
+    fn the_help_of_trash_says_what_it_does_and_where() {
+        let output = aeri(&["trash", "--help"]);
+        let help = String::from_utf8_lossy(&output.stdout);
+
+        assert!(help.contains("--write"), "{help}");
+        assert!(help.contains("Linux is not supported yet"), "{help}");
     }
 
     #[test]

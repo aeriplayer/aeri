@@ -721,7 +721,8 @@ mod folders {
                     Change::Tags(_)
                     | Change::Copy { .. }
                     | Change::CopyUnchanged { .. }
-                    | Change::Convert { .. } => {
+                    | Change::Convert { .. }
+                    | Change::Trash => {
                         panic!("{file:?} is not a move")
                     }
                 })

@@ -5,6 +5,7 @@
 //! Every column that refers to `track` must be followed by [`move_row`], which a test holds
 //! the schema to.
 
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
@@ -277,6 +278,36 @@ pub(crate) fn folder_moved(
             .collect(),
     ));
     Ok(true)
+}
+
+/// Records that aeri moved the files at `paths` to the Trash: their tracks are missing, and
+/// keep their places, unless a kept copy takes them over, which is told to the owner. One
+/// transaction, published once.
+pub(crate) fn trashed(
+    store: &mut Store,
+    paths: &[PathBuf],
+    notify: &Notify,
+) -> rusqlite::Result<()> {
+    let roots = store.roots()?;
+    let transaction = store.connection.transaction()?;
+    let mut gone = BTreeSet::new();
+    for path in paths {
+        // One put back already is where its track says it is.
+        if path.symlink_metadata().is_ok() {
+            continue;
+        }
+        if let Some(id) = row_at(&transaction, path)? {
+            transaction.execute("UPDATE track SET missing = 1 WHERE id = ?1", [id])?;
+            gone.insert(id);
+        }
+    }
+    let moved = matching::of_trashed(&transaction, &roots, &gone)?;
+    transaction.commit()?;
+    for id in gone {
+        store.gone(id);
+    }
+    announce(store, &moved, notify)?;
+    store.publish()
 }
 
 /// The rows of the files in `folder` and below it.
