@@ -3,7 +3,7 @@ use aeri_player::{Cover, CoverFormat};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use super::{CoverArt, image_of, same_track};
-use crate::testing::{Rig, block_on, playing, redraw, rig, seed};
+use crate::testing::{Rig, block_on, names, playing, redraw, rig, seed, tree};
 use crate::widget::Widget as _;
 
 /// A FLAC file whose only picture is a back cover, so the cover is looked for beside it.
@@ -48,7 +48,7 @@ fn found(file: &str, bytes: &[u8]) -> Cover {
         .expect("there is a cover beside the track")
 }
 
-fn png() -> Cover {
+pub(crate) fn png() -> Cover {
     assert_eq!(found("cover.png", &PNG).format, CoverFormat::Png);
     found("cover.png", &PNG)
 }
@@ -144,4 +144,11 @@ fn the_cover_widget_has_no_settings() {
 
     assert!(CoverArt::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(CoverArt::settings(&with_key, &fallbacks).is_err());
+}
+
+#[gpui_kit::test]
+fn the_cover_drawn_is_an_image_with_a_name(app: &mut TestAppContext) {
+    let (_, _, cx) = harness(app, playing(1, 60), Some(png()));
+
+    assert_eq!(names(&tree(cx), "Image"), ["Cover"]);
 }

@@ -3,11 +3,13 @@ use std::time::Duration;
 use aeri_core::PlaybackState;
 use aeri_player::Seek;
 use gpui_kit::component::slider::SliderEvent;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
 
-use super::{RANGE, Seekbar, at_share, readout, share_of};
+use super::{Seekbar, readout};
 use crate::commands::Command;
-use crate::testing::{Rig, playing, redraw, rig, seed};
+use crate::testing::{
+    Rig, Rooted, bind_default_keys, opened, playing, redraw, rig, seed, slider_value,
+};
 use crate::widget::Widget as _;
 
 fn harness(
@@ -32,29 +34,16 @@ fn value(cx: &VisualTestContext, view: &Entity<Seekbar>) -> f32 {
     cx.read_entity(view, |view, cx| view.slider.read(cx).value().end())
 }
 
-#[test]
-fn a_share_of_a_track_and_back() {
-    let length = Duration::from_secs(60);
-
-    assert_eq!(at_share(length, 0.25), Duration::from_secs(15));
-    assert_eq!(at_share(length, 2.0), length, "past the end is the end");
-    assert_eq!(at_share(length, -1.0), Duration::ZERO);
-    assert!((share_of(Duration::from_secs(15), Some(length)) - 0.25).abs() < 1e-6);
-    assert!((share_of(Duration::from_secs(90), Some(length)) - 1.0).abs() < 1e-6);
-    assert!(share_of(Duration::from_secs(5), None).abs() < 1e-6);
-    assert!(share_of(Duration::from_secs(5), Some(Duration::ZERO)).abs() < 1e-6);
-}
-
 #[gpui_kit::test]
 fn a_drag_is_one_seek_on_release(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app, playing(10, 60));
 
     for step in 1..=5_u8 {
-        let at = f32::from(step) * 500.0;
+        let at = f32::from(step) * 3.0;
         emit(cx, &view, SliderEvent::Change(at.into()));
     }
     assert_eq!(rig.sent(), [], "nothing is sent while it is held");
-    emit(cx, &view, SliderEvent::Release(2_500.0.into()));
+    emit(cx, &view, SliderEvent::Release(15.0.into()));
 
     assert_eq!(
         rig.sent(),
@@ -65,33 +54,33 @@ fn a_drag_is_one_seek_on_release(app: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_slider_follows_playback_until_it_is_held(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app, playing(30, 60));
-    assert!((value(cx, &view) - RANGE / 2.0).abs() < 1.0);
+    assert!((value(cx, &view) - 30.0).abs() < 1e-6);
 
-    emit(cx, &view, SliderEvent::Change(1_000.0.into()));
+    emit(cx, &view, SliderEvent::Change(6.0.into()));
     rig.playback.update(cx, |state, cx| {
         *state = playing(45, 60);
         cx.notify();
     });
     cx.run_until_parked();
     assert!(
-        (value(cx, &view) - RANGE / 2.0).abs() < 1.0,
+        (value(cx, &view) - 30.0).abs() < 1e-6,
         "a held slider is not moved from under the pointer"
     );
 
-    emit(cx, &view, SliderEvent::Release(1_000.0.into()));
+    emit(cx, &view, SliderEvent::Release(6.0.into()));
     rig.playback.update(cx, |state, cx| {
         *state = playing(45, 60);
         cx.notify();
     });
     cx.run_until_parked();
-    assert!((value(cx, &view) - 7_500.0).abs() < 1.0);
+    assert!((value(cx, &view) - 45.0).abs() < 1e-6);
 }
 
 #[gpui_kit::test]
 fn nothing_is_sent_for_a_track_of_unknown_length_or_none(app: &mut TestAppContext) {
     let (rig, view, cx) = harness(app, PlaybackState::Stopped);
 
-    emit(cx, &view, SliderEvent::Release(5_000.0.into()));
+    emit(cx, &view, SliderEvent::Release(30.0.into()));
     assert_eq!(rig.sent(), []);
 
     rig.playback.update(cx, |state, cx| {
@@ -105,7 +94,7 @@ fn nothing_is_sent_for_a_track_of_unknown_length_or_none(app: &mut TestAppContex
         cx.notify();
     });
     cx.run_until_parked();
-    emit(cx, &view, SliderEvent::Release(5_000.0.into()));
+    emit(cx, &view, SliderEvent::Release(30.0.into()));
 
     assert_eq!(rig.sent(), []);
 }
@@ -120,7 +109,7 @@ fn stopping_returns_the_slider_to_the_start(app: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    assert!(value(cx, &view).abs() < 1.0);
+    assert!(value(cx, &view).abs() < 1e-6);
 }
 
 #[test]
@@ -129,24 +118,25 @@ fn the_readout_shows_the_pointer_while_held_and_playback_otherwise() {
     let timing = Some((length, Duration::from_secs(10)));
 
     assert_eq!(readout(None, timing), "0:10 / 1:00");
-    assert_eq!(readout(Some(0.5), timing), "0:30 / 1:00");
+    let held = Some(Duration::from_secs(30));
+    assert_eq!(readout(held, timing), "0:30 / 1:00");
     assert_eq!(
-        readout(Some(0.5), Some((None, Duration::from_secs(10)))),
+        readout(held, Some((None, Duration::from_secs(10)))),
         "0:10",
         "a track of unknown length has nothing to preview"
     );
-    assert_eq!(readout(Some(0.5), None), "0:00");
+    assert_eq!(readout(held, None), "0:00");
     assert_eq!(readout(None, None), "0:00");
 }
 
 #[gpui_kit::test]
-fn holding_the_slider_previews_the_share_it_is_at(app: &mut TestAppContext) {
+fn holding_the_slider_previews_the_time_it_is_at(app: &mut TestAppContext) {
     let (_rig, view, cx) = harness(app, playing(10, 60));
 
-    emit(cx, &view, SliderEvent::Change(2_500.0.into()));
+    emit(cx, &view, SliderEvent::Change(15.0.into()));
 
     let preview = cx.read_entity(&view, |view, _| view.preview);
-    assert!((preview.expect("it is held") - 0.25).abs() < 1e-6);
+    assert_eq!(preview, Some(Duration::from_secs(15)));
 }
 
 #[test]
@@ -156,4 +146,63 @@ fn the_seekbar_has_no_settings() {
 
     assert!(Seekbar::settings(&toml::Table::new(), &fallbacks).is_ok());
     assert!(Seekbar::settings(&with_key, &fallbacks).is_err());
+}
+
+#[gpui_kit::test]
+fn the_slider_and_the_readout_beside_it_have_names(app: &mut TestAppContext) {
+    let (_, _, cx) = harness(app, playing(10, 60));
+
+    let tree = crate::testing::tree(cx);
+
+    assert_eq!(crate::testing::names(&tree, "Slider"), ["Position"]);
+    assert_eq!(crate::testing::names(&tree, "Label").len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_slider_says_the_time_in_seconds_and_keys_seek(app: &TestAppContext) {
+    let rig = rig(app, seed().state, playing(10, 60));
+    bind_default_keys(app);
+    let models = rig.models.clone();
+    let window = opened(app, WindowOptions::default(), move |window, cx| {
+        let view = cx.new(|cx| Seekbar::new((), &models, window, cx));
+        cx.new(|cx| Rooted::new(view.into(), window, cx))
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    redraw(cx);
+    assert_eq!(slider_value(cx), (10.0, 0.0, 60.0));
+
+    cx.simulate_keystrokes("tab right");
+    redraw(cx);
+
+    assert_eq!(
+        rig.sent(),
+        [Command::Seek(Seek::To(Duration::from_secs(11)))]
+    );
+}
+
+#[gpui_kit::test]
+fn a_key_moves_a_two_hundredth_of_a_long_track_in_whole_seconds(app: &mut TestAppContext) {
+    let (rig, view, cx) = harness(app, PlaybackState::Stopped);
+    rig.playback.update(cx, |state, cx| {
+        *state = playing(10, 3_600);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let step = cx.read_entity(&view, |view, cx| view.slider.read(cx).step_value());
+
+    assert!((step - 18.0).abs() < 1e-6, "{step}");
+}
+
+#[gpui_kit::test]
+fn a_track_of_no_length_leaves_the_slider_at_the_start_of_a_range(app: &mut TestAppContext) {
+    let (_, view, cx) = harness(app, playing(0, 0));
+
+    let (end, at) = cx.read_entity(&view, |view, cx| {
+        let slider = view.slider.read(cx);
+        (slider.max_value(), slider.value().end())
+    });
+
+    assert!((end - 1.0).abs() < 1e-6, "{end}");
+    assert!(at.abs() < 1e-6, "{at}");
 }

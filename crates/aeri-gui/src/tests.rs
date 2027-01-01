@@ -485,3 +485,19 @@ fn the_row_of_menus_is_drawn_above_the_layout(cx: &TestAppContext) {
 
     assert!(top < px(28.0), "{top:?}");
 }
+
+#[gpui_kit::test]
+fn why_aeri_cannot_start_has_roles_and_names(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) =
+        cx.add_window_view(|_, _| crate::failure::FailureView(Failure::new("headline", "detail")));
+    crate::testing::redraw(cx);
+
+    let tree = crate::testing::tree(cx);
+
+    assert_eq!(crate::testing::names(&tree, "Alert"), ["headline"]);
+    assert_eq!(
+        crate::testing::names(&tree, "Label"),
+        ["detail", "headline"]
+    );
+}

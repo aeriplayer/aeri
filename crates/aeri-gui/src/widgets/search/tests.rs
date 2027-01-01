@@ -238,3 +238,21 @@ fn search_takes_no_settings() {
 
     assert!(Search::settings(&table, &Fallbacks::default()).is_err());
 }
+
+#[gpui_kit::test]
+fn the_box_and_what_is_wrong_with_the_query_have_roles_and_names(app: &mut TestAppContext) {
+    let (_, view, cx) = harness(app);
+    view.update(cx, |view, cx| view.typed("title:\"love", cx));
+    redraw(cx);
+
+    let tree = crate::testing::tree(cx);
+
+    assert_eq!(
+        crate::testing::names(&tree, "TextInput"),
+        ["Search the library"]
+    );
+    assert_eq!(
+        crate::testing::names(&tree, "Alert"),
+        ["Search error at `\"`: a string is never closed"]
+    );
+}

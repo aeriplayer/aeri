@@ -14,7 +14,7 @@ use super::{PlaylistView, can_sort, header_title};
 use crate::actions::Activate;
 use crate::keys::MENU_CONTEXT;
 use crate::widgets::list::{First, Last, PageDown, PageUp};
-use crate::widgets::track_rows::{self, cell};
+use crate::widgets::track_rows::{self, cell, column_name};
 
 /// The keymap context of the column titles.
 const CONTEXT: &str = "Columns";
@@ -154,11 +154,7 @@ fn title_name(
     sorts: bool,
     sorted: Option<(usize, Direction)>,
 ) -> SharedString {
-    let title = if title.is_empty() {
-        format!("Column {}", index + 1)
-    } else {
-        title.to_owned()
-    };
+    let title = column_name(title, index);
     let state = match sorted {
         _ if !sorts => ", cannot sort",
         Some((column, Direction::Ascending)) if column == index => ", sorted ascending",

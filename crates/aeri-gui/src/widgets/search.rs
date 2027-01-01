@@ -9,8 +9,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use crate::browse::{Browse, Part, saved_query};
@@ -27,6 +27,15 @@ struct Failure {
 }
 
 impl Failure {
+    /// What a screen reader calls it; a sighted user reads the part underlined, in red.
+    fn spoken(&self) -> String {
+        if self.bad.is_empty() {
+            format!("Search error: {}", self.message)
+        } else {
+            format!("Search error at `{}`: {}", self.bad, self.message)
+        }
+    }
+
     fn of(text: &str, error: &ParseError) -> Self {
         let Range { start, end } = error.span.clone();
         Self {
@@ -150,6 +159,9 @@ impl Render for Search {
             .when_some(self.failure.as_ref(), |column, failure| {
                 column.child(
                     div()
+                        .id("search-error")
+                        .role(Role::Alert)
+                        .aria_label(failure.spoken())
                         .flex()
                         .gap(tokens::SPACE_2)
                         .text_size(tokens::TEXT_SMALL)

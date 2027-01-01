@@ -2,12 +2,19 @@ use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use aeri_layout::Axis;
+use aeri_layout::{Axis, DEFAULT_LAYOUT};
+use aeri_script::Fallbacks;
+use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::{AppContext as _, Empty, Entity, TestAppContext, VisualTestContext, WindowOptions};
 
 use super::{Extent, Shell, shown_page};
-use crate::load::BuiltNode;
-use crate::testing::{bind_default_keys, browse_rig, opened, redraw, tap};
+use crate::commands::Command;
+use crate::load::{BuiltNode, load};
+use crate::testing::{
+    Rig, bind_default_keys, browse_rig, catalog, opened, playing, redraw, reported_focus,
+    rig_with_library, seed, tab_round, tap, tree,
+};
+use crate::widgets::REGISTRY;
 
 fn weights(values: &[u32]) -> Vec<NonZeroU32> {
     values
@@ -105,4 +112,85 @@ fn space_picks_the_focused_tab_and_does_not_pause(app: &TestAppContext) {
         Some(1)
     );
     assert_eq!(rig.sent(), []);
+}
+
+/// The window as aeri first opens it, with the row of menus Linux has, and a track playing so
+/// that the seekbar can be used.
+fn default_window<'a>(app: &'a TestAppContext, rig: &Rig) -> &'a mut VisualTestContext {
+    let loaded = load(DEFAULT_LAYOUT, REGISTRY, &Fallbacks::default()).expect("the layout loads");
+    let models = rig.models.clone();
+    let window = opened(app, WindowOptions::default(), move |window, cx| {
+        let row = AppMenuBar::new(cx);
+        let root = loaded.root.build(&models, window, cx);
+        cx.new(|cx| Shell::new(root, WINDOW, window, cx).with_menu_row(Some(row)))
+    });
+    let cx = VisualTestContext::from_window(window, app).into_mut();
+    cx.run_until_parked();
+    redraw(cx);
+    cx
+}
+
+#[gpui_kit::test]
+fn tab_goes_through_the_whole_window_and_space_presses_what_it_stops_at(app: &TestAppContext) {
+    let rig = rig_with_library(app, seed().state, playing(10, 60), catalog());
+    bind_default_keys(app);
+    let models = rig.models.clone();
+    app.update(|cx| {
+        crate::menu::install(|_| {}, cx);
+        crate::keys::handle(&models, cx);
+    });
+
+    let stops = tab_round(default_window(app, &rig));
+
+    for (role, name) in &stops {
+        assert!(!role.is_empty() && !name.is_empty(), "{stops:#?}");
+    }
+    let walked: Vec<String> = stops
+        .iter()
+        .map(|(role, name)| format!("{role} {name}"))
+        .collect();
+    assert_eq!(
+        walked,
+        [
+            "Button aeri",
+            "Tab Library",
+            "TreeItem Cher, 3 tracks",
+            "TextInput Search the library",
+            "Tab list, plays next",
+            "Button Add playlist",
+            "ColumnHeader #",
+            "Row 1, c",
+            "Button Previous",
+            "Button Pause",
+            "Button Stop",
+            "Button Next",
+            "Button In order",
+            "Button ReplayGain: Album",
+            "Slider Position",
+            "Slider Volume",
+        ]
+    );
+
+    for (at, (role, name)) in stops.iter().enumerate() {
+        if !matches!(role.as_str(), "Button" | "Tab" | "MenuItem") {
+            continue;
+        }
+        let cx = default_window(app, &rig);
+        for _ in 0..=at {
+            cx.simulate_keystrokes("tab");
+            redraw(cx);
+        }
+        assert_eq!(reported_focus(&tree(cx))["label"], name.as_str());
+        let before = rig.sent().len();
+
+        tap(cx, "space");
+
+        let pauses = rig.sent()[before..]
+            .iter()
+            .filter(|command| matches!(command, Command::TogglePause))
+            .count();
+        // Pressing the pause button pauses, and so does Space in the playlist tabs, a list.
+        let expected = matches!(name.as_str(), "Pause" | "list, plays next");
+        assert_eq!(pauses, usize::from(expected), "{role} {name}");
+    }
 }

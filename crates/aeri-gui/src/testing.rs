@@ -724,6 +724,39 @@ pub(crate) fn reported_focus(tree: &Value) -> &Value {
     &tree["nodes"][id]["aria"]
 }
 
+/// What a screen reader calls each node with `role`: its label, or for a `Label`, its value.
+pub(crate) fn names(tree: &Value, role: &str) -> Vec<String> {
+    let mut names: Vec<String> = of_role(tree, role)
+        .into_iter()
+        .map(|aria| name_of(aria).to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn name_of(aria: &Value) -> &str {
+    let named = aria["label"].as_str().or_else(|| aria["value"].as_str());
+    named.unwrap_or_default()
+}
+
+/// The value, minimum and maximum the window's one slider says it has.
+pub(crate) fn slider_value(cx: &mut VisualTestContext) -> (f64, f64, f64) {
+    let tree = tree(cx);
+    let &[slider] = of_role(&tree, "Slider").as_slice() else {
+        panic!("one slider in {tree:#}");
+    };
+    let fact = |name: &str| {
+        slider[name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("no {name} in {slider:#}"))
+    };
+    (
+        fact("numeric_value"),
+        fact("min_numeric_value"),
+        fact("max_numeric_value"),
+    )
+}
+
 /// Presses Tab until the focus is back where the first press put it, and gives the role and name
 /// of everything it stopped at on the way.
 pub(crate) fn tab_round(cx: &mut VisualTestContext) -> Vec<(String, String)> {

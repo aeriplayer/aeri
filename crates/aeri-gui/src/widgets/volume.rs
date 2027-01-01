@@ -4,6 +4,7 @@
 use aeri_core::Volume;
 use aeri_player::{PlayerState, VOLUME_STEP_DB};
 use aeri_script::Fallbacks;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window,
@@ -60,9 +61,10 @@ impl Widget for VolumeSlider {
     }
 }
 
-/// `volume` as a position on the slider; silence is at the bottom.
+/// `volume` as a position on the slider; silence is at the bottom. It is in whole decibels, as
+/// the readout is, since the position is what a screen reader reads.
 fn to_db(volume: Volume) -> f32 {
-    volume.db().max(FLOOR_DB)
+    volume.db().max(FLOOR_DB).round_ties_even()
 }
 
 /// The volume at a slider position; the bottom is silence.
@@ -119,8 +121,17 @@ impl Render for VolumeSlider {
             .items_center()
             .gap(tokens::SPACE_3)
             .px(tokens::SPACE_2)
-            .child(div().flex_1().child(Slider::new(&self.slider)))
-            .child(div().w(px(56.0)).text_right().child(text))
+            .child(
+                div()
+                    .flex_1()
+                    .child(Slider::new(&self.slider).accessibility_label("Volume")),
+            )
+            .child(
+                div()
+                    .w(px(56.0))
+                    .text_right()
+                    .child(Label::new(text).id("volume-readout")),
+            )
     }
 }
 
