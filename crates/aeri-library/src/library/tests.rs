@@ -552,8 +552,9 @@ fn closing_during_an_add_reads_no_further_file_and_stores_none() {
     );
 }
 
-#[test]
-fn a_file_trashed_after_an_add_read_it_gets_a_track_marked_missing() {
+/// Adds a file that aeri trashes once the add has read it, and that is put back before the add
+/// stores it when `put_back`. Returns the added track's source, its path, and the tracks present.
+fn add_and_trash(put_back: bool) -> (Source, PathBuf, usize) {
     let world = crate::testing::World::new();
     let path = world.put("id3v24-multi-artist.mp3", "a.mp3");
     let held = crate::testing::Held::at_first_read(&world.music());
@@ -582,14 +583,32 @@ fn a_file_trashed_after_an_add_read_it_gets_a_track_marked_missing() {
         )
         .expect("the writer is running");
     stored.blocking_recv().expect("the writer answers");
+    if put_back {
+        world.put("id3v24-multi-artist.mp3", "a.mp3");
+    }
     drop(held);
     let tracks = runtime
         .block_on(running)
         .expect("joined")
         .expect("it resolves");
 
-    assert_eq!(tracks[0].source, Source::File(path));
-    assert_eq!(world.snapshot().len(), 0);
+    (tracks[0].source.clone(), path, world.snapshot().len())
+}
+
+#[test]
+fn a_file_trashed_after_an_add_read_it_gets_a_track_marked_missing() {
+    let (source, path, present) = add_and_trash(false);
+
+    assert_eq!(source, Source::File(path));
+    assert_eq!(present, 0);
+}
+
+#[test]
+fn a_file_put_back_from_the_trash_before_an_add_stores_it_is_there() {
+    let (source, path, present) = add_and_trash(true);
+
+    assert_eq!(source, Source::File(path));
+    assert_eq!(present, 1);
 }
 
 #[test]
