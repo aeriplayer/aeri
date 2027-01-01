@@ -169,7 +169,7 @@ fn open_shell(ready: Ready, asked: Opened, urls: UnboundedReceiver<Vec<String>>,
     settings_window::install(&models, cx);
     menu::install(App::quit, cx);
     models.commands.release_on_quit(cx);
-    // Quits as Quit does not: a signal waits for no write.
+    // Quits as Quit does not: a signal waits for no report of a write of tags.
     if let Err(error) = signals::follow(App::quit, cx) {
         tracing::warn!("a signal ends aeri without a proper quit: {error}");
     }
