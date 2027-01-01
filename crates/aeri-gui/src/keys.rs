@@ -13,6 +13,7 @@ use crate::actions::{
 };
 use crate::commands::Command;
 use crate::models::{Models, Request, Requests};
+use crate::tag_editor;
 use crate::widgets::list;
 use crate::widgets::playlist;
 use crate::widgets::track_rows::{self, CONTEXT as PLAYLIST_CONTEXT};
@@ -109,7 +110,8 @@ pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, Bin
 }
 
 /// Binds `keymap`'s keys and the built-in keys of lists and column titles, has Space pick the
-/// item of a menu as Enter does, and gives a dialog each press of Enter and Escape only once.
+/// item of a menu as Enter does and Tab leave the tag editor's text areas, and gives a dialog
+/// each press of Enter and Escape only once.
 pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     let (own, others): (Vec<_>, Vec<_>) = keymap
         .bindings
@@ -129,6 +131,7 @@ pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
         Confirm { secondary: false },
         Some(MENU_CONTEXT),
     )]);
+    cx.bind_keys(tag_editor::bindings());
     dialog::install(cx);
     Ok(())
 }

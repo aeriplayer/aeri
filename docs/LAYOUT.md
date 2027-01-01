@@ -160,6 +160,8 @@ The playlist view and the queue are each one Tab stop with a current row, which 
 
 **Which key wins.** A key bound to `playlist` wins over a built-in one, and a built-in one wins over the same key bound to `global`.
 
+The rows of the write preview are a list too. The arrows, Home, End, Page Up and Page Down move in it, the whole text of the current row is shown below, and Enter writes nothing: it accepts the preview only before the focus has moved. In the tag editor, Tab and Shift-Tab leave a text box.
+
 `open-settings` and `quit` are also in the menu bar, which is the system's on macOS and a row above the layout on Linux, whatever the layout holds. A `keys.toml` written before these actions existed does not bind them: add the bindings, or use the menu.
 
 A `keys.toml` written before `move-selected-up` and `move-selected-down` existed does not move rows by key until you add:

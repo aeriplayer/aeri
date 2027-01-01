@@ -354,11 +354,8 @@ impl ListView for Filter {
         }
     }
 
-    /// A right click chooses nothing.
-    fn context_row(&mut self, _: usize) {}
-
-    fn menu(&self, cx: &Context<Self>) -> RowMenu {
-        self.menu_of(self.value_at(self.current_row()), cx).1
+    fn menu(&self, cx: &Context<Self>) -> Option<RowMenu> {
+        Some(self.menu_of(self.value_at(self.current_row()), cx).1)
     }
 }
 

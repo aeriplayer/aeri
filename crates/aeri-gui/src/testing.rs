@@ -18,20 +18,20 @@ use aeri_player::{
     PlaylistId, Queued, Seek, Settings, SettingsState, Snapshot, TagEdits, TagSelection,
 };
 use aeri_script::Fallbacks;
+use serde_json::Value;
 
 use crate::browse::Browse;
 use crate::commands::{Command, Commands, Made};
 use crate::models::{Models, Requests, Viewed};
 use crate::moved::{Moved, Sources};
 use crate::tokens;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Empty, Entity, ExternalPaths, FileDropEvent,
     InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowOptions,
-    open_window,
+    MouseUpEvent, Pixels, Point, Render, Role, TestAppContext, VisualTestContext, Window,
+    WindowOptions, open_window,
 };
-use serde_json::Value;
 
 /// The format a widget test's settings give moved files.
 pub(crate) const FILES_FORMAT: &str = "{album}/{title}";
@@ -432,44 +432,12 @@ pub(crate) fn keys(cx: &mut VisualTestContext, strokes: &str) {
     }
 }
 
-/// The accessibility tree of the window's last frame.
-pub(crate) fn tree(cx: &mut VisualTestContext) -> Value {
-    cx.simulate_accessibility_activation();
-    redraw(cx);
-    cx.update(|window, _| window.refresh());
-    redraw(cx);
-    let json = cx
-        .update(|window, _| window.debug_a11y_tree_json())
-        .expect("a tree");
-    serde_json::from_str(&json).expect("the tree is JSON")
-}
-
-/// The accessibility facts of every node with `role`.
-pub(crate) fn of_role<'a>(tree: &'a Value, role: &str) -> Vec<&'a Value> {
-    tree["nodes"]
-        .as_object()
-        .expect("nodes")
-        .values()
-        .map(|node| &node["aria"])
-        .filter(|aria| aria["role"] == role)
-        .collect()
-}
-
 /// The facts of the row called `name`.
 pub(crate) fn row_named<'a>(tree: &'a Value, name: &str) -> &'a Value {
     of_role(tree, "Row")
         .into_iter()
         .find(|aria| aria["label"] == name)
         .unwrap_or_else(|| panic!("no row called {name:?} in {tree:#}"))
-}
-
-/// The facts of the node a screen reader is told has the focus.
-pub(crate) fn reported_focus(tree: &Value) -> &Value {
-    let id = tree["active_descendant_focus"]
-        .as_str()
-        .or_else(|| tree["gpui_focus"].as_str())
-        .expect("something has the focus");
-    &tree["nodes"][id]["aria"]
 }
 
 /// A state with the playlists `list`, one filled by a query, and `other`, in that tab order, and
@@ -732,15 +700,71 @@ pub(crate) fn click_id(cx: &mut VisualTestContext, id: &'static str) {
     redraw(cx);
 }
 
-/// Every text drawn and visible.
+/// The accessibility tree of the window's last frame.
+pub(crate) fn tree(cx: &mut VisualTestContext) -> Value {
+    cx.simulate_accessibility_activation();
+    redraw(cx);
+    cx.update(|window, _| window.refresh());
+    redraw(cx);
+    let json = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("a tree");
+    serde_json::from_str(&json).expect("the tree is JSON")
+}
+
+/// The accessibility facts of every node with `role`.
+pub(crate) fn of_role<'a>(tree: &'a Value, role: &str) -> Vec<&'a Value> {
+    tree["nodes"]
+        .as_object()
+        .expect("nodes")
+        .values()
+        .map(|node| &node["aria"])
+        .filter(|aria| aria["role"] == role)
+        .collect()
+}
+
+/// The facts of the node a screen reader is told has the focus.
+pub(crate) fn reported_focus(tree: &Value) -> &Value {
+    let id = tree["active_descendant_focus"]
+        .as_str()
+        .or_else(|| tree["gpui_focus"].as_str())
+        .expect("something has the focus");
+    &tree["nodes"][id]["aria"]
+}
+
+/// Presses Tab until the focus is back where the first press put it, and gives the role and name
+/// of everything it stopped at on the way.
+pub(crate) fn tab_round(cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    let mut stops = Vec::new();
+    for _ in 0..40 {
+        cx.simulate_keystrokes("tab");
+        redraw(cx);
+        let tree = tree(cx);
+        let focused = reported_focus(&tree);
+        let fact = |name: &str| focused[name].as_str().unwrap_or_default().to_owned();
+        let stop = (fact("role"), fact("label"));
+        if stops.first() == Some(&stop) {
+            return stops;
+        }
+        stops.push(stop);
+    }
+    panic!("Tab never comes back round: {stops:?}");
+}
+
+/// The name of each open dialog, which is its title, then every text drawn and visible.
 pub(crate) fn labels(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        let dialogs = window.find_all_by_role(Role::Dialog);
+        let titles = dialogs
+            .iter()
+            .filter_map(|dialog| dialog.label().map(str::to_owned));
+        let texts = gpui_kit::base::test_support::texts(window);
+        let texts = texts
             .iter()
             .filter(|text| text.visible())
-            .map(|text| text.text().to_owned())
-            .collect()
+            .map(|text| text.text().to_owned());
+        titles.chain(texts).collect()
     })
 }
 

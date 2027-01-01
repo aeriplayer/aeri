@@ -26,13 +26,16 @@ use gpui_kit::{
     App, AppContext as _, Context, Div, Empty, Entity, EventEmitter, FocusHandle, Global,
     InteractiveElement as _, IntoElement, ListAlignment, ListSizingBehavior, ListState,
     ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Task, WeakEntity, Window, div, list, prelude::FluentBuilder as _, px,
+    Styled as _, Task, TestSupportExt as _, WeakEntity, Window, div, list,
+    prelude::FluentBuilder as _, px,
 };
 
+use crate::actions::{SelectNext, SelectPrevious};
 use crate::commands::{Answer, Commands};
 use crate::presentation::job_text;
 use crate::startup::chain;
 use crate::tokens;
+use crate::widgets::list::{self as rows_list, ListView, RowFacts};
 
 const WIDTH: Pixels = px(760.0);
 const TOOLTIP_WIDTH: Pixels = px(480.0);
@@ -123,7 +126,8 @@ pub(crate) fn open(
         let writing = state.writing();
         dialog
             .w(WIDTH)
-            .title(Label::new(title))
+            // Plain text, which is what names the dialog to a screen reader.
+            .title(title)
             .child(shown.clone())
             .footer(footer(&shown, cx))
             .overlay_closable(!writing)
@@ -280,6 +284,10 @@ pub(crate) struct Preview {
     rows: Vec<Row>,
     /// Holds the height of each row, so it is told whenever `rows` changes.
     list: ListState,
+    /// The keyboard focus of the rows, which is not `focus`: Enter on a row writes nothing.
+    rows_focus: rows_list::ListState,
+    /// The row the keys move from.
+    current: usize,
     /// Has the focus while no button does: when the dialog opens, and when the button that had it
     /// goes. Enter accepts only from here.
     focus: FocusHandle,
@@ -288,6 +296,7 @@ pub(crate) struct Preview {
 }
 
 /// One row of the list: a line, but for a note, which wraps.
+#[derive(PartialEq, Eq)]
 enum Row {
     File(SharedString),
     /// Where the file above moves to.
@@ -302,11 +311,113 @@ enum Row {
     Note(Tone, SharedString),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
     Plain,
     Warning,
     Error,
+}
+
+impl Row {
+    /// What a screen reader calls the row. It says in words what the row shows by an arrow or a
+    /// color.
+    fn name(&self) -> SharedString {
+        match self {
+            Self::File(path) => path.clone(),
+            Self::To(to) => format!("To {to}").into(),
+            Self::Field {
+                name,
+                before,
+                after,
+            } => {
+                let (before, after) = (or_none(before.as_ref()), or_none(after.as_ref()));
+                format!("{name}: before {before}, after {after}").into()
+            }
+            Self::Note(Tone::Plain, note) => note.clone(),
+            Self::Note(Tone::Warning, note) => format!("Warning: {note}").into(),
+            Self::Note(Tone::Error, note) => format!("Error: {note}").into(),
+        }
+    }
+
+    /// All the row shows, none of it cut off.
+    fn whole(&self) -> SharedString {
+        match self {
+            Self::File(path) => path.clone(),
+            Self::To(to) => format!("→ {to}").into(),
+            Self::Field {
+                name,
+                before,
+                after,
+            } => format!("{name}: {}", change_text(before.as_ref(), after.as_ref())).into(),
+            Self::Note(_, note) => note.clone(),
+        }
+    }
+}
+
+fn or_none(value: Option<&SharedString>) -> &str {
+    value.map_or(NONE, SharedString::as_str)
+}
+
+fn change_text(before: Option<&SharedString>, after: Option<&SharedString>) -> String {
+    format!("{} → {}", or_none(before), or_none(after))
+}
+
+/// Where the row at `at` of `was` is in `now`, which is `was` with rows put between.
+fn moved_to(was: &[Row], now: &[Row], at: usize) -> usize {
+    let mut rest = now.iter().enumerate();
+    was.iter()
+        .take(at + 1)
+        .map_while(|row| rest.find(|(_, other)| *other == row))
+        .last()
+        .map_or(0, |(found, _)| found)
+}
+
+impl ListView for Preview {
+    fn list(&self) -> &rows_list::ListState {
+        &self.rows_focus
+    }
+
+    fn list_mut(&mut self) -> &mut rows_list::ListState {
+        &mut self.rows_focus
+    }
+
+    fn sync(&mut self, _: &App) {}
+
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn current(&self) -> Option<usize> {
+        (!self.rows.is_empty()).then_some(self.current)
+    }
+
+    fn go_to(&mut self, position: usize, cx: &mut Context<Self>) {
+        self.current = position;
+        self.reveal(position);
+        cx.notify();
+    }
+
+    fn reveal(&self, position: usize) {
+        self.list.scroll_to_reveal_item(position);
+    }
+
+    /// A page is the rows wholly in view, which differ in height.
+    fn page_from(&self, from: usize, forward: bool) -> usize {
+        let bottom = self.list.viewport_bounds().bottom();
+        let top = self.list.logical_scroll_top().item_ix;
+        let page = (top..self.rows.len())
+            .take_while(|&row| {
+                let bounds = self.list.bounds_for_item(row);
+                bounds.is_some_and(|bounds| bounds.bottom() <= bottom)
+            })
+            .count()
+            .max(1);
+        if forward {
+            from + page
+        } else {
+            from.saturating_sub(page)
+        }
+    }
 }
 
 impl EventEmitter<Written> for Preview {}
@@ -323,6 +434,8 @@ impl Preview {
         let rows = change_rows(&changes, &[]);
         Self {
             list: ListState::new(rows.len(), ListAlignment::Top, OVERDRAW),
+            rows_focus: rows_list::ListState::new(cx),
+            current: 0,
             rows,
             action: Action::Write,
             changes,
@@ -415,6 +528,7 @@ impl Preview {
     fn show(&mut self, rows: Vec<Row>) {
         self.list.reset(rows.len());
         self.rows = rows;
+        self.current = 0;
     }
 
     fn writing(&self) -> bool {
@@ -442,7 +556,10 @@ impl Preview {
             Ok(report) => {
                 // The same files with notes between them: the user may be reading down the list.
                 let top = self.list.logical_scroll_top();
-                self.show(rows(&self.unplaced, &self.changes, &report.files));
+                let checked = rows(&self.unplaced, &self.changes, &report.files);
+                let current = moved_to(&self.rows, &checked, self.current);
+                self.show(checked);
+                self.current = current;
                 self.list.scroll_to(top);
                 self.stage = Stage::Checked(report);
             }
@@ -455,6 +572,7 @@ impl Preview {
         let error = Row::Note(Tone::Error, one_line(&chain(error)).into());
         self.rows.insert(0, error);
         self.list.splice(0..0, 1);
+        self.current = 0;
         self.stage = Stage::Failed;
     }
 
@@ -493,6 +611,35 @@ impl Preview {
         }
         cx.notify();
     }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(current) = self.current() {
+            self.go_to(current.saturating_sub(1), cx);
+        }
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(current) = self.current() {
+            self.go_to((current + 1).min(self.rows.len() - 1), cx);
+        }
+    }
+
+    /// The row at `index` of the list, which a click makes current.
+    fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> gpui_kit::AnyElement {
+        let Some(row) = self.rows.get(index) else {
+            return Empty.into_any_element();
+        };
+        let line = row_view(index, row, cx)
+            .on_click(cx.listener(move |preview, _, _, cx| preview.go_to(index, cx)));
+        let facts = RowFacts {
+            name: row.name(),
+            position: index,
+            selected: false,
+        };
+        rows_list::row(line, self, facts, window, cx)
+            .test_support()
+            .into_any_element()
+    }
 }
 
 fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
@@ -505,7 +652,7 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
     match row {
         Row::File(path) => line.child(text("path", path.clone()).text_ellipsis_start()),
         // Cut at the start like a path, so that the file name stays. The arrow is no part of it.
-        Row::To(to) => with_tooltip(line, format!("→ {to}").into())
+        Row::To(to) => with_tooltip(line, row.whole())
             .pl(tokens::SPACE_2)
             .child(div().flex_none().child(Label::new("→").text_color(muted)))
             .child(text("to", to.clone()).text_ellipsis_start()),
@@ -521,9 +668,7 @@ fn row_view(index: usize, row: &Row, cx: &App) -> Stateful<Div> {
                     None => cell.child(text(id, NONE).text_color(muted)),
                 }
             };
-            let whole = |value: &Option<SharedString>| value.clone().unwrap_or_else(|| NONE.into());
-            let both = format!("{} → {}", whole(before), whole(after));
-            with_tooltip(line, both.into())
+            with_tooltip(line, change_text(before.as_ref(), after.as_ref()).into())
                 .pl(tokens::SPACE_2)
                 .child(
                     div()
@@ -562,19 +707,47 @@ pub(crate) fn with_tooltip(line: Stateful<Div>, whole: SharedString) -> Stateful
     })
 }
 
+/// The current row of a list, with all of its text: what the tooltip shows the pointer.
+pub(crate) fn whole_row(whole: SharedString, cx: &App) -> Div {
+    div()
+        .w_full()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .pt(tokens::SPACE_2)
+        .child(
+            div()
+                .max_w(NOTE_WIDTH)
+                .min_w_0()
+                .child(Label::new(whole).id("whole-row")),
+        )
+}
+
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview = cx.entity();
-        let list = list(self.list.clone(), move |index, _, cx| {
-            let row = preview.read(cx).rows.get(index);
-            row.map_or_else(
-                || Empty.into_any_element(),
-                |row| row_view(index, row, cx).into_any_element(),
-            )
+        let rows = list(self.list.clone(), move |index, window, cx| {
+            preview.update(cx, |preview, cx| preview.row(index, window, cx))
         })
         .with_sizing_behavior(ListSizingBehavior::Infer)
         .max_h(window.viewport_size().height * LIST_HEIGHT);
-        div().track_focus(&self.focus).child(list)
+        let rows = div()
+            .id("preview-rows")
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_next))
+            .child(rows);
+        let rows = rows_list::keyed(rows, self, "Preview", "Changes".into(), (window, cx));
+        let whole = self
+            .current()
+            .filter(|_| self.rows_focus.focus_handle().is_focused(window))
+            .and_then(|current| self.rows.get(current))
+            .map(|row| whole_row(row.whole(), cx));
+        div()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_2)
+            .child(rows)
+            .children(whole)
     }
 }
 
