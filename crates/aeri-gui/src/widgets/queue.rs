@@ -15,9 +15,9 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, ScrollStrategy, Stateful, Styled as _, UniformListScrollHandle, Window, div,
-    uniform_list,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    ScrollStrategy, StatefulInteractiveElement, Styled as _, TestSupportExt as _,
+    UniformListScrollHandle, Window, div, uniform_list,
 };
 use serde::Deserialize;
 
@@ -176,7 +176,11 @@ impl QueueView {
 
     /// `row` as a place where dragged tracks can be dropped, as [`dropped`](Self::dropped)
     /// says.
-    fn drop_zone(row: Stateful<Div>, onto: Option<QueueId>, cx: &Context<Self>) -> Stateful<Div> {
+    fn drop_zone<E: StatefulInteractiveElement>(
+        row: E,
+        onto: Option<QueueId>,
+        cx: &Context<Self>,
+    ) -> E {
         row.drag_over::<DraggedTracks>(|style, _, _, cx| {
             style.border_t_2().border_color(cx.theme().primary)
         })
@@ -194,7 +198,11 @@ impl QueueView {
         range
             .map(|position| {
                 let Some(queued) = self.shown.get(position).cloned() else {
-                    let row = div().id("queue-end").w_full().h(tokens::ROW_HEIGHT);
+                    let row = div()
+                        .id("queue-end")
+                        .w_full()
+                        .h(tokens::ROW_HEIGHT)
+                        .test_support();
                     return Self::drop_zone(row, None, cx).into_any_element();
                 };
                 self.queued_row(position, &queued, (window, cx))

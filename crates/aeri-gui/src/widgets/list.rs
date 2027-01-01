@@ -255,7 +255,7 @@ fn current_mark<V: ListView>(cx: &Context<V>) -> impl IntoElement + use<V> {
                 .unwrap_or(false);
             if opening {
                 window.defer(cx, move |window, cx| {
-                    let at = point(bounds.left(), bounds.bottom() - px(1.0));
+                    let at = point(bounds.left(), bounds.bottom());
                     view.update(cx, |this, cx| open_menu(this, at, window, cx))
                         .ok();
                 });

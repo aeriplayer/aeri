@@ -6,6 +6,7 @@ use std::time::Duration;
 use aeri_core::PlaybackState;
 use aeri_player::{PlayerState, PlaylistId, QueueId, Queued, Seek};
 use aeri_script::Fallbacks;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
     WindowOptions, point, px,
@@ -288,6 +289,18 @@ fn enter_plays_the_current_row_when_nothing_is_selected(app: &mut TestAppContext
     cx.simulate_keystrokes("enter");
 
     assert_eq!(harness.sent(), [Command::PlayQueued { place: next }]);
+}
+
+#[gpui_kit::test]
+fn an_empty_row_follows_the_last_to_drop_on(app: &mut TestAppContext) {
+    let (_, cx) = harness(app, queued(), "");
+
+    let top = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("queue-end").bounds().top()
+    });
+
+    assert_eq!(top, px(ROW * 4.0), "under the titles and three rows");
 }
 
 #[gpui_kit::test]
