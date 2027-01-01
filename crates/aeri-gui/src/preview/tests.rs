@@ -15,7 +15,8 @@ use aeri_player::{
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    AppContext as _, Bounds, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, px,
 };
 
 use crate::actions::Quit;
@@ -489,7 +490,7 @@ fn a_file_with_an_error_blocks_accepting_and_shows_why(app: &TestAppContext) {
 }
 
 /// Where the first text containing `part` is drawn.
-fn drawn_bounds(cx: &mut VisualTestContext, part: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+fn drawn_bounds(cx: &mut VisualTestContext, part: &str) -> Bounds<Pixels> {
     cx.update(|window, cx| {
         window.render_frame(cx);
         gpui_kit::base::test_support::texts(window)
@@ -564,7 +565,7 @@ fn the_list_stays_where_it_was_scrolled_to_when_the_check_answers(app: &TestAppC
     let preview = cx.update(|window, cx| super::open(many, &commands, &jobs, window, cx));
     redraw(cx);
     preview.update(cx, |preview, cx| {
-        preview.list.scroll_by(gpui_kit::px(500.0));
+        preview.list.scroll_by(px(500.0));
         cx.notify();
     });
     redraw(cx);
@@ -739,7 +740,7 @@ fn nothing_closes_the_dialog_or_sends_a_command_while_writing(app: &TestAppConte
     key(cx, "space");
     key(cx, "enter");
     click_id(cx, "cancel-preview");
-    click(cx, gpui_kit::point(gpui_kit::px(5.0), gpui_kit::px(300.0)));
+    click(cx, gpui_kit::point(px(5.0), px(300.0)));
     redraw(cx);
 
     assert!(dialog_is_open(cx));
@@ -1080,7 +1081,7 @@ fn the_counts_agree_with_their_nouns() {
 
 /// Where the pointer goes to click beside the dialog.
 fn beside(cx: &mut VisualTestContext) {
-    click(cx, gpui_kit::point(gpui_kit::px(5.0), gpui_kit::px(300.0)));
+    click(cx, gpui_kit::point(px(5.0), px(300.0)));
     redraw(cx);
 }
 
@@ -1161,7 +1162,7 @@ fn resting_the_pointer_on_a_field_shows_both_values_whole(app: &TestAppContext) 
             .map(gpui_kit::base::test_support::TextSnapshot::bounds)
     });
     let bounds = bounds.expect("the tooltip shows the whole change");
-    assert!(bounds.size.width <= gpui_kit::px(480.0), "{bounds:?}");
+    assert!(bounds.size.width <= px(480.0), "{bounds:?}");
 }
 
 #[gpui_kit::test]
@@ -1552,7 +1553,7 @@ fn coming_back_to_the_rows_by_tab_shows_the_current_one(app: &TestAppContext) {
         });
         cx.simulate_event(ScrollEvent {
             position: at,
-            delta: ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(100_000.0))),
+            delta: ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(100_000.0))),
             ..ScrollEvent::default()
         });
         redraw(cx);
@@ -1703,4 +1704,66 @@ fn a_row_has_no_menu(app: &TestAppContext) {
     assert_eq!(heard(cx), "/m/a.flac");
     key(cx, "down");
     assert_eq!(heard(cx), "TITLE: before One, after 1");
+}
+
+/// Where the element called `id` is drawn.
+fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+}
+
+#[gpui_kit::test]
+fn the_end_of_a_text_taller_than_the_window_is_reached_with_keys(app: &TestAppContext) {
+    let lyrics = (0..400)
+        .map(|at| format!("line {at} of the song"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let song = changes([change("/m/a.flac", &[], &[("LYRICS", &lyrics)])]);
+    let (_calls, cx) = harness(app, song, Answers::default());
+    key(cx, "tab");
+    key(cx, "down");
+    let start = bounds(cx, "whole-row");
+    let accept = bounds(cx, "accept-preview");
+    let height = cx.update(|window, _| window.viewport_size().height);
+    assert!(start.size.height > height, "{start:?}");
+    assert!(accept.bottom() <= height, "the buttons stay in view");
+
+    for _ in 0..100 {
+        key(cx, "shift-pagedown");
+    }
+
+    let end = bounds(cx, "whole-row");
+    assert!(end.bottom() <= accept.top(), "{end:?} {accept:?}");
+    assert_eq!(bounds(cx, "accept-preview"), accept);
+    let row = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(("preview-row", 1_usize)).bounds()
+    });
+    assert!(
+        row.bottom() < accept.top() && row.top() > px(0.0),
+        "{row:?}"
+    );
+    for _ in 0..100 {
+        key(cx, "shift-pageup");
+    }
+    assert_eq!(bounds(cx, "whole-row"), start);
+}
+
+#[gpui_kit::test]
+fn another_row_shows_its_text_from_the_start(app: &TestAppContext) {
+    let lyrics = "la ".repeat(4_000);
+    let song = changes([change("/m/a.flac", &[], &[("LYRICS", &lyrics)])]);
+    let (_calls, cx) = harness(app, song, Answers::default());
+    key(cx, "tab");
+    key(cx, "down");
+    let start = bounds(cx, "whole-row");
+
+    key(cx, "shift-pagedown");
+    assert!(bounds(cx, "whole-row").top() < start.top());
+    key(cx, "up");
+    key(cx, "down");
+
+    assert_eq!(bounds(cx, "whole-row"), start);
 }

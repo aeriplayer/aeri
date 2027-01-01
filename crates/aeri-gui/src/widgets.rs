@@ -25,6 +25,7 @@ pub(crate) mod text;
 pub(crate) mod track_rows;
 pub(crate) mod transport;
 mod volume;
+pub(crate) mod whole_row;
 
 /// Has Space and Enter press `control` while it has the focus, whatever `keys.toml` binds them
 /// to in `global`. Every button and tab bar outside a dialog goes in one; a dialog has no
