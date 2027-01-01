@@ -123,6 +123,15 @@ impl Selection {
         Some(to)
     }
 
+    /// Moves the focus from the [current](Self::current) entry by `delta` among `len`, stopping
+    /// at the ends, and leaves what is selected, and where a range starts, as they are. Returns
+    /// the new focus, or `None` when there are no entries.
+    pub fn move_focus(&mut self, delta: isize, len: usize) -> Option<usize> {
+        let to = self.current(len)?.saturating_add_signed(delta).min(len - 1);
+        self.focus = Some(to);
+        Some(to)
+    }
+
     /// Keeps the selected entries that `map` still places, at the positions it gives them: for
     /// when the playlist has changed under the view.
     pub fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
@@ -154,6 +163,27 @@ impl Selection {
         } else {
             Drop::End
         }
+    }
+
+    /// The drop that moves the selection up by one: before the entry above its first. Separate
+    /// entries gather there, as when they are dragged.
+    #[must_use]
+    pub fn drop_up(&self) -> Drop {
+        let Some(&first) = self.picked.first() else {
+            return Drop::Nothing;
+        };
+        // No entry is past this one, so the drop is never read as the end.
+        self.drop_before(first.saturating_sub(1), usize::MAX)
+    }
+
+    /// The drop that moves the selection down by one among `len`: after the entry below its
+    /// last. Separate entries gather there, as when they are dragged.
+    #[must_use]
+    pub fn drop_down(&self, len: usize) -> Drop {
+        let Some(&last) = self.picked.last() else {
+            return Drop::Nothing;
+        };
+        self.drop_before((last + 2).min(len), len)
     }
 }
 
@@ -398,6 +428,31 @@ mod tests {
     }
 
     #[test]
+    fn moving_the_current_entry_of_no_entries_does_nothing() {
+        let mut selection = Selection::default();
+
+        assert_eq!(selection.move_focus(1, 0), None);
+        assert_eq!(selection.focus(), None);
+    }
+
+    #[test]
+    fn a_shift_arrow_after_moving_the_current_entry_extends_from_where_it_was_picked() {
+        let mut selection = Selection::default();
+        selection.click(1);
+        selection.move_focus(2, 6);
+
+        selection.step(1, true, 6);
+
+        assert_eq!(selected(&selection), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn moving_with_nothing_selected_does_nothing() {
+        assert_eq!(Selection::default().drop_up(), Drop::Nothing);
+        assert_eq!(Selection::default().drop_down(4), Drop::Nothing);
+    }
+
+    #[test]
     fn dropping_with_nothing_selected_does_nothing() {
         assert_eq!(Selection::default().drop_before(1, 4), Drop::Nothing);
     }
@@ -443,7 +498,82 @@ mod tests {
         staying
     }
 
+    /// Any selection among any number of entries, with at least one of them selected.
+    fn some_selected() -> impl Strategy<Value = (usize, Selection)> {
+        (1usize..12).prop_flat_map(|len| {
+            proptest::collection::btree_set(0..len, 1..=len.min(5)).prop_map(move |picked| {
+                let mut selection = Selection::default();
+                for position in picked {
+                    selection.toggle(position);
+                }
+                (len, selection)
+            })
+        })
+    }
+
+    /// The order after the selection is dropped as `drop` says.
+    fn after(selection: &Selection, drop: Drop, len: usize) -> Vec<usize> {
+        match drop {
+            Drop::Nothing => (0..len).collect(),
+            Drop::Before(at) => moved(selection, at, len),
+            Drop::End => moved(selection, len, len),
+        }
+    }
+
+    /// Where the selected entries are in `order`.
+    fn places(selection: &Selection, order: &[usize]) -> Vec<usize> {
+        (0..order.len())
+            .filter(|place| selection.contains(order[*place]))
+            .collect()
+    }
+
     proptest! {
+        #[test]
+        fn moving_up_gathers_the_selection_one_above_its_first(
+            (len, selection) in some_selected(),
+        ) {
+            let picked: Vec<usize> = selection.positions().collect();
+
+            let order = after(&selection, selection.drop_up(), len);
+
+            let now = places(&selection, &order);
+            let first = picked[0].saturating_sub(1);
+            prop_assert_eq!(&now, &(first..first + picked.len()).collect::<Vec<_>>());
+            let kept: Vec<usize> = now.iter().map(|place| order[*place]).collect();
+            prop_assert_eq!(kept, picked);
+        }
+
+        #[test]
+        fn moving_down_gathers_the_selection_one_below_its_last(
+            (len, selection) in some_selected(),
+        ) {
+            let picked: Vec<usize> = selection.positions().collect();
+
+            let order = after(&selection, selection.drop_down(len), len);
+
+            let now = places(&selection, &order);
+            let last = (picked[picked.len() - 1] + 1).min(len - 1);
+            prop_assert_eq!(&now, &(last + 1 - picked.len()..=last).collect::<Vec<_>>());
+            let kept: Vec<usize> = now.iter().map(|place| order[*place]).collect();
+            prop_assert_eq!(kept, picked);
+        }
+
+        #[test]
+        fn moving_the_current_entry_selects_nothing_else(
+            (len, mut selection) in some_selected(),
+            delta in -3isize..4,
+        ) {
+            let picked: Vec<usize> = selection.positions().collect();
+            let from = selection.current(len).expect("there are entries");
+
+            let to = selection.move_focus(delta, len);
+
+            let expected = from.saturating_add_signed(delta).min(len - 1);
+            prop_assert_eq!(to, Some(expected));
+            prop_assert_eq!(selection.current(len), Some(expected));
+            prop_assert_eq!(selection.positions().collect::<Vec<_>>(), picked);
+        }
+
         #[test]
         fn a_drop_does_nothing_exactly_when_the_order_would_not_change(
             len in 1usize..12,

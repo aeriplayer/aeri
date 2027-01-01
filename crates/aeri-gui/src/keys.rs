@@ -15,7 +15,8 @@ use crate::commands::Command;
 use crate::models::{Models, Request, Requests};
 use crate::tag_editor;
 use crate::widgets::list;
-use crate::widgets::track_rows::CONTEXT as PLAYLIST_CONTEXT;
+use crate::widgets::playlist;
+use crate::widgets::track_rows::{self, CONTEXT as PLAYLIST_CONTEXT};
 use crate::widgets::transport::play_command;
 
 mod dialog;
@@ -108,9 +109,9 @@ pub(crate) fn bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, Bin
         .collect()
 }
 
-/// Binds `keymap`'s keys and the built-in keys of lists, has Space pick the item of a menu as
-/// Enter does and Tab leave the tag editor's text areas, and gives a dialog each press of Enter
-/// and Escape only once.
+/// Binds `keymap`'s keys and the built-in keys of lists and column titles, has Space pick the
+/// item of a menu as Enter does and Tab leave the tag editor's text areas, and gives a dialog
+/// each press of Enter and Escape only once.
 pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     let (own, others): (Vec<_>, Vec<_>) = keymap
         .bindings
@@ -121,6 +122,8 @@ pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
     // of bindings that match equally deep, GPUI takes the one bound last.
     cx.bind_keys(others.into_iter().map(|(_, bound)| bound));
     cx.bind_keys(list::bindings());
+    cx.bind_keys(track_rows::bindings());
+    cx.bind_keys(playlist::column_bindings());
     cx.bind_keys(own.into_iter().map(|(_, bound)| bound));
     // The component library binds Enter alone.
     cx.bind_keys([KeyBinding::new(
