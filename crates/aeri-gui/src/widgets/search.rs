@@ -17,7 +17,7 @@ use crate::browse::{Browse, Part, saved_query};
 use crate::commands::{Command, Commands, NEW_AUTOPLAYLIST};
 use crate::models::{Models, Request};
 use crate::tokens;
-use crate::widget::{SettingsError, Widget};
+use crate::widget::{Field, NoSettings, SettingsError, Widget};
 use crate::widgets::control;
 
 /// Why what was typed is not a query, and which part of it.
@@ -57,6 +57,8 @@ impl Widget for Search {
     const ID: &'static str = "search";
     const NAME: &'static str = "Search";
     const DEFAULTS: &'static str = "";
+    const FIELDS: &'static [Field] = &[];
+    type File = NoSettings;
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

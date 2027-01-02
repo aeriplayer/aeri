@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::commands::{Command, Commands};
 use crate::models::Models;
 use crate::tokens;
-use crate::widget::{SettingsError, Widget};
+use crate::widget::{Field, NoSettings, SettingsError, Widget};
 use crate::widgets::control;
 
 pub(crate) struct Transport {
@@ -29,6 +29,8 @@ impl Widget for Transport {
     const ID: &'static str = "transport";
     const NAME: &'static str = "Transport";
     const DEFAULTS: &'static str = "";
+    const FIELDS: &'static [Field] = &[];
+    type File = NoSettings;
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

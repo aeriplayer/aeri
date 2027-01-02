@@ -228,6 +228,33 @@ pub fn replace(file: &mut Table, place: &[usize], new: Table) -> Edit {
     }
 }
 
+/// Gives the widget `id` at `place` the settings `settings`. Nothing changes when another widget
+/// is there, or when it has these settings already.
+pub fn configure(file: &mut Table, place: &[usize], id: &str, settings: Table) -> Edit {
+    let Some(node) = node_mut(file, place)
+        .and_then(Value::as_table_mut)
+        .filter(|node| node.get("widget").and_then(Value::as_str) == Some(id))
+    else {
+        return Edit::default();
+    };
+    let same = node.get("settings").map_or(settings.is_empty(), |held| {
+        held.as_table() == Some(&settings)
+    });
+    if same {
+        return Edit::default();
+    }
+    if settings.is_empty() {
+        node.remove("settings");
+    } else {
+        node.insert("settings".to_owned(), settings.into());
+    }
+    Edit {
+        gone: Some(place.to_vec()),
+        fresh: Some(place.to_vec()),
+        reveal: None,
+    }
+}
+
 /// Adds the node `new` as a page called `title`: to the tab stack at `place`, or, when the node
 /// there is no stack, to one made of it, its page called `first`, and `new`.
 pub fn add_tab(file: &mut Table, place: &[usize], new: Table, first: &str, title: &str) -> Edit {

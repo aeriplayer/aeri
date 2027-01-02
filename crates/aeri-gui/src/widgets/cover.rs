@@ -16,7 +16,7 @@ use crate::commands::Commands;
 use crate::models::Models;
 use crate::presentation::loaded_track;
 use crate::tokens;
-use crate::widget::{SettingsError, Widget};
+use crate::widget::{Field, NoSettings, SettingsError, Widget};
 
 pub(crate) struct CoverArt {
     playback: Entity<PlaybackState>,
@@ -32,6 +32,8 @@ impl Widget for CoverArt {
     const ID: &'static str = "cover";
     const NAME: &'static str = "Cover art";
     const DEFAULTS: &'static str = "";
+    const FIELDS: &'static [Field] = &[];
+    type File = NoSettings;
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

@@ -3,7 +3,9 @@ use std::num::NonZeroU32;
 use proptest::prelude::*;
 use toml::Table;
 
-use super::{Edit, Side, add_tab, removable, remove, rename_tab, replace, resize, split, widget};
+use super::{
+    Edit, Side, add_tab, configure, removable, remove, rename_tab, replace, resize, split, widget,
+};
 use crate::Layout;
 use crate::tree::{Node, Split};
 
@@ -453,4 +455,50 @@ fn a_node_that_does_not_say_as_much_of_each_child_as_it_has_is_left_alone() {
 
         assert_eq!(file, before, "{root}");
     }
+}
+
+#[test]
+fn a_widget_given_other_settings_is_gone_and_fresh_where_it_is() {
+    let mut changed = row("[1, 1]");
+    let mut settings = Table::new();
+    settings.insert("n".to_owned(), 5.into());
+
+    let edit = configure(&mut changed, &[1], "w", settings);
+
+    assert_eq!(edit.gone, Some(vec![1]));
+    assert_eq!(edit.fresh, Some(vec![1]));
+    assert_eq!(
+        changed["root"]["children"][1]["settings"]["n"].as_integer(),
+        Some(5)
+    );
+}
+
+#[test]
+fn settings_left_empty_are_left_out() {
+    let mut changed = row("[1, 1]");
+
+    configure(&mut changed, &[0], "w", Table::new());
+
+    assert!(changed["root"]["children"][0].get("settings").is_none());
+}
+
+#[test]
+fn the_settings_it_has_and_another_widget_change_nothing() {
+    let mut changed = row("[1, 1]");
+    let held = changed["root"]["children"][0]["settings"]
+        .as_table()
+        .expect("settings")
+        .clone();
+
+    assert_eq!(configure(&mut changed, &[0], "w", held), Edit::default());
+    assert_eq!(
+        configure(&mut changed, &[0], "other", Table::new()),
+        Edit::default()
+    );
+    assert_eq!(
+        configure(&mut changed, &[], "w", Table::new()),
+        Edit::default()
+    );
+
+    assert_eq!(changed, row("[1, 1]"));
 }

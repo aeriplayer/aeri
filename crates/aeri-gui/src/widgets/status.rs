@@ -29,7 +29,7 @@ use crate::presentation::{JobText, Scanned, job_text, may_have_moved, status_tex
 use crate::preview::with_tooltip;
 use crate::replay_gain::{self, Scan};
 use crate::tokens;
-use crate::widget::{self, SettingsError, Widget};
+use crate::widget::{self, Field, Kind, SettingsError, Widget};
 use crate::widgets::{control, reading};
 
 /// How long a job runs before it is shown: aeri's own writes can set off a rescan, and each
@@ -38,7 +38,7 @@ const SHOW_JOB_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File {
+pub(crate) struct File {
     format: String,
 }
 
@@ -67,10 +67,16 @@ impl Widget for Status {
     const ID: &'static str = "status";
     const NAME: &'static str = "Status";
     const DEFAULTS: &'static str = "format = '{codec} {samplerate} Hz | {length}'";
+    const FIELDS: &'static [Field] = &[Field {
+        key: "format",
+        name: "Format",
+        kind: Kind::Format,
+    }];
+    type File = File;
     type Settings = Format;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Format, SettingsError> {
-        let File { format } = widget::read(table)?;
+        let File { format } = widget::read::<Self>(table)?;
         Format::parse(&format, fallbacks).map_err(|source| SettingsError::Script {
             key: "format",
             source,

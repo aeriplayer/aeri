@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::commands::{Command, Commands};
 use crate::models::Models;
 use crate::tokens;
-use crate::widget::{SettingsError, Widget};
+use crate::widget::{Field, NoSettings, SettingsError, Widget};
 
 /// The quietest the slider goes; there it is silence.
 const FLOOR_DB: f32 = -60.0;
@@ -31,6 +31,8 @@ impl Widget for VolumeSlider {
     const ID: &'static str = "volume";
     const NAME: &'static str = "Volume";
     const DEFAULTS: &'static str = "";
+    const FIELDS: &'static [Field] = &[];
+    type File = NoSettings;
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

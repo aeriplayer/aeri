@@ -18,7 +18,7 @@ use gpui_kit::{
 use crate::commands::{Command, Commands};
 use crate::models::Models;
 use crate::tokens;
-use crate::widget::{SettingsError, Widget};
+use crate::widget::{Field, NoSettings, SettingsError, Widget};
 
 pub(crate) struct Seekbar {
     slider: Entity<SliderState>,
@@ -32,6 +32,8 @@ impl Widget for Seekbar {
     const ID: &'static str = "seekbar";
     const NAME: &'static str = "Seekbar";
     const DEFAULTS: &'static str = "";
+    const FIELDS: &'static [Field] = &[];
+    type File = NoSettings;
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

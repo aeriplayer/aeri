@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::change::{Request, Step};
-use super::{Shell, element_id, shown_page};
+use super::{Shell, element_id, settings, shown_page};
 use crate::load::{BuiltNode, Placed};
 use crate::tokens;
 use crate::widget::WidgetEntry;
@@ -88,6 +88,35 @@ impl PaneMenu {
             .fold(menu, |menu, side| {
                 self.widgets(menu, Pick::Split(side), window, cx)
             })
+    }
+
+    /// `Settings…`, which cannot be picked of a widget that has none.
+    fn settings(&self, menu: PopupMenu, placed: &Placed) -> PopupMenu {
+        let held = self.clone();
+        let entry = REGISTRY.iter().find(|entry| entry.id == placed.spec.id);
+        let has_any = entry.is_some_and(|entry| !entry.fields.is_empty());
+        let settings = placed.spec.settings.clone();
+        menu.item(PopupMenuItem::new("Settings…").disabled(!has_any).on_click(
+            move |_, window, cx| {
+                let (held, settings) = (held.clone(), settings.clone());
+                // Once the menu is gone, which gives the focus back as it goes.
+                window.defer(cx, move |window, cx| {
+                    let Some(entry) = entry else { return };
+                    let Some(shell) = held.shell.upgrade() else {
+                        return;
+                    };
+                    let fallbacks = shell.read(cx).models.fallbacks.clone();
+                    let target = settings::Target {
+                        shell: held.shell,
+                        place: held.place,
+                        entry,
+                        settings,
+                        fallbacks,
+                    };
+                    settings::open(target, window, cx);
+                });
+            },
+        ))
     }
 
     fn removal(&self, menu: PopupMenu) -> PopupMenu {
@@ -240,6 +269,7 @@ impl Shell {
             place: place.to_vec(),
             removable: self.root.views().len() > 1,
         };
+        let configured = placed.clone();
         let button = menu_button("pane", place, format!("{name} pane").into()).dropdown_menu(
             move |popup, window, cx| {
                 let popup = menu.splits(popup, window, cx);
@@ -250,6 +280,7 @@ impl Shell {
                     let pick = Pick::AddTab { first: name };
                     menu.widgets(popup, pick, window, cx)
                 };
+                let popup = menu.settings(popup, &configured);
                 menu.removal(popup)
             },
         );
@@ -355,4 +386,4 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

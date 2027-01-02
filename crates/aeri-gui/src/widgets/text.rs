@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::models::Models;
 use crate::tokens;
-use crate::widget::{self, SettingsError, Widget};
+use crate::widget::{self, Field, Kind, SettingsError, Widget};
 
 pub(crate) struct Text {
     format: Format,
@@ -19,7 +19,7 @@ pub(crate) struct Text {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File {
+pub(crate) struct File {
     format: String,
 }
 
@@ -27,10 +27,16 @@ impl Widget for Text {
     const ID: &'static str = "text";
     const NAME: &'static str = "Text";
     const DEFAULTS: &'static str = "format = '{title}'";
+    const FIELDS: &'static [Field] = &[Field {
+        key: "format",
+        name: "Format",
+        kind: Kind::Format,
+    }];
+    type File = File;
     type Settings = Format;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Format, SettingsError> {
-        let File { format } = widget::read(table)?;
+        let File { format } = widget::read::<Self>(table)?;
         Format::parse(&format, fallbacks).map_err(|source| SettingsError::Script {
             key: "format",
             source,

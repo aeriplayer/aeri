@@ -26,6 +26,7 @@ use crate::widgets::control;
 
 mod change;
 mod edit;
+mod settings;
 
 pub(crate) use change::Change;
 
