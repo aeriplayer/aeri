@@ -1,14 +1,14 @@
 //! What the player keeps across restarts, as edits the writer applies and a session it loads
 //!. Ids are the player's own, stored as row ids.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use aeri_core::{Moves, PlaybackOrder, ReplayGainMode, Track, Volume};
-use rusqlite::{OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::plays;
 use crate::reconnect;
@@ -94,6 +94,44 @@ pub enum Edit {
         /// When the play began.
         began: SystemTime,
     },
+}
+
+impl Edit {
+    /// Whether it can change which tracks a playlist or the queue holds.
+    pub(crate) fn changes_what_is_held(&self) -> bool {
+        match self {
+            Self::DeletePlaylist { .. }
+            | Self::Insert { .. }
+            | Self::Remove { .. }
+            | Self::SetQuery { .. }
+            | Self::SetQueue(_)
+            | Self::SetState(_) => true,
+            Self::CreatePlaylist { .. }
+            | Self::RenamePlaylist { .. }
+            | Self::MovePlaylistBefore { .. }
+            | Self::MoveBefore { .. }
+            | Self::Reorder { .. }
+            | Self::AddPlay { .. } => false,
+        }
+    }
+}
+
+/// The rows of the tracks that are held, each of which is in the library wherever its file is:
+/// by an ordinary playlist, by the queue, or as what is playing. An autoplaylist does not hold
+/// its entries.
+pub(crate) fn held(connection: &Connection) -> rusqlite::Result<HashSet<i64>> {
+    connection
+        .prepare(
+            "SELECT entry.track_id FROM playlist_entry AS entry \
+             JOIN playlist ON playlist.id = entry.playlist_id WHERE playlist.query IS NULL \
+             UNION SELECT coalesce(queue.track_id, entry.track_id) FROM queue \
+             LEFT JOIN playlist_entry AS entry ON entry.id = queue.entry_id \
+             UNION SELECT current_track FROM player_state WHERE current_track IS NOT NULL \
+             UNION SELECT entry.track_id FROM player_state \
+             JOIN playlist_entry AS entry ON entry.id = player_state.current_entry",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect()
 }
 
 /// What the queue holds, and what was playing: an entry of a playlist, or a track in none.

@@ -126,6 +126,8 @@ pub(crate) struct Actor {
     failures: usize,
     /// Everything the player keeps across restarts goes to the library as edits.
     library: Library,
+    /// The edits of the command or event at hand, sent together before anyone is answered.
+    outbox: Vec<Edit>,
     /// The files that moved, for tracks read before they did.
     moves: Moves,
     /// Where `play` starts, after a restore or an output failure.
@@ -207,6 +209,7 @@ impl Actor {
         });
         Self {
             library,
+            outbox: Vec::new(),
             moves: Moves::default(),
             searcher,
             searching: HashMap::new(),
@@ -236,6 +239,7 @@ impl Actor {
     pub(crate) fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Message>) {
         self.refresh_all();
         self.publish();
+        self.flush();
         while let Some(message) = inbox.blocking_recv() {
             match message {
                 Message::Command(command) => self.handle(command),
@@ -255,7 +259,9 @@ impl Actor {
                     break;
                 }
             }
+            self.flush();
         }
+        self.flush();
     }
 
     /// Hands the engine the fade and the crossfade of the settings.
@@ -271,7 +277,7 @@ impl Actor {
 
     /// Stops the engine and counts what it says it was playing: it says so before it answers
     /// the stop, and nothing reads the inbox after this.
-    fn count_what_is_playing(&self, inbox: &mut mpsc::UnboundedReceiver<Message>) {
+    fn count_what_is_playing(&mut self, inbox: &mut mpsc::UnboundedReceiver<Message>) {
         if let Err(error) = block_on(self.engine.stop()) {
             tracing::warn!(%error, "cannot stop; the play under way is not counted");
         }
@@ -320,9 +326,20 @@ impl Actor {
 
     // ---- what is kept ----
 
-    /// Queues one change for the library; the player never waits for it.
-    fn send(&self, edit: Edit) {
-        if self.library.edit(edit).is_err() {
+    /// Notes one change for the library, which [`flush`](Self::flush) sends.
+    fn send(&mut self, edit: Edit) {
+        self.outbox.push(edit);
+    }
+
+    /// Sends the changes noted since the last time, as one action's; the player never waits for
+    /// them.
+    fn flush(&mut self) {
+        if !self.outbox.is_empty()
+            && self
+                .library
+                .edits(std::mem::take(&mut self.outbox))
+                .is_err()
+        {
             tracing::debug!("the library had stopped; a change was not stored");
         }
     }
@@ -432,6 +449,8 @@ impl Actor {
     /// that already includes the command.
     fn answer<T>(&mut self, reply: Reply<T>, result: Result<T, PlayerError>) {
         self.publish();
+        // So that what the caller asks of the library next comes after it.
+        self.flush();
         if reply.send(result).is_err() {
             tracing::debug!("a caller stopped waiting for its reply");
         }
@@ -544,6 +563,7 @@ impl Actor {
         reply: Reply<T>,
         value: T,
     ) {
+        self.flush();
         let send = move || {
             if reply.send(Ok(value)).is_err() {
                 tracing::debug!("a caller stopped waiting for its reply");
@@ -755,6 +775,8 @@ impl Actor {
         self.searching.remove(&playlist);
         self.refresh(playlist, tracks);
         self.publish();
+        // As in `answer`, for the callers that waited for this search.
+        self.flush();
         for done in self.waiting.remove(&playlist).unwrap_or_default() {
             done();
         }
@@ -1543,7 +1565,7 @@ impl Actor {
 
     /// Stores a play of `track` when enough of it was heard. Every track counts, so no offer
     /// is looked for: the engine may say this of one long since replaced.
-    fn heard(&self, track: &Track, heard: Duration, began: SystemTime) {
+    fn heard(&mut self, track: &Track, heard: Duration, began: SystemTime) {
         if plays::counts(heard, track.properties.duration)
             && let Some(path) = track.source.file()
         {

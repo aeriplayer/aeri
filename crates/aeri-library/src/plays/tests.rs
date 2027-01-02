@@ -276,7 +276,10 @@ fn a_database_from_before_plays_opens_with_its_tracks_never_played() {
         .to_version(&mut connection, 8)
         .expect("the first eight apply");
     connection
-        .execute_batch("INSERT INTO track (id, path, size, mtime_ns) VALUES (1, x'2f61', 1, 1);")
+        .execute_batch(
+            "INSERT INTO track (id, path, size, mtime_ns) VALUES (1, x'2f61', 1, 1); \
+             INSERT INTO root (path) VALUES (x'2f61');",
+        )
         .expect("inserted");
     drop(connection);
 

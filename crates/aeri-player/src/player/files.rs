@@ -121,7 +121,10 @@ impl Player {
             modes,
             tracks,
         };
-        self.request(|reply| Command::Open(open, reply)).await
+        let opened = self.request(|reply| Command::Open(open, reply)).await;
+        // The entries are there whether or not the first of them could be started.
+        self.library.settled().await?;
+        opened
     }
 
     /// Sets `modes` without opening anything.

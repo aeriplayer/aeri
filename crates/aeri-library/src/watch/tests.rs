@@ -173,7 +173,7 @@ impl Loop {
         let Some(Job::Scan {
             root,
             reply,
-            stopper: None,
+            origin: Origin::Rescan,
         }) = self.jobs.blocking_recv()
         else {
             panic!("the thread asked for a rescan");
