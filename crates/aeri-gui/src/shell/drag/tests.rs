@@ -6,6 +6,7 @@ use gpui_kit::{
 
 use super::{Side, nearest_side};
 use crate::actions::EditLayout;
+use crate::shell::edit::tests::{STACKS, show_page};
 use crate::shell::tests::{Open, ROW, drag_divider, open};
 use crate::testing::{click, drag, redraw};
 
@@ -384,4 +385,25 @@ fn a_divider_is_still_dragged_in_edit_mode(app: &TestAppContext) {
 
     let sizes = open.sizes();
     assert!(sizes[0].abs_diff(300) < 8, "{sizes:?}");
+}
+
+#[gpui_kit::test]
+fn undoing_a_move_out_of_a_stack_shows_the_moved_page_again(app: &TestAppContext) {
+    let mut open = open(app, STACKS);
+    edit_mode(&mut open);
+    show_page(&mut open, 0, 2);
+    let to = edge(open.cx, "frame root/1/0", Side::Below);
+    move_to(&mut open, "frame root/0/2", to);
+    assert_ne!(open.text(), STACKS);
+    // Another tab picked since, in the stack the page was moved out of.
+    show_page(&mut open, 0, 1);
+
+    press_undo(&mut open);
+
+    assert_eq!(open.text(), STACKS);
+    assert_eq!(
+        open.shell
+            .read_with(open.cx, |shell, _| shell.pages.get([0].as_slice()).copied()),
+        Some(2)
+    );
 }

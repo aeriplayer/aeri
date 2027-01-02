@@ -12,9 +12,9 @@ use aeri_script::Fallbacks;
 use gpui_kit::{App, AppContext as _, Context, Task, Window};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::Shell;
 use super::named::Layouts;
 use super::shelf::Shelf;
+use super::{Pages, Shell};
 use crate::load::{LoadError, load};
 use crate::startup::chain;
 use crate::widgets::REGISTRY;
@@ -26,6 +26,8 @@ pub(crate) type Change = Box<dyn FnOnce(&mut toml::Table) -> Edit + Send>;
 pub(super) struct Asked {
     /// [`Shell::reread`] when the change was asked for.
     pub(super) on: u64,
+    /// The pages shown when it was asked for, which undoing it shows again.
+    pub(super) shown: Pages,
     pub(super) change: Step,
 }
 
@@ -63,12 +65,20 @@ pub(super) enum Request {
     End,
 }
 
+/// What a saved step made of the layout on screen.
+#[derive(Default)]
+pub(super) struct Made {
+    pub(super) edit: Edit,
+    /// For an undo, the pages shown before the change it took back.
+    pub(super) earlier: Option<Pages>,
+}
+
 /// What became of a change.
 enum Outcome {
     Saved {
         /// What the file now holds.
         text: String,
-        edit: Edit,
+        made: Made,
         /// How many changes can be undone now.
         steps: usize,
     },
@@ -109,6 +119,8 @@ struct Past {
     edit: Edit,
     /// The layout it made, which undoing it unmakes.
     made: Option<LayoutName>,
+    /// The pages shown before it.
+    shown: Pages,
 }
 
 /// The layout file, the layouts beside it, and what to put back in it.
@@ -120,9 +132,14 @@ struct Writer {
 }
 
 impl Writer {
-    fn take(&mut self, step: Step) -> Option<Outcome> {
+    fn take(&mut self, step: Step, shown: Pages) -> Option<Outcome> {
         let failure = step.failure();
         let failed = |error: String| Outcome::Failed(format!("{failure}: {error}"));
+        let depth = self.depth();
+        let earlier = matches!(step, Step::Undo)
+            .then(|| self.history.as_ref()?.last())
+            .flatten()
+            .map(|past| past.shown.clone());
         let done = match step {
             Step::Change(change) => self.change(change),
             Step::Undo => self.undo(),
@@ -130,11 +147,20 @@ impl Writer {
             Step::SaveAs(name) => self.save_as(name),
             Step::Reset(name) => self.reset(&name),
         };
+        // A step that was recorded, and not one undone, takes along what was on screen.
+        if self.depth() > depth
+            && let Some(past) = self.history.as_mut().and_then(|history| history.last_mut())
+        {
+            past.shown = shown;
+        }
         Some(match done {
             Ok(edit) => Outcome::Saved {
                 text: self.file.text().to_owned(),
-                edit: edit?,
-                steps: self.history.as_ref().map_or(0, Vec::len),
+                made: Made {
+                    edit: edit?,
+                    earlier,
+                },
+                steps: self.depth(),
             },
             Err(Stop::Changed) => match self.file.reload() {
                 Ok(()) => {
@@ -148,12 +174,18 @@ impl Writer {
         })
     }
 
+    /// How many changes can be undone.
+    fn depth(&self) -> usize {
+        self.history.as_ref().map_or(0, Vec::len)
+    }
+
     fn record(&mut self, text: String, edit: &Edit, made: Option<LayoutName>) {
         if let Some(history) = &mut self.history {
             history.push(Past {
                 text,
                 edit: edit.clone(),
                 made,
+                shown: Pages::new(),
             });
         }
     }
@@ -370,7 +402,7 @@ pub(super) fn writer(
             let _ = outcomes.send(Outcome::Listed(layouts));
         }
         while let Some(request) = asked.recv().await {
-            let Asked { on, change } = match request {
+            let Asked { on, shown, change } = match request {
                 Request::Step(asked) => asked,
                 Request::Record(record) => {
                     writer.history = record.then(Vec::new);
@@ -385,7 +417,7 @@ pub(super) fn writer(
                 );
                 continue;
             }
-            let outcome = writer.take(change);
+            let outcome = writer.take(change, shown);
             // Listed after every step, also one that failed: files come and go outside aeri.
             let layouts = writer.layouts();
             if let Some(outcome) = outcome {
@@ -412,25 +444,25 @@ pub(super) fn writer(
     cx.spawn_in(window, async move |shell, cx| {
         while let Some(outcome) = written.recv().await {
             let shown = shell.update_in(cx, |shell, window, cx| {
-                let (text, edit, refused) = match outcome {
-                    Outcome::Saved { text, edit, steps } => {
+                let (text, made, refused) = match outcome {
+                    Outcome::Saved { text, made, steps } => {
                         if let Some(undoable) = &mut shell.editing {
                             *undoable = steps;
                         }
-                        (text, edit, false)
+                        (text, made, false)
                     }
                     Outcome::Refused(text) => {
                         shell.reread += 1;
                         shell.editing = None;
                         cx.notify();
-                        (text, Edit::default(), true)
+                        (text, Made::default(), true)
                     }
                     Outcome::Failed(problem) => return shell.say(problem, cx),
                     Outcome::Listed(layouts) => return shell.list(layouts, cx),
                 };
                 match load(&text, REGISTRY, &fallbacks) {
                     Ok(loaded) => {
-                        shell.show(loaded, edit, window, cx);
+                        shell.show(loaded, made, window, cx);
                         if refused {
                             shell.say(
                                 "layout.toml changed outside aeri: your change was not saved, and \
