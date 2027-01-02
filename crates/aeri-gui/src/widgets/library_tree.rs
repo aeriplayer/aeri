@@ -19,12 +19,14 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
+use super::add_folder;
 use super::add_to::{self, AddTracks, Destination, DraggedTracks};
 use super::list::{self, Drawing, ListState, ListView, RowFacts, RowMenu};
 use super::track_rows;
 use crate::actions::{Activate, SelectNext, SelectPrevious};
 use crate::browse::{Browse, Part};
 use crate::commands::{Command, Commands};
+use crate::folders::Folders;
 use crate::keys::MENU_CONTEXT;
 use crate::models::Models;
 use crate::tokens;
@@ -66,6 +68,7 @@ pub(crate) struct LibraryTree {
     browse: Entity<Browse>,
     library: Entity<Arc<Snapshot>>,
     session: Entity<PlayerState>,
+    folders: Entity<Folders>,
     commands: Commands,
     scroll: UniformListScrollHandle,
     roots: Values,
@@ -122,11 +125,13 @@ impl Widget for LibraryTree {
         cx.observe(&models.library, |this, _, cx| this.reload(cx))
             .detach();
         cx.observe(&models.browse, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.folders, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             levels,
             browse: models.browse.clone(),
             library: models.library.clone(),
             session: models.session.clone(),
+            folders: models.folders.clone(),
             commands: models.commands.clone(),
             scroll: UniformListScrollHandle::new(),
             roots: Vec::new(),
@@ -505,15 +510,27 @@ impl Render for LibraryTree {
         )
         .track_scroll(&self.scroll)
         .size_full();
-        let element = div().id("library-tree").size_full().child(list);
-        list::keyed(element, self, CONTEXT, "Library".into(), (window, cx))
+        let element = div()
+            .id("library-tree")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(list);
+        let tree = list::keyed(element, self, CONTEXT, "Library".into(), (window, cx))
             .role(Role::Tree)
             .on_action(cx.listener(Self::activate))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(Self::expand))
             .on_action(cx.listener(Self::collapse))
-            .test_support()
+            .test_support();
+        // Beside the list and not in it, so that the keys of rows do not press its button.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(add_folder::offer("tree-add-folder", &self.folders, cx))
+            .child(tree)
     }
 }
 

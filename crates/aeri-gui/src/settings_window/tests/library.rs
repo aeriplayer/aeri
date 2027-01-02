@@ -12,6 +12,8 @@ use gpui_kit::{OwnedMenuItem, TestAppContext, VisualTestContext};
 use super::{Aeri, click_label, shows};
 use crate::testing::{click, click_id, names, redraw, tree};
 
+mod first_run;
+
 /// A folder of music outside aeri's own files, with its path as the library has it.
 struct Music {
     root: PathBuf,

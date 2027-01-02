@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
+use super::add_folder;
 use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
 use super::list::{self, Drawing, ListState, ListView, RowMenu};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows, drag_label, script};
@@ -206,6 +207,7 @@ columns = [
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.viewed, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.browse, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.folders, |_, _, cx| cx.notify()).detach();
         let titles = columns::Titles::new(settings.columns.len(), cx);
         Self {
             titles,
@@ -886,6 +888,18 @@ impl Render for PlaylistView {
             .on_action(cx.listener(Self::move_selected_up))
             .on_action(cx.listener(Self::move_selected_down))
             .child(list);
+        // Only over a view with no rows, so that it never covers any. It takes dropped files as
+        // the space under it does.
+        let offer = self
+            .shown
+            .as_ref()
+            .is_none_or(|shown| shown.source.len() == 0)
+            .then(|| add_folder::offer("playlist-add-folder", &self.models.folders, cx))
+            .flatten()
+            .map(|offer| match below {
+                Some(onto) => self.files_target(offer, onto),
+                None => offer,
+            });
         // The titles are beside the list and not in it, so that the keys of rows stop at them.
         let view = div()
             .id("playlist-view")
@@ -893,6 +907,7 @@ impl Render for PlaylistView {
             .flex()
             .flex_col()
             .child(self.header(window, cx))
+            .children(offer)
             .child(rows);
         if nowhere {
             self.files_target(view, Onto::NewPlaylists)
