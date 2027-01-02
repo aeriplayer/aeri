@@ -3,6 +3,10 @@
 //! GPUI's test scheduler cannot wait on the player, so the player only seeds a state, and what a
 //! widget asks of it is recorded instead of carried out.
 
+mod walk;
+
+pub(crate) use walk::{tab_round, tab_to, walk, walk_allowing};
+
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
@@ -691,6 +695,7 @@ pub(crate) fn opened<V: Render>(
 pub(crate) fn window_showing_nothing(app: &TestAppContext) -> &mut VisualTestContext {
     bind_default_keys(app);
     let window = opened(app, WindowOptions::default(), |window, cx| {
+        window.set_window_title("aeri");
         let view = cx.new(|_| Empty);
         cx.new(|cx| Rooted::new(view.into(), window, cx))
     });
@@ -834,25 +839,6 @@ pub(crate) fn slider_value(cx: &mut VisualTestContext) -> (f64, f64, f64) {
         fact("min_numeric_value"),
         fact("max_numeric_value"),
     )
-}
-
-/// Presses Tab until the focus is back where the first press put it, and gives the role and name
-/// of everything it stopped at on the way.
-pub(crate) fn tab_round(cx: &mut VisualTestContext) -> Vec<(String, String)> {
-    let mut stops = Vec::new();
-    for _ in 0..40 {
-        cx.simulate_keystrokes("tab");
-        redraw(cx);
-        let tree = tree(cx);
-        let focused = reported_focus(&tree);
-        let fact = |name: &str| focused[name].as_str().unwrap_or_default().to_owned();
-        let stop = (fact("role"), fact("label"));
-        if stops.first() == Some(&stop) {
-            return stops;
-        }
-        stops.push(stop);
-    }
-    panic!("Tab never comes back round: {stops:?}");
 }
 
 /// The name of each open dialog, which is its title, then every text drawn and visible.

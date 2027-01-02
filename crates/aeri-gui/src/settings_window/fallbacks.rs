@@ -436,22 +436,46 @@ fn draw(
             mistake,
         } => {
             let remove = view.clone();
+            let number = at + 1;
+            // A box has no description a screen reader would read, so the one that is wrong
+            // carries the error in its name.
+            let named = |what: &str, wrong: bool| {
+                let name = format!("{what} of fallback {number}");
+                match mistake.filter(|_| wrong) {
+                    Some(mistake) => format!("{name}: {}", mistake.said()),
+                    None => name,
+                }
+            };
+            let in_chain = *mistake == Some(Mistake::EmptyField);
             column
                 .child(
-                    line.child(div().w_40().child(Input::new(name).disabled(disabled)))
-                        .child(div().flex_1().child(Input::new(chain).disabled(disabled)))
-                        .child(control(
-                            Button::new(("remove-fallback", at))
-                                .icon(IconName::Delete)
-                                .ghost()
-                                .small()
-                                .tooltip("Remove")
-                                .disabled(disabled)
-                                .on_click(move |_, _, cx| {
-                                    // Gone only with the window that drew the button.
-                                    drop(remove.update(cx, |view, cx| view.remove_row(at, cx)));
-                                }),
-                        )),
+                    line.child(
+                        div().w_40().child(
+                            Input::new(name)
+                                .aria_label(named("Name", !in_chain))
+                                .disabled(disabled),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            Input::new(chain)
+                                .aria_label(named("Fields", in_chain))
+                                .disabled(disabled),
+                        ),
+                    )
+                    .child(control(
+                        Button::new(("remove-fallback", at))
+                            .icon(IconName::Delete)
+                            .accessibility_label(format!("Remove fallback {number}"))
+                            .ghost()
+                            .small()
+                            .tooltip("Remove")
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
+                                // Gone only with the window that drew the button.
+                                drop(remove.update(cx, |view, cx| view.remove_row(at, cx)));
+                            }),
+                    )),
                 )
                 .when_some(*mistake, |column, mistake| {
                     column.child(Label::new(mistake.said()).text_color(cx.theme().danger))

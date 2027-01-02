@@ -7,7 +7,7 @@ use crate::actions::EditLayout;
 use crate::browse::Part;
 use crate::commands::Command;
 use crate::shell::tests::{Open, PANELS, ROW, drag_divider, open};
-use crate::testing::{click, names, redraw, settle, tap, tree};
+use crate::testing::{click, names, redraw, settle, tap, tree, walk};
 use crate::widgets::REGISTRY;
 
 /// Where each item stands in the menu of a pane, of a pane that is a tab's page, and of a stack.
@@ -602,4 +602,17 @@ fn a_change_that_writes_nothing_leaves_what_an_undo_shows(app: &TestAppContext) 
 
     assert_eq!(open.text(), STACKS);
     assert_eq!(shown_page(&open, &[0]), Some(2));
+}
+
+#[gpui_kit::test]
+fn the_rename_dialog_is_walked_by_tab(app: &TestAppContext) {
+    let mut open = open(app, PANELS);
+    edit_mode(&mut open);
+    pick(&mut open, "stack root/2", STACK_RENAME);
+    settle(open.cx);
+
+    let stops = walk(open.cx);
+
+    let names: Vec<&str> = stops.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["Cancel", "Rename", "Close", "Name of the tab"]);
 }

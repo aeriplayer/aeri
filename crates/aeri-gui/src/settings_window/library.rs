@@ -150,10 +150,15 @@ fn draw(
                     line.child(Label::new("not available").text_color(cx.theme().danger))
                 }),
         )
-        .children(scans.iter().map(|scan| draw_scan(scan).text_color(muted)))
+        .children(
+            scans
+                .iter()
+                .enumerate()
+                .map(|(at, scan)| draw_scan(at, scan).text_color(muted)),
+        )
 }
 
-fn draw_scan(scan: &Scan) -> Div {
+fn draw_scan(at: usize, scan: &Scan) -> Div {
     let JobText {
         what,
         folder,
@@ -162,6 +167,8 @@ fn draw_scan(scan: &Scan) -> Div {
     let stop = scan.stopper.clone().map(|stopper| {
         let button = Button::new(("stop-scan", scan.id))
             .label("Stop")
+            // A folder may have more than one scan.
+            .accessibility_label(format!("Stop scan {}", at + 1))
             .xsmall()
             .on_click(move |_, _, _| stopper.stop());
         slot(format!("stop-scan-{}", scan.id), button)

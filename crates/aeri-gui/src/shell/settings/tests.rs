@@ -6,7 +6,8 @@ use crate::shell::edit::tests::{
     SETTINGS, click_button, edit_mode, is_drawn, pick, press_keys, saved,
 };
 use crate::shell::tests::{Open, ROW, open};
-use crate::testing::{names, redraw, settle, tab_round, tap, tree};
+use crate::testing::{names, redraw, settle, tab_round, tap, tree, walk};
+use crate::widgets::REGISTRY;
 
 /// A layout of the one widget `id` with `settings`, which is left out when empty.
 fn one(id: &str, settings: &str) -> String {
@@ -446,4 +447,28 @@ fn the_wheel_scrolls_away_from_the_line_that_has_the_keys(app: &TestAppContext) 
 
     let after = top(&mut open);
     assert!(after < before - px(100.0), "{before:?} {after:?}");
+}
+
+#[gpui_kit::test]
+fn each_widgets_settings_are_walked_by_tab(app: &TestAppContext) {
+    let mut walked = 0;
+    for entry in REGISTRY.iter().filter(|entry| !entry.fields.is_empty()) {
+        // What the widget cannot be built without.
+        let settings = match entry.id {
+            "text" | "status" => "{ format = \"{codec}\" }",
+            "filter" => "{ key = \"{genre}\" }",
+            "library-tree" => "{ levels = [\"{artist}\", \"{album}\"] }",
+            "playlist" => COLUMNS,
+            _ => "",
+        };
+        let mut open = open(app, &one(entry.id, settings));
+        settings_of(&mut open, "pane root");
+
+        let stops = walk(open.cx);
+
+        let save = ("Button".to_owned(), "Save".to_owned());
+        assert!(stops.contains(&save), "{}: {stops:?}", entry.id);
+        walked += 1;
+    }
+    assert!(walked >= 5, "{walked}");
 }

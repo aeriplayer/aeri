@@ -119,6 +119,8 @@ pub(crate) fn open(title: &'static str, text: SharedString, window: &mut Window,
         dialog
             // A plain string: the dialog takes its accessible name from one, not from a label.
             .title(title)
+            // The button in the corner is called Close too, and two alike cannot be told apart.
+            .close_button(false)
             // Not a child: those go in the dialog's own scroll, which no key reaches. This
             // shrinks to what the dialog has room for, and so does the area in it.
             .content(move |content, _, _| {
@@ -140,4 +142,27 @@ pub(crate) fn open(title: &'static str, text: SharedString, window: &mut Window,
     });
     // After the dialog has taken the focus for itself.
     reading.focus(window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use crate::testing::{settle, walk, window_showing_nothing};
+
+    #[gpui_kit::test]
+    fn the_dialog_over_a_whole_text_is_walked_by_tab(app: &TestAppContext) {
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::tokens::install(cx);
+        });
+        let cx = window_showing_nothing(app);
+        cx.update(|window, cx| super::open("Error", "no such file".into(), window, cx));
+        settle(cx);
+
+        let stops = walk(cx);
+
+        let names: Vec<&str> = stops.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names, ["Close", "Error"]);
+    }
 }

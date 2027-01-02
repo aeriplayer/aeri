@@ -11,13 +11,11 @@ use aeri_script::{Fallbacks, Format};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::setting::{
-    SettingField, SettingGroup, SettingItem, SettingPage, Settings as Pages,
-};
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, Settings as Pages};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Axis, Context, Entity, FocusHandle, Global,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Global,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
     SharedString, Styled as _, Subscription, WeakEntity, Window, WindowId, div, open_window, px,
     size,
@@ -257,6 +255,8 @@ struct Field {
     saving: u32,
     /// Why what is in the box cannot be saved.
     mistake: Option<SharedString>,
+    /// What a screen reader is to call the box, as last given to it.
+    named: SharedString,
     _events: Subscription,
 }
 
@@ -342,6 +342,7 @@ impl SettingsView {
             seen: None,
             saving: 0,
             mistake: None,
+            named: SharedString::default(),
             _events: events,
         }
     }
@@ -445,6 +446,25 @@ impl SettingsView {
         }
     }
 
+    /// Names each box by its title, and by what is wrong in it: it has no description a screen
+    /// reader would read.
+    fn name_boxes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (key, field) in Key::ALL.into_iter().zip(&mut self.fields) {
+            let name = field.mistake.as_ref().map_or_else(
+                || key.title().into(),
+                |mistake| SharedString::from(format!("{}: {mistake}", key.title())),
+            );
+            if field.named != name {
+                field.named = name.clone();
+                // A number box hands on no name to the box inside it, which falls back to
+                // its placeholder. That shows only while the box is empty.
+                field
+                    .input
+                    .update(cx, |input, cx| input.set_placeholder(name, window, cx));
+            }
+        }
+    }
+
     /// Puts `key` back to what a new file holds.
     fn reset(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         let default = key.text(&Settings::default());
@@ -457,6 +477,8 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// The setting `key`: its title, what it does, its box, and what is wrong in that. Drawn
+    /// here, because the library gives a title and a description no role.
     fn item(&self, key: Key, state: &SettingsState, cx: &Context<Self>) -> SettingItem {
         let field = &self.fields[key as usize];
         let at_default = {
@@ -464,57 +486,68 @@ impl SettingsView {
             key.text(&state.saved) == default && *field.input.read(cx).value() == default
         };
         let (input, mistake) = (field.input.clone(), field.mistake.clone());
+        let named = field.named.clone();
         let disabled = state.problem.is_some();
         let view = cx.weak_entity();
-        let item = SettingItem::new(
-            key.title(),
-            SettingField::render(move |_, _, cx| {
-                let reset = view.clone();
-                let reset = Button::new(key.reset_id())
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .small()
-                    .tooltip("Put back to the default")
-                    .disabled(disabled || at_default)
-                    .on_click(move |_, window, cx| {
-                        // Gone only with the window that drew the button.
-                        drop(reset.update(cx, |view, cx| view.reset(key, window, cx)));
-                    });
-                let control = if key.longest().is_some() {
+        SettingItem::render(move |_, _, cx| {
+            let reset = view.clone();
+            let reset = Button::new(key.reset_id())
+                .icon(IconName::Undo2)
+                .accessibility_label(format!("Put back {} to the default", key.title()))
+                .ghost()
+                .small()
+                .tooltip("Put back to the default")
+                .disabled(disabled || at_default)
+                .on_click(move |_, window, cx| {
+                    // Gone only with the window that drew the button.
+                    drop(reset.update(cx, |view, cx| view.reset(key, window, cx)));
+                });
+            let control = if key.longest().is_some() {
+                div().w_32().child(
+                    NumberInput::new(&input)
+                        .accessibility_label(named.clone())
+                        .disabled(disabled),
+                )
+            } else {
+                div().flex_1().child(
+                    Input::new(&input)
+                        .aria_label(named.clone())
+                        .disabled(disabled),
+                )
+            };
+            let heading = div()
+                .flex()
+                .flex_col()
+                .text_sm()
+                .child(Label::new(key.title()))
+                .child(Label::new(key.about()).text_color(cx.theme().muted_foreground));
+            let boxed = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
                     div()
-                        .w_32()
-                        .child(NumberInput::new(&input).disabled(disabled))
-                } else {
-                    div().flex_1().child(Input::new(&input).disabled(disabled))
-                };
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(control)
+                        .child(widgets::control(reset)),
+                )
+                .when_some(mistake.clone(), |column, mistake| {
+                    column.child(Label::new(mistake).text_color(cx.theme().danger))
+                });
+            let item = div().flex().w_full().gap_3();
+            match key.longest() {
                 // A number sits beside its title, so what is said under it has to wrap.
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .map(|column| match key.longest() {
-                        Some(_) => column.w(NUMBER_WIDTH),
-                        None => column.w_full(),
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(control)
-                            .child(widgets::control(reset)),
-                    )
-                    .when_some(mistake.clone(), |column, mistake| {
-                        column.child(Label::new(mistake).text_color(cx.theme().danger))
-                    })
-            }),
-        )
-        .description(key.about());
-        if key.longest().is_some() {
-            item
-        } else {
-            item.layout(Axis::Vertical)
-        }
+                Some(_) => item
+                    .items_center()
+                    .justify_between()
+                    .child(heading.flex_1().max_w_3_5())
+                    .child(boxed.w(NUMBER_WIDTH)),
+                None => item.flex_col().child(heading).child(boxed.w_full()),
+            }
+        })
+        .keywords([key.title(), key.about()])
     }
 
     /// What to say of a file that cannot be used.
@@ -534,6 +567,7 @@ impl Render for SettingsView {
         let state = self.receiver.borrow().clone();
         self.follow(&state.saved, window, cx);
         self.follow_table(&state.saved.fallbacks, window, cx);
+        self.name_boxes(window, cx);
         let [fade, crossfade, format] = Key::ALL.map(|key| self.item(key, &state, cx));
         let pages = Pages::new("settings").sidebar_width(px(180.0)).pages([
             SettingPage::new("Playback")

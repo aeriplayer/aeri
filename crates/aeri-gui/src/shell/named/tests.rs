@@ -1,5 +1,8 @@
 use std::os::unix::fs::PermissionsExt as _;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use aeri_layout::{BUILT_IN, LayoutName};
 use aeri_script::Fallbacks;
 use gpui_kit::component::GlobalState;
@@ -8,10 +11,12 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{OwnedMenuItem, TestAppContext, px};
 
 use super::Layouts;
-use crate::actions::{EditLayout, ResetLayout, SaveLayoutAs, SwitchLayout};
+use crate::actions::{
+    AddFolder, EditLayout, OpenSettings, ResetLayout, SaveLayoutAs, SwitchLayout,
+};
 use crate::load::load;
 use crate::shell::tests::{Open, ROW, open};
-use crate::testing::{click, names, redraw, reported_focus, settle, tap, tree};
+use crate::testing::{click, names, redraw, reported_focus, settle, tab_to, tap, tree, walk};
 use crate::widgets::REGISTRY;
 
 const DEFAULT: &str = BUILT_IN[0].text;
@@ -558,4 +563,141 @@ fn a_new_name_is_one_no_layout_has_whatever_its_case() {
         layouts.new_name(""),
         Err("a layout needs a name".to_owned())
     );
+}
+
+#[gpui_kit::test]
+fn the_save_as_dialog_is_walked_by_tab(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+    open.cx.dispatch_action(SaveLayoutAs);
+    settled(&mut open);
+    settle(open.cx);
+
+    let stops = walk(open.cx);
+
+    let names: Vec<&str> = stops.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["Cancel", "Save", "Close", "Name of the layout"]);
+}
+
+#[gpui_kit::test]
+fn the_reset_dialog_is_walked_by_tab(app: &TestAppContext) {
+    let mut open = open(app, &COMPACT.replace("640", "660"));
+    open.cx.dispatch_action(ResetLayout);
+    settled(&mut open);
+    settle(open.cx);
+
+    let stops = walk(open.cx);
+
+    let mut names: Vec<&str> = stops.iter().map(|(_, name)| name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Cancel", "Close", "Reset"]);
+}
+
+/// A window of `source` with the row of menus Linux has.
+fn with_menu_row(app: &TestAppContext, source: &str) -> Open {
+    let mut open = open(app, source);
+    let shell = open.shell.clone();
+    open.cx.update(|_, cx| {
+        let row = AppMenuBar::new(cx);
+        shell.update(cx, |shell, cx| {
+            shell.menu_row = Some(row);
+            cx.notify();
+        });
+    });
+    settled(&mut open);
+    open
+}
+
+fn keys(open: &mut Open, keys: &[&'static str]) {
+    for key in keys {
+        tap(open.cx, key);
+        settled(open);
+    }
+}
+
+/// Opens the menu `menu` of the row and chooses `item` in it, by keys.
+fn choose_item(open: &mut Open, menu: &str, item: &str) {
+    // The arrows pass over what stands between the items. A screen reader is not told which
+    // item they are on: the component library's menus report none.
+    let items: Vec<String> = open.cx.update(|_, cx| {
+        let menus = GlobalState::global(cx).app_menus();
+        let menu = menus
+            .iter()
+            .find(|held| held.name == menu)
+            .expect("the menu");
+        let named = menu.items.iter().filter_map(|item| match item {
+            OwnedMenuItem::Action { name, .. } => Some(name.clone()),
+            _ => None,
+        });
+        named.collect()
+    });
+    let at = items
+        .iter()
+        .position(|name| name == item)
+        .expect("the item");
+    tab_to(open.cx, "Button", menu);
+    keys(open, &["space"]);
+    for _ in 0..=at {
+        keys(open, &["down"]);
+    }
+    keys(open, &["enter"]);
+    settle(open.cx);
+}
+
+#[gpui_kit::test]
+fn every_item_of_the_menu_row_is_chosen_with_keys(app: &TestAppContext) {
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let (added, settings, quit) = (Rc::clone(&chosen), Rc::clone(&chosen), Rc::clone(&chosen));
+    let mine = COMPACT.replace("640", "660");
+    app.update(|cx| {
+        // Before the menus are set, which the component library holds a copy of.
+        gpui_kit::init(cx);
+        cx.on_action(move |_: &AddFolder, _| added.borrow_mut().push("add"));
+        cx.on_action(move |_: &OpenSettings, _| settings.borrow_mut().push("settings"));
+        crate::menu::install(move |_| quit.borrow_mut().push("quit"), cx);
+    });
+
+    let mut open = with_menu_row(app, &mine);
+    for item in ["Add folder…", "Settings…", "Quit aeri"] {
+        choose_item(&mut open, "aeri", item);
+    }
+    assert_eq!(*chosen.borrow(), ["add", "settings", "quit"]);
+
+    for built_in in BUILT_IN
+        .iter()
+        .filter(|built_in| built_in.name != "Compact")
+    {
+        let mut open = with_menu_row(app, &mine);
+        choose_item(&mut open, "Layout", built_in.name);
+        assert_eq!(current(&open), built_in.name);
+    }
+    for (item, button) in [
+        ("Save as new…", "save-layout"),
+        ("Reset to built-in", "reset-layout"),
+        ("Edit layout", "undo-layout"),
+    ] {
+        let mut open = with_menu_row(app, &mine);
+        choose_item(&mut open, "Layout", item);
+        assert!(is_drawn(&mut open, button), "{item}");
+    }
+}
+
+#[gpui_kit::test]
+fn escape_in_the_menu_row_gives_the_focus_back(app: &TestAppContext) {
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::menu::install(|_| {}, cx);
+    });
+    let mut open = with_menu_row(app, ROW);
+    tab_to(open.cx, "Button", "aeri");
+
+    keys(&mut open, &["enter", "right"]);
+    let items = names(&tree(open.cx), "MenuItem");
+    assert!(items.contains(&"Edit layout".to_owned()), "{items:?}");
+    keys(&mut open, &["left"]);
+    let items = names(&tree(open.cx), "MenuItem");
+    assert!(items.contains(&"Quit aeri".to_owned()), "{items:?}");
+    keys(&mut open, &["escape"]);
+
+    assert_eq!(names(&tree(open.cx), "MenuItem"), [""; 0]);
+    assert_eq!(reported_focus(&tree(open.cx))["label"], "aeri");
 }
