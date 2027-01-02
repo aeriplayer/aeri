@@ -15,6 +15,7 @@ use crate::commands::Commands;
 use crate::models::Viewed;
 use crate::testing::{
     FAILURE, Library, Rig, block_on, catalog, click_id, labels, redraw, rig, seed, snapshot,
+    wait_until,
 };
 use crate::widget::Widget as _;
 
@@ -167,11 +168,10 @@ fn the_button_checks_the_files_and_a_leftover_shows_its_path_and_chooses_nothing
     view.update(cx, |view, _| view.commands = player);
 
     click_id(cx, "health-check");
-    let checking = view.update(cx, |view, _| view.checking.take());
-    cx.foreground_executor()
-        .clone()
-        .block_test(checking.expect("a check is running"));
-    redraw(cx);
+    // The player may have answered already, so what is waited for is what the tab shows.
+    wait_until(cx, |cx| {
+        labels(cx).contains(&"Files checked just now".to_owned())
+    });
 
     let path = leftover.display().to_string();
     assert!(
@@ -179,7 +179,6 @@ fn the_button_checks_the_files_and_a_leftover_shows_its_path_and_chooses_nothing
         "{:?}",
         rows(cx, &view)
     );
-    assert!(labels(cx).contains(&"Files checked just now".to_owned()));
     choose(cx, &view, &path);
     assert_eq!(chosen(cx, &rig), None);
 }

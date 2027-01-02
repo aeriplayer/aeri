@@ -18,6 +18,7 @@ use super::tests::{FIXTURE, chosen, publish};
 use crate::commands::Commands;
 use crate::testing::{
     Library, Rig, click_id, labels, of_role, opened, redraw, reported_focus, rig, seed, tap, tree,
+    wait_until,
 };
 use crate::widget::Widget as _;
 use crate::widgets::list::ListView as _;
@@ -344,11 +345,10 @@ fn what_the_check_found_is_named(app: &mut TestAppContext) {
     view.update(cx, |view, _| view.commands = player);
 
     click_id(cx, "health-check");
-    let checking = view.update(cx, |view, _| view.checking.take());
-    cx.foreground_executor()
-        .clone()
-        .block_test(checking.expect("a check is running"));
-    redraw(cx);
+    // The player may have answered already, so what is waited for is what the tab shows.
+    wait_until(cx, |cx| {
+        labels(cx).contains(&"Files checked just now".to_owned())
+    });
 
     let tree = tree(cx);
     // A label's words are its value.

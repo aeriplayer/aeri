@@ -135,9 +135,33 @@ fn of_album(number: u32) -> Arc<Track> {
     })
 }
 
+/// How far past a track's start the device is let play. The engine is then at most this and the
+/// device's buffer into the track, short of the half second after which it takes the next one.
+const PAST_START: u64 = 8_192;
+
+/// Lets the device play `frames` more, then hold, and waits until `entry` is heard. The slot has
+/// been refilled by then: the player hears from the engine, in order, that the track was taken
+/// before it hears that it is playing.
+async fn play_until_heard(
+    player: &Player,
+    observer: &aeri_engine::FakeSinkObserver,
+    frames: u64,
+    playlist: PlaylistId,
+    entry: EntryId,
+) {
+    let mut state = player.subscribe();
+    observer.allow(frames);
+    let heard = Some(Item::Entry(Position { playlist, entry }));
+    timeout(PATIENCE, state.wait_for(|state| state.current == heard))
+        .await
+        .expect("the track is heard")
+        .expect("the player is running");
+}
+
 /// How many frames are heard of three tracks of a second each, numbered `numbers` on their
-/// album, played in that order with a crossfade of a second.
-async fn frames_heard_of(numbers: [u32; 3]) -> u64 {
+/// album, played in that order with a crossfade of a second. Each is expected to start `apart`
+/// frames after the one before it.
+async fn frames_heard_of(numbers: [u32; 3], apart: u64) -> u64 {
     let directory = tempfile::tempdir().expect("a directory");
     let (player, observer) = crossfading(&directory.path().join("library.db"));
     let list = player
@@ -148,43 +172,25 @@ async fn frames_heard_of(numbers: [u32; 3]) -> u64 {
         .append_tracks(list, numbers.map(of_album).to_vec())
         .await
         .expect("appends");
-    let mut state = player.subscribe();
     player.play().await.expect("plays");
-
-    // The order is past a track once the engine has taken it, and the slot is then refilled:
-    // the device is held short of the end of the track just taken until that is seen.
-    for &entry in &ids[1..] {
-        observer.allow(u64::from(RATE));
-        let taken = Some(Item::Entry(Position {
-            playlist: list,
-            entry,
-        }));
-        timeout(PATIENCE, state.wait_for(|state| state.current == taken))
-            .await
-            .expect("the track is taken")
-            .expect("the player is running");
-    }
-    observer.release();
-    let mut playback = player.playback();
-    timeout(
-        PATIENCE,
-        playback.wait_for(|state| matches!(state, PlaybackState::Stopped)),
-    )
-    .await
-    .expect("the last track ends")
-    .expect("the engine is running");
-    observer.played().len() as u64 / 2
+    play_until_heard(&player, &observer, apart + PAST_START, list, ids[1]).await;
+    play_until_heard(&player, &observer, apart, list, ids[2]).await;
+    frames_until_stopped(&player, &observer).await
 }
 
 #[tokio::test]
 async fn an_album_played_in_order_is_gapless_with_crossfade_on() {
-    assert_eq!(frames_heard_of([1, 2, 3]).await, 3 * u64::from(RATE));
+    let heard = frames_heard_of([1, 2, 3], u64::from(RATE)).await;
+
+    assert_eq!(heard, 3 * u64::from(RATE));
 }
 
 #[tokio::test]
 async fn an_album_played_out_of_order_crossfades() {
+    let heard = frames_heard_of([3, 2, 1], u64::from(RATE) / 2).await;
+
     // Each of the two changes overlaps half of the track coming in.
-    assert_eq!(frames_heard_of([3, 2, 1]).await, 2 * u64::from(RATE));
+    assert_eq!(heard, 2 * u64::from(RATE));
 }
 
 /// The track in the slot is the same, but whether it follows on is not.
@@ -245,9 +251,9 @@ const BEFORE_SEEK: u64 = RATE as u64 / 2 - 1_000;
 
 /// Plays three tracks of a second each, out of album order, so that they crossfade, seeks back
 /// to the start once the second has been taken and is not yet heard, makes `change`, and lets
-/// them all play. The frames heard.
+/// them all play. The frames heard. The device is held while `change` is made.
 async fn frames_heard_after_a_seek_back(
-    change: impl AsyncFnOnce(&Player, PlaylistId, &[EntryId]),
+    change: impl AsyncFnOnce(&Player, &aeri_engine::FakeSinkObserver, PlaylistId, &[EntryId]),
 ) -> u64 {
     let directory = tempfile::tempdir().expect("a directory");
     let (player, observer) = crossfading(&directory.path().join("library.db"));
@@ -276,21 +282,18 @@ async fn frames_heard_after_a_seek_back(
     tokio::time::sleep(Duration::from_millis(200)).await;
     player.seek(Seek::To(Duration::ZERO)).await.expect("seeks");
 
-    change(&player, list, &ids).await;
-    observer.release();
-    timeout(
-        PATIENCE,
-        playback.wait_for(|state| matches!(state, PlaybackState::Stopped)),
-    )
-    .await
-    .expect("the last track ends")
-    .expect("the engine is running");
-    observer.played().len() as u64 / 2
+    change(&player, &observer, list, &ids).await;
+    frames_until_stopped(&player, &observer).await
 }
 
 #[tokio::test]
 async fn a_crossfade_not_yet_heard_at_a_seek_back_still_comes() {
-    let heard = frames_heard_after_a_seek_back(async |_, _, _| {}).await;
+    let heard = frames_heard_after_a_seek_back(async |player, observer, list, ids| {
+        // Paced past the second change, for which the slot has to hold the third track.
+        let second_heard = u64::from(RATE) / 2 + PAST_START;
+        play_until_heard(player, observer, second_heard, list, ids[1]).await;
+    })
+    .await;
 
     // Each of the two changes overlaps half of the track coming in.
     assert_eq!(heard, BEFORE_SEEK + 2 * u64::from(RATE));
@@ -298,7 +301,7 @@ async fn a_crossfade_not_yet_heard_at_a_seek_back_still_comes() {
 
 #[tokio::test]
 async fn stop_after_current_holds_after_a_seek_back_with_crossfade_on() {
-    let heard = frames_heard_after_a_seek_back(async |player, _, _| {
+    let heard = frames_heard_after_a_seek_back(async |player, _, _, _| {
         player.set_stop_after_current(true).await.expect("sets");
     })
     .await;
@@ -308,7 +311,7 @@ async fn stop_after_current_holds_after_a_seek_back_with_crossfade_on() {
 
 #[tokio::test]
 async fn a_taken_track_removed_after_a_seek_back_does_not_crossfade_in() {
-    let heard = frames_heard_after_a_seek_back(async |player, list, ids| {
+    let heard = frames_heard_after_a_seek_back(async |player, _, list, ids| {
         player.remove(list, vec![ids[1]]).await.expect("removes");
     })
     .await;

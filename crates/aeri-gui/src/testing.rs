@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aeri_core::{ChangeSet, FileStamp, PlaybackState, Source, Track};
 use aeri_player::{
@@ -312,6 +312,23 @@ pub(crate) fn tap(cx: &mut VisualTestContext, key: &'static str) {
 pub(crate) fn settle(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     redraw(cx);
+}
+
+/// Draws until `done`, while the player's threads and the programs they run get on with it. The
+/// test must have let the executor park.
+pub(crate) fn wait_until(
+    cx: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        redraw(cx);
+        if done(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{:?}", labels(cx));
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Draws the window, which is when the view catches up with the models.
