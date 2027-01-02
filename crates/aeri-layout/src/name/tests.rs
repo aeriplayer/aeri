@@ -10,6 +10,7 @@ fn a_name_is_what_a_file_can_be_called() {
     let long = "a".repeat(MAX_BYTES);
     for name in ["My layout", "90s: CDs", "Ünï", &long] {
         assert_eq!(named(name).as_str(), name);
+        assert_eq!(named(name).to_string(), name);
     }
     for (name, error) in [
         ("", LayoutNameError::Empty),

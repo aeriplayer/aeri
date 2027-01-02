@@ -16,6 +16,15 @@ use crate::startup::chain;
 /// The directory of the layouts.
 const DIRECTORY: &str = "layouts";
 
+/// The one of the `stored` names that names what `name` does: of files that differ in case
+/// alone, the one spelled as asked.
+fn chosen(name: &LayoutName, stored: Vec<LayoutName>) -> Option<LayoutName> {
+    stored
+        .into_iter()
+        .filter(|stored| name.matches(stored.as_str()))
+        .min_by_key(|stored| stored != name)
+}
+
 pub(super) struct Shelf {
     directory: PathBuf,
 }
@@ -47,14 +56,7 @@ impl Shelf {
         &self,
         name: &LayoutName,
     ) -> Result<Option<(LayoutName, PathBuf)>, String> {
-        let mut matching: Vec<LayoutName> = self
-            .names()?
-            .into_iter()
-            .filter(|stored| name.matches(stored.as_str()))
-            .collect();
-        // Of files that differ in case alone, the one spelled as asked.
-        matching.sort_by_key(|stored| stored != name);
-        Ok(matching.into_iter().next().map(|stored| {
+        Ok(chosen(name, self.names()?).map(|stored| {
             let path = self.path(&stored);
             (stored, path)
         }))
@@ -110,5 +112,23 @@ impl Shelf {
         if let Err(problem) = removed {
             tracing::warn!("the copy of the layout {name} stays: {problem}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aeri_layout::LayoutName;
+
+    use super::chosen;
+
+    // Of names, not files: macOS cannot hold two that differ in case alone.
+    #[test]
+    fn of_two_that_differ_in_case_alone_the_one_spelled_as_asked_is_chosen() {
+        let named = |name| LayoutName::new(name).expect("a name");
+        let stored = || vec![named("jazz"), named("Rock"), named("Jazz"), named("JAZZ")];
+
+        assert_eq!(chosen(&named("Jazz"), stored()), Some(named("Jazz")));
+        assert_eq!(chosen(&named("jaZZ"), stored()), Some(named("jazz")));
+        assert_eq!(chosen(&named("Pop"), stored()), None);
     }
 }

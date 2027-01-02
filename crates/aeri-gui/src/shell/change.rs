@@ -289,15 +289,15 @@ impl Writer {
         let before = self.unchanged()?;
         let name = self.name(&before)?;
         // Another may have been switched to while aeri asked.
-        let Some(built_in) = built_in(&name).filter(|_| name.matches(asked.as_str())) else {
+        let Some(built_in) = built_in(&name)
+            .filter(|built_in| name.matches(asked.as_str()) && built_in.text != before)
+        else {
             return Ok(None);
         };
         self.file.replace(built_in.text, check(&self.fallbacks))?;
         self.shelf.forget(&name);
         let edit = Edit::default();
-        if self.file.text() != before {
-            self.record(before, &edit, None);
-        }
+        self.record(before, &edit, None);
         Ok(Some(edit))
     }
 
