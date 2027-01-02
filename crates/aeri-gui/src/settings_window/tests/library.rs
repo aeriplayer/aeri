@@ -114,6 +114,12 @@ impl<'a> Aeri<'a> {
         });
     }
 
+    /// Until no scan is running. The row of one takes room above `Add folder…`, which moves up
+    /// when the scan ends, so a click aimed at the button before that misses it.
+    fn until_scans_end(&self) {
+        self.until("the scans end", || self.jobs().is_empty());
+    }
+
     fn until_shows(&self, cx: &mut VisualTestContext, part: &str) {
         self.until(part, || {
             redraw(cx);
@@ -155,6 +161,7 @@ fn adding_one_folder_and_several_lists_and_scans_them(app: &TestAppContext) {
 
     choose(cx, &[&first.root]);
     aeri.until_folders(&[(&first.root, 1)]);
+    aeri.until_scans_end();
     choose(cx, &[&second.root, &third.root]);
 
     aeri.until_folders(&[(&first.root, 1), (&second.root, 2), (&third.root, 0)]);
@@ -227,6 +234,7 @@ fn adding_a_directory_inside_a_folder_says_so_and_rescans_it(app: &TestAppContex
     let cx = aeri.open_library();
     choose(cx, &[&music.root]);
     aeri.until_folders(&[(&music.root, 1)]);
+    aeri.until_scans_end();
     // Held, so that the scan asked for is still there to be seen.
     let held = Held::new(&music.root);
     music.put("inner/b.flac");
@@ -255,7 +263,7 @@ fn a_row_shows_the_progress_of_its_scan_and_stop_ends_it(app: &TestAppContext) {
 
     assert!(stopper.stop_requested());
     held.release();
-    aeri.until("the scan ends", || aeri.jobs().is_empty());
+    aeri.until_scans_end();
     redraw(cx);
     assert!(!shows(cx, "Scanning"));
     assert_eq!(aeri.said(), None);
@@ -268,7 +276,7 @@ fn an_automatic_rescan_shows_no_stop(app: &TestAppContext) {
     let cx = aeri.open_library();
     choose(cx, &[&music.root]);
     aeri.until_folders(&[(&music.root, 1)]);
-    aeri.until("the scan ends", || aeri.jobs().is_empty());
+    aeri.until_scans_end();
     let held = Held::new(&music.root);
 
     // The library watches the folder, and scans it by itself.
@@ -335,7 +343,7 @@ fn remove_during_a_scan_of_the_folder_takes_it_away(app: &TestAppContext) {
     held.release();
 
     aeri.until_folders(&[]);
-    aeri.until("the scan ends", || aeri.jobs().is_empty());
+    aeri.until_scans_end();
     assert!(
         aeri.app
             .update(|cx| aeri.models.library.read(cx).tracks().is_empty())
