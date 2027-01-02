@@ -4,8 +4,25 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aeri_core::StreamSpec;
+use tokio::sync::watch;
 
-use crate::{OutputSink, SinkError};
+use crate::{Device, DeviceId, DeviceWatch, Devices, OutputSink, SinkError};
+
+impl DeviceWatch {
+    /// A list of one device, the system default, that never changes: for tests to which the
+    /// devices do not matter.
+    #[must_use]
+    pub fn fake() -> Self {
+        let id = DeviceId::new("fake");
+        let device = Device {
+            id: id.clone(),
+            name: "Fake output".into(),
+        };
+        watch::channel(Devices::new(vec![device], Some(&id)))
+            .1
+            .into()
+    }
+}
 
 /// An [`OutputSink`] that plays into memory, for testing code that drives a sink.
 ///
@@ -60,9 +77,13 @@ impl FakeSink {
 }
 
 impl OutputSink for FakeSink {
-    fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
+    fn configure(
+        &mut self,
+        device: &DeviceId,
+        requested: StreamSpec,
+    ) -> Result<StreamSpec, SinkError> {
         let negotiated = self.negotiate.unwrap_or(requested);
-        self.state().configure(requested, negotiated)?;
+        self.state().configure(device, requested, negotiated)?;
         Ok(negotiated)
     }
 
@@ -117,6 +138,12 @@ impl FakeSinkObserver {
     #[must_use]
     pub fn calls(&self) -> Vec<SinkCall> {
         lock(&self.state).calls.clone()
+    }
+
+    /// The device each `configure` was told to open, in order.
+    #[must_use]
+    pub fn opened(&self) -> Vec<DeviceId> {
+        lock(&self.state).opened.clone()
     }
 
     /// Stops the device pulling audio, as if it had stalled. Nothing is played until
@@ -180,6 +207,7 @@ struct State {
     played_at_flush: usize,
     frames_played: u64,
     calls: Vec<SinkCall>,
+    opened: Vec<DeviceId>,
     /// Frames the device may still play; `None` is unlimited.
     budget: Option<u64>,
     lost: bool,
@@ -193,6 +221,7 @@ impl State {
 
     fn configure(
         &mut self,
+        device: &DeviceId,
         requested: StreamSpec,
         negotiated: StreamSpec,
     ) -> Result<(), SinkError> {
@@ -205,6 +234,7 @@ impl State {
             requested,
             negotiated,
         });
+        self.opened.push(device.clone());
         self.spec = Some(negotiated);
         self.lost = false;
         self.buffered.clear();
@@ -277,10 +307,14 @@ mod tests {
         }
     }
 
+    fn device() -> DeviceId {
+        DeviceId::new("fake")
+    }
+
     fn configured(capacity: usize) -> (FakeSink, FakeSinkObserver) {
         let capacity = NonZeroUsize::new(capacity).expect("test capacities are non-zero");
         let mut sink = FakeSink::new(capacity);
-        sink.configure(stereo(44_100))
+        sink.configure(&device(), stereo(44_100))
             .expect("the fake always configures");
         let observer = sink.observer();
         (sink, observer)
@@ -298,14 +332,17 @@ mod tests {
             sink.write(&[0.0, 0.0]),
             Err(SinkError::NotConfigured)
         ));
-        assert_eq!(sink.observer().played(), []);
+        assert_eq!(sink.observer().played(), [0.0_f32; 0]);
     }
 
     #[test]
     fn configure_negotiates_the_requested_spec_by_default() {
         let mut sink = FakeSink::new(NonZeroUsize::MIN);
 
-        assert_eq!(sink.configure(stereo(48_000)).ok(), Some(stereo(48_000)));
+        assert_eq!(
+            sink.configure(&device(), stereo(48_000)).ok(),
+            Some(stereo(48_000))
+        );
         assert_eq!(
             sink.observer().calls(),
             [SinkCall::Configure {
@@ -319,7 +356,10 @@ mod tests {
     fn configure_negotiates_the_overridden_spec_when_set() {
         let mut sink = FakeSink::new(NonZeroUsize::MIN).negotiating(stereo(48_000));
 
-        assert_eq!(sink.configure(stereo(44_100)).ok(), Some(stereo(48_000)));
+        assert_eq!(
+            sink.configure(&device(), stereo(44_100)).ok(),
+            Some(stereo(48_000))
+        );
         assert_eq!(
             sink.observer().calls(),
             [SinkCall::Configure {
@@ -437,9 +477,9 @@ mod tests {
             sink.write(&ramp(4)),
             Err(SinkError::DeviceLost { .. })
         ));
-        assert_eq!(observer.played(), []);
+        assert_eq!(observer.played(), [0.0_f32; 0]);
 
-        sink.configure(stereo(44_100))
+        sink.configure(&device(), stereo(44_100))
             .expect("the fake always configures");
         assert_eq!(sink.write(&ramp(4)).ok(), Some(2));
         assert_eq!(sink.frames_played(), 2);
@@ -451,14 +491,17 @@ mod tests {
         observer.refuse();
 
         assert!(matches!(
-            sink.configure(stereo(48_000)),
+            sink.configure(&device(), stereo(48_000)),
             Err(SinkError::DeviceLost { .. })
         ));
         assert_eq!(observer.calls().len(), 1);
         assert_eq!(sink.write(&ramp(4)).ok(), Some(2));
 
         observer.accept();
-        assert_eq!(sink.configure(stereo(48_000)).ok(), Some(stereo(48_000)));
+        assert_eq!(
+            sink.configure(&device(), stereo(48_000)).ok(),
+            Some(stereo(48_000))
+        );
     }
 
     #[test]
@@ -467,7 +510,7 @@ mod tests {
         observer.hold();
         observer.lose();
 
-        sink.configure(stereo(44_100))
+        sink.configure(&device(), stereo(44_100))
             .expect("the fake always configures");
         sink.write(&ramp(4)).expect("the device is back");
 
@@ -482,7 +525,7 @@ mod tests {
         sink.write(&ramp(4)).expect("configured");
         assert_eq!(sink.frames_played(), 2);
         sink.flush();
-        assert_eq!(observer.played_since_flush(), []);
+        assert_eq!(observer.played_since_flush(), [0.0_f32; 0]);
 
         sink.write(&[7.0, 7.0]).expect("configured");
         assert_eq!(sink.frames_played(), 1);
@@ -498,12 +541,28 @@ mod tests {
         sink.set_paused(true);
         sink.write(&ramp(6)).expect("configured");
 
-        sink.configure(stereo(48_000))
+        sink.configure(&device(), stereo(48_000))
             .expect("the fake always configures");
         sink.set_paused(false);
 
         assert_eq!(sink.frames_played(), 0);
         assert_eq!(observer.played(), ramp(4));
         assert_eq!(observer.calls().len(), 2);
+    }
+
+    #[test]
+    fn the_observer_names_the_device_of_each_configure() {
+        let mut sink = FakeSink::new(NonZeroUsize::MIN);
+        let observer = sink.observer();
+
+        for id in ["speakers", "headphones"] {
+            sink.configure(&DeviceId::new(id), stereo(48_000))
+                .expect("the fake opens anything");
+        }
+
+        assert_eq!(
+            observer.opened(),
+            [DeviceId::new("speakers"), DeviceId::new("headphones")]
+        );
     }
 }

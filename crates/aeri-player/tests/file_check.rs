@@ -179,8 +179,10 @@ mod tests {
         let music = world.music();
         fs_err::remove_file(track).expect("removed");
         fs_err::remove_dir(music.join("album")).expect("removed");
-        // As a scan leaves it, with every track under it marked missing.
+        // Marks every track under it missing, with a file left that shows the folder is there.
+        fs_err::write(music.join("notes.txt"), "not audio").expect("written");
         player.scan(music.clone()).await.expect("it scans");
+        fs_err::remove_file(music.join("notes.txt")).expect("removed");
 
         let report = checked(&player).await;
 

@@ -10,7 +10,10 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant, SystemTime};
 
-    use aeri_audio::{FakeSink, FakeSinkObserver, OutputSink, SinkCall, SinkError};
+    use aeri_audio::{
+        Device, DeviceId, DeviceWatch, Devices, FakeSink, FakeSinkObserver, OutputSink, SinkCall,
+        SinkError,
+    };
     use aeri_core::{
         Channels, FieldName, PlaybackState, ReplayGain, ReplayGainMode, SampleRate, Source,
         StreamSpec, Tags, Track, Transport, Volume,
@@ -62,6 +65,7 @@ mod tests {
         let (events, received) = mpsc::unbounded_channel();
         let engine = Engine::spawn_with(
             Box::new(sink),
+            DeviceWatch::fake(),
             Duration::ZERO,
             events,
             Box::new(aeri_engine::fake_open),
@@ -76,8 +80,12 @@ mod tests {
     struct Trailing(FakeSink);
 
     impl OutputSink for Trailing {
-        fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
-            self.0.configure(requested)
+        fn configure(
+            &mut self,
+            device: &DeviceId,
+            requested: StreamSpec,
+        ) -> Result<StreamSpec, SinkError> {
+            self.0.configure(device, requested)
         }
 
         fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
@@ -114,6 +122,7 @@ mod tests {
         let (events, received) = mpsc::unbounded_channel();
         let engine = Engine::spawn_with(
             Box::new(Trailing(sink)),
+            DeviceWatch::fake(),
             Duration::from_millis(150),
             events,
             Box::new(aeri_engine::fake_open),
@@ -593,7 +602,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         assert_eq!(flushes(&observer), 1);
-        assert_eq!(observer.played(), []);
+        assert_eq!(observer.played(), [0.0_f32; 0]);
     }
 
     /// Every sample of a fixture, decoded without the engine.
@@ -948,8 +957,12 @@ mod tests {
     }
 
     impl OutputSink for Forgetful {
-        fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
-            self.inner.configure(requested)
+        fn configure(
+            &mut self,
+            device: &DeviceId,
+            requested: StreamSpec,
+        ) -> Result<StreamSpec, SinkError> {
+            self.inner.configure(device, requested)
         }
 
         fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
@@ -1048,11 +1061,15 @@ mod tests {
     }
 
     impl OutputSink for Failing {
-        fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
+        fn configure(
+            &mut self,
+            device: &DeviceId,
+            requested: StreamSpec,
+        ) -> Result<StreamSpec, SinkError> {
             if self.opens_once && std::mem::replace(&mut self.opened, true) {
                 return Err(lost());
             }
-            self.inner.configure(requested)
+            self.inner.configure(device, requested)
         }
 
         fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
@@ -1631,8 +1648,14 @@ mod tests {
         });
         let (sink, observer) = held_sink();
         let (events, mut received) = mpsc::unbounded_channel::<EngineEvent>();
-        let engine = Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
-            .expect("the playback thread starts");
+        let engine = Engine::spawn_with(
+            Box::new(sink),
+            DeviceWatch::fake(),
+            Duration::ZERO,
+            events,
+            open,
+        )
+        .expect("the playback thread starts");
         engine.play(track("one", "one")).await.expect("it plays");
         engine
             .set_next(Some(next(track("two", "two"))))
@@ -1795,8 +1818,14 @@ mod tests {
                 _ => aeri_engine::fake_open(source),
             }
         };
-        let engine = Engine::spawn_with(Box::new(sink), Duration::ZERO, events, Box::new(open))
-            .expect("the playback thread starts");
+        let engine = Engine::spawn_with(
+            Box::new(sink),
+            DeviceWatch::fake(),
+            Duration::ZERO,
+            events,
+            Box::new(open),
+        )
+        .expect("the playback thread starts");
         let state = engine.subscribe();
         (engine, state, received)
     }
@@ -1932,8 +1961,13 @@ mod tests {
         // Held until the track is seen: played freely, it can end before the test looks.
         observer.hold();
         let (events, _received) = mpsc::unbounded_channel::<EngineEvent>();
-        let engine = Engine::spawn(Box::new(sink), FadeLength::new(Duration::ZERO), events)
-            .expect("the playback thread starts");
+        let engine = Engine::spawn(
+            Box::new(sink),
+            DeviceWatch::fake(),
+            FadeLength::new(Duration::ZERO),
+            events,
+        )
+        .expect("the playback thread starts");
         let mut state = engine.subscribe();
         engine
             .play(real_fixture(file))
@@ -1966,6 +2000,7 @@ mod tests {
         let (events, received) = mpsc::unbounded_channel();
         let engine = Engine::spawn_with(
             Box::new(sink),
+            DeviceWatch::fake(),
             fade,
             events,
             Box::new(aeri_engine::fake_open),
@@ -2080,9 +2115,13 @@ mod tests {
     }
 
     impl OutputSink for Lingering {
-        fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
+        fn configure(
+            &mut self,
+            device: &DeviceId,
+            requested: StreamSpec,
+        ) -> Result<StreamSpec, SinkError> {
             self.flushed = false;
-            self.inner.configure(requested)
+            self.inner.configure(device, requested)
         }
 
         fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
@@ -2216,5 +2255,121 @@ mod tests {
 
         assert!(started.elapsed() < DEADLINE);
         assert_eq!(configures(&observer), [spec(44_100)]);
+    }
+
+    /// A list of the devices named, with the system default among them.
+    fn devices(ids: &[&str], default: &str) -> Devices {
+        let connected = ids
+            .iter()
+            .map(|&id| Device {
+                id: DeviceId::new(id),
+                name: id.into(),
+            })
+            .collect();
+        Devices::new(connected, Some(&DeviceId::new(default)))
+    }
+
+    /// An engine over a device that plays without limit, told of the devices sent to it.
+    fn engine_on(
+        list: Devices,
+    ) -> (
+        Engine,
+        watch::Receiver<PlaybackState>,
+        watch::Sender<Devices>,
+        FakeSinkObserver,
+    ) {
+        let sink = FakeSink::new(NonZeroUsize::new(CAPACITY).expect("non-zero"));
+        let observer = sink.observer();
+        let (list, watched) = watch::channel(list);
+        let (events, _) = mpsc::unbounded_channel::<EngineEvent>();
+        let engine = Engine::spawn_with(
+            Box::new(sink),
+            DeviceWatch::from(watched),
+            Duration::ZERO,
+            events,
+            Box::new(aeri_engine::fake_open),
+        )
+        .expect("the playback thread starts");
+        let state = engine.subscribe();
+        (engine, state, list, observer)
+    }
+
+    fn ids(opened: &[&str]) -> Vec<DeviceId> {
+        opened.iter().map(|&id| DeviceId::new(id)).collect()
+    }
+
+    #[tokio::test]
+    async fn a_play_opens_the_default_in_the_list() {
+        let (engine, _state, _list, observer) =
+            engine_on(devices(&["speakers", "headphones"], "headphones"));
+
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+
+        assert_eq!(observer.opened(), ids(&["headphones"]));
+    }
+
+    #[tokio::test]
+    async fn after_the_default_changes_the_next_play_opens_the_new_one() {
+        let (engine, _state, list, observer) =
+            engine_on(devices(&["speakers", "headphones"], "speakers"));
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+
+        list.send_replace(devices(&["speakers", "headphones"], "headphones"));
+        // The same spec, which on the same device would keep the output open.
+        engine
+            .play(track("sine.flac", "two"))
+            .await
+            .expect("the fixture plays");
+
+        assert_eq!(observer.opened(), ids(&["speakers", "headphones"]));
+    }
+
+    #[tokio::test]
+    async fn the_output_stays_open_while_the_default_does() {
+        let (engine, _state, list, observer) = engine_on(devices(&["speakers"], "speakers"));
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+
+        list.send_replace(devices(&["speakers", "headphones"], "speakers"));
+        engine
+            .play(track("sine.flac", "two"))
+            .await
+            .expect("the fixture plays");
+
+        assert_eq!(observer.opened(), ids(&["speakers"]));
+    }
+
+    #[tokio::test]
+    async fn with_no_device_a_play_fails_and_what_was_playing_stops() {
+        let (engine, mut state, list, observer) = engine_on(devices(&["speakers"], "speakers"));
+        observer.hold();
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("the fixture plays");
+        until(&mut state, "buffering", |s| {
+            transport(s) == Some(Transport::Buffering)
+        })
+        .await;
+
+        list.send_replace(Devices::default());
+        let refused = engine.play(track("sine.flac", "two")).await;
+
+        assert!(
+            matches!(refused, Err(EngineError::Output(SinkError::NoDevice))),
+            "{refused:?}"
+        );
+        until(&mut state, "stopped", stopped).await;
+        observer.release();
+        assert_eq!(frames(&observer), 0, "the old output still held audio");
+        assert_eq!(observer.opened(), ids(&["speakers"]));
     }
 }

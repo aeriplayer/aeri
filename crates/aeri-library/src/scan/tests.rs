@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::testing::{arrived_change, next_change, panic_on_read, silent};
-use crate::{Library, LibraryError, StoredItem};
+use crate::{Edit, Library, LibraryError, StoredItem};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -41,8 +41,22 @@ impl World {
         self.directory.path().join("music")
     }
 
+    /// Puts the file at `path` in the queue, which keeps it in the library under no folder.
+    async fn queue(&self, path: &Path) {
+        let path = fs_err::canonicalize(path).expect("the path resolves");
+        let queue = Edit::SetQueue(vec![StoredItem::Track(path)]);
+        self.library.edit(queue).expect("the library runs");
+        self.library.settled().await.expect("the library runs");
+    }
+
     fn database(&self) -> Connection {
         Connection::open(self.directory.path().join("library.db")).expect("the database opens")
+    }
+
+    /// Puts a file that is no audio in the music directory, so that it is not empty once a
+    /// test takes the audio out: an empty one is taken for a disk that is not there.
+    fn keep_music_there(&self) {
+        fs_err::write(self.music().join("notes.txt"), "not audio").expect("written");
     }
 
     /// Copies a fixture to `to`, under the music directory.
@@ -308,6 +322,7 @@ async fn a_track_reconnected_to_a_name_without_an_audio_extension_stays_until_it
     assert_eq!(world.scan().await, report(0, 0, 1, 0, 0));
     assert_eq!(world.missing_flag(id), 0);
 
+    world.keep_music_there();
     fs_err::remove_file(&new).expect("the file is removed");
 
     assert_eq!(world.scan().await, report(0, 0, 0, 1, 0));
@@ -530,7 +545,7 @@ async fn a_root_whose_own_name_starts_with_a_dot_is_scanned() {
 
 mod control {
     use super::*;
-    use crate::library::{Job, Queue, Request};
+    use crate::library::{Job, Origin, Queue, Request};
     use crate::session::Edit;
 
     fn queue() -> (mpsc::UnboundedSender<Job>, Queue) {
@@ -539,13 +554,49 @@ mod control {
     }
 
     fn scan_job() -> (Job, oneshot::Receiver<Result<ScanReport, LibraryError>>) {
+        scan_job_of("/nowhere")
+    }
+
+    fn scan_job_of(root: &str) -> (Job, oneshot::Receiver<Result<ScanReport, LibraryError>>) {
         let (reply, receiver) = oneshot::channel();
         let job = Job::Scan {
-            root: PathBuf::from("/nowhere"),
+            root: PathBuf::from(root),
             reply,
-            stopper: None,
+            origin: Origin::Rescan,
         };
         (job, receiver)
+    }
+
+    #[test]
+    fn removing_a_folder_answers_the_waiting_scans_within_it_as_stopped() {
+        let (sender, mut queue) = queue();
+        let (reply, _receiver) = oneshot::channel();
+        let (inside, mut inside_reply) = scan_job_of("/gone/music/album");
+        let (outside, mut outside_reply) = scan_job_of("/gone/other");
+        sender.send(inside).expect("queued");
+        sender.send(outside).expect("queued");
+        assert!(matches!(queue.look(&reply), Control::Continue));
+
+        queue.stop_scans_within(Path::new("/gone/music"));
+
+        let report = inside_reply
+            .try_recv()
+            .expect("answered")
+            .expect("a report");
+        assert_eq!(
+            report,
+            ScanReport {
+                stopped: true,
+                ..ScanReport::default()
+            }
+        );
+        assert!(outside_reply.try_recv().is_err());
+        drop(sender);
+        assert!(matches!(
+            queue.next(),
+            Some(Job::Scan { root, .. }) if root == Path::new("/gone/other")
+        ));
+        assert!(queue.next().is_none());
     }
 
     #[test]
@@ -606,7 +657,7 @@ mod control {
         let (sender, mut queue) = queue();
         let (reply, _receiver) = oneshot::channel();
         let (scan, _scan_reply) = scan_job();
-        let edit = |entry| Request::Edit(Edit::SetQueue(vec![StoredItem::Entry(entry)]));
+        let edit = |entry| Request::Edits(vec![Edit::SetQueue(vec![StoredItem::Entry(entry)])]);
         for job in [edit(1).into(), scan, edit(2).into(), Job::Shutdown] {
             sender.send(job).expect("queued");
         }
@@ -616,8 +667,8 @@ mod control {
             assert!(
                 matches!(
                     &served,
-                    Control::Serve(Request::Edit(Edit::SetQueue(items)))
-                        if *items == [StoredItem::Entry(wanted)]
+                    Control::Serve(Request::Edits(edits))
+                        if *edits == [Edit::SetQueue(vec![StoredItem::Entry(wanted)])]
                 ),
                 "{served:?}"
             );
@@ -727,6 +778,7 @@ async fn a_file_that_goes_missing_sends_an_event() {
         next_change(&mut events).await,
         Some(crate::LibraryEvent::Changed)
     );
+    world.keep_music_there();
     fs_err::remove_file(path).expect("removed");
 
     world.scan().await;
@@ -942,6 +994,7 @@ async fn a_file_read_without_a_scan_has_its_stamp() {
         .tracks(vec![canonical])
         .await
         .expect("resolves");
+    world.queue(&path).await;
 
     assert_eq!(world.stamp(&path), Some(on_disk(&path)));
 }
@@ -953,6 +1006,7 @@ async fn a_file_that_comes_back_has_its_stamp() {
     let stamp = on_disk(&path);
     let bytes = fs_err::read(&path).expect("the bytes are read");
     world.scan().await;
+    world.keep_music_there();
     fs_err::remove_file(&path).expect("the file is removed");
     world.scan().await;
 
@@ -999,6 +1053,7 @@ async fn a_file_whose_tags_were_never_read_has_no_stamp() {
         .tracks(vec![canonical])
         .await
         .expect("resolves");
+    world.queue(&path).await;
     fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
 
     assert_eq!(world.present(), 1);
@@ -1060,6 +1115,7 @@ async fn a_never_read_file_that_comes_back_still_unreadable_is_shown_again() {
     let path = add_unreadable(&world).await;
     world.scan().await;
     let away = world.directory.path().join("away.mp3");
+    world.keep_music_there();
     fs_err::rename(&path, &away).expect("the file is moved away");
     world.scan().await;
     assert_eq!(world.present(), 0);
@@ -1077,6 +1133,7 @@ async fn a_never_read_file_that_comes_back_readable_is_read() {
     let path = add_unreadable(&world).await;
     world.scan().await;
     let away = world.directory.path().join("away.mp3");
+    world.keep_music_there();
     fs_err::rename(&path, &away).expect("the file is moved away");
     world.scan().await;
     set_mode(&away, 0o644);
@@ -1718,5 +1775,120 @@ mod during {
         let track = &stored.playlists[0].entries[0].track;
         assert!(track.tags.title().is_some(), "{track:?}");
         assert_eq!(world.snapshot().len(), 2);
+    }
+}
+
+/// Folders whose disk is not there: what the snapshot says of them, and what a scan refuses.
+mod absent {
+    use super::*;
+    use crate::testing::World;
+
+    /// A library folder `name` in the music directory, holding one track.
+    async fn folder(world: &World, name: &str) -> PathBuf {
+        let folder = world.music().join(name);
+        fs_err::create_dir(&folder).expect("the folder is made");
+        put(&folder);
+        world.library.scan(folder.clone()).await.expect("scans");
+        folder
+    }
+
+    fn put(folder: &Path) {
+        let fixture = crate::testing::fixture("no-tags.flac");
+        fs_err::copy(fixture, folder.join("a.flac")).expect("the fixture is copied");
+    }
+
+    fn is_absent(world: &World, folder: &Path) -> bool {
+        world.library.snapshot().borrow().is_absent(folder)
+    }
+
+    async fn refused(world: &World, root: &Path, named: &Path) {
+        let refusal = world.library.scan(root.to_owned()).await;
+
+        assert!(
+            matches!(&refusal, Err(LibraryError::NotThere { path }) if path == named),
+            "{refusal:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_folder_is_absent_until_a_scan_finds_it() {
+        let world = World::new();
+        let (one, two) = (folder(&world, "one").await, folder(&world, "two").await);
+        assert!(!is_absent(&world, &one));
+
+        fs_err::remove_dir_all(&one).expect("gone");
+        refused(&world, &one, &one).await;
+        fs_err::remove_file(two.join("a.flac")).expect("emptied");
+        refused(&world, &two, &two).await;
+
+        assert!(is_absent(&world, &one) && is_absent(&world, &two));
+        put(&two);
+        world.library.scan(two.clone()).await.expect("scans");
+        assert!(is_absent(&world, &one) && !is_absent(&world, &two));
+    }
+
+    #[tokio::test]
+    async fn an_absent_folder_is_still_absent_when_the_library_is_opened_again() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        fs_err::remove_dir_all(&one).expect("gone");
+        refused(&world, &one, &one).await;
+        let World { directory, library } = world;
+        drop(library);
+
+        let library = Library::open(&directory.path().join("library.db"), silent()).expect("opens");
+
+        assert!(library.snapshot().borrow().is_absent(&one));
+    }
+
+    #[tokio::test]
+    async fn a_parent_takes_the_place_of_an_absent_folder() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        fs_err::remove_dir_all(&one).expect("gone");
+        refused(&world, &one, &one).await;
+        fs_err::write(world.music().join("notes.txt"), "not audio").expect("written");
+
+        world.library.scan(world.music()).await.expect("scans");
+
+        assert!(!is_absent(&world, &one));
+    }
+
+    #[tokio::test]
+    async fn a_gone_folder_with_no_tracks_is_refused_as_not_there() {
+        let world = World::new();
+        let empty = world.music().join("empty");
+        fs_err::create_dir(&empty).expect("made");
+        world.library.scan(empty.clone()).await.expect("scans");
+        fs_err::remove_dir(&empty).expect("gone");
+
+        refused(&world, &empty, &empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_gone_directory_with_known_tracks_is_refused_though_in_no_folder() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        world
+            .library
+            .remove_folder(one.clone())
+            .await
+            .expect("removed");
+        fs_err::remove_dir_all(&one).expect("gone");
+
+        refused(&world, &one, &one).await;
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_looked_into_is_there() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        fs_err::set_permissions(&one, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let report = world.library.scan(one.clone()).await;
+
+        fs_err::set_permissions(&one, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(report.expect("scans").missing, 0);
+        assert!(!is_absent(&world, &one));
     }
 }

@@ -173,7 +173,7 @@ impl Loop {
         let Some(Job::Scan {
             root,
             reply,
-            stopper: None,
+            origin: Origin::Rescan,
         }) = self.jobs.blocking_recv()
         else {
             panic!("the thread asked for a rescan");
@@ -330,6 +330,8 @@ async fn a_removed_file_leaves_the_snapshot() {
     world.scan().await;
     world.has(&path).await;
 
+    // A folder with nothing in it would not be there.
+    fs_err::write(world.music().join("notes.txt"), "not audio").expect("written");
     fs_err::remove_file(&path).expect("the file is removed");
 
     world.lacks(&path).await;
@@ -462,4 +464,39 @@ fn dropping_the_library_stops_the_watcher_even_while_it_has_something_to_rescan(
         .recv_timeout(PATIENCE)
         .expect("the drop returns once the watcher has stopped");
     dropper.join().expect("the dropper finishes");
+}
+
+#[tokio::test]
+async fn watching_a_root_anew_keeps_the_rescan_that_is_due() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let root = fs_err::canonicalize(directory.path()).expect("it resolves");
+    let (jobs, mut sent) = unbounded_channel();
+    // Long enough that the change is heard, and the root watched anew, before it is due.
+    let mut watcher = Watcher::start(jobs, Duration::from_secs(2));
+    watcher.add(&root);
+    fs_err::write(root.join("a.flac"), "new").expect("written");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    watcher.refresh(&root);
+
+    let job = timeout(PATIENCE, sent.recv()).await.expect("it is due");
+    assert!(matches!(job, Some(Job::Scan { .. })), "{job:?}");
+}
+
+#[tokio::test]
+async fn watching_anew_watches_a_root_that_could_not_be_watched_before() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let root = fs_err::canonicalize(directory.path())
+        .expect("it resolves")
+        .join("disk");
+    let (jobs, mut sent) = unbounded_channel();
+    let mut watcher = Watcher::start(jobs, QUIET_FOR_TESTS);
+    watcher.add(&root);
+    fs_err::create_dir(&root).expect("the disk is back");
+
+    watcher.refresh(&root);
+    fs_err::write(root.join("a.flac"), "new").expect("written");
+
+    let job = timeout(PATIENCE, sent.recv()).await.expect("it is heard");
+    assert!(matches!(job, Some(Job::Scan { .. })), "{job:?}");
 }

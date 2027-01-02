@@ -648,13 +648,13 @@ fn said(message: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// What is over each box of the columns. Each box says its own name to a screen reader.
+/// What is over each box of the columns.
 fn column_names(sorts: bool, cx: &App) -> AnyElement {
     let name = |name: &'static str| {
         div()
             .text_color(cx.theme().muted_foreground)
             .text_size(tokens::TEXT_SMALL)
-            .child(name)
+            .child(Label::new(name).id(name))
     };
     let row = div()
         .flex()

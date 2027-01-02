@@ -13,7 +13,7 @@ mod tests {
     use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
     use aeri_core::{Channels, FieldName, ReplayGain, SampleRate, Source, StreamSpec, Tags, Track};
     use aeri_decode::{DecodeError, Decoder, FakeDecoder};
-    use aeri_engine::{Engine, EngineEvent, Next, Transition};
+    use aeri_engine::{DeviceWatch, Engine, EngineEvent, Next, Transition};
     use proptest::prelude::*;
     use tokio::sync::mpsc;
     use tokio::time::timeout;
@@ -77,8 +77,14 @@ mod tests {
                 .map(|plan| Box::new(plan.decoder()) as Box<dyn Decoder>)
                 .ok_or(DecodeError::Unsupported("not a planned track"))
         };
-        let engine = Engine::spawn_with(Box::new(sink), Duration::ZERO, events, Box::new(open))
-            .expect("the playback thread starts");
+        let engine = Engine::spawn_with(
+            Box::new(sink),
+            DeviceWatch::fake(),
+            Duration::ZERO,
+            events,
+            Box::new(open),
+        )
+        .expect("the playback thread starts");
         (engine, observer, received)
     }
 

@@ -221,6 +221,7 @@ async fn plays_survive_a_file_that_goes_missing_and_returns() {
     scan(&world).await;
     play(&world, &path, at(1));
     for returns_as in ["custom-field.flac", "flac-picard-totals.flac"] {
+        world.keep_music_there();
         fs_err::remove_file(&path).expect("it is removed");
         scan(&world).await;
         world.put(returns_as, "a.flac");
@@ -276,7 +277,10 @@ fn a_database_from_before_plays_opens_with_its_tracks_never_played() {
         .to_version(&mut connection, 8)
         .expect("the first eight apply");
     connection
-        .execute_batch("INSERT INTO track (id, path, size, mtime_ns) VALUES (1, x'2f61', 1, 1);")
+        .execute_batch(
+            "INSERT INTO track (id, path, size, mtime_ns) VALUES (1, x'2f61', 1, 1); \
+             INSERT INTO root (path) VALUES (x'2f61');",
+        )
         .expect("inserted");
     drop(connection);
 

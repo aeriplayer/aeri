@@ -19,14 +19,18 @@ test-util = []
 aeri-core.workspace = true
 rtrb.workspace      = true
 thiserror.workspace = true
+tokio.workspace     = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-coreaudio-rs.workspace = true
-tracing.workspace      = true
+coreaudio-rs.workspace          = true
+objc2-core-audio.workspace      = true
+objc2-core-foundation.workspace = true
+tracing.workspace               = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-pipewire.workspace = true
-tracing.workspace  = true
+pipewire.workspace   = true
+serde_json.workspace = true
+tracing.workspace    = true
 
 [dev-dependencies]
 nice-assert-no-alloc.workspace = true

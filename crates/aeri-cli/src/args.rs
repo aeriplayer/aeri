@@ -32,6 +32,21 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
+/// What `aeri folders` can do beside listing them.
+#[derive(Debug, Subcommand)]
+pub(crate) enum FoldersCommand {
+    /// Take a folder out of the library. No file is touched.
+    ///
+    /// Its tracks leave the library, except those in a playlist or the queue, which stay where
+    /// they are and play as before. aeri keeps what it knows of the others, so that scanning the
+    /// folder again brings them back without reading the files that have not changed.
+    Remove {
+        /// One of the folders `aeri folders` lists. It need not exist any more.
+        #[arg(value_name = "DIR")]
+        directory: PathBuf,
+    },
+}
+
 /// What one `aeri` asks of another that is running.
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub(crate) enum Control {
@@ -362,23 +377,38 @@ pub(crate) enum Command {
         query: String,
     },
 
-    /// Add a directory to the library, reading the tags of what is new or has changed.
+    /// Add a directory to the library, reading the tags of what is new or has changed, or with
+    /// no directory scan every library folder again.
+    ///
     /// A file that was moved or renamed is found again by its audio, whatever its tags now say,
     /// and its track keeps its places in the playlists and the queue. A doubtful match is left
     /// alone.
     ///
     /// A directory that is not in a library folder becomes one, in place of those inside it. A
     /// directory inside a library folder is scanned as that part of it, and no folder is added.
+    ///
+    /// A library folder that does not exist, or is empty though the library knows tracks under
+    /// it, is not there, as when its disk is not mounted: its scan fails and marks no track
+    /// missing.
+    ///
+    /// With no directory, each folder is scanned in turn and reported on a line of its own. One
+    /// that fails does not stop the others, and aeri then exits with an error.
     Scan {
         /// The directory to scan.
         #[arg(value_name = "DIR")]
-        directory: PathBuf,
+        directory: Option<PathBuf>,
     },
 
     /// List the library folders, each on a line of its own, in the order they were added.
     ///
     /// `aeri scan` adds one. They never overlap, so each track is under one folder at most.
-    Folders,
+    ///
+    /// A folder whose last scan found it not there is marked "not there". When the output is not
+    /// a terminal, standard output has the paths alone and the mark goes to standard error.
+    Folders {
+        #[command(subcommand)]
+        change: Option<FoldersCommand>,
+    },
 
     /// Put a copy of the database back, or with no copy list those there are. The database it
     /// replaces is kept among them.
@@ -896,8 +926,10 @@ mod tests {
     fn scan_import_and_export_take_their_arguments() {
         let scan = parsed(&["scan", "/music"]).expect("parses");
         assert!(
-            matches!(scan.command, Command::Scan { directory } if directory == Path::new("/music"))
+            matches!(scan.command, Command::Scan { directory: Some(directory) } if directory == Path::new("/music"))
         );
+        let every = parsed(&["scan"]).expect("parses");
+        assert!(matches!(every.command, Command::Scan { directory: None }));
 
         let import = parsed(&["import", "a.m3u8"]).expect("parses");
         assert!(matches!(import.command, Command::Import { file } if file == Path::new("a.m3u8")));
@@ -917,7 +949,7 @@ mod tests {
 
     #[test]
     fn a_command_missing_its_arguments_is_a_usage_error() {
-        for line in [&["scan"][..], &["import"], &["export", "x"], &[]] {
+        for line in [&["import"][..], &["export", "x"], &[]] {
             assert!(parsed(line).is_err(), "{line:?}");
         }
     }

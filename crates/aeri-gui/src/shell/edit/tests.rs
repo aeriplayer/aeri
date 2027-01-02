@@ -302,6 +302,26 @@ fn a_file_found_changed_outside_ends_edit_mode(app: &TestAppContext) {
     assert!(error.contains("changed outside aeri"), "{error}");
 }
 
+#[gpui_kit::test]
+fn an_undo_that_cannot_read_the_file_again_keeps_its_step(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+    edit_mode(&mut open);
+    pick_widget(&mut open, "pane root/0", SPLIT_RIGHT, "search");
+    let first = open.text();
+    pick_widget(&mut open, "pane root/0", SPLIT_RIGHT, "cover");
+    let second = open.text();
+    // Not UTF-8: found to differ, and then not read again.
+    fs_err::write(&open.path, [0xff]).expect("the layout is written");
+    click_button(&mut open, "undo-layout");
+    let error = open.error().expect("it says so");
+    assert!(error.contains("the layout was not saved"), "{error}");
+    open.write(&second);
+
+    click_button(&mut open, "undo-layout");
+
+    assert_eq!(open.text(), first);
+}
+
 /// Chooses `query` as the filter whose view is `view` does.
 fn choose(open: &mut Open, view: EntityId, query: &str) {
     let query = Query::parse(query, &Fallbacks::default()).expect("a query");

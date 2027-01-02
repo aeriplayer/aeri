@@ -57,6 +57,29 @@ pub enum LibraryError {
         source: io::Error,
     },
 
+    /// The folder to scan does not exist or is empty, though the library knows it or its
+    /// tracks: its disk may not be mounted.
+    #[error(
+        "{} is not there: it does not exist or is empty, so no track was marked missing; connect \
+         its disk or put its files back, then scan again, or, if you emptied a library folder on \
+         purpose, remove it from the library",
+        path.display()
+    )]
+    NotThere {
+        /// The library folder, or the directory that was to become one.
+        path: PathBuf,
+    },
+
+    /// A folder to remove is not one of the library's.
+    #[error(
+        "{} is not a library folder; name one of those the library has",
+        path.display()
+    )]
+    NotAFolder {
+        /// The folder as it was given.
+        path: PathBuf,
+    },
+
     /// A reconnect named a track whose file has not moved.
     #[error("there is still a file at {}, so its track has not moved", path.display())]
     StillThere {

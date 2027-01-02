@@ -1,5 +1,5 @@
 //! Edit mode: a frame and a menu on each pane and tab stack, which clicks do not get through to
-//! a widget, and the bar that undoes and ends it.
+//! a widget, and the bar that undoes and ends it. Dragging a frame is in [`super::drag`].
 
 use aeri_layout::{Edit, Side, add_tab, remove, rename_tab, replace, split};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -270,6 +270,11 @@ impl Shell {
             removable: self.root.views().len() > 1,
         };
         let configured = placed.clone();
+        let frame = div()
+            .id(SharedString::from(format!("frame {}", element_id(place))))
+            .absolute()
+            .inset_0();
+        let frame = self.draggable(frame, place, name, cx);
         let button = menu_button("pane", place, format!("{name} pane").into()).dropdown_menu(
             move |popup, window, cx| {
                 let popup = menu.splits(popup, window, cx);
@@ -289,10 +294,7 @@ impl Shell {
             .size_full()
             .child(placed.view.clone())
             .child(
-                div()
-                    .id(SharedString::from(format!("frame {}", element_id(place))))
-                    .absolute()
-                    .inset_0()
+                frame
                     // Nothing under the frame is hovered or clicked.
                     .occlude()
                     .border_1()
@@ -344,12 +346,14 @@ impl Shell {
                 menu.removal(popup)
             },
         );
-        div()
+        let bar = div()
+            .id(SharedString::from(format!("bar {}", element_id(place))))
+            .relative()
             .flex()
             .items_center()
             .child(div().flex_1().min_w_0().child(tabs))
-            .child(control(button))
-            .into_any_element()
+            .child(control(button));
+        self.page_target(bar, place, cx).into_any_element()
     }
 
     /// What says that edit mode is on, undoes and ends it.

@@ -20,7 +20,8 @@ mod tree_rows;
 pub use browse::{combine, counts, path_query};
 pub use clock::clock;
 pub use edit::{
-    Edit, Side, add_tab, configure, removable, remove, rename_tab, replace, resize, split, widget,
+    Edit, Onto, Side, add_tab, configure, move_widget, removable, remove, rename_tab, replace,
+    resize, split, widget,
 };
 pub use error::LayoutError;
 pub use keymap::{Binding, DEFAULT_KEYS, Keymap};

@@ -362,3 +362,36 @@ fn a_line_the_keys_move_to_is_brought_into_view(app: &TestAppContext) {
     });
     assert!(add.bottom() < height, "{add:?} in {height:?}");
 }
+
+#[gpui_kit::test]
+fn a_line_moved_to_an_end_by_key_leaves_the_keys_in_the_dialog(app: &TestAppContext) {
+    let mut open = open(app, &one("playlist", COLUMNS));
+    settings_of(&mut open, "pane root");
+    for _ in 0..30 {
+        if crate::testing::reported_focus(&tree(open.cx))["label"] == "Move column 2 up" {
+            break;
+        }
+        press_keys(open.cx, "tab", 1);
+    }
+
+    tap(open.cx, "space");
+    redraw(open.cx);
+    redraw(open.cx);
+
+    let after = tree(open.cx);
+    let focused = &crate::testing::reported_focus(&after)["label"];
+    assert!(
+        focused
+            .as_str()
+            .is_some_and(|name| name.contains("column 1")),
+        "{focused}"
+    );
+    press_keys(open.cx, "tab", 1);
+    assert!(asks(&mut open));
+    let next = tree(open.cx);
+    let focused = &crate::testing::reported_focus(&next)["label"];
+    assert!(
+        focused.as_str().is_some_and(|name| name.contains("column")),
+        "{focused}"
+    );
+}

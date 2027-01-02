@@ -16,6 +16,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::sync::watch;
 
 use crate::args::Files;
+use crate::args::FoldersCommand;
 use crate::log;
 use crate::output::{self, Doing};
 use crate::script;
@@ -40,7 +41,11 @@ pub(crate) fn restore(database: &Path, copy: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn scan(player: &aeri_player::Player, directory: &Path) -> Result<()> {
+/// Scans `directory`, or with none every library folder.
+pub(crate) async fn scan(player: &aeri_player::Player, directory: Option<&Path>) -> Result<()> {
+    let Some(directory) = directory else {
+        return rescan(player).await;
+    };
     let report = player
         .scan(directory.to_owned())
         .await
@@ -49,14 +54,61 @@ pub(crate) async fn scan(player: &aeri_player::Player, directory: &Path) -> Resu
     Ok(())
 }
 
-/// Prints each library folder.
-pub(crate) fn folders(player: &aeri_player::Player) -> Result<()> {
+/// Scans each library folder in turn, and reports on each. One that fails is said on standard
+/// error and does not stop the others.
+async fn rescan(player: &aeri_player::Player) -> Result<()> {
+    let snapshot = player.library().borrow().clone();
+    let folders = snapshot.folders();
+    if folders.is_empty() {
+        writeln!(io::stderr(), "{}", output::no_folders())?;
+        return Ok(());
+    }
+    let mut failed = 0;
+    for folder in folders {
+        match player.scan(folder.clone()).await {
+            Ok(report) => {
+                writeln!(io::stdout(), "{}", output::folder_report(folder, &report))?;
+            }
+            Err(error) => {
+                failed += 1;
+                writeln!(io::stderr(), "{}", output::folder_failed(folder, &error))?;
+            }
+        }
+    }
+    if failed > 0 {
+        bail!(output::not_scanned(failed, folders.len()));
+    }
+    Ok(())
+}
+
+/// Prints each library folder, or makes the `change` asked for.
+pub(crate) async fn folders(
+    player: &aeri_player::Player,
+    change: Option<FoldersCommand>,
+) -> Result<()> {
+    if let Some(FoldersCommand::Remove { directory }) = change {
+        return remove_folder(player, &directory).await;
+    }
     let snapshot = player.library().borrow().clone();
     let mut stdout = io::stdout().lock();
     let to_terminal = stdout.is_terminal();
     for folder in snapshot.folders() {
-        output::folder(&mut stdout, folder, to_terminal)?;
+        let absent = snapshot.is_absent(folder);
+        output::folder(&mut stdout, folder, to_terminal, absent)?;
+        // What is piped may be opened, so it holds paths alone.
+        if absent && !to_terminal {
+            writeln!(io::stderr(), "{}", output::folder_absent(folder))?;
+        }
     }
+    Ok(())
+}
+
+async fn remove_folder(player: &aeri_player::Player, directory: &Path) -> Result<()> {
+    player
+        .remove_folder(directory.to_owned())
+        .await
+        .with_context(|| format!("cannot remove {}", directory.display()))?;
+    writeln!(io::stdout(), "{}", output::removed_folder(directory))?;
     Ok(())
 }
 

@@ -67,23 +67,37 @@ impl Writer {
     fn take(&mut self, step: Step) -> Option<Outcome> {
         let checked = &self.fallbacks;
         let check = |text: &str| load(text, REGISTRY, checked).map(drop);
-        let (result, edit, undone) = match step {
+        let (result, edit) = match step {
             Step::Change(change) => {
                 let before = self.file.text().to_owned();
                 let mut edit = Edit::default();
                 let result = self.file.edit(|table| edit = change(table), check);
-                if self.file.text() == before {
-                    // Nothing was written, so no widget moved.
-                    edit = Edit::default();
-                } else if let Some(history) = &mut self.history {
+                let unwritten = self.file.text() == before;
+                if unwritten {
+                    // Nothing was written. A move still counts: two widgets that are the same can
+                    // trade places without the file saying so, and their views trade with them.
+                    let traded = edit.moved.filter(|(was, is)| result.is_ok() && was != is);
+                    edit = Edit {
+                        moved: traded,
+                        ..Edit::default()
+                    };
+                }
+                if (!unwritten || edit.moved.is_some())
+                    && let Some(history) = &mut self.history
+                {
                     history.push((before, edit.clone()));
                 }
-                (result, edit, None)
+                (result, edit)
             }
             Step::Undo => {
-                let (text, edit) = self.history.as_mut()?.pop()?;
-                let result = self.file.replace(&text, check);
-                (result, edit.clone().undone(), Some((text, edit)))
+                let (text, edit) = self.history.as_ref()?.last()?;
+                let result = self.file.replace(text, check);
+                let edit = edit.clone().undone();
+                // A step that was not saved is still to be undone.
+                if result.is_ok() {
+                    self.history.as_mut()?.pop();
+                }
+                (result, edit)
             }
         };
         let failed = |error: String| Outcome::Failed(format!("the layout was not saved: {error}"));
@@ -101,13 +115,7 @@ impl Writer {
                 }
                 Err(error) => failed(chain(&error)),
             },
-            Err(error) => {
-                // Still to be undone.
-                if let (Some(history), Some(kept)) = (&mut self.history, undone) {
-                    history.push(kept);
-                }
-                failed(chain(&error))
-            }
+            Err(error) => failed(chain(&error)),
         })
     }
 }

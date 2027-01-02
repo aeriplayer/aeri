@@ -2,7 +2,7 @@
 
 use std::io;
 
-use aeri_audio::SinkError;
+use aeri_audio::{SinkError, WatchError};
 use aeri_decode::DecodeError;
 
 /// Why an [`Engine`](crate::Engine) command failed.
@@ -24,6 +24,10 @@ pub enum EngineError {
     /// The track could not be opened, decoded, or sought.
     #[error("cannot decode the track")]
     Decode(#[from] DecodeError),
+
+    /// The output devices cannot be watched.
+    #[error(transparent)]
+    Devices(#[from] WatchError),
 
     /// The audio output could not be opened or used.
     #[error("cannot use the audio output")]

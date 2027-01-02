@@ -29,7 +29,7 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
-use crate::args::{Cli, Command, Gain, Order};
+use crate::args::{Cli, Command, FoldersCommand, Gain, Order};
 use crate::keys::{Action, Keys};
 use crate::output::{Status, Style};
 use crate::signals::StopRequests;
@@ -136,10 +136,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Autoplaylist { name, query } => {
             commands::autoplaylist(&open(cli.database, cli.config.clone())?, &name, &query).await
         }
-        Command::Scan { directory } => {
-            commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
-        }
-        Command::Folders => commands::folders(&open(cli.database, cli.config.clone())?),
+        Command::Scan { directory } => scan(cli.database, cli.config, directory).await,
+        Command::Folders { change } => folders(cli.database, cli.config, change).await,
         Command::Queue { paths } => queue(cli.database, &paths),
         Command::Control(control) => remote(cli.database, control.into()),
         Command::Status { format } => status(cli.database, format.as_deref()),
@@ -162,6 +160,22 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         ),
     }?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn scan(
+    database: Option<PathBuf>,
+    config: Option<PathBuf>,
+    directory: Option<PathBuf>,
+) -> Result<()> {
+    commands::scan(&open(database, config)?, directory.as_deref()).await
+}
+
+async fn folders(
+    database: Option<PathBuf>,
+    config: Option<PathBuf>,
+    change: Option<FoldersCommand>,
+) -> Result<()> {
+    commands::folders(&open(database, config)?, change).await
 }
 
 async fn open_and_play(

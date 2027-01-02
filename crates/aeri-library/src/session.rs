@@ -1,14 +1,14 @@
 //! What the player keeps across restarts, as edits the writer applies and a session it loads
 //!. Ids are the player's own, stored as row ids.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use aeri_core::{Moves, PlaybackOrder, ReplayGainMode, Track, Volume};
-use rusqlite::{OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::plays;
 use crate::reconnect;
@@ -87,6 +87,10 @@ pub enum Edit {
     SetQueue(Vec<StoredItem<PathBuf>>),
     /// The rest of the player's state.
     SetState(State<PathBuf>),
+    /// The file of the track being played, or `None` when nothing plays. It is held for as
+    /// long as that lasts, whether or not an entry or a place still names it. Nothing of it is
+    /// stored: a restart plays nothing.
+    SetPlaying(Option<PathBuf>),
     /// One play of the track at a path. The snapshot that has it is published.
     AddPlay {
         /// The track's path.
@@ -94,6 +98,45 @@ pub enum Edit {
         /// When the play began.
         began: SystemTime,
     },
+}
+
+impl Edit {
+    /// Whether it can change which tracks a playlist or the queue holds.
+    pub(crate) fn changes_what_is_held(&self) -> bool {
+        match self {
+            Self::DeletePlaylist { .. }
+            | Self::Insert { .. }
+            | Self::Remove { .. }
+            | Self::SetQuery { .. }
+            | Self::SetQueue(_)
+            | Self::SetState(_)
+            | Self::SetPlaying(_) => true,
+            Self::CreatePlaylist { .. }
+            | Self::RenamePlaylist { .. }
+            | Self::MovePlaylistBefore { .. }
+            | Self::MoveBefore { .. }
+            | Self::Reorder { .. }
+            | Self::AddPlay { .. } => false,
+        }
+    }
+}
+
+/// The rows of the tracks that are held, each of which is in the library wherever its file is:
+/// by an ordinary playlist, by the queue, or as what a restart resumes. An autoplaylist does not
+/// hold its entries. [`Store`] adds what is playing now, which the database does not have.
+pub(crate) fn held(connection: &Connection) -> rusqlite::Result<HashSet<i64>> {
+    connection
+        .prepare(
+            "SELECT entry.track_id FROM playlist_entry AS entry \
+             JOIN playlist ON playlist.id = entry.playlist_id WHERE playlist.query IS NULL \
+             UNION SELECT coalesce(queue.track_id, entry.track_id) FROM queue \
+             LEFT JOIN playlist_entry AS entry ON entry.id = queue.entry_id \
+             UNION SELECT current_track FROM player_state WHERE current_track IS NOT NULL \
+             UNION SELECT entry.track_id FROM player_state \
+             JOIN playlist_entry AS entry ON entry.id = player_state.current_entry",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect()
 }
 
 /// What the queue holds, and what was playing: an entry of a playlist, or a track in none.
@@ -265,6 +308,13 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<Option<i
             }
         }
         Edit::SetState(state) => set_state(&transaction, &store.moves, state)?,
+        Edit::SetPlaying(path) => {
+            let path = path.as_deref().map(|path| {
+                reconnect::moved_to(&transaction, &store.moves, path)
+                    .map(|to| to.unwrap_or(path).to_owned())
+            });
+            store.playing = path.transpose()?;
+        }
         Edit::AddPlay { path, began } => {
             let path = reconnect::moved_to(&transaction, &store.moves, path)?.unwrap_or(path);
             let track = track_row(&transaction, path)?;

@@ -50,7 +50,7 @@ use crate::schema;
 use crate::session::{self, Edit, Session};
 use crate::snapshot::Snapshot;
 use crate::store::Store;
-use crate::tracks::{self, Adds};
+use crate::tracks::{self, Adds, resolved};
 use crate::trash::Trash;
 use crate::watch::{QUIET, Watcher};
 
@@ -108,10 +108,19 @@ pub(crate) enum Job {
     Scan {
         root: PathBuf,
         reply: scan::Reply,
-        /// Present when a caller started the scan.
-        stopper: Option<Stopper>,
+        origin: Origin,
     },
     Request(Request),
+}
+
+/// Who asked for a scan.
+#[derive(Debug)]
+pub(crate) enum Origin {
+    /// A caller, who can stop it. It makes its directory a library folder where it is to be one.
+    Caller(Stopper),
+    /// The library itself, after a change under a folder. It never adds a folder: one that
+    /// waited while its folder was removed does nothing.
+    Rescan,
 }
 
 impl From<Request> for Job {
@@ -125,7 +134,17 @@ impl From<Request> for Job {
 /// to be read by its thread pool.
 #[derive(Debug)]
 pub(crate) enum Request {
-    Edit(Edit),
+    /// Changes to what the player keeps, made one by one and shown together.
+    Edits(Vec<Edit>),
+    /// `done` is answered once this is reached, and so once all that was sent before is done.
+    Settled {
+        done: oneshot::Sender<()>,
+    },
+    /// Takes a folder out of the library, and stops the scans of it.
+    RemoveFolder {
+        folder: PathBuf,
+        reply: oneshot::Sender<Result<(), LibraryError>>,
+    },
     /// Starts an add: its files are read on threads of its own.
     Tracks {
         paths: Vec<PathBuf>,
@@ -400,6 +419,12 @@ impl Library {
     /// those inside it, and the library follows changes under it. One inside a library folder
     /// is scanned as that part of it, adds no folder, and marks nothing missing outside itself.
     ///
+    /// A library folder that does not exist, or is empty though the library knows tracks under it,
+    /// is not there, as when its disk is not mounted. Its scan, or one of a directory in it,
+    /// fails, marks nothing missing, and has the snapshot say so
+    /// ([`Snapshot::is_absent`]) until a scan that is not stopped finds it. A directory in no
+    /// library folder that is gone or empty, with tracks the library knows under it, is not added.
+    ///
     /// The library goes on with everything else while it runs: an [`edit`](Self::edit) is stored,
     /// a track is reconnected and a write reports without waiting for the scan. Another scan
     /// waits for it. A result the scan has for a file whose row
@@ -417,7 +442,8 @@ impl Library {
     ///
     /// # Errors
     ///
-    /// [`LibraryError::Root`] when `root` is not a directory that can be resolved,
+    /// [`LibraryError::NotThere`] as above, [`LibraryError::Root`] when `root` is otherwise not a
+    /// directory that can be resolved,
     /// [`LibraryError::Database`] when SQLite fails, and [`LibraryError::Stopped`] when the
     /// library shuts down first. A file that cannot be read is counted in the report, not an error.
     pub async fn scan(&self, root: PathBuf) -> Result<ScanReport, LibraryError> {
@@ -427,8 +453,32 @@ impl Library {
             .send(Job::Scan {
                 root,
                 reply,
-                stopper: Some(Stopper::default()),
+                origin: Origin::Caller(Stopper::default()),
             })
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// Takes `folder`, one of [`Snapshot::folders`], out of the library, and stops following
+    /// changes under it. It need not exist any more, and no file is touched.
+    ///
+    /// Its tracks leave the snapshot, except those that a playlist or the queue holds. No row is
+    /// deleted, so [`scan`](Self::scan)ning the folder again brings back what the library knew
+    /// without reading the files that have not changed.
+    ///
+    /// A scan of the folder, or of a directory in it, is stopped first, one still waiting
+    /// included, and answers as a stopped scan does. A scan of another folder goes on.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::NotAFolder`] when `folder` is not a library folder,
+    /// [`LibraryError::Database`] when SQLite fails and [`LibraryError::Stopped`] when the
+    /// library shuts down first. Nothing changes on an error.
+    pub async fn remove_folder(&self, folder: PathBuf) -> Result<(), LibraryError> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Request::RemoveFolder { folder, reply }.into())
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
@@ -703,10 +753,36 @@ impl Library {
     ///
     /// [`LibraryError::Stopped`] when the library has shut down.
     pub fn edit(&self, edit: Edit) -> Result<(), LibraryError> {
+        self.edits(vec![edit])
+    }
+
+    /// As [`edit`](Self::edit), for the changes that one action makes: they are written one by
+    /// one, and only what they add up to decides which tracks join or leave the library, so a
+    /// track that one of them lets go of and the next takes up never leaves it.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Stopped`] when the library has shut down.
+    pub fn edits(&self, edits: Vec<Edit>) -> Result<(), LibraryError> {
         self.inner
             .jobs
-            .send(Request::Edit(edit).into())
+            .send(Request::Edits(edits).into())
             .map_err(|_| LibraryError::Stopped)
+    }
+
+    /// Completes once every edit sent before this call is stored, and the snapshot has the
+    /// tracks that they brought into the library. It does not wait for a scan.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Stopped`] when the library has shut down.
+    pub async fn settled(&self) -> Result<(), LibraryError> {
+        let (done, answer) = oneshot::channel();
+        self.inner
+            .jobs
+            .send(Request::Settled { done }.into())
+            .map_err(|_| LibraryError::Stopped)?;
+        answer.await.map_err(|_| LibraryError::Stopped)
     }
 
     /// Everything the player stored, after every edit sent before this call.
@@ -747,6 +823,25 @@ impl Queue {
         Self {
             jobs,
             pending: VecDeque::new(),
+        }
+    }
+
+    /// Answers every waiting scan of `folder`, or of a directory in it, as stopped. Every such
+    /// scan sent before the request being done has been taken from the channel by then.
+    pub(crate) fn stop_scans_within(&mut self, folder: &Path) {
+        for job in std::mem::take(&mut self.pending) {
+            match job {
+                Job::Scan { root, reply, .. } if resolved(&root).starts_with(folder) => {
+                    let report = ScanReport {
+                        stopped: true,
+                        ..ScanReport::default()
+                    };
+                    if reply.send(Ok(report)).is_err() {
+                        tracing::debug!("nobody was waiting for the scan's report");
+                    }
+                }
+                other => self.pending.push_back(other),
+            }
         }
     }
 
@@ -814,16 +909,16 @@ fn write(mut store: Store, mut writer: Writer) {
             Job::Scan {
                 root,
                 reply,
-                stopper,
+                origin,
             } => {
-                scan::run(&mut store, &root, reply, stopper, &mut writer);
+                scan::run(&mut store, &root, reply, origin, &mut writer);
                 if store.published() != published {
                     (writer.notify)(LibraryEvent::Changed);
                 }
             }
             // No scan is running: only the adds have older reads waiting to be stored.
             Job::Request(request) => {
-                serve(&mut store, request, &writer.notify, &mut writer.adds);
+                serve(&mut store, request, &mut writer);
             }
         }
     }
@@ -857,21 +952,20 @@ pub(crate) enum Overtaken {
     },
     /// Files that aeri moved to the Trash.
     Trashed(Vec<PathBuf>),
+    /// A folder that is no longer in the library.
+    Removed(PathBuf),
 }
 
 /// Does one request, and tells the adds what it did to files.
-pub(crate) fn serve(
-    store: &mut Store,
-    request: Request,
-    notify: &Notify,
-    adds: &mut Adds,
-) -> Overtaken {
-    let overtaken = handle(store, request, notify, adds);
-    adds.hear(&overtaken);
+pub(crate) fn serve(store: &mut Store, request: Request, writer: &mut Writer) -> Overtaken {
+    let overtaken = handle(store, request, writer);
+    writer.adds.hear(&overtaken);
     overtaken
 }
 
-fn handle(store: &mut Store, request: Request, notify: &Notify, adds: &mut Adds) -> Overtaken {
+fn handle(store: &mut Store, request: Request, writer: &mut Writer) -> Overtaken {
+    let notify = &Arc::clone(&writer.notify);
+    let adds = &mut writer.adds;
     let published = store.published();
     let changed = |store: &Store| {
         if store.published() != published {
@@ -915,10 +1009,17 @@ fn handle(store: &mut Store, request: Request, notify: &Notify, adds: &mut Adds)
             reply,
         } => adds.start(paths, given_up, reply),
         Request::Add(step) => tracks::step(store, step, adds, notify),
-        Request::Edit(edit) => {
-            store_edit(store, &edit);
+        Request::Edits(edits) => {
+            store_edits(store, &edits);
             changed(store);
         }
+        Request::Settled { done } => {
+            if done.send(()).is_err() {
+                tracing::debug!("nobody was waiting for the edits");
+            }
+        }
+        // Returns what it took away, for the scans and the adds to hear of.
+        Request::RemoveFolder { folder, reply } => return removal(store, &folder, reply, writer),
         Request::Moved { from, to, done } => {
             let result = reconnect::moved(store, &from, &to, notify);
             answer_move(store, result, done);
@@ -966,19 +1067,73 @@ fn handle(store: &mut Store, request: Request, notify: &Notify, adds: &mut Adds)
     Overtaken::Nothing
 }
 
-/// Stores a change to what the player keeps, and shows a play. A failure is logged: nobody waits
-/// for an answer.
-fn store_edit(store: &mut Store, edit: &Edit) {
-    match session::apply(store, edit) {
-        Err(source) => {
-            tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
+/// Removes the folder that `named` names, sees to it that nothing scans or watches it any more,
+/// and answers `reply`. Returns what it did to the scans and the adds.
+fn removal(
+    store: &mut Store,
+    named: &Path,
+    reply: oneshot::Sender<Result<(), LibraryError>>,
+    writer: &mut Writer,
+) -> Overtaken {
+    let (result, overtaken) = match remove_folder(store, named) {
+        Ok(removed) => {
+            writer.watcher.remove(&removed);
+            writer.queue.stop_scans_within(&removed);
+            (writer.notify)(LibraryEvent::Changed);
+            (Ok(()), Overtaken::Removed(removed))
         }
-        Ok(Some(track)) => {
-            if let Err(source) = store.played(track) {
-                tracing::warn!(error = %store.error(source), ?edit, "a play is stored but not shown yet; its count shows at the next change");
+        Err(error) => (Err(error), Overtaken::Nothing),
+    };
+    // After the event, so that the owner has it before the caller has its answer.
+    if reply.send(result).is_err() {
+        tracing::debug!("nobody was waiting for the removed folder");
+    }
+    overtaken
+}
+
+/// Takes the library folder that `named` names out of the library, publishes what is left, and
+/// returns the folder as it was stored.
+fn remove_folder(store: &mut Store, named: &Path) -> Result<PathBuf, LibraryError> {
+    let folders = store.roots().map_err(|source| store.error(source))?;
+    let absolute = std::path::absolute(named).unwrap_or_else(|_| named.to_owned());
+    // As it is spelled first: a folder that is gone, or on a disk that is not there, is named so.
+    let find = |path: &Path| folders.iter().find(|folder| *folder == path).cloned();
+    let folder = find(&absolute)
+        .or_else(|| find(&resolved(&absolute)))
+        .ok_or_else(|| LibraryError::NotAFolder {
+            path: named.to_owned(),
+        })?;
+    store
+        .unroot(&folder)
+        .map_err(|source| store.error(source))?;
+    // It is removed from here on: an error of the publishing must not say otherwise.
+    if let Err(source) = store.publish() {
+        tracing::warn!(error = %store.error(source), "the folder is removed but not shown yet");
+    }
+    Ok(folder)
+}
+
+/// Stores changes to what the player keeps, and shows what they did. A failure is logged: nobody
+/// waits for an answer.
+fn store_edits(store: &mut Store, edits: &[Edit]) {
+    let mut rehold = false;
+    for edit in edits {
+        match session::apply(store, edit) {
+            Err(source) => {
+                tracing::warn!(error = %store.error(source), ?edit, "a change to the stored player state was not written");
+            }
+            Ok(played) => {
+                rehold |= edit.changes_what_is_held();
+                if let Some(track) = played
+                    && let Err(source) = store.played(track)
+                {
+                    tracing::warn!(error = %store.error(source), ?edit, "a play is stored but not shown yet; its count shows at the next change");
+                }
             }
         }
-        Ok(None) => {}
+    }
+    if rehold && let Err(source) = store.rehold() {
+        tracing::warn!(error = %store.error(source), "the tracks the playlists hold are not shown yet");
     }
 }
 
