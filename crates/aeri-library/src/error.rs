@@ -57,6 +57,16 @@ pub enum LibraryError {
         source: io::Error,
     },
 
+    /// A folder to remove is not one of the library's.
+    #[error(
+        "{} is not a library folder; name one of those the library has",
+        path.display()
+    )]
+    NotAFolder {
+        /// The folder as it was given.
+        path: PathBuf,
+    },
+
     /// A reconnect named a track whose file has not moved.
     #[error("there is still a file at {}, so its track has not moved", path.display())]
     StillThere {

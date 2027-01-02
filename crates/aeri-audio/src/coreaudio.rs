@@ -1,30 +1,40 @@
-//! [`OutputSink`] on macOS, through CoreAudio's default output unit.
+//! [`OutputSink`] on macOS, through CoreAudio's output unit for one device.
 //!
-//! `configure` asks the default device for the source rate. If the device does not switch, it keeps
-//! its rate and the output unit converts; the sink still reports the requested spec as negotiated,
-//! because it can always consume it. aeri never takes the device in hog mode, so other applications
-//! keep their audio. Why the device stayed at its rate is logged: a rate it does not offer at `info`
-//! (Bluetooth headphones offer 24 and 48 kHz only), a rate it offers but refused at `warn`.
+//! `configure` asks the device it is told to open for the source rate. If the device does not
+//! switch, it keeps its rate and the output unit converts; the sink still reports the requested spec
+//! as negotiated, because it can always consume it. aeri never takes the device in hog mode, so
+//! other applications keep their audio. Why the device stayed at its rate is logged: a rate it does
+//! not offer at `info` (Bluetooth headphones offer 24 and 48 kHz only), a rate it offers but refused
+//! at `warn`.
 //!
 //! A listener watches the device. Once it has gone, every `write` returns `SinkError::DeviceLost`
-//! until the next `configure` opens the default device of that moment. Its render callback may stop,
-//! so a full ring alone would look like back-pressure for ever.
+//! until the next `configure`. Its render callback may stop, so a full ring alone would look like
+//! back-pressure for ever.
+//!
+//! The unit is the one for a specific device even when that device is the system default: the
+//! default output unit would follow the default elsewhere.
+
+mod devices;
 
 use std::fmt;
 
 use aeri_core::StreamSpec;
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{
-    AliveListener, audio_unit_from_device_id, get_available_sample_rates, get_default_device_id,
-    get_device_name, set_device_sample_rate,
+    AliveListener, get_available_sample_rates, get_device_name, set_device_sample_rate,
 };
 use coreaudio::audio_unit::render_callback::{Args, data};
-use coreaudio::audio_unit::{AudioUnit, Element, SampleFormat, Scope, StreamFormat};
+use coreaudio::audio_unit::{AudioUnit, Element, IOType, SampleFormat, Scope, StreamFormat};
 
 use crate::bridge::{FadeLength, Writer, device_bridge};
-use crate::{OutputSink, SinkError};
+use crate::{DeviceId, OutputSink, SinkError};
 
-/// Plays through the system's default output device.
+pub(crate) use devices::watch_devices;
+
+/// `kAudioOutputUnitProperty_CurrentDevice` of `AudioToolbox/AudioOutputUnit.h`.
+const CURRENT_DEVICE: u32 = 2000;
+
+/// Plays through one of the system's output devices.
 ///
 /// [`configure`](OutputSink::configure) switches the device to the requested sample rate
 /// when it offers it; otherwise CoreAudio converts. It never takes the device
@@ -88,9 +98,15 @@ impl fmt::Debug for Stream {
 }
 
 impl OutputSink for CoreAudioSink {
-    fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
+    fn configure(
+        &mut self,
+        device: &DeviceId,
+        requested: StreamSpec,
+    ) -> Result<StreamSpec, SinkError> {
         self.stream = None;
-        let device = get_default_device_id(false).ok_or(SinkError::NoDevice)?;
+        let device = devices::object_id(device).ok_or_else(|| SinkError::DeviceLost {
+            source: format!("the device {} is not connected", device.as_str()).into(),
+        })?;
         let listener = watch(device)?;
         let rate = requested.sample_rate.get();
         if let Err(error) = set_device_sample_rate(device, f64::from(rate)) {
@@ -101,7 +117,7 @@ impl OutputSink for CoreAudioSink {
             requested,
             source: Box::new(error),
         };
-        let mut unit = audio_unit_from_device_id(device, false).map_err(refused)?;
+        let mut unit = unit_for(device).map_err(refused)?;
         unit.set_stream_format(
             StreamFormat {
                 sample_rate: f64::from(rate),
@@ -172,6 +188,19 @@ impl OutputSink for CoreAudioSink {
             .as_ref()
             .is_none_or(|stream| stream.writer.is_drained())
     }
+}
+
+/// An initialized output unit bound to `device`.
+fn unit_for(device: u32) -> Result<AudioUnit, coreaudio::Error> {
+    let mut unit = AudioUnit::new_uninitialized(IOType::HalOutput)?;
+    unit.set_property(
+        CURRENT_DEVICE,
+        Scope::Global,
+        Element::Output,
+        Some(&device),
+    )?;
+    unit.initialize()?;
+    Ok(unit)
 }
 
 /// Logs why the device stayed at its own rate. A rate the device does not offer

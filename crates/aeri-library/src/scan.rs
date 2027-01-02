@@ -47,6 +47,7 @@ use std::num::{NonZeroU8, NonZeroU32};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
@@ -60,7 +61,7 @@ use tokio::sync::oneshot;
 
 use crate::error::LibraryError;
 use crate::intern::Interner;
-use crate::library::{Notify, Overtaken, Request, Writer, serve};
+use crate::library::{Notify, Origin, Overtaken, Request, Writer, serve};
 use crate::read::identity::AudioId;
 use crate::read::{self, TrackRead};
 use crate::reconnect::{self, matching};
@@ -117,7 +118,7 @@ pub(crate) struct Meanwhile {
 impl Meanwhile {
     pub(crate) fn hear(&mut self, overtaken: &Overtaken) {
         match overtaken {
-            Overtaken::Nothing => {}
+            Overtaken::Nothing | Overtaken::Removed(_) => {}
             Overtaken::Trashed(paths) => self.trashed.extend(paths.iter().cloned()),
             Overtaken::Written(rewrites) => {
                 for rewrite in rewrites {
@@ -264,16 +265,25 @@ pub(crate) enum Control {
     Stop,
 }
 
-/// Scans `root` and answers `reply`; the writer's side of a scan. `stopper` is there when a
-/// caller started the scan.
+/// Scans `root` and answers `reply`; the writer's side of a scan.
 pub(crate) fn run(
     store: &mut Store,
     root: &Path,
     reply: Reply,
-    stopper: Option<Stopper>,
+    origin: Origin,
     writer: &mut Writer,
 ) {
-    let result = scan(store, root, &reply, stopper, writer);
+    let result = match origin {
+        Origin::Caller(stopper) => scan(store, root, &reply, Some(stopper), writer),
+        Origin::Rescan => match store.roots() {
+            Ok(folders) if folders.iter().any(|folder| root.starts_with(folder)) => {
+                scan(store, root, &reply, None, writer)
+            }
+            // Removed while the rescan waited.
+            Ok(_) => Some(Ok(ScanReport::default())),
+            Err(source) => Some(Err(store.error(source))),
+        },
+    };
     if let Some(result) = result
         && reply.send(result).is_err()
     {
@@ -294,8 +304,9 @@ fn scan(
     };
     // What ends the scanner. A rescan nobody asked for has one too, which only the writer holds.
     let halt = stopper.clone().unwrap_or_default();
+    let notify = Arc::clone(&writer.notify);
     let mut running = Running::start(
-        &writer.notify,
+        &notify,
         JobKind::Scan {
             root: canonical.clone(),
         },
@@ -324,13 +335,20 @@ fn scan(
     };
 
     let mut tally = Tally::default();
+    // Whether the folder being scanned has left the library, which ends the scan as stopped.
+    let mut removed = false;
     let outcome = loop {
         match writer.queue.look(reply) {
             Control::Continue => {}
             Control::Serve(request) => {
-                tally
-                    .meanwhile
-                    .hear(&serve(store, request, &writer.notify, &mut writer.adds));
+                let overtaken = serve(store, request, writer);
+                if let Overtaken::Removed(folder) = &overtaken
+                    && canonical.starts_with(folder)
+                {
+                    removed = true;
+                    halt.stop();
+                }
+                tally.meanwhile.hear(&overtaken);
                 continue;
             }
             Control::Abandon => break None,
@@ -345,7 +363,8 @@ fn scan(
                 }
                 running.advance(examined);
             }
-            Ok(Message::Finished(finished)) => {
+            // The scanner may have got to its end before it saw that it should stop.
+            Ok(Message::Finished(finished)) if !removed => {
                 break Some(finish(
                     store,
                     &canonical,
@@ -354,7 +373,7 @@ fn scan(
                     &mut tally,
                 ));
             }
-            Ok(Message::Stopped) => {
+            Ok(Message::Finished(_) | Message::Stopped) => {
                 tally.report.stopped = true;
                 break Some(Ok(tally.report));
             }

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -254,6 +255,28 @@ impl World {
         fs_err::create_dir(directory.path().join("music")).expect("the music directory is made");
         let library =
             Library::open(&directory.path().join("library.db"), silent()).expect("it opens");
+        Self { directory, library }
+    }
+
+    /// As [`new`](Self::new), with the music folder one of the library's already, so that what is
+    /// added from it is in the library whether or not anything holds it. Nothing rescans it: the
+    /// quiet never comes.
+    pub(crate) fn rooted() -> Self {
+        let directory = tempfile::tempdir().expect("the temporary directory is created");
+        let music = directory.path().join("music");
+        fs_err::create_dir(&music).expect("the music directory is made");
+        let database = directory.path().join("library.db");
+        drop(Library::open(&database, silent()).expect("it opens"));
+        let music = fs_err::canonicalize(music).expect("the directory exists");
+        Connection::open(&database)
+            .expect("the database opens")
+            .execute(
+                "INSERT INTO root (path) VALUES (?1)",
+                [music.as_os_str().as_bytes()],
+            )
+            .expect("the folder is inserted");
+        let quiet = Duration::from_secs(3600);
+        let library = Library::open_quiet(&database, quiet, silent()).expect("it reopens");
         Self { directory, library }
     }
 

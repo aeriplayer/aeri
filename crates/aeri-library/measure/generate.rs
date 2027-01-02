@@ -50,6 +50,11 @@ pub(crate) fn generate_database(path: &Path, tracks: u32) -> Result<(), Box<dyn 
 
     let mut connection = Connection::open(path)?;
     let transaction = connection.transaction()?;
+    // The folder the tracks are under, without which none of them is in the library.
+    transaction.execute(
+        "INSERT INTO root (path) VALUES (?1)",
+        [b"/music".as_slice()],
+    )?;
     {
         let mut insert_track = transaction.prepare(
             "INSERT INTO track (id, path, size, mtime_ns, duration_ns, sample_rate, channels, \

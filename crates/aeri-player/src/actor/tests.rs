@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use aeri_core::{FieldName, PlaybackOrder, Source, Tags};
-use aeri_engine::{FakeSink, FakeSinkObserver};
+use aeri_engine::{DeviceWatch, FakeSink, FakeSinkObserver};
 
 use super::*;
 use crate::ids::{EntryId, PlaylistId};
@@ -69,6 +69,7 @@ fn harness_of(tracks: Vec<Arc<Track>>) -> Harness {
     let inbox_for_search = inbox.clone();
     let engine = Engine::spawn_with(
         Box::new(sink),
+        DeviceWatch::fake(),
         Duration::ZERO,
         inbox,
         Box::new(aeri_engine::fake_open),
@@ -873,6 +874,8 @@ fn where_an_output_failure_left_off_is_stored_at_once() {
     let playing = heard(&harness);
 
     lost(&mut harness, playing, Some(HALF));
+    // As the actor does once it has handled the event.
+    harness.actor.flush();
 
     let stored = harness.actor.library.session().expect("the library loads");
     assert_eq!(
@@ -1002,6 +1005,30 @@ fn only_the_newest_search_answer_for_a_playlist_is_applied() {
         tracks: Vec::new(),
     });
     assert_eq!(entries(&harness), Some(1), "an answer is applied once");
+}
+
+#[test]
+fn a_caller_has_its_autoplaylist_only_once_the_entries_are_sent_to_be_stored() {
+    let mut harness = harness(&[]);
+    let query = Query::parse("", &aeri_script::Fallbacks::default()).expect("parses");
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    harness.actor.create_autoplaylist("auto", query, reply);
+    // As the actor does once it has handled the command.
+    harness.actor.flush();
+    assert!(answer.try_recv().is_err(), "the search is under way");
+    let playlists = harness.actor.sequence.playlists();
+    let created = playlists.last().expect("it is created").id();
+
+    harness.actor.searched(Found {
+        playlist: created,
+        version: 0,
+        tracks: vec![track("sine.flac", "found")],
+    });
+
+    answer.try_recv().expect("answered").expect("it is created");
+    let stored = harness.actor.library.session().expect("the library loads");
+    let entries = stored.playlists.iter().map(|list| list.entries.len());
+    assert_eq!(entries.collect::<Vec<_>>(), [1]);
 }
 
 /// The library tells of a move before it publishes the snapshot that has it, so a query set in

@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::testing::{arrived_change, next_change, panic_on_read, silent};
-use crate::{Library, LibraryError, StoredItem};
+use crate::{Edit, Library, LibraryError, StoredItem};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -39,6 +39,14 @@ impl World {
 
     fn music(&self) -> PathBuf {
         self.directory.path().join("music")
+    }
+
+    /// Puts the file at `path` in the queue, which keeps it in the library under no folder.
+    async fn queue(&self, path: &Path) {
+        let path = fs_err::canonicalize(path).expect("the path resolves");
+        let queue = Edit::SetQueue(vec![StoredItem::Track(path)]);
+        self.library.edit(queue).expect("the library runs");
+        self.library.settled().await.expect("the library runs");
     }
 
     fn database(&self) -> Connection {
@@ -530,7 +538,7 @@ async fn a_root_whose_own_name_starts_with_a_dot_is_scanned() {
 
 mod control {
     use super::*;
-    use crate::library::{Job, Queue, Request};
+    use crate::library::{Job, Origin, Queue, Request};
     use crate::session::Edit;
 
     fn queue() -> (mpsc::UnboundedSender<Job>, Queue) {
@@ -539,13 +547,49 @@ mod control {
     }
 
     fn scan_job() -> (Job, oneshot::Receiver<Result<ScanReport, LibraryError>>) {
+        scan_job_of("/nowhere")
+    }
+
+    fn scan_job_of(root: &str) -> (Job, oneshot::Receiver<Result<ScanReport, LibraryError>>) {
         let (reply, receiver) = oneshot::channel();
         let job = Job::Scan {
-            root: PathBuf::from("/nowhere"),
+            root: PathBuf::from(root),
             reply,
-            stopper: None,
+            origin: Origin::Rescan,
         };
         (job, receiver)
+    }
+
+    #[test]
+    fn removing_a_folder_answers_the_waiting_scans_within_it_as_stopped() {
+        let (sender, mut queue) = queue();
+        let (reply, _receiver) = oneshot::channel();
+        let (inside, mut inside_reply) = scan_job_of("/gone/music/album");
+        let (outside, mut outside_reply) = scan_job_of("/gone/other");
+        sender.send(inside).expect("queued");
+        sender.send(outside).expect("queued");
+        assert!(matches!(queue.look(&reply), Control::Continue));
+
+        queue.stop_scans_within(Path::new("/gone/music"));
+
+        let report = inside_reply
+            .try_recv()
+            .expect("answered")
+            .expect("a report");
+        assert_eq!(
+            report,
+            ScanReport {
+                stopped: true,
+                ..ScanReport::default()
+            }
+        );
+        assert!(outside_reply.try_recv().is_err());
+        drop(sender);
+        assert!(matches!(
+            queue.next(),
+            Some(Job::Scan { root, .. }) if root == Path::new("/gone/other")
+        ));
+        assert!(queue.next().is_none());
     }
 
     #[test]
@@ -606,7 +650,7 @@ mod control {
         let (sender, mut queue) = queue();
         let (reply, _receiver) = oneshot::channel();
         let (scan, _scan_reply) = scan_job();
-        let edit = |entry| Request::Edit(Edit::SetQueue(vec![StoredItem::Entry(entry)]));
+        let edit = |entry| Request::Edits(vec![Edit::SetQueue(vec![StoredItem::Entry(entry)])]);
         for job in [edit(1).into(), scan, edit(2).into(), Job::Shutdown] {
             sender.send(job).expect("queued");
         }
@@ -616,8 +660,8 @@ mod control {
             assert!(
                 matches!(
                     &served,
-                    Control::Serve(Request::Edit(Edit::SetQueue(items)))
-                        if *items == [StoredItem::Entry(wanted)]
+                    Control::Serve(Request::Edits(edits))
+                        if *edits == [Edit::SetQueue(vec![StoredItem::Entry(wanted)])]
                 ),
                 "{served:?}"
             );
@@ -942,6 +986,7 @@ async fn a_file_read_without_a_scan_has_its_stamp() {
         .tracks(vec![canonical])
         .await
         .expect("resolves");
+    world.queue(&path).await;
 
     assert_eq!(world.stamp(&path), Some(on_disk(&path)));
 }
@@ -999,6 +1044,7 @@ async fn a_file_whose_tags_were_never_read_has_no_stamp() {
         .tracks(vec![canonical])
         .await
         .expect("resolves");
+    world.queue(&path).await;
     fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
 
     assert_eq!(world.present(), 1);

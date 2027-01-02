@@ -178,10 +178,17 @@ impl Writer {
         let mut edit = Edit::default();
         self.file
             .edit(|table| edit = change(table), check(&self.fallbacks))?;
-        if self.file.text() == before {
-            // Nothing was written, so no widget moved.
-            edit = Edit::default();
-        } else {
+        let unwritten = self.file.text() == before;
+        if unwritten {
+            // Nothing was written. A move still counts: two widgets that are the same can trade
+            // places without the file saying so, and their views trade with them.
+            let traded = edit.moved.filter(|(was, is)| was != is);
+            edit = Edit {
+                moved: traded,
+                ..Edit::default()
+            };
+        }
+        if !unwritten || edit.moved.is_some() {
             self.record(before, &edit, None);
         }
         Ok(Some(edit))

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use aeri_audio::{FadeLength, OutputSink};
+use aeri_audio::{DeviceId, DeviceWatch, FadeLength, OutputSink, SinkError};
 use aeri_core::{PlaybackState, ReplayGainMode, SampleRate, StreamSpec, Track, Transport, Volume};
 use aeri_decode::{DecodeError, Decoder};
 use aeri_dsp::{Chain, Control, MIX_CHAIN, Registry, TRACK_CHAIN, TrackStart};
@@ -98,14 +98,25 @@ struct Slot {
     decoder: Box<dyn Decoder>,
 }
 
-/// The sink, and how long it goes on playing after a pause or a flush, fading out.
+/// The sink, the devices it can be told to open, and how long it goes on playing after a pause
+/// or a flush, fading out.
 pub(crate) struct Output {
     pub(crate) sink: Box<dyn OutputSink>,
+    pub(crate) devices: DeviceWatch,
     pub(crate) fade: FadeLength,
+}
+
+/// What the sink is open for.
+struct OpenOutput {
+    device: DeviceId,
+    /// The stream spec asked for, and the spec negotiated.
+    spec: StreamSpec,
+    negotiated: StreamSpec,
 }
 
 pub(crate) struct Playback {
     sink: Box<dyn OutputSink>,
+    devices: DeviceWatch,
     /// As in [`Output`]. The sink's callback reads it too.
     fade: FadeLength,
     commands: mpsc::Receiver<Command>,
@@ -118,8 +129,7 @@ pub(crate) struct Playback {
     replay_gain_mode: ReplayGainMode,
     /// How long a track that ends by itself overlaps the next; zero is gapless.
     crossfade: Duration,
-    /// The stream spec the sink is open for, and the spec it negotiated.
-    opened: Option<(StreamSpec, StreamSpec)>,
+    opened: Option<OpenOutput>,
     /// The track taken when the current one ends, already opened.
     next: Option<Slot>,
     active: Option<Active>,
@@ -452,7 +462,11 @@ impl Active {
 
 impl Playback {
     pub(crate) fn new(
-        Output { sink, fade }: Output,
+        Output {
+            sink,
+            devices,
+            fade,
+        }: Output,
         commands: mpsc::Receiver<Command>,
         state: watch::Sender<PlaybackState>,
         events: Emit,
@@ -460,6 +474,7 @@ impl Playback {
     ) -> Self {
         Self {
             sink,
+            devices,
             fade,
             commands,
             state,
@@ -667,8 +682,15 @@ impl Playback {
     ) -> Result<(), EngineError> {
         let spec = decoder.spec();
         self.stop_hearing();
+        let device = self
+            .devices
+            .current()
+            .map(|devices| devices.default_device().map(|device| device.id.clone()));
         // An output whose device went away unused is opened again: only `write` says so.
-        if self.opened.is_some_and(|(open, _)| open == spec) && self.sink.write(&[]).is_ok() {
+        let reuse = self.opened.as_ref().is_some_and(|open| {
+            open.spec == spec && matches!(&device, Ok(Some(device)) if *device == open.device)
+        });
+        if reuse && self.sink.write(&[]).is_ok() {
             self.sink.flush();
         } else {
             if !self.sink.is_drained() {
@@ -676,7 +698,8 @@ impl Playback {
                 self.wait_for_silence();
             }
             self.opened = None;
-            let negotiated = self.sink.configure(spec)?;
+            let device = device?.ok_or(SinkError::NoDevice)?;
+            let negotiated = self.sink.configure(&device, spec)?;
             if negotiated != spec {
                 tracing::warn!(
                     ?spec,
@@ -684,7 +707,11 @@ impl Playback {
                     "the output differs from the stream and nothing converts it yet"
                 );
             }
-            self.opened = Some((spec, negotiated));
+            self.opened = Some(OpenOutput {
+                device,
+                spec,
+                negotiated,
+            });
         }
         let start = TrackStart::new(spec, decoder.replay_gain());
         self.mix.reset();
@@ -1081,7 +1108,7 @@ impl Playback {
                 + segment
                     .rate
                     .duration_of(played.saturating_sub(segment.frame)),
-            output: self.opened.map(|(_, negotiated)| negotiated),
+            output: self.opened.as_ref().map(|open| open.negotiated),
         }
     }
 }
@@ -1204,6 +1231,7 @@ mod tests {
         let mut playback = Playback::new(
             Output {
                 sink: Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
+                devices: DeviceWatch::fake(),
                 fade: FadeLength::new(Duration::ZERO),
             },
             inbox,
@@ -1249,6 +1277,7 @@ mod tests {
         let mut playback = Playback::new(
             Output {
                 sink: Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
+                devices: DeviceWatch::fake(),
                 fade: FadeLength::new(Duration::ZERO),
             },
             inbox,

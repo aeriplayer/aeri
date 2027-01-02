@@ -32,6 +32,21 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
+/// What `aeri folders` can do beside listing them.
+#[derive(Debug, Subcommand)]
+pub(crate) enum FoldersCommand {
+    /// Take a folder out of the library. No file is touched.
+    ///
+    /// Its tracks leave the library, except those in a playlist or the queue, which stay where
+    /// they are and play as before. aeri keeps what it knows of the others, so that scanning the
+    /// folder again brings them back without reading the files that have not changed.
+    Remove {
+        /// One of the folders `aeri folders` lists. It need not exist any more.
+        #[arg(value_name = "DIR")]
+        directory: PathBuf,
+    },
+}
+
 /// What one `aeri` asks of another that is running.
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub(crate) enum Control {
@@ -378,7 +393,10 @@ pub(crate) enum Command {
     /// List the library folders, each on a line of its own, in the order they were added.
     ///
     /// `aeri scan` adds one. They never overlap, so each track is under one folder at most.
-    Folders,
+    Folders {
+        #[command(subcommand)]
+        change: Option<FoldersCommand>,
+    },
 
     /// Put a copy of the database back, or with no copy list those there are. The database it
     /// replaces is kept among them.

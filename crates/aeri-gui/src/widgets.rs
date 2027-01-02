@@ -39,7 +39,7 @@ pub(crate) fn control(control: impl IntoElement) -> Div {
 }
 
 /// What follows the pointer while something in a widget is dragged.
-struct DragPreview(SharedString);
+pub(crate) struct DragPreview(pub(crate) SharedString);
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

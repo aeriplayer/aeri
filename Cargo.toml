@@ -74,6 +74,14 @@ nice-assert-no-alloc = { version = "1.0.0", default-features = false, features =
     "warn_debug",
     "warn_release",
 ] }
+objc2-core-audio = { version = "0.3.2", default-features = false, features = [
+    "AudioHardware",
+    "std",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "CFString",
+    "std",
+] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSError",
     "NSFileManager",

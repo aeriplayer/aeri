@@ -25,6 +25,7 @@ use crate::tokens;
 use crate::widgets::control;
 
 mod change;
+mod drag;
 mod edit;
 mod named;
 mod shelf;
@@ -179,6 +180,8 @@ pub(crate) struct Shell {
     editing: Option<usize>,
     /// The layouts there are, once they have been read.
     layouts: Option<Layouts>,
+    /// Where the pane being dragged would go if it were let go.
+    landing: Option<drag::Landing>,
 }
 
 impl Shell {
@@ -235,6 +238,7 @@ impl Shell {
             unsaved: None,
             editing: None,
             layouts: None,
+            landing: None,
         };
         // The models notify only when they change, and nothing has yet.
         shell.retitle(window, cx);
@@ -286,6 +290,12 @@ impl Shell {
         let mut reuse = Reuse::of(&self.root, edit.gone.as_deref());
         if let Some(fresh) = &edit.fresh {
             root.renew(fresh);
+        }
+        if let Some((was, is)) = &edit.moved
+            && let Some(BuiltNode::View(placed)) = self.root.at(was)
+            && let Some(view) = reuse.claim(placed.view.entity_id())
+        {
+            root.hold(is, view);
         }
         self.root = root.build(&mut reuse, &self.models, window, cx);
         let before = std::mem::take(&mut self.pages);

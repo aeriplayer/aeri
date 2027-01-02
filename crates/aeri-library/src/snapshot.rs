@@ -1,6 +1,6 @@
 //! The in-memory view of the library.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::os::unix::ffi::OsStrExt as _;
@@ -28,9 +28,10 @@ use crate::store;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrackId(i64);
 
-/// Every track whose file is present, immutable and shared by `Arc`.
+/// Every track in the library whose file is present, immutable and shared by `Arc`.
 ///
-/// A track marked missing is not in it.
+/// A track is in the library when it is under a library folder, or when an ordinary playlist or
+/// the queue holds it, what is playing included. A track marked missing is not in it.
 #[derive(Debug, Default)]
 pub struct Snapshot {
     tracks: Box<[Arc<Track>]>,
@@ -153,6 +154,8 @@ fn path_bytes(track: &Track) -> &[u8] {
 pub(crate) struct Entry {
     track: Arc<Track>,
     stamp: Option<FileStamp>,
+    /// Whether the track is under a library folder, as the catalog that has it says.
+    in_folder: bool,
 }
 
 impl Entry {
@@ -160,7 +163,11 @@ impl Entry {
         // A file that could not be read has a row with its size and time but no codec: its empty
         // tags did not come from it, so a change must not be planned against them.
         let stamp = stamp.filter(|_| track.properties.codec.is_some());
-        Self { track, stamp }
+        Self {
+            track,
+            stamp,
+            in_folder: false,
+        }
     }
 
     pub(crate) fn into_track(self) -> Arc<Track> {
@@ -170,38 +177,102 @@ impl Entry {
 
 /// Every present track by its row id, in id order: what snapshots are built from, and what the
 /// writer updates as batches commit, so that publishing copies and queries nothing.
+///
+/// It keeps the tracks that are not in the library too, ready for when they join it: a snapshot
+/// leaves them out.
 #[derive(Debug, Default)]
 pub(crate) struct Catalog {
     tracks: BTreeMap<i64, Entry>,
-    /// Shared with each snapshot, and replaced when a folder is added.
+    /// Shared with each snapshot, and replaced when a folder is added or removed.
     folders: Arc<[PathBuf]>,
+    /// The rows that a playlist or the queue holds, which keeps a track outside every folder in
+    /// the library. `None` until it is asked for, which only such a track needs.
+    held: Option<HashSet<i64>>,
 }
 
 impl Catalog {
-    /// A snapshot of the catalog: one pointer and one stamp per track.
+    /// A snapshot of the tracks in the library: one pointer and one stamp per track.
     pub(crate) fn snapshot(&self) -> Snapshot {
-        let ids = self.tracks.keys().copied().map(TrackId).collect();
-        let (tracks, stamps): (Vec<_>, Vec<_>) = self
-            .tracks
-            .values()
-            .map(|entry| (Arc::clone(&entry.track), entry.stamp))
-            .unzip();
+        let mut ids = Vec::with_capacity(self.tracks.len());
+        let mut tracks = Vec::with_capacity(self.tracks.len());
+        let mut stamps = Vec::with_capacity(self.tracks.len());
+        for (&id, entry) in &self.tracks {
+            if self.in_library(id, entry) {
+                ids.push(TrackId(id));
+                tracks.push(Arc::clone(&entry.track));
+                stamps.push(entry.stamp);
+            }
+        }
         Snapshot {
             tracks: tracks.into(),
-            ids,
+            ids: ids.into(),
             stamps: stamps.into(),
             by_path: OnceLock::new(),
             folders: Arc::clone(&self.folders),
         }
     }
 
+    fn in_library(&self, id: i64, entry: &Entry) -> bool {
+        entry.in_folder || self.held.as_ref().is_some_and(|held| held.contains(&id))
+    }
+
+    /// Whether a snapshot has the track in row `id`.
+    pub(crate) fn shows(&self, id: i64) -> bool {
+        self.tracks
+            .get(&id)
+            .is_some_and(|entry| self.in_library(id, entry))
+    }
+
+    /// Whether a track is outside every folder, so that what holds it decides whether it is in
+    /// the library.
+    pub(crate) fn any_outside(&self) -> bool {
+        self.tracks.values().any(|entry| !entry.in_folder)
+    }
+
+    /// Whether what holds the tracks must be given before the next snapshot.
+    pub(crate) fn needs_held(&self) -> bool {
+        self.held.is_none() && self.any_outside()
+    }
+
+    /// Takes the rows that are held now, and says whether that may have a track join or leave.
+    pub(crate) fn hold(&mut self, held: HashSet<i64>) -> bool {
+        let Some(before) = self.held.replace(held) else {
+            return true;
+        };
+        let now = self.held.as_ref();
+        self.tracks.iter().any(|(id, entry)| {
+            !entry.in_folder && before.contains(id) != now.is_some_and(|now| now.contains(id))
+        })
+    }
+
+    /// What is held has changed, and is asked for again when it is needed.
+    pub(crate) fn forget_held(&mut self) {
+        self.held = None;
+    }
+
     /// Adds a folder of the library, which was in none, and drops those inside it.
     pub(crate) fn add_folder(&mut self, folder: &Path) {
         let folders = self.folders.iter().filter(|old| !old.starts_with(folder));
         self.folders = folders.cloned().chain([folder.to_owned()]).collect();
+        self.place_tracks();
     }
 
-    pub(crate) fn insert(&mut self, id: i64, entry: Entry) {
+    /// Takes a folder out of the library.
+    pub(crate) fn remove_folder(&mut self, folder: &Path) {
+        let folders = self.folders.iter().filter(|old| *old != folder);
+        self.folders = folders.cloned().collect();
+        self.place_tracks();
+    }
+
+    /// Says of each track whether it is under a folder, after the folders changed.
+    fn place_tracks(&mut self) {
+        for entry in self.tracks.values_mut() {
+            entry.in_folder = under_any(&entry.track, &self.folders);
+        }
+    }
+
+    pub(crate) fn insert(&mut self, id: i64, mut entry: Entry) {
+        entry.in_folder = under_any(&entry.track, &self.folders);
         self.tracks.insert(id, entry);
     }
 
@@ -221,6 +292,13 @@ impl Catalog {
             .map(|entry| Arc::make_mut(&mut entry.track).plays = plays)
             .is_some()
     }
+}
+
+fn under_any(track: &Track, folders: &[PathBuf]) -> bool {
+    track
+        .source
+        .file()
+        .is_some_and(|path| folders.iter().any(|folder| path.starts_with(folder)))
 }
 
 /// An entry built from what the reader found, with its strings shared through `interner`.
@@ -372,8 +450,63 @@ mod tests {
         }
     }
 
-    fn snapshot_of(paths: &[&str]) -> Snapshot {
+    /// A catalog whose one library folder holds every path of these tests.
+    fn catalog() -> Catalog {
         let mut catalog = Catalog::default();
+        catalog.add_folder(Path::new("/"));
+        catalog
+    }
+
+    fn paths(snapshot: &Snapshot) -> Vec<&Path> {
+        let tracks = snapshot.tracks().iter();
+        tracks.filter_map(|track| track.source.file()).collect()
+    }
+
+    #[test]
+    fn a_track_outside_every_folder_is_shown_only_while_it_is_held() {
+        let mut catalog = Catalog::default();
+        catalog.add_folder(Path::new("/music"));
+        catalog.insert(1, Entry::new(track("/music/a.flac"), None));
+        assert!(!catalog.any_outside());
+        assert!(!catalog.needs_held());
+
+        catalog.insert(2, Entry::new(track("/other/b.flac"), None));
+
+        assert!(catalog.any_outside());
+        assert!(catalog.needs_held());
+        assert!(catalog.shows(1));
+        assert!(!catalog.shows(2));
+        assert_eq!(paths(&catalog.snapshot()), [Path::new("/music/a.flac")]);
+
+        assert!(catalog.hold(HashSet::from([2])));
+        assert!(!catalog.needs_held());
+        assert!(catalog.shows(2));
+        assert_eq!(paths(&catalog.snapshot()).len(), 2);
+        assert!(!catalog.hold(HashSet::from([1, 2])), "1 is in its folder");
+        assert!(catalog.hold(HashSet::new()));
+        assert!(!catalog.shows(2));
+
+        catalog.forget_held();
+        assert!(catalog.needs_held());
+    }
+
+    #[test]
+    fn removing_a_folder_leaves_the_others_and_their_tracks() {
+        let mut catalog = Catalog::default();
+        catalog.add_folder(Path::new("/a"));
+        catalog.add_folder(Path::new("/b"));
+        catalog.insert(1, Entry::new(track("/a/one.flac"), None));
+        catalog.insert(2, Entry::new(track("/b/two.flac"), None));
+
+        catalog.remove_folder(Path::new("/a"));
+
+        let snapshot = catalog.snapshot();
+        assert_eq!(snapshot.folders(), [PathBuf::from("/b")]);
+        assert_eq!(paths(&snapshot), [Path::new("/b/two.flac")]);
+    }
+
+    fn snapshot_of(paths: &[&str]) -> Snapshot {
+        let mut catalog = catalog();
         for (id, path) in paths.iter().enumerate() {
             let entry = Entry::new(track(path), None);
             catalog.insert(i64::try_from(id).expect("small"), entry);
@@ -442,7 +575,7 @@ mod tests {
 
     #[test]
     fn each_path_has_its_own_stamp_whatever_order_it_was_added_in() {
-        let mut catalog = Catalog::default();
+        let mut catalog = catalog();
         for (id, path, size) in [(1, "/m/c.flac", 3), (2, "/m/a.flac", 1), (3, "/m/b.mp3", 2)] {
             let mut read = Track::new(Source::File(PathBuf::from(path)));
             read.properties.codec = Some(Codec::Flac);

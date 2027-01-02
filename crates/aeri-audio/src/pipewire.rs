@@ -9,8 +9,14 @@
 //! `AUTOCONNECT | MAP_BUFFERS | RT_PROCESS`, never `EXCLUSIVE`, `NO_CONVERT` or `node.force-rate`:
 //! other applications keep their audio, and PipeWire converts whatever the graph runs at. So
 //! `configure` reports the requested spec as negotiated, and the loop thread logs the graph's rate
-//! when it differs. An error after streaming has started is device loss: every later `write`
-//! returns `SinkError::DeviceLost`.
+//! when it differs.
+//!
+//! The stream names the node it plays into and sets `node.dont-reconnect` and
+//! `node.dont-fallback`, so the session manager does not move it to another. An error or a disconnection after streaming has started is device
+//! loss: every later `write` returns `SinkError::DeviceLost`.
+
+mod devices;
+mod server;
 
 use std::fmt;
 use std::io::{self, Cursor};
@@ -24,7 +30,9 @@ use pw::spa;
 use pw::stream::{StreamFlags, StreamState};
 
 use crate::bridge::{FadeLength, Renderer, RingReader, Writer, device_bridge};
-use crate::{OutputSink, SinkError};
+use crate::{DeviceId, OutputSink, SinkError};
+
+pub(crate) use server::watch_devices;
 
 /// How long [`configure`](OutputSink::configure) waits for the stream to start.
 const STARTUP: Duration = Duration::from_secs(2);
@@ -37,7 +45,7 @@ const FLAGS: StreamFlags = StreamFlags::AUTOCONNECT
     .union(StreamFlags::MAP_BUFFERS)
     .union(StreamFlags::RT_PROCESS);
 
-/// Plays through PipeWire's default output.
+/// Plays through one of PipeWire's sinks.
 ///
 /// [`configure`](OutputSink::configure) asks the graph for the stream's sample rate; when
 /// the graph runs at another rate, PipeWire converts. It never takes the device
@@ -118,7 +126,11 @@ impl Drop for Stream {
 }
 
 impl OutputSink for PipeWireSink {
-    fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError> {
+    fn configure(
+        &mut self,
+        device: &DeviceId,
+        requested: StreamSpec,
+    ) -> Result<StreamSpec, SinkError> {
         self.stream = None;
         let refused = |source: Box<dyn std::error::Error + Send + Sync>| SinkError::FormatRefused {
             requested,
@@ -128,10 +140,15 @@ impl OutputSink for PipeWireSink {
         let (writer, renderer) = device_bridge(requested, self.fade.clone());
         let (events, events_rx) = mpsc::channel();
         let (stop, stop_rx) = pw::channel::channel();
+        let opening = Opening {
+            spec: requested,
+            device: device.clone(),
+            format,
+        };
         let thread = thread::Builder::new()
             .name("aeri-pipewire".into())
             .spawn(move || {
-                if let Err(error) = run(requested, &format, renderer, &events, stop_rx) {
+                if let Err(error) = run(&opening, renderer, &events, stop_rx) {
                     let _ = events.send(Event::Unreachable(error));
                 }
             })
@@ -149,7 +166,7 @@ impl OutputSink for PipeWireSink {
                 self.stream = Some(stream);
                 Ok(requested)
             }
-            Ok(Event::Failed(message)) => Err(refused(Box::new(io::Error::other(message)))),
+            Ok(Event::Failed(message)) => Err(startup_failure(requested, message)),
             Ok(Event::Unreachable(error)) => {
                 tracing::warn!(%error, "could not reach the PipeWire server");
                 Err(SinkError::NoDevice)
@@ -239,29 +256,63 @@ fn format_pod(spec: StreamSpec) -> Result<Vec<u8>, Box<dyn std::error::Error + S
     Ok(bytes.into_inner())
 }
 
+/// Why a stream that reported `message` instead of starting did not start.
+fn startup_failure(requested: StreamSpec, message: String) -> SinkError {
+    // WirePlumber's words for a named node that is not there: "defined target not found" and
+    // "target not found". The error carries nothing else that tells the two cases apart.
+    let gone = message.ends_with("target not found");
+    let source = Box::new(io::Error::other(message));
+    if gone {
+        SinkError::DeviceLost { source }
+    } else {
+        SinkError::FormatRefused { requested, source }
+    }
+}
+
+/// What the loop thread is to open.
+struct Opening {
+    spec: StreamSpec,
+    device: DeviceId,
+    /// The stream's format, as [`format_pod`] serializes it.
+    format: Vec<u8>,
+}
+
+/// The properties of a stream of `spec` that plays into `device` and nowhere else.
+fn stream_properties(device: &DeviceId, spec: StreamSpec) -> [(&'static str, String); 7] {
+    [
+        (*pw::keys::MEDIA_TYPE, "Audio".to_owned()),
+        (*pw::keys::MEDIA_CATEGORY, "Playback".to_owned()),
+        (*pw::keys::MEDIA_ROLE, "Music".to_owned()),
+        (
+            *pw::keys::NODE_RATE,
+            format!("1/{}", spec.sample_rate.get()),
+        ),
+        (*pw::keys::TARGET_OBJECT, device.as_str().to_owned()),
+        // WirePlumber 0.4 destroys a stream with `dont-reconnect` whose target goes. 0.5 leaves
+        // it unlinked and silent, unless it may not fall back either.
+        (*pw::keys::NODE_DONT_RECONNECT, "true".to_owned()),
+        ("node.dont-fallback", "true".to_owned()),
+    ]
+}
+
 /// The loop thread: opens the stream, then runs PipeWire's loop until told to stop.
 fn run(
-    spec: StreamSpec,
-    format: &[u8],
+    opening: &Opening,
     renderer: Renderer<rtrb::Consumer<f32>>,
     events: &mpsc::Sender<Event>,
     stop: pw::channel::Receiver<()>,
 ) -> Result<(), pw::Error> {
+    let spec = opening.spec;
     pw::init();
     let main_loop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&main_loop, None)?;
     let core = context.connect_rc(None)?;
     let rate = spec.sample_rate.get();
-    let stream = pw::stream::StreamBox::new(
-        &core,
-        "aeri",
-        pw::properties::properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Playback",
-            *pw::keys::MEDIA_ROLE => "Music",
-            *pw::keys::NODE_RATE => format!("1/{rate}"),
-        },
-    )?;
+    let mut named = pw::properties::PropertiesBox::new();
+    for (key, value) in stream_properties(&opening.device, spec) {
+        named.insert(key, value);
+    }
+    let stream = pw::stream::StreamBox::new(&core, "aeri", named)?;
 
     let channels = usize::from(spec.channels.get());
     let stride = frame_bytes(spec);
@@ -294,7 +345,7 @@ fn run(
         })
         .register()?;
 
-    let mut params = [spa::pod::Pod::from_bytes(format).ok_or(pw::Error::CreationFailed)?];
+    let mut params = [spa::pod::Pod::from_bytes(&opening.format).ok_or(pw::Error::CreationFailed)?];
     stream.connect(spa::utils::Direction::Output, None, FLAGS, &mut params)?;
 
     serve(&main_loop, stop);
@@ -335,6 +386,13 @@ impl<Q: FnMut()> Startup<Q> {
                 let _ = self.events.send(Event::Streaming);
             }
             StreamState::Error(message) => {
+                let _ = self.events.send(Event::Failed(message));
+                (self.quit)();
+            }
+            // Its node was destroyed without an error, as the session manager may do when the
+            // node it names has gone.
+            StreamState::Unconnected if self.started => {
+                let message = "the stream was disconnected".to_owned();
                 let _ = self.events.send(Event::Failed(message));
                 (self.quit)();
             }
@@ -666,6 +724,49 @@ mod tests {
             matches!(events_rx.try_recv(), Ok(Event::Failed(message)) if message == "no target node")
         );
         assert_eq!(quits, 1);
+    }
+
+    #[test]
+    fn a_disconnection_after_starting_is_a_failure_and_before_it_is_not() {
+        let (events, events_rx) = mpsc::channel();
+        let mut quits = 0;
+        let mut startup = Startup::new(events, || quits += 1);
+
+        startup.on_state(StreamState::Unconnected, || {});
+        assert!(events_rx.try_recv().is_err(), "not yet connected");
+        startup.on_state(StreamState::Streaming, || {});
+        startup.on_state(StreamState::Unconnected, || {});
+        drop(startup);
+
+        assert!(matches!(events_rx.try_recv(), Ok(Event::Streaming)));
+        assert!(
+            matches!(events_rx.try_recv(), Ok(Event::Failed(message)) if message == "the stream was disconnected")
+        );
+        assert_eq!(quits, 1);
+    }
+
+    #[test]
+    fn a_target_gone_before_the_start_is_a_lost_device_and_not_a_refused_format() {
+        let failure = |message: &str| startup_failure(spec(2), message.to_owned());
+
+        assert!(matches!(
+            failure("defined target not found"),
+            SinkError::DeviceLost { .. }
+        ));
+        assert!(matches!(
+            failure("no more input formats"),
+            SinkError::FormatRefused { .. }
+        ));
+    }
+
+    #[test]
+    fn the_stream_names_its_target_and_is_not_moved_from_it() {
+        let properties = stream_properties(&DeviceId::new("alsa_output.usb"), spec(2));
+
+        assert!(properties.contains(&("target.object", "alsa_output.usb".to_owned())));
+        assert!(properties.contains(&("node.dont-reconnect", "true".to_owned())));
+        assert!(properties.contains(&("node.dont-fallback", "true".to_owned())));
+        assert!(properties.contains(&("node.rate", "1/48000".to_owned())));
     }
 
     #[test]

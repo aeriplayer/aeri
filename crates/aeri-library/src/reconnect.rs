@@ -47,7 +47,7 @@ pub(crate) fn moved_to<'m>(
     Ok(row_at(connection, path)?.is_none().then_some(to))
 }
 
-fn row_at(connection: &Connection, path: &Path) -> rusqlite::Result<Option<i64>> {
+pub(crate) fn row_at(connection: &Connection, path: &Path) -> rusqlite::Result<Option<i64>> {
     connection
         .query_row(
             "SELECT id FROM track WHERE path = ?1",
@@ -141,7 +141,7 @@ pub(crate) fn announce(
             store.distrust();
             return Err(error);
         }
-        store.moves.add(track.from.clone(), track.to.clone());
+        store.moved(&track.from, &track.to);
     }
     notify(LibraryEvent::Moved(
         moved
@@ -195,7 +195,7 @@ pub(crate) fn run(
         store.distrust();
         return Err(store.error(source));
     }
-    store.moves.add(row.path.clone(), target.clone());
+    store.moved(&row.path, &target);
     notify(LibraryEvent::Moved(vec![(row.path, target)]));
     store.publish().map_err(|source| store.error(source))
 }
@@ -229,7 +229,7 @@ pub(crate) fn moved(
         store.distrust();
         return Err(source);
     }
-    store.moves.add(row.path.clone(), to.to_owned());
+    store.moved(&row.path, to);
     notify(LibraryEvent::Moved(vec![(row.path, to.to_owned())]));
     Ok(true)
 }
@@ -269,7 +269,7 @@ pub(crate) fn folder_moved(
             store.distrust();
             return Err(source);
         }
-        store.moves.add(from.clone(), to.clone());
+        store.moved(from, to);
     }
     notify(LibraryEvent::Moved(
         moved

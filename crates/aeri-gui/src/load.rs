@@ -47,9 +47,18 @@ pub(crate) enum LoadedNode {
     Widget {
         spec: Spec,
         build: Built,
-        /// To be built anew, also where a view on screen is of the same widget.
-        anew: bool,
+        view: Wanted,
     },
+}
+
+/// Which view a widget of a [`Loaded`] layout gets when it is built.
+pub(crate) enum Wanted {
+    /// One on screen of a widget that is the same, where there is one.
+    Alike,
+    /// A new one, also where a view on screen is of the same widget.
+    New,
+    /// This one, which the widget had at the place it moved from.
+    Held(AnyView),
 }
 
 /// What a widget of the layout is: two that are the same can share a view.
@@ -127,7 +136,7 @@ fn node(
             entry
                 .load(&widget.settings.table, fallbacks)
                 .map(|build| LoadedNode::Widget {
-                    anew: false,
+                    view: Wanted::Alike,
                     spec: Spec {
                         id: entry.id,
                         settings: widget.settings.table.clone(),
@@ -227,6 +236,15 @@ impl Reuse {
             .collect()
     }
 
+    /// Takes out the view `id`, so that no widget gets it for being the same.
+    pub(crate) fn claim(&mut self, id: EntityId) -> Option<AnyView> {
+        let at = self
+            .views
+            .iter()
+            .position(|placed| placed.view.entity_id() == id)?;
+        Some(self.views.remove(at).view)
+    }
+
     fn view(&mut self, spec: &Spec) -> Option<AnyView> {
         let at = self.views.iter().position(|placed| placed.spec == *spec)?;
         Some(self.views.remove(at).view)
@@ -288,7 +306,11 @@ impl LoadedNode {
     pub(crate) fn renew(&mut self, place: &[usize]) {
         let first = place.split_first();
         match self {
-            Self::Widget { anew, .. } => *anew |= first.is_none(),
+            Self::Widget { view, .. } => {
+                if first.is_none() {
+                    *view = Wanted::New;
+                }
+            }
             Self::Split { panes, .. } => match first {
                 Some((&index, rest)) => {
                     if let Some((_, pane)) = panes.get_mut(index) {
@@ -305,6 +327,24 @@ impl LoadedNode {
                 }
                 None => pages.iter_mut().for_each(|(_, page)| page.renew(place)),
             },
+        }
+    }
+
+    /// Gives the widget at `place` the view `held`.
+    pub(crate) fn hold(&mut self, place: &[usize], held: AnyView) {
+        let Some((&index, rest)) = place.split_first() else {
+            if let Self::Widget { view, .. } = self {
+                *view = Wanted::Held(held);
+            }
+            return;
+        };
+        let child = match self {
+            Self::Widget { .. } => None,
+            Self::Split { panes, .. } => panes.get_mut(index).map(|(_, pane)| pane),
+            Self::Tabs { pages } => pages.get_mut(index).map(|(_, page)| page),
+        };
+        if let Some(child) = child {
+            child.hold(rest, held);
         }
     }
 
@@ -337,11 +377,13 @@ impl LoadedNode {
                     .map(|(title, child)| (title, child.build(reuse, models, window, cx)))
                     .collect(),
             },
-            Self::Widget { spec, build, anew } => {
-                let view = (!anew)
-                    .then(|| reuse.view(&spec))
-                    .flatten()
-                    .unwrap_or_else(|| build(models, window, cx));
+            Self::Widget { spec, build, view } => {
+                let view = match view {
+                    Wanted::Alike => reuse.view(&spec),
+                    Wanted::New => None,
+                    Wanted::Held(held) => Some(held),
+                }
+                .unwrap_or_else(|| build(models, window, cx));
                 BuiltNode::View(Placed { spec, view })
             }
         }
