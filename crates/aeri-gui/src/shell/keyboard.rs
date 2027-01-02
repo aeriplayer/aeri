@@ -186,11 +186,25 @@ impl Shell {
     }
 
     /// Moves the held pane to `at` of what is at `to`.
-    pub(super) fn put_down(&mut self, to: Vec<usize>, at: At, cx: &mut Context<Self>) {
-        if let Some(Held { place, name }) = self.held.take() {
-            self.move_pane(place, to, at, name);
-            cx.notify();
+    pub(super) fn put_down(
+        &mut self,
+        to: Vec<usize>,
+        at: At,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Held { place, name }) = self.held.take() else {
+            return;
+        };
+        // On the pane that was moved, also when the move changes nothing. One that does takes
+        // the focus with it once it is written.
+        if let Some(stop) = self.stops.get(&place) {
+            let button = stop.button.clone();
+            // Once the menu is gone, which gives the focus back as it goes.
+            window.defer(cx, move |window, cx| window.focus(&button, cx));
         }
+        self.move_pane(place, to, at, name);
+        cx.notify();
     }
 
     /// The items of a target's menu: where on it the held pane can go.

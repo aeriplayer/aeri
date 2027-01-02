@@ -151,12 +151,12 @@ impl PaneMenu {
     /// Where on this `target` the held pane can go.
     fn put(&self, menu: PopupMenu, target: Target) -> PopupMenu {
         let held = self.clone();
-        Shell::places(menu, target, move |at, _, cx| {
+        Shell::places(menu, target, move |at, window, cx| {
             let place = held.place.clone();
             // Nothing is left to change once the window is gone.
             let _ = held
                 .shell
-                .update(cx, |shell, cx| shell.put_down(place, at, cx));
+                .update(cx, |shell, cx| shell.put_down(place, at, window, cx));
         })
     }
 

@@ -414,3 +414,21 @@ fn the_focus_goes_back_to_where_it_was_when_edit_mode_ends(app: &TestAppContext)
     press(&mut open, "tab", 1);
     assert_eq!(focused(&mut open), "list, plays next");
 }
+
+#[gpui_kit::test]
+fn a_move_that_changes_nothing_leaves_the_focus_on_the_pane(app: &TestAppContext) {
+    let mut open = open(app, crate::shell::tests::ROW);
+    edit_mode(&mut open);
+    let text = open.text();
+    press(&mut open, "tab", 2);
+    pick(&mut open, MOVE);
+    press(&mut open, "tab", 1);
+
+    // Left of the pane it is already left of.
+    pick(&mut open, 0);
+
+    assert_eq!(open.text(), text);
+    // The two have the same name, and `Done` is before the first alone.
+    press(&mut open, "shift-tab", 1);
+    assert_eq!(focused(&mut open), "Done");
+}
