@@ -30,6 +30,8 @@ pub(crate) struct CoverArt {
 
 impl Widget for CoverArt {
     const ID: &'static str = "cover";
+    const NAME: &'static str = "Cover art";
+    const DEFAULTS: &'static str = "";
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

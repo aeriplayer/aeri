@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use aeri_layout::{Axis, DEFAULT_LAYOUT, resize};
+use aeri_layout::{Axis, DEFAULT_LAYOUT, Edit, resize};
 use aeri_player::ConfigFile;
 use aeri_script::{Fallbacks, Query};
 use gpui_kit::component::menu::AppMenuBar;
@@ -104,15 +104,15 @@ fn a_stack_shows_the_page_chosen_while_it_is_there_and_the_first_otherwise() {
 }
 
 /// A shell showing the layout `source` from a file, in a window of the size the layout says.
-struct Open {
-    cx: &'static mut VisualTestContext,
-    shell: Entity<Shell>,
-    rig: Rig,
-    path: PathBuf,
+pub(super) struct Open {
+    pub(super) cx: &'static mut VisualTestContext,
+    pub(super) shell: Entity<Shell>,
+    pub(super) rig: Rig,
+    pub(super) path: PathBuf,
     _directory: tempfile::TempDir,
 }
 
-fn open(app: &TestAppContext, source: &str) -> Open {
+pub(super) fn open(app: &TestAppContext, source: &str) -> Open {
     let rig = browse_rig(app);
     bind_default_keys(app);
     let models = rig.models.clone();
@@ -154,28 +154,32 @@ fn open(app: &TestAppContext, source: &str) -> Open {
 }
 
 impl Open {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         fs_err::read_to_string(&self.path).expect("the layout is there")
     }
 
-    fn write(&self, source: &str) {
+    pub(super) fn write(&self, source: &str) {
         fs_err::write(&self.path, source).expect("the layout is written");
     }
 
     /// Writes the change that `change` makes, as the layout menu will, and lets it show.
-    fn change(&mut self, change: impl FnOnce(&mut toml::Table) + Send + 'static) {
-        self.shell
-            .read_with(self.cx, |shell, _| shell.change(Box::new(change)));
+    pub(super) fn change(&mut self, change: impl FnOnce(&mut toml::Table) + Send + 'static) {
+        self.shell.read_with(self.cx, |shell, _| {
+            shell.change(Box::new(|file| {
+                change(file);
+                Edit::default()
+            }));
+        });
         redraw(self.cx);
         redraw(self.cx);
     }
 
     /// The views of the layout on screen, in its order.
-    fn views(&self) -> Vec<EntityId> {
+    pub(super) fn views(&self) -> Vec<EntityId> {
         self.shell.read_with(self.cx, |shell, _| shell.root.views())
     }
 
-    fn view<V: 'static>(&self, at: usize) -> Entity<V> {
+    pub(super) fn view<V: 'static>(&self, at: usize) -> Entity<V> {
         self.shell.read_with(self.cx, |shell, _| {
             let mut views = Vec::new();
             every_view(&shell.root, &mut views);
@@ -184,7 +188,7 @@ impl Open {
     }
 
     /// The sizes of the panes of the root, in whole pixels.
-    fn sizes(&self) -> Vec<u32> {
+    pub(super) fn sizes(&self) -> Vec<u32> {
         self.shell.read_with(self.cx, |shell, cx| {
             let BuiltNode::Split { dividers, .. } = &shell.root else {
                 panic!("the root is a split");
@@ -196,7 +200,7 @@ impl Open {
         })
     }
 
-    fn error(&self) -> Option<String> {
+    pub(super) fn error(&self) -> Option<String> {
         self.rig
             .models
             .error
@@ -220,7 +224,7 @@ fn every_view(node: &BuiltNode, views: &mut Vec<AnyView>) {
     }
 }
 
-const ROW: &str = r#"# mine
+pub(super) const ROW: &str = r#"# mine
 [window]
 width = 900
 height = 600
@@ -246,7 +250,7 @@ fn divider(open: &Open) -> Point<Pixels> {
 }
 
 /// Drags the divider of a row of two halves 900 wide to `x`.
-fn drag_divider(open: &mut Open, x: f32) {
+pub(super) fn drag_divider(open: &mut Open, x: f32) {
     let from = divider(open);
     drag(open.cx, from, point(px(x), px(300.0)));
     redraw(open.cx);
@@ -326,7 +330,7 @@ fn a_divider_keeps_its_place_through_a_change_and_follows_sizes_changed_in_the_f
     assert!(sizes[0].abs_diff(300) < 2, "{sizes:?}");
 }
 
-const PANELS: &str = r#"
+pub(super) const PANELS: &str = r#"
 [window]
 width = 900
 height = 600
@@ -620,6 +624,7 @@ fn tab_goes_through_the_whole_window_and_space_presses_what_it_stops_at(app: &Te
         walked,
         [
             "Button aeri",
+            "Button Layout",
             "Tab Library",
             "TreeItem Cher, 3 tracks",
             "TextInput Search the library",
@@ -745,6 +750,7 @@ fn a_change_asked_for_before_an_outside_change_was_found_is_dropped(app: &TestAp
         for format in ["{date}", "{genre}"] {
             shell.change(Box::new(move |file| {
                 file["root"]["children"][0]["settings"]["format"] = format.into();
+                Edit::default()
             }));
         }
     });
@@ -793,6 +799,7 @@ fn a_change_waiting_behind_another_is_saved_when_aeri_quits(app: &TestAppContext
         for (pane, format) in [(0, "{date}"), (1, "{genre}")] {
             shell.change(Box::new(move |file| {
                 file["root"]["children"][pane]["settings"]["format"] = format.into();
+                Edit::default()
             }));
         }
     });

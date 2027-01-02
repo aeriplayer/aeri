@@ -4,20 +4,27 @@ use gpui_kit::component::GlobalState;
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::{App, Entity, Menu, MenuItem};
 
-use crate::actions::{OpenSettings, Quit};
+use crate::actions::{EditLayout, OpenSettings, Quit};
 use crate::preview;
 
 /// Every menu, in the order they stand.
 fn menus() -> Vec<Menu> {
-    vec![Menu {
-        name: "aeri".into(),
-        items: vec![
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::separator(),
-            MenuItem::action("Quit aeri", Quit),
-        ],
-        disabled: false,
-    }]
+    vec![
+        Menu {
+            name: "aeri".into(),
+            items: vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit aeri", Quit),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Layout".into(),
+            items: vec![MenuItem::action("Edit layout", EditLayout)],
+            disabled: false,
+        },
+    ]
 }
 
 /// Sets the menus and makes `quit` what Quit does, once nothing would be lost by it. Call after

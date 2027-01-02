@@ -64,6 +64,8 @@ pub(crate) struct QueueView {
 
 impl Widget for QueueView {
     const ID: &'static str = "queue";
+    const NAME: &'static str = "Queue";
+    const DEFAULTS: &'static str = "";
     type Settings = Settings;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Settings, SettingsError> {

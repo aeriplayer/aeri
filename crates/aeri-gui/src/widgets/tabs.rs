@@ -122,6 +122,8 @@ struct Drawn {
 
 impl Widget for PlaylistTabs {
     const ID: &'static str = "playlist-tabs";
+    const NAME: &'static str = "Playlist tabs";
+    const DEFAULTS: &'static str = "";
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

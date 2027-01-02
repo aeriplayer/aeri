@@ -75,6 +75,8 @@ pub(crate) struct Health {
 
 impl Widget for Health {
     const ID: &'static str = "health";
+    const NAME: &'static str = "Health";
+    const DEFAULTS: &'static str = "";
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

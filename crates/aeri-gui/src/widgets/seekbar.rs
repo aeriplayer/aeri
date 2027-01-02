@@ -30,6 +30,8 @@ pub(crate) struct Seekbar {
 
 impl Widget for Seekbar {
     const ID: &'static str = "seekbar";
+    const NAME: &'static str = "Seekbar";
+    const DEFAULTS: &'static str = "";
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

@@ -25,6 +25,8 @@ struct File {
 
 impl Widget for Text {
     const ID: &'static str = "text";
+    const NAME: &'static str = "Text";
+    const DEFAULTS: &'static str = "format = '{title}'";
     type Settings = Format;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Format, SettingsError> {

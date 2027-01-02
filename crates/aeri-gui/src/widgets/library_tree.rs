@@ -84,6 +84,8 @@ pub(crate) struct LibraryTree {
 
 impl Widget for LibraryTree {
     const ID: &'static str = "library-tree";
+    const NAME: &'static str = "Library tree";
+    const DEFAULTS: &'static str = "levels = ['{albumartist}', '{album}']";
     type Settings = Vec<Key>;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Vec<Key>, SettingsError> {

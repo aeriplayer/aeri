@@ -398,7 +398,7 @@ fn the_keys_open_the_settings_and_quit_from_a_text_box_too(app: &TestAppContext)
 }
 
 #[gpui_kit::test]
-fn the_menus_hold_settings_and_quit_for_the_system_and_the_row(app: &TestAppContext) {
+fn the_menus_hold_the_same_items_for_the_system_and_the_row(app: &TestAppContext) {
     let aeri = Aeri::new(app);
     let names = |menus: &[gpui_kit::OwnedMenu]| -> Vec<String> {
         let items = menus.iter().flat_map(|menu| &menu.items);
@@ -413,8 +413,8 @@ fn the_menus_hold_settings_and_quit_for_the_system_and_the_row(app: &TestAppCont
     let system = app.update(|cx| cx.get_menus()).expect("set");
     let row = app.update(|cx| GlobalState::global(cx).app_menus().to_vec());
 
-    assert_eq!(names(&system), ["Settings…", "Quit aeri"]);
-    assert_eq!(names(&row), ["Settings…", "Quit aeri"]);
+    assert_eq!(names(&system), ["Settings…", "Quit aeri", "Edit layout"]);
+    assert_eq!(names(&row), ["Settings…", "Quit aeri", "Edit layout"]);
     drop(aeri);
 }
 

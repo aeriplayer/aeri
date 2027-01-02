@@ -107,6 +107,10 @@ pub(crate) struct OpenSettings;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri)]
+pub(crate) struct EditLayout;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
 pub(crate) struct Quit;
 
 /// How to make an action.
@@ -139,6 +143,7 @@ const ACTIONS: &[(&str, Make)] = &[
     ("scan-replaygain", || Box::new(ScanReplayGain)),
     ("move-to-trash", || Box::new(MoveToTrash)),
     ("open-settings", || Box::new(OpenSettings)),
+    ("edit-layout", || Box::new(EditLayout)),
     ("quit", || Box::new(Quit)),
 ];
 
