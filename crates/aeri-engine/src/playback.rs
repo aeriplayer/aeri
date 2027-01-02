@@ -1,8 +1,11 @@
 //! The playback thread: the one owner of playback state.
 
 use std::collections::VecDeque;
+use std::future::{self, Future as _};
 use std::mem;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -15,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::crossfade::Crossfade;
 use crate::fade::FadeIn;
+use crate::wait::block_on_until;
 use crate::{EngineError, EngineEvent, Next, Opener, Transition};
 
 /// Position is published at most this often; transitions are published at once.
@@ -118,6 +122,51 @@ pub(crate) struct Published {
     pub(crate) device_in_use: watch::Sender<Option<Device>>,
 }
 
+/// What the thread was waiting for.
+enum Woken {
+    Command(Option<Command>),
+    /// A new list of the devices, or `false` for no more lists.
+    Devices(bool),
+    /// The time to move the output.
+    Due,
+}
+
+/// Where the device the output is open on stands among the connected ones.
+#[derive(Debug, PartialEq, Eq)]
+enum Standing<'a> {
+    /// It is the one to play through, or there is no other.
+    Right,
+    /// This one is to be played through instead.
+    Elsewhere(&'a Device),
+    /// It is not connected.
+    Gone,
+}
+
+fn standing<'a>(open: &Device, chosen: Option<&Device>, devices: &'a Devices) -> Standing<'a> {
+    if !devices
+        .connected()
+        .iter()
+        .any(|device| device.id == open.id)
+    {
+        return Standing::Gone;
+    }
+    match devices.pick(chosen) {
+        Some(right) if right.id != open.id => Standing::Elsewhere(right),
+        _ => Standing::Right,
+    }
+}
+
+/// Says that `chosen` is not among `devices`, if it is not.
+fn warn_if_missing(chosen: Option<&Device>, devices: &Devices) {
+    if let Some(chosen) = chosen.filter(|chosen| devices.find(chosen).is_none()) {
+        tracing::warn!(
+            id = chosen.id.as_str(),
+            name = %chosen.name,
+            "the chosen output device is not connected; playing through the system default"
+        );
+    }
+}
+
 /// What the sink is open for.
 struct OpenOutput {
     device: Device,
@@ -129,9 +178,12 @@ struct OpenOutput {
 pub(crate) struct Playback {
     sink: Box<dyn OutputSink>,
     devices: DeviceWatch,
-    /// The device the user has chosen, which the next output is opened on while it is
-    /// connected.
+    /// The device the user has chosen, which is played through while it is connected.
     chosen: Option<Device>,
+    /// The lists of the devices, from the first output opened on.
+    watched: Option<watch::Receiver<Devices>>,
+    /// When the output is to be moved, if it is still on the wrong device by then.
+    move_due: Option<Instant>,
     /// The device of `opened`, published.
     device_in_use: watch::Sender<Option<Device>>,
     /// As in [`Output`]. The sink's callback reads it too.
@@ -496,6 +548,8 @@ impl Playback {
             sink,
             devices,
             chosen: None,
+            watched: None,
+            move_due: None,
             device_in_use,
             fade,
             commands,
@@ -521,9 +575,18 @@ impl Playback {
                 .as_ref()
                 .is_none_or(|active| matches!(active.pause, Pause::Silent));
             let command = if idle {
-                match self.commands.blocking_recv() {
-                    Some(command) => Some(command),
-                    None => break,
+                match self.wait() {
+                    Woken::Command(Some(command)) => Some(command),
+                    Woken::Command(None) => break,
+                    Woken::Devices(true) => {
+                        self.weigh_after_the_wait();
+                        None
+                    }
+                    Woken::Devices(false) => {
+                        self.watched = None;
+                        None
+                    }
+                    Woken::Due => None,
                 }
             } else {
                 match self.commands.try_recv() {
@@ -532,9 +595,11 @@ impl Playback {
                     Err(TryRecvError::Disconnected) => break,
                 }
             };
+            // Before the command, which was sent after any list that is there now.
+            self.follow();
             if let Some(command) = command {
                 self.handle(command);
-            } else {
+            } else if !idle {
                 self.step();
                 self.refresh();
             }
@@ -543,6 +608,171 @@ impl Playback {
         self.flush();
         self.wait_for_silence();
         self.refresh();
+    }
+
+    /// Sleeps until there is a command, a new list of the devices, or a move to make.
+    fn wait(&mut self) -> Woken {
+        let due = self.move_due.filter(|_| !self.change_on_its_way());
+        let mut command = pin!(self.commands.recv());
+        let watched = &mut self.watched;
+        let mut list = pin!(async move {
+            match watched {
+                Some(list) => list.changed().await.is_ok(),
+                None => future::pending().await,
+            }
+        });
+        block_on_until(due, |context| {
+            if let Poll::Ready(command) = command.as_mut().poll(context) {
+                return Poll::Ready(Woken::Command(command));
+            }
+            list.as_mut().poll(context).map(Woken::Devices)
+        })
+        .unwrap_or(Woken::Due)
+    }
+
+    /// Looks at a list of the devices not seen yet, and moves the output when that is due.
+    fn follow(&mut self) {
+        if self
+            .watched
+            .as_ref()
+            .is_some_and(|list| list.has_changed().unwrap_or(false))
+        {
+            self.weigh_after_the_wait();
+        }
+        if self.move_due.is_some_and(|due| Instant::now() >= due) {
+            self.move_output();
+        }
+    }
+
+    /// Weighs a change the user did not make in aeri.
+    fn weigh_after_the_wait(&mut self) {
+        let wait = self.devices.follow_after();
+        self.weigh(wait);
+    }
+
+    /// The latest list of the devices, left for [`follow`](Self::follow) to see if it has not:
+    /// a loss in it must not go unnoticed.
+    fn latest(&self) -> Option<Devices> {
+        self.watched.as_ref().map(|list| list.borrow().clone())
+    }
+
+    /// Stops at once if the device the output is open on has gone, and sets the output to be
+    /// moved after `wait` if another is now the one to play through.
+    fn weigh(&mut self, wait: Duration) {
+        self.move_due = None;
+        let Some(list) = &mut self.watched else {
+            return;
+        };
+        let devices = list.borrow_and_update().clone();
+        let Some(open) = &self.opened else {
+            return;
+        };
+        match standing(&open.device, self.chosen.as_ref(), &devices) {
+            Standing::Right => {}
+            Standing::Elsewhere(_) => self.move_due = Some(Instant::now() + wait),
+            Standing::Gone => self.device_gone(),
+        }
+    }
+
+    /// The list says that the device the output is open on has gone, which the sink may not
+    /// have noticed.
+    fn device_gone(&mut self) {
+        let played = self.sink.frames_played();
+        self.sink.flush();
+        let error = SinkError::DeviceLost {
+            source: "the device is no longer connected".into(),
+        };
+        self.lost(played, &error);
+    }
+
+    /// Whether a change of track has not been heard yet, which a move waits for.
+    fn change_on_its_way(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| !active.previous.is_empty())
+    }
+
+    /// Moves what is playing to the right device, from the position heard. With nothing playing
+    /// there is nothing to move: the next track opens the right device.
+    fn move_output(&mut self) {
+        // Lets go of what has been heard to its end since the last look.
+        self.refresh();
+        if self.change_on_its_way() {
+            return;
+        }
+        self.move_due = None;
+        let Some(devices) = self.latest() else {
+            return;
+        };
+        let (Some(open), Some(active)) = (&self.opened, &self.active) else {
+            return;
+        };
+        let device = match standing(&open.device, self.chosen.as_ref(), &devices) {
+            Standing::Right => return,
+            Standing::Elsewhere(device) => device.clone(),
+            Standing::Gone => return self.device_gone(),
+        };
+        let spec = open.spec;
+        let paused = !matches!(active.pause, Pause::No);
+        // Only `write` says that the device is lost, which stops rather than moves.
+        let before = self.sink.frames_played();
+        if let Err(error) = self.sink.write(&[]) {
+            return self.lost(before, &error);
+        }
+        let played = self.sink.frames_played();
+        let Some((track, at)) = self.heard(played) else {
+            return;
+        };
+        self.sink.flush();
+        self.wait_for_silence();
+        self.set_opened(None);
+        warn_if_missing(self.chosen.as_ref(), &devices);
+        if let Err(error) = self.open_output(device, spec) {
+            if let Some(active) = self.active.take() {
+                active.let_all_go(&mut self.events, played);
+            }
+            return self.output_failed(track, Some(at), &error);
+        }
+        self.sink.set_paused(paused);
+        self.continue_from(at, played);
+    }
+
+    /// Carries the current track on into a new output, from `at` if it can seek there and
+    /// otherwise from where the decoder is. The output before had played `played` frames.
+    fn continue_from(&mut self, at: Duration, played: u64) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if !matches!(active.pause, Pause::No) {
+            active.pause = Pause::Silent;
+        }
+        match active.deck.decoder.seek(at) {
+            Ok(landed) => self.restart_at(landed, played, None),
+            Err(error) => {
+                tracing::debug!(reason = %chain(&error), "cannot seek; what was buffered is lost");
+                let rate = active.start.rate;
+                let decoded = active.start.position
+                    + rate.duration_of(active.written.saturating_sub(active.start.frame));
+                active.start.hear(played);
+                active.start = Segment {
+                    heard: active.start.heard_by(played),
+                    began: active.start.began,
+                    ..Segment::new(0, decoded, rate)
+                };
+                active.written = 0;
+                for (frame, _) in &mut active.announce {
+                    *frame = 0;
+                }
+                active.fade_in = FadeIn::new(self.fade.get(), rate);
+                let channels = active.deck.channels();
+                if let Some(fade_in) = &mut active.fade_in
+                    && let Some(rest) = active.block.get_mut(active.offset..)
+                {
+                    fade_in.apply(rest, channels);
+                }
+                self.publish(true);
+            }
+        }
     }
 
     /// Waits for a flushed output to fade out, so that closing it does not cut it off. Gives up
@@ -633,7 +863,7 @@ impl Playback {
                 (reply, Ok(()))
             }
             Command::SetDevice { chosen, reply } => {
-                self.chosen = chosen;
+                self.set_device(chosen);
                 (reply, Ok(()))
             }
             Command::Devices(reply) => {
@@ -651,6 +881,31 @@ impl Playback {
         self.refresh();
         if reply.send(result).is_err() {
             tracing::debug!("a caller stopped waiting for its reply");
+        }
+    }
+
+    /// Takes the user's choice. A change of the device to play through is made at once: it is
+    /// one the user made in aeri.
+    fn set_device(&mut self, chosen: Option<Device>) {
+        // The settings send the choice again with each change of theirs.
+        if chosen == self.chosen {
+            return;
+        }
+        let before = mem::replace(&mut self.chosen, chosen);
+        let Some(devices) = self.latest() else {
+            return;
+        };
+        let Some(open) = &self.opened else {
+            return;
+        };
+        let right = devices.pick(self.chosen.as_ref());
+        // An output that stays where it is opens nothing, which is where else this is said.
+        if right.is_some_and(|right| right.id == open.device.id) {
+            warn_if_missing(self.chosen.as_ref(), &devices);
+        }
+        if right != devices.pick(before.as_ref()) {
+            self.weigh(Duration::ZERO);
+            self.follow();
         }
     }
 
@@ -715,16 +970,21 @@ impl Playback {
     ) -> Result<(), EngineError> {
         let spec = decoder.spec();
         self.stop_hearing();
-        // The right device of this moment, and whether the chosen one is missing.
-        let chosen = self.chosen.as_ref();
-        let right = self.devices.current().map(|devices| {
-            let missing = chosen.is_some_and(|chosen| devices.find(chosen).is_none());
-            (devices.pick(chosen).cloned(), missing)
+        // The right device of this moment, which leaves nothing to move.
+        self.move_due = None;
+        let right = self.devices.subscribe().map(|mut list| {
+            let devices = list.borrow_and_update().clone();
+            self.watched = Some(list);
+            devices
         });
         // An output whose device went away unused is opened again: only `write` says so.
         let reuse = self.opened.as_ref().is_some_and(|open| {
             open.spec == spec
-                && matches!(&right, Ok((Some(device), _)) if device.id == open.device.id)
+                && right.as_ref().is_ok_and(|devices| {
+                    devices
+                        .pick(self.chosen.as_ref())
+                        .is_some_and(|device| device.id == open.device.id)
+                })
         });
         if reuse && self.sink.write(&[]).is_ok() {
             self.sink.flush();
@@ -734,28 +994,10 @@ impl Playback {
                 self.wait_for_silence();
             }
             self.set_opened(None);
-            let (device, missing) = right?;
-            if let Some(chosen) = self.chosen.as_ref().filter(|_| missing) {
-                tracing::warn!(
-                    id = chosen.id.as_str(),
-                    name = %chosen.name,
-                    "the chosen output device is not connected; playing through the system default"
-                );
-            }
-            let device = device.ok_or(SinkError::NoDevice)?;
-            let negotiated = self.sink.configure(&device.id, spec)?;
-            if negotiated != spec {
-                tracing::warn!(
-                    ?spec,
-                    ?negotiated,
-                    "the output differs from the stream and nothing converts it yet"
-                );
-            }
-            self.set_opened(Some(OpenOutput {
-                device,
-                spec,
-                negotiated,
-            }));
+            let devices = right?;
+            warn_if_missing(self.chosen.as_ref(), &devices);
+            let device = devices.pick(self.chosen.as_ref()).cloned();
+            self.open_output(device.ok_or(SinkError::NoDevice)?, spec)?;
         }
         let start = TrackStart::new(spec, decoder.replay_gain());
         self.mix.reset();
@@ -767,6 +1009,24 @@ impl Playback {
             active.fade_in = FadeIn::new(self.fade.get(), spec.sample_rate);
         }
         self.active = Some(active);
+        Ok(())
+    }
+
+    /// Opens the sink on `device` for `spec`.
+    fn open_output(&mut self, device: Device, spec: StreamSpec) -> Result<(), SinkError> {
+        let negotiated = self.sink.configure(&device.id, spec)?;
+        if negotiated != spec {
+            tracing::warn!(
+                ?spec,
+                ?negotiated,
+                "the output differs from the stream and nothing converts it yet"
+            );
+        }
+        self.set_opened(Some(OpenOutput {
+            device,
+            spec,
+            negotiated,
+        }));
         Ok(())
     }
 
@@ -813,8 +1073,24 @@ impl Playback {
             let following = active.take_back(index, chain)?;
             Some((start, following))
         });
-        // What the flush discards is not heard, and the tracks before this one end with it.
         let played = self.sink.frames_played();
+        self.restart_at(landed, played, taken_back);
+        Ok(())
+    }
+
+    /// Starts the output's count again with the current track at `landed`, its decoder being
+    /// there. The output had played `played` frames, and `taken_back` is what a seek to a track
+    /// still being heard took back, as [`take_back`](Active::take_back) says.
+    fn restart_at(
+        &mut self,
+        landed: Duration,
+        played: u64,
+        taken_back: Option<(TrackStart, (Arc<Track>, Transition))>,
+    ) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        // What the flush discards is not heard, and the tracks before this one end with it.
         active.let_previous_go(&mut self.events, played);
         active.drop_previous(&mut self.events, played);
         active.outgoing = None;
@@ -853,7 +1129,6 @@ impl Playback {
             self.next = slot;
             (self.events)(EngineEvent::PutBack(track));
         }
-        Ok(())
     }
 
     /// Does one unit of playback work: decode, mix a block, offer audio, or wait for a drain.
@@ -976,14 +1251,24 @@ impl Playback {
                 active.offset += frames * channels;
                 active.written += frames as u64;
             }
-            Err(error) => {
-                if let Some((track, at)) = self.heard(played) {
-                    if let Some(active) = self.active.take() {
-                        active.let_all_go(&mut self.events, played);
-                    }
-                    self.output_failed(track, Some(at), &error);
-                }
+            Err(error) => self.lost(played, &error),
+        }
+    }
+
+    /// The output cannot be used any further, `played` frames of what was written to it heard.
+    /// With nothing playing there is only the output to forget.
+    fn lost(&mut self, played: u64, error: &(dyn std::error::Error + 'static)) {
+        let Some(active) = &self.active else {
+            return self.set_opened(None);
+        };
+        if !matches!(active.end, End::NotYet) {
+            return self.lost_while_draining(played, error);
+        }
+        if let Some((track, at)) = self.heard(played) {
+            if let Some(active) = self.active.take() {
+                active.let_all_go(&mut self.events, played);
             }
+            self.output_failed(track, Some(at), error);
         }
     }
 
@@ -1244,7 +1529,11 @@ fn same_but_for_position(a: &PlaybackState, b: &PlaybackState) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use aeri_audio::DeviceId;
     use aeri_core::{Channels, Source};
+    use tracing::span;
 
     use super::*;
 
@@ -1331,6 +1620,63 @@ mod tests {
 
     fn second_of_audio() -> Box<dyn Decoder> {
         aeri_decode::fake_open(&Source::File("sine.flac".into())).expect("the fixture opens")
+    }
+
+    /// Counts the warnings logged while it is the thread's subscriber.
+    struct Warnings(Arc<AtomicUsize>);
+
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::WARN
+        }
+
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn enter(&self, _: &span::Id) {}
+
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    /// The output stays where it is, so nothing else would say it.
+    #[test]
+    fn choosing_a_device_that_is_missing_while_the_default_is_open_warns_once() {
+        let (_commands, inbox) = mpsc::channel(1);
+        let mut playback = Playback::new(
+            Output {
+                sink: Box::new(aeri_audio::FakeSink::new(std::num::NonZeroUsize::MIN)),
+                devices: DeviceWatch::fake(),
+                fade: FadeLength::new(Duration::ZERO),
+            },
+            inbox,
+            unread(),
+            Box::new(|_| {}),
+            Box::new(aeri_decode::fake_open),
+        );
+        playback
+            .start(track(), second_of_audio(), false, Duration::ZERO)
+            .expect("it plays");
+        let gone = Device {
+            id: DeviceId::new("gone"),
+            name: "Gone".into(),
+        };
+        let warnings = Arc::new(AtomicUsize::new(0));
+
+        tracing::subscriber::with_default(Warnings(Arc::clone(&warnings)), || {
+            playback.set_device(Some(gone.clone()));
+            playback.set_device(Some(gone));
+        });
+
+        assert_eq!(warnings.load(Ordering::Relaxed), 1);
     }
 
     /// The setting can change while two tracks sound, with little of the new one read ahead.

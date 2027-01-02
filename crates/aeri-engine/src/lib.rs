@@ -20,6 +20,7 @@ mod event;
 mod fade;
 mod guard;
 mod playback;
+mod wait;
 
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -349,9 +350,19 @@ impl Engine {
             .await
     }
 
-    /// Chooses the device to play through, or the system default with `None`, from the next
-    /// output opened on: a track that is playing stays where it is. The choice is kept while
-    /// the device is not connected (see [`Devices::pick`]).
+    /// Chooses the device to play through, or the system default with `None`. The choice is
+    /// kept while the device is not connected (see [`Devices::pick`]).
+    ///
+    /// A track that is playing or paused moves to the device at once and continues from the
+    /// position heard, once any change of track still on its way through the output has been
+    /// heard; one that cannot seek loses what was buffered. A paused track stays paused. If the
+    /// device cannot be opened, playback stops with
+    /// [`OutputFailed`](EngineEvent::OutputFailed).
+    ///
+    /// The devices are followed in the same way while a track plays or is paused: to a new
+    /// system default, or back to the chosen device, once the list has stood for
+    /// [`DeviceWatch::follow_after`]. Losing the device in use stops playback, with
+    /// `OutputFailed`, and moves nothing.
     ///
     /// # Errors
     ///

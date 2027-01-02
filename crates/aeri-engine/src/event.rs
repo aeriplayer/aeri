@@ -68,8 +68,9 @@ pub enum EngineEvent {
     /// slot is empty.
     ///
     /// This is not [`Ended`](Self::Ended): the owner must not continue with another track
-    /// until the user asks. The next `play` opens the default output of that moment. The
-    /// state already reads stopped when this arrives, so the event says where playback was.
+    /// until the user asks. The next `play` opens the right device of that moment (see
+    /// [`Engine::set_device`](crate::Engine::set_device)). The state already reads stopped when
+    /// this arrives, so the event says where playback was.
     OutputFailed {
         /// The track to continue with: the one being heard, which is the one before the
         /// decoder's while a change is still on its way through the output. A track heard to

@@ -926,10 +926,6 @@ mod tests {
             .await
             .expect("it is answered");
 
-        assert_eq!(
-            in_use.borrow().as_ref().map(|device| device.id.as_str()),
-            Some("speakers")
-        );
         engine
             .play(track("sine.flac", "two"))
             .await
@@ -959,6 +955,548 @@ mod tests {
 
         assert_eq!(label(&next_event(&mut events).await), "output failed one");
         assert_eq!(*in_use.borrow(), None);
+    }
+
+    fn speakers() -> Device {
+        Device {
+            id: DeviceId::new("speakers"),
+            name: "Speakers".into(),
+        }
+    }
+
+    /// `connected`, of which `default` is the system default.
+    fn list(connected: &[Device], default: &Device) -> Devices {
+        Devices::new(connected.to_vec(), Some(&default.id))
+    }
+
+    /// An engine with a held sink and lists of devices the test sends.
+    struct Rig {
+        engine: Engine,
+        state: watch::Receiver<PlaybackState>,
+        events: Events,
+        sink: FakeSinkObserver,
+        devices: watch::Sender<Devices>,
+    }
+
+    /// A [`Rig`] that follows a change of the lists after `wait`, which starts with the
+    /// speakers, the system default, and the DAC.
+    fn rig(wait: Duration) -> Rig {
+        let (sink, observer) = held_sink();
+        rig_over(sink, observer, wait, Box::new(aeri_engine::fake_open))
+    }
+
+    fn rig_over(
+        sink: impl OutputSink + 'static,
+        observer: FakeSinkObserver,
+        wait: Duration,
+        open: Opener,
+    ) -> Rig {
+        let (devices, connected) = watch::channel(list(&[speakers(), dac()], &speakers()));
+        let (events, received) = mpsc::unbounded_channel();
+        let engine = Engine::spawn_with(
+            Box::new(sink),
+            DeviceWatch::from(connected).following_after(wait),
+            Duration::ZERO,
+            events,
+            open,
+        )
+        .expect("the playback thread starts");
+        let state = engine.subscribe();
+        Rig {
+            engine,
+            state,
+            events: received,
+            sink: observer,
+            devices,
+        }
+    }
+
+    /// Long enough that no test sees it pass.
+    const NEVER: Duration = Duration::from_secs(3_600);
+
+    impl Rig {
+        /// Plays a track and lets `frames` of it be heard.
+        async fn hear(&mut self, title: &str, frames: usize) {
+            self.engine
+                .play(track("sine.flac", title))
+                .await
+                .expect("it plays");
+            self.sink.allow(frames as u64);
+            position_reaches(&mut self.state, lasting(frames)).await;
+        }
+
+        /// Returns once the engine has seen every list sent before the call.
+        async fn sync(&self) {
+            self.engine
+                .set_crossfade(Duration::ZERO)
+                .await
+                .expect("it is answered");
+        }
+
+        fn opened(&self) -> Vec<String> {
+            self.sink
+                .opened()
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect()
+        }
+
+        async fn in_use(&self, wanted: Option<&Device>) {
+            let mut in_use = self.engine.device_in_use();
+            timeout(
+                PATIENCE,
+                in_use.wait_for(|device| device.as_ref() == wanted),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {wanted:?} to be in use"))
+            .expect("the engine is there");
+        }
+    }
+
+    /// Every sample of a fixture, as the fake decoder gives it.
+    fn whole() -> Vec<f32> {
+        let mut decoder =
+            aeri_engine::fake_open(&Source::File("sine.flac".into())).expect("the fixture opens");
+        let mut samples = Vec::new();
+        while let Some(block) = decoder.next_block().expect("it decodes") {
+            samples.extend_from_slice(block);
+        }
+        samples
+    }
+
+    /// A whole number of hundredths of a second, which a position names to the frame: one that
+    /// falls between two nanoseconds seeks to the frame before it.
+    const HEARD: usize = 28 * 441;
+
+    #[tokio::test]
+    async fn choosing_another_device_moves_the_sound_from_the_position_heard() {
+        let mut rig = rig(NEVER);
+        rig.hear("one", HEARD).await;
+        rig.engine
+            .set_next(Some(next(track("sine.flac", "two"))))
+            .await
+            .expect("it is answered");
+
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+
+        assert_eq!(rig.opened(), ["speakers", "dac"]);
+        assert_eq!(title(&rig.state.borrow()), Some("one"));
+        assert_eq!(position(&rig.state.borrow()), Some(lasting(HEARD)));
+        rig.sink.release();
+        assert_eq!(
+            events_until_ended(&mut rig.events).await,
+            ["took two", "now two", "ended"]
+        );
+        assert_eq!(bits(&rig.sink.played()), bits(&[whole(), whole()].concat()));
+    }
+
+    #[tokio::test]
+    async fn a_new_system_default_moves_the_sound() {
+        let mut rig = rig(Duration::ZERO);
+        rig.hear("one", HEARD).await;
+
+        rig.devices.send_replace(list(&[speakers(), dac()], &dac()));
+
+        rig.in_use(Some(&dac())).await;
+        assert_eq!(rig.opened(), ["speakers", "dac"]);
+        rig.sink.release();
+        until(&mut rig.state, "stopped", stopped).await;
+        assert_eq!(bits(&rig.sink.played()), bits(&whole()));
+    }
+
+    #[tokio::test]
+    async fn the_chosen_device_coming_back_moves_the_sound() {
+        let mut rig = rig(Duration::ZERO);
+        rig.devices.send_replace(list(&[speakers()], &speakers()));
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+        rig.hear("one", HEARD).await;
+
+        rig.devices
+            .send_replace(list(&[speakers(), dac()], &speakers()));
+
+        rig.in_use(Some(&dac())).await;
+        assert_eq!(rig.opened(), ["speakers", "dac"]);
+    }
+
+    #[tokio::test]
+    async fn a_change_made_outside_aeri_is_not_followed_before_its_wait_is_over() {
+        let mut rig = rig(NEVER);
+        rig.hear("one", HEARD).await;
+
+        rig.devices.send_replace(list(&[speakers(), dac()], &dac()));
+        rig.sync().await;
+
+        assert_eq!(rig.opened(), ["speakers"]);
+        // The choice aeri already has is no choice: a reload of the settings sends it again.
+        rig.engine.set_device(None).await.expect("it is answered");
+        assert_eq!(rig.opened(), ["speakers"]);
+    }
+
+    #[tokio::test]
+    async fn the_wait_passes_while_the_engine_is_paused_and_waiting() {
+        let mut rig = rig(Duration::from_millis(20));
+        rig.hear("one", HEARD).await;
+        rig.engine.pause().await.expect("it is answered");
+
+        rig.devices.send_replace(list(&[speakers(), dac()], &dac()));
+
+        rig.in_use(Some(&dac())).await;
+    }
+
+    #[tokio::test]
+    async fn a_new_default_that_comes_with_the_loss_stops_and_opens_nothing() {
+        let mut rig = rig(NEVER);
+        rig.hear("one", HEARD).await;
+
+        rig.devices.send_replace(list(&[dac()], &dac()));
+
+        assert_eq!(
+            resume(&next_event(&mut rig.events).await),
+            ("one".to_owned(), Some(lasting(HEARD)))
+        );
+        assert!(stopped(&rig.state.borrow()));
+        assert_eq!(rig.opened(), ["speakers"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_default_just_before_the_loss_stops_and_opens_nothing() {
+        let mut rig = rig(NEVER);
+        rig.hear("one", HEARD).await;
+
+        rig.devices.send_replace(list(&[speakers(), dac()], &dac()));
+        rig.sync().await;
+        rig.devices.send_replace(list(&[dac()], &dac()));
+
+        assert_eq!(
+            label(&next_event(&mut rig.events).await),
+            "output failed one"
+        );
+        assert_eq!(rig.opened(), ["speakers"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_default_just_after_the_loss_opens_nothing() {
+        let mut rig = rig(Duration::ZERO);
+        rig.hear("one", HEARD).await;
+
+        rig.devices.send_replace(Devices::new(vec![dac()], None));
+        assert_eq!(
+            label(&next_event(&mut rig.events).await),
+            "output failed one"
+        );
+        rig.devices.send_replace(list(&[dac()], &dac()));
+        rig.sync().await;
+
+        assert_eq!(rig.opened(), ["speakers"]);
+        assert!(stopped(&rig.state.borrow()));
+    }
+
+    #[tokio::test]
+    async fn the_loss_of_the_device_while_its_last_audio_drains_is_an_output_failure() {
+        let mut rig = rig(NEVER);
+        rig.engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("it plays");
+        rig.engine
+            .set_next(Some(next(track("sine-48k.flac", "two"))))
+            .await
+            .expect("it is answered");
+        rig.sink.allow(FRAMES as u64 - 100);
+        assert_eq!(label(&next_event(&mut rig.events).await), "took two");
+        position_reaches(&mut rig.state, lasting(FRAMES - 100)).await;
+
+        rig.devices.send_replace(list(&[dac()], &dac()));
+
+        assert_eq!(
+            resume(&next_event(&mut rig.events).await),
+            ("one".to_owned(), Some(lasting(FRAMES - 100)))
+        );
+    }
+
+    /// Like a device sink, each of whose outputs starts unpaused.
+    struct Unpaused(FakeSink);
+
+    impl OutputSink for Unpaused {
+        fn configure(
+            &mut self,
+            device: &DeviceId,
+            requested: StreamSpec,
+        ) -> Result<StreamSpec, SinkError> {
+            self.0.set_paused(false);
+            self.0.configure(device, requested)
+        }
+
+        fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
+            self.0.write(interleaved)
+        }
+
+        fn set_paused(&mut self, paused: bool) {
+            self.0.set_paused(paused);
+        }
+
+        fn flush(&mut self) {
+            self.0.flush();
+        }
+
+        fn frames_played(&self) -> u64 {
+            self.0.frames_played()
+        }
+
+        fn is_drained(&self) -> bool {
+            self.0.is_drained()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_move_while_paused_stays_paused() {
+        let (sink, observer) = held_sink();
+        let mut rig = rig_over(
+            Unpaused(sink),
+            observer,
+            NEVER,
+            Box::new(aeri_engine::fake_open),
+        );
+        rig.hear("one", HEARD).await;
+        rig.engine.pause().await.expect("it is answered");
+
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+        rig.sink.release();
+
+        assert_eq!(rig.opened(), ["speakers", "dac"]);
+        assert_eq!(transport(&rig.state.borrow()), Some(Transport::Paused));
+        assert_eq!(position(&rig.state.borrow()), Some(lasting(HEARD)));
+        assert_eq!(frames(&rig.sink), HEARD as u64);
+        rig.engine.resume().await.expect("it is answered");
+        until(&mut rig.state, "stopped", stopped).await;
+        assert_eq!(bits(&rig.sink.played()), bits(&whole()));
+    }
+
+    #[tokio::test]
+    async fn a_loss_while_paused_stops_and_the_next_play_succeeds() {
+        let mut rig = rig(NEVER);
+        rig.hear("one", HEARD).await;
+        rig.engine.pause().await.expect("it is answered");
+
+        rig.devices.send_replace(list(&[dac()], &dac()));
+
+        assert_eq!(
+            resume(&next_event(&mut rig.events).await),
+            ("one".to_owned(), Some(lasting(HEARD)))
+        );
+        assert!(stopped(&rig.state.borrow()));
+        rig.hear("two", HEARD).await;
+        assert_eq!(rig.opened(), ["speakers", "dac"]);
+    }
+
+    #[tokio::test]
+    async fn a_device_unplugged_while_nothing_plays_is_no_longer_in_use() {
+        let mut rig = rig(NEVER);
+        rig.hear("one", HEARD).await;
+        rig.engine.stop().await.expect("it is answered");
+        rig.in_use(Some(&speakers())).await;
+
+        rig.devices.send_replace(list(&[dac()], &dac()));
+
+        rig.in_use(None).await;
+        assert!(stopped(&rig.state.borrow()));
+    }
+
+    #[tokio::test]
+    async fn nothing_moves_while_nothing_plays() {
+        let mut rig = rig(Duration::ZERO);
+        rig.hear("one", HEARD).await;
+        rig.engine.stop().await.expect("it is answered");
+
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+
+        assert_eq!(rig.opened(), ["speakers"]);
+    }
+
+    /// `wanted` frames were heard, with at most the one before the position heard again.
+    fn assert_all_heard(rig: &Rig, wanted: usize) {
+        let heard = frames(&rig.sink);
+        assert!(
+            (wanted as u64..=wanted as u64 + 1).contains(&heard),
+            "{heard} frames heard, not {wanted}"
+        );
+    }
+
+    /// A move asked for while the second track has been taken and the first is still heard,
+    /// which is then heard into the second.
+    async fn move_during_a_change(mut rig: Rig, named: &str, at: usize) -> Rig {
+        rig.engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("it plays");
+        rig.engine
+            .set_next(Some(next(track("sine.flac", "two"))))
+            .await
+            .expect("it is answered");
+        rig.sink.allow(FRAMES as u64 - 441);
+        assert_eq!(label(&next_event(&mut rig.events).await), "took two");
+        until(&mut rig.state, "that much to be heard", |s| {
+            title(s) == Some(named) && position(s) >= Some(lasting(at))
+        })
+        .await;
+
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+        assert_eq!(rig.opened(), ["speakers"], "the change is waited for");
+        rig.sink.allow(882);
+
+        rig.in_use(Some(&dac())).await;
+        assert_eq!(title(&rig.state.borrow()), Some("two"));
+        rig.sink.release();
+        assert_eq!(
+            events_until_ended(&mut rig.events).await,
+            ["now two", "ended"]
+        );
+        rig
+    }
+
+    #[tokio::test]
+    async fn a_move_during_a_gapless_change_waits_and_then_names_the_new_track() {
+        let rig = move_during_a_change(rig(NEVER), "one", FRAMES - 441).await;
+
+        assert_all_heard(&rig, 2 * FRAMES);
+    }
+
+    #[tokio::test]
+    async fn a_move_during_a_crossfade_waits_and_then_names_the_new_track() {
+        let rig = rig(NEVER);
+        rig.engine
+            .set_crossfade(Duration::from_millis(500))
+            .await
+            .expect("it is answered");
+
+        // The second track is the one named from the start of the overlap.
+        let rig = move_during_a_change(rig, "two", FRAMES / 2 - 441).await;
+
+        assert_all_heard(&rig, 2 * FRAMES - FRAMES / 2);
+    }
+
+    #[tokio::test]
+    async fn a_move_before_a_change_of_format_takes_the_next_track_again() {
+        let mut rig = rig(NEVER);
+        rig.engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("it plays");
+        rig.engine
+            .set_next(Some(next(track("sine-48k.flac", "two"))))
+            .await
+            .expect("it is answered");
+        rig.sink.allow(FRAMES as u64 - 441);
+        assert_eq!(label(&next_event(&mut rig.events).await), "took two");
+        position_reaches(&mut rig.state, lasting(FRAMES - 441)).await;
+
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+        rig.sink.release();
+
+        assert_eq!(
+            events_until_ended(&mut rig.events).await,
+            ["put back two", "took two", "now two", "ended"]
+        );
+        assert_eq!(rig.opened(), ["speakers", "dac", "dac"]);
+        assert_eq!(
+            configures(&rig.sink),
+            [spec(44_100), spec(44_100), spec(48_000)]
+        );
+    }
+
+    /// A decoder that cannot seek.
+    struct Unseekable(Box<dyn Decoder>);
+
+    impl Decoder for Unseekable {
+        fn spec(&self) -> StreamSpec {
+            self.0.spec()
+        }
+
+        fn duration(&self) -> Option<Duration> {
+            self.0.duration()
+        }
+
+        fn replay_gain(&self) -> ReplayGain {
+            self.0.replay_gain()
+        }
+
+        fn next_block(&mut self) -> Result<Option<&[f32]>, DecodeError> {
+            self.0.next_block()
+        }
+
+        fn seek(&mut self, _: Duration) -> Result<Duration, DecodeError> {
+            Err(DecodeError::Seek("the stream cannot seek"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_track_that_cannot_seek_continues_on_the_new_device() {
+        let (sink, observer) = held_sink();
+        let open: Opener = Box::new(|source| {
+            let decoder = aeri_engine::fake_open(source)?;
+            Ok(Box::new(Unseekable(decoder)))
+        });
+        let mut rig = rig_over(sink, observer, NEVER, open);
+        rig.hear("one", HEARD).await;
+
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+
+        let at = position(&rig.state.borrow()).expect("it plays");
+        assert!(
+            at >= lasting(HEARD) && at <= lasting(HEARD + CAPACITY),
+            "{at:?}"
+        );
+        rig.sink.release();
+        until(&mut rig.state, "stopped", stopped).await;
+        let lost = FRAMES - usize::try_from(frames(&rig.sink)).expect("fits");
+        assert!(lost <= CAPACITY, "{lost} frames lost");
+        // What is lost is one piece: the rest runs on to the end of the track.
+        let played = rig.sink.played();
+        let resumed = (HEARD + lost) * 2;
+        assert_eq!(bits(&played[HEARD * 2..]), bits(&whole()[resumed..]));
+    }
+
+    #[tokio::test]
+    async fn a_new_device_that_cannot_be_opened_stops_with_an_output_failure() {
+        let mut rig = rig(NEVER);
+        rig.hear("one", HEARD).await;
+        rig.sink.refuse();
+
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+
+        assert_eq!(
+            resume(&next_event(&mut rig.events).await),
+            ("one".to_owned(), Some(lasting(HEARD)))
+        );
+        assert!(stopped(&rig.state.borrow()));
+        rig.in_use(None).await;
+        rig.sink.accept();
+        rig.hear("two", HEARD).await;
+        assert_eq!(rig.opened(), ["speakers", "dac"]);
     }
 
     /// The track an output failure names, and how far into it.

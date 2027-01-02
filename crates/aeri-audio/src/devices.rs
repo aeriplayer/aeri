@@ -4,6 +4,7 @@ use std::any::Any;
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::watch;
 
@@ -97,7 +98,15 @@ impl Devices {
 ///
 /// [`system`](Self::system) watches the platform's devices. A test sends lists of its own
 /// through a [`watch`] channel and makes this from its receiver.
-pub struct DeviceWatch(State);
+pub struct DeviceWatch {
+    state: State,
+    /// As [`follow_after`](Self::follow_after) says.
+    follow_after: Duration,
+}
+
+/// Unplugging the device in use also changes the system default, and the two notices can come in
+/// either order.
+const FOLLOW_AFTER: Duration = Duration::from_millis(500);
 
 enum State {
     /// Not asked for the devices yet.
@@ -126,7 +135,7 @@ impl Watching {
 
 impl fmt::Debug for DeviceWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.0 {
+        match &self.state {
             State::Idle(_) => f.write_str("DeviceWatch(idle)"),
             State::Watching(watching) => f.debug_tuple("DeviceWatch").field(watching).finish(),
         }
@@ -140,7 +149,29 @@ impl DeviceWatch {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[must_use]
     pub fn system() -> Self {
-        Self(State::Idle(Box::new(watch_system)))
+        Self::new(State::Idle(Box::new(watch_system)))
+    }
+
+    fn new(state: State) -> Self {
+        Self {
+            state,
+            follow_after: FOLLOW_AFTER,
+        }
+    }
+
+    /// How long a change of the lists has to stand before playback follows it to another
+    /// device. Losing the device in use is acted on at once.
+    #[must_use]
+    pub fn follow_after(&self) -> Duration {
+        self.follow_after
+    }
+
+    /// This watch, followed after `wait` instead: for tests, which cannot depend on the clock.
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn following_after(mut self, wait: Duration) -> Self {
+        self.follow_after = wait;
+        self
     }
 
     /// A watch that calls `start` for its lists when they are first asked for: for tests of
@@ -150,7 +181,7 @@ impl DeviceWatch {
     pub fn starting_with(
         mut start: impl FnMut() -> watch::Receiver<Devices> + Send + 'static,
     ) -> Self {
-        Self(State::Idle(Box::new(move || Ok(Watching::over(start())))))
+        Self::new(State::Idle(Box::new(move || Ok(Watching::over(start())))))
     }
 
     /// The devices connected, from now on: the receiver's value is the list of the moment. The
@@ -161,12 +192,12 @@ impl DeviceWatch {
     ///
     /// [`WatchError`] if the platform's devices cannot be watched; the next call tries again.
     pub fn subscribe(&mut self) -> Result<watch::Receiver<Devices>, WatchError> {
-        let devices = match &mut self.0 {
+        let devices = match &mut self.state {
             State::Watching(watching) => watching.devices.clone(),
             State::Idle(start) => {
                 let watching = start()?;
                 let devices = watching.devices.clone();
-                self.0 = State::Watching(watching);
+                self.state = State::Watching(watching);
                 devices
             }
         };
@@ -206,7 +237,7 @@ fn watch_system() -> Result<Watching, WatchError> {
 
 impl From<watch::Receiver<Devices>> for DeviceWatch {
     fn from(devices: watch::Receiver<Devices>) -> Self {
-        Self(State::Watching(Watching::over(devices)))
+        Self::new(State::Watching(Watching::over(devices)))
     }
 }
 
@@ -353,6 +384,15 @@ mod tests {
             [device("a")]
         );
         assert_eq!(starts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_change_is_followed_after_half_a_second_unless_a_test_says_otherwise() {
+        let watching = DeviceWatch::from(watch::channel(Devices::default()).1);
+        assert_eq!(watching.follow_after(), Duration::from_millis(500));
+
+        let at_once = watching.following_after(Duration::ZERO);
+        assert_eq!(at_once.follow_after(), Duration::ZERO);
     }
 
     #[test]
