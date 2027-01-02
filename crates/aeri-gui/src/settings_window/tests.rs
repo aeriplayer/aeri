@@ -20,6 +20,7 @@ use crate::testing::{Rooted, bind_default_keys, click_id, opened, redraw};
 use crate::{menu, tokens};
 
 mod fallbacks;
+mod keys;
 mod library;
 
 /// aeri's main window stood in for by an empty one, over a real player, with what the settings

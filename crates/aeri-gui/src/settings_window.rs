@@ -576,7 +576,15 @@ impl Render for SettingsView {
                     .cloned()
                     .map(|text| banner("settings-notice", text, cx)),
             )
-            .child(div().flex_1().min_h_0().child(pages))
+            // Around all of the pages, and not in `widgets::control`: the component library
+            // draws their list, which takes Space and Enter itself.
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .key_context(crate::keys::CONTROL_CONTEXT)
+                    .child(pages),
+            )
     }
 }
 
