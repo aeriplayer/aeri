@@ -1220,6 +1220,22 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_list_that_leaves_the_right_device_as_it_was_opens_nothing() {
+        let mut rig = rig(Duration::ZERO);
+        rig.hear("one", HEARD).await;
+        let tv = Device {
+            id: DeviceId::new("tv"),
+            name: "TV".into(),
+        };
+
+        rig.devices
+            .send_replace(list(&[speakers(), dac(), tv], &speakers()));
+        rig.sync().await;
+
+        assert_eq!(rig.opened(), ["speakers"]);
+    }
+
     /// The device in use may yet be lost: the change of format waits for the change of default.
     #[tokio::test]
     async fn a_change_of_format_does_not_follow_a_new_default_before_its_wait_is_over() {
@@ -1505,6 +1521,35 @@ mod tests {
         let played = rig.sink.played();
         let resumed = (HEARD + lost) * 2;
         assert_eq!(bits(&played[HEARD * 2..]), bits(&whole()[resumed..]));
+    }
+
+    #[tokio::test]
+    async fn a_play_carried_over_without_seeking_counts_what_both_devices_played() {
+        let (sink, observer) = held_sink();
+        let open: Opener = Box::new(|source| {
+            let decoder = aeri_engine::fake_open(source)?;
+            Ok(Box::new(Unseekable(decoder)))
+        });
+        let mut rig = rig_over(sink, observer, NEVER, open);
+        rig.hear("one", HEARD).await;
+        let moved = SystemTime::now();
+
+        rig.engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+        rig.sink.release();
+
+        let (heard, began) = loop {
+            if let EngineEvent::Heard { heard, began, .. } = any_event(&mut rig.events).await {
+                break (heard, began);
+            }
+        };
+        assert_eq!(
+            heard,
+            lasting(usize::try_from(frames(&rig.sink)).expect("fits"))
+        );
+        assert!(began <= moved, "it began before the move");
     }
 
     #[tokio::test]

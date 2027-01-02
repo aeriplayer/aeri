@@ -1650,7 +1650,7 @@ mod tests {
 
     /// The output stays where it is, so nothing else would say it.
     #[test]
-    fn choosing_a_device_that_is_missing_while_the_default_is_open_warns_once() {
+    fn the_one_warning_is_for_a_missing_device_chosen_while_the_default_is_open() {
         let (_commands, inbox) = mpsc::channel(1);
         let mut playback = Playback::new(
             Output {
@@ -1663,9 +1663,6 @@ mod tests {
             Box::new(|_| {}),
             Box::new(aeri_decode::fake_open),
         );
-        playback
-            .start(track(), second_of_audio(), false, Duration::ZERO)
-            .expect("it plays");
         let gone = Device {
             id: DeviceId::new("gone"),
             name: "Gone".into(),
@@ -1673,6 +1670,10 @@ mod tests {
         let warnings = Arc::new(AtomicUsize::new(0));
 
         tracing::subscriber::with_default(Warnings(Arc::clone(&warnings)), || {
+            playback
+                .start(track(), second_of_audio(), false, Duration::ZERO)
+                .expect("it plays");
+            assert_eq!(warnings.load(Ordering::Relaxed), 0, "nothing is amiss yet");
             playback.set_device(Some(gone.clone()));
             playback.set_device(Some(gone));
         });
