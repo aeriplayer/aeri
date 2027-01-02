@@ -422,8 +422,9 @@ impl Library {
     /// Completes when the scan has been committed.
     ///
     /// Library folders never overlap. A `root` that is not inside one becomes one, in place of
-    /// those inside it, and the library follows changes under it. One inside a library folder
-    /// is scanned as that part of it, adds no folder, and marks nothing missing outside itself.
+    /// those inside it, and the library follows changes under it; the snapshot has the new folder
+    /// before any of its files is read. One inside a library folder is scanned as that part of it,
+    /// adds no folder, and marks nothing missing outside itself.
     ///
     /// A library folder that does not exist, or is empty though the library knows tracks under it,
     /// is not there, as when its disk is not mounted. Its scan, or one of a directory in it,

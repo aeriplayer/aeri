@@ -1,8 +1,11 @@
 //! The settings window: the fades, the crossfade, the file name format and the fallback table,
-//! each saved to `config.toml` as it is changed. There is at most one.
+//! each saved to `config.toml` as it is changed, and the library's folders. There is at most
+//! one.
+
+use std::sync::Arc;
 
 use aeri_player::{
-    ConfigEditError, PlayerError, Settings, SettingsChange, SettingsError, SettingsState,
+    ConfigEditError, Job, PlayerError, Settings, SettingsChange, SettingsError, SettingsState,
 };
 use aeri_script::{Fallbacks, Format};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -25,12 +28,14 @@ use self::notice::{Notice, Save};
 
 use crate::actions::OpenSettings;
 use crate::commands::{Answer, Commands};
+use crate::folders::Folders;
 use crate::models::Models;
 use crate::startup::chain;
 use crate::tokens;
 use crate::widgets;
 
 mod fallbacks;
+mod library;
 mod notice;
 
 const WIDTH: f32 = 720.0;
@@ -266,8 +271,10 @@ pub(crate) struct SettingsView {
     /// The rows of the fallback table.
     table: fallbacks::Rows,
     notice: Notice,
+    folders: Entity<Folders>,
+    jobs: Entity<Arc<[Job]>>,
     focus: FocusHandle,
-    _observed: [Subscription; 2],
+    _observed: [Subscription; 4],
 }
 
 impl SettingsView {
@@ -282,6 +289,8 @@ impl SettingsView {
         window.focus(&focus, cx);
         let observed = [
             cx.observe(&models.settings, |_, _, cx| cx.notify()),
+            cx.observe(&models.folders, |_, _, cx| cx.notify()),
+            cx.observe(&models.jobs, |_, _, cx| cx.notify()),
             // The file may have been changed while the window was away.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -304,6 +313,8 @@ impl SettingsView {
             fields,
             table: fallbacks::Rows::default(),
             notice: Notice::default(),
+            folders: models.folders.clone(),
+            jobs: models.jobs.clone(),
             focus,
             _observed: observed,
         };
@@ -532,6 +543,7 @@ impl Render for SettingsView {
                 .resettable(false)
                 .group(SettingGroup::new().item(format)),
             self.table_page(&state, cx),
+            self.library_page(cx),
         ]);
         let problem = state.problem.as_deref().map(Self::problem);
         let banner = |id: &'static str, text: SharedString, cx: &App| {

@@ -4,7 +4,9 @@ use gpui_kit::component::GlobalState;
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::{App, Entity, Menu, MenuItem};
 
-use crate::actions::{EditLayout, OpenSettings, Quit, ResetLayout, SaveLayoutAs, SwitchLayout};
+use crate::actions::{
+    AddFolder, EditLayout, OpenSettings, Quit, ResetLayout, SaveLayoutAs, SwitchLayout,
+};
 use crate::preview;
 use crate::shell::Layouts;
 
@@ -33,6 +35,7 @@ fn menus(layouts: Option<&Layouts>) -> Vec<Menu> {
         Menu {
             name: "aeri".into(),
             items: vec![
+                MenuItem::action("Add folder…", AddFolder),
                 MenuItem::action("Settings…", OpenSettings),
                 MenuItem::separator(),
                 MenuItem::action("Quit aeri", Quit),

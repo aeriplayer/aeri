@@ -185,7 +185,7 @@ pub(crate) fn to_be_measured(tracks: usize, albums: usize) -> String {
 
 const NOTHING_TO_MEASURE: &str = "Nothing needs measuring";
 
-fn counted(count: usize, noun: &str) -> String {
+pub(crate) fn counted(count: usize, noun: &str) -> String {
     match count {
         1 => format!("1 {noun}"),
         count => format!("{count} {noun}s"),

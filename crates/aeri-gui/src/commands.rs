@@ -16,8 +16,8 @@ use aeri_core::{ChangeSet, ReplayGainMode, Track, Volume};
 use aeri_player::{
     ApplyReport, BringForward, CheckReport, Cover, DoubtfulMatch, EntryId, Exported, FileAction,
     FilePlan, HealthReport, Imported, Listener, OpenTurn, Opening, PlaybackOrder, Player,
-    PlayerError, PlaylistId, QueueId, ReplayGainPlan, ReplayGainReport, Seek, SettingsChange,
-    SettingsState, Snapshot,
+    PlayerError, PlaylistId, QueueId, ReplayGainPlan, ReplayGainReport, ScanReport, Seek,
+    SettingsChange, SettingsState, Snapshot,
 };
 use aeri_script::{Format, Query, SortKey};
 use gpui_kit::{App, AppContext as _, Entity, ForegroundExecutor, SharedString, Task};
@@ -641,6 +641,21 @@ impl Commands {
     ) -> Task<Answer<Exported>> {
         self.lender.in_background(cx, move |player| async move {
             player.export_m3u(playlist, &to, overwrite)
+        })
+    }
+
+    /// Scans `root` as [`Player::scan`] does. `None` after [`release`](Self::release).
+    /// Dropping the task, or releasing the player, ends the scan.
+    pub(crate) fn scan(&self, root: PathBuf, cx: &App) -> Task<Answer<ScanReport>> {
+        self.lender
+            .lend(cx, |player| async move { Some(player.scan(root).await) })
+    }
+
+    /// Takes `folder` out of the library as [`Player::remove_folder`] does. `None` after
+    /// [`release`](Self::release).
+    pub(crate) fn remove_folder(&self, folder: PathBuf, cx: &App) -> Task<Answer<()>> {
+        self.lender.lend(cx, |player| async move {
+            Some(player.remove_folder(folder).await)
         })
     }
 

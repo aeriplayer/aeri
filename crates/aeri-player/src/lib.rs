@@ -65,6 +65,8 @@ pub use aeri_core::{
 };
 #[cfg(feature = "test-util")]
 pub use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};
+#[cfg(feature = "test-util")]
+pub use aeri_library::on_read_under;
 pub use aeri_library::{
     Applied, ApplyError, ApplyReport, BackupCopy, CheckReport, Checked, Contents, CopyFault,
     CopyReason, Cover, CoverError, CoverFormat, DoubtfulMatch, Failed, FileProblem, LibraryError,
