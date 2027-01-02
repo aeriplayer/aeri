@@ -482,3 +482,21 @@ async fn watching_a_root_anew_keeps_the_rescan_that_is_due() {
     let job = timeout(PATIENCE, sent.recv()).await.expect("it is due");
     assert!(matches!(job, Some(Job::Scan { .. })), "{job:?}");
 }
+
+#[tokio::test]
+async fn watching_anew_watches_a_root_that_could_not_be_watched_before() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let root = fs_err::canonicalize(directory.path())
+        .expect("it resolves")
+        .join("disk");
+    let (jobs, mut sent) = unbounded_channel();
+    let mut watcher = Watcher::start(jobs, QUIET_FOR_TESTS);
+    watcher.add(&root);
+    fs_err::create_dir(&root).expect("the disk is back");
+
+    watcher.refresh(&root);
+    fs_err::write(root.join("a.flac"), "new").expect("written");
+
+    let job = timeout(PATIENCE, sent.recv()).await.expect("it is heard");
+    assert!(matches!(job, Some(Job::Scan { .. })), "{job:?}");
+}
