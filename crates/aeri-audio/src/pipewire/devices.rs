@@ -480,4 +480,45 @@ mod tests {
         assert!(receiver.has_changed().expect("the sender is here"));
         assert_eq!(*receiver.borrow_and_update(), graph.devices());
     }
+
+    #[test]
+    fn a_session_sends_its_list_only_once_it_is_whole() {
+        let (sender, receiver) = watch::channel(Devices::default());
+        let mut session = Session::default();
+        sink(&mut session.graph, 31, "speakers");
+
+        session.publish(&sender);
+        assert_eq!(*receiver.borrow(), Devices::default());
+
+        session.complete = true;
+        session.publish(&sender);
+        assert_eq!(*receiver.borrow(), session.graph.devices());
+    }
+
+    #[test]
+    fn a_global_that_goes_takes_its_sink_with_it() {
+        let mut session = Session::default();
+        sink(&mut session.graph, 31, "speakers");
+        sink(&mut session.graph, 32, "headphones");
+
+        session.remove(31);
+
+        assert_eq!(
+            names(&session.graph.devices()),
+            [("headphones", "headphones")]
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "runs PipeWire's main loop, which is C")]
+    fn dropping_a_watch_stops_its_thread() {
+        let (devices, watcher) = watch_devices().expect("the thread starts");
+
+        drop(watcher);
+
+        assert!(
+            devices.has_changed().is_err(),
+            "drop returned before the thread ended"
+        );
+    }
 }

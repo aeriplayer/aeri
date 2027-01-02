@@ -1,4 +1,5 @@
-//! Audio output: the [`OutputSink`] trait the engine writes to, and its implementations.
+//! Audio output: the [`OutputSink`] trait the engine writes to, its implementations, and the
+//! [`DeviceWatch`] of the output devices the engine picks from.
 //!
 //! The only crate permitted to contain `unsafe` (`docs/ARCHITECTURE.md`). Each use opts in
 //! on its item.

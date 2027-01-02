@@ -1,14 +1,15 @@
 //! [`OutputSink`] on macOS, through CoreAudio's output unit for one device.
 //!
-//! `configure` asks the device it is told to open for the source rate. If the device does not switch, it keeps
-//! its rate and the output unit converts; the sink still reports the requested spec as negotiated,
-//! because it can always consume it. aeri never takes the device in hog mode, so other applications
-//! keep their audio. Why the device stayed at its rate is logged: a rate it does not offer at `info`
-//! (Bluetooth headphones offer 24 and 48 kHz only), a rate it offers but refused at `warn`.
+//! `configure` asks the device it is told to open for the source rate. If the device does not
+//! switch, it keeps its rate and the output unit converts; the sink still reports the requested spec
+//! as negotiated, because it can always consume it. aeri never takes the device in hog mode, so
+//! other applications keep their audio. Why the device stayed at its rate is logged: a rate it does
+//! not offer at `info` (Bluetooth headphones offer 24 and 48 kHz only), a rate it offers but refused
+//! at `warn`.
 //!
 //! A listener watches the device. Once it has gone, every `write` returns `SinkError::DeviceLost`
-//! until the next `configure`. Its render callback may stop,
-//! so a full ring alone would look like back-pressure for ever.
+//! until the next `configure`. Its render callback may stop, so a full ring alone would look like
+//! back-pressure for ever.
 //!
 //! The unit is the one for a specific device even when that device is the system default: the
 //! default output unit would follow the default elsewhere.
