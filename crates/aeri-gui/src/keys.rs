@@ -136,6 +136,7 @@ pub(crate) fn bind(keymap: &Keymap, cx: &mut App) -> Result<(), BindingError> {
         Some(MENU_CONTEXT),
     )]);
     cx.bind_keys(tag_editor::bindings());
+    cx.bind_keys(crate::shell::bindings());
     dialog::install(cx);
     Ok(())
 }

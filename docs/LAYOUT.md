@@ -38,9 +38,11 @@ If the file has changed since aeri read it, aeri does not write over it. It read
 
 ### Edit mode
 
-`Edit layout`, in the Layout menu, puts a frame and a menu on each pane and tab stack, and clicks no longer reach the widgets. The menu splits a pane to the left, right, above or below with a widget you choose, replaces the widget, adds or renames a tab, or removes the pane or the stack. The last widget can be replaced but not removed. A widget you add starts with its default settings. `Settings…`, in a pane's menu, opens a form that changes every setting of its widget; `Save` saves them, and a mistake is shown beside its box and nothing is saved. It cannot be picked for a widget that has no settings. A pane can also be dragged by its frame to an edge of another, or onto the tabs of a stack to become a page; moving panes by keyboard is [#75](https://github.com/aeriplayer/aeri/issues/75).
+`Edit layout`, in the Layout menu, puts a frame and a menu on each pane and tab stack, and clicks no longer reach the widgets. The menu splits a pane to the left, right, above or below with a widget you choose, replaces the widget, adds or renames a tab, or removes the pane or the stack. The last widget can be replaced but not removed. A widget you add starts with its default settings. `Settings…`, in a pane's menu, opens a form that changes every setting of its widget; `Save` saves them, and a mistake is shown beside its box and nothing is saved. It cannot be picked for a widget that has no settings. A pane can also be dragged by its frame to an edge of another, or onto the tabs of a stack to become a page.
 
-Each change is saved at once. `Undo` steps back through every change made since edit mode opened, switches of layout included, and `Done` leaves edit mode and forgets the steps, as does finding the file changed outside aeri.
+In edit mode the keys reach the frames, not the widgets. Each pane and each tab stack is one Tab stop, and the tabs of a stack, `Undo` and `Done` are stops too. `enter`, `space` and the menu keys open the stop's menu. `Move…`, in a pane's menu, moves it without the mouse: it picks the pane up, and Tab then goes only to where it can go. Those keys on a pane offer `Left`, `Right`, `Above` and `Below`, and on a tab stack `As a tab`. `escape`, or pressing the held pane, puts it back.
+
+Each change is saved at once, and the focus goes to the pane that changed; `Undo` keeps it while there is more to undo. `Undo` steps back through every change made since edit mode opened, switches of layout included, and `Done` leaves edit mode, gives the focus back to what had it and forgets the steps, as does finding the file changed outside aeri.
 
 ### Named layouts
 

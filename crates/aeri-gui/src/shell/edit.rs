@@ -10,10 +10,12 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
+    ParentElement as _, SharedString, Stateful, Styled as _, WeakEntity, Window, div,
 };
 
 use super::change::{Request, Step};
+use super::drag::Target;
+use super::keyboard::{STOP_CONTEXT, TabStop};
 use super::{Shell, element_id, settings, shown_page};
 use crate::load::{BuiltNode, Placed};
 use crate::tokens;
@@ -52,6 +54,17 @@ struct PaneMenu {
     place: Vec<usize>,
     /// Whether widgets are left without this pane.
     removable: bool,
+}
+
+/// What the button of a pane or stack does while a pane is held: nothing of its own.
+#[derive(Clone, Copy)]
+enum Holding {
+    /// Nothing is held.
+    Nothing,
+    /// This is what is held, and its button puts it back.
+    This,
+    /// The held pane can go here, and the menu says where.
+    Target(Target),
 }
 
 impl PaneMenu {
@@ -119,6 +132,34 @@ impl PaneMenu {
         ))
     }
 
+    /// `Move…`, which picks up the pane of the widget called `name`.
+    fn moving(&self, menu: PopupMenu, name: &'static str, movable: bool) -> PopupMenu {
+        let held = self.clone();
+        menu.item(
+            PopupMenuItem::new("Move…")
+                .disabled(!movable)
+                .on_click(move |_, window, cx| {
+                    let place = held.place.clone();
+                    // Nothing is left to change once the window is gone.
+                    let _ = held
+                        .shell
+                        .update(cx, |shell, cx| shell.pick_up(place, name, window, cx));
+                }),
+        )
+    }
+
+    /// Where on this `target` the held pane can go.
+    fn put(&self, menu: PopupMenu, target: Target) -> PopupMenu {
+        let held = self.clone();
+        Shell::places(menu, target, move |at, window, cx| {
+            let place = held.place.clone();
+            // Nothing is left to change once the window is gone.
+            let _ = held
+                .shell
+                .update(cx, |shell, cx| shell.put_down(place, at, window, cx));
+        })
+    }
+
     fn removal(&self, menu: PopupMenu) -> PopupMenu {
         let held = self.clone();
         menu.separator().item(
@@ -150,7 +191,10 @@ impl PaneMenu {
             let _ = shell.update(cx, |shell, _| {
                 shell.change(Box::new(move |file| {
                     rename_tab(file, &place, page, &title);
-                    Edit::default()
+                    Edit {
+                        reveal: Some((place, page)),
+                        ..Edit::default()
+                    }
                 }));
             });
             window.close_dialog(cx);
@@ -195,10 +239,55 @@ impl PaneMenu {
     }
 }
 
-/// A button that opens a pane's menu.
-fn menu_button(id: &str, place: &[usize], label: SharedString) -> Button {
+/// A button that opens a pane's menu, called `name` by a screen reader.
+fn menu_button(
+    id: &str,
+    place: &[usize],
+    label: SharedString,
+    name: String,
+    stop: &TabStop,
+) -> Button {
     let id = SharedString::from(format!("{id} {}", element_id(place)));
-    Button::new(id).label(label).small().primary()
+    Button::new(id)
+        .label(label)
+        .accessibility_label(name)
+        .track_focus(&stop.button)
+        .small()
+        .primary()
+}
+
+/// What holds the button of a pane or stack and the menu that `menu` builds for it.
+fn around_button(
+    button: Button,
+    stop: &TabStop,
+    holding: Holding,
+    shell: WeakEntity<Shell>,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> Stateful<Div> {
+    let button = if matches!(holding, Holding::This) {
+        control(button.on_click(move |_, window, cx| {
+            // Nothing is left to change once the window is gone.
+            let _ = shell.update(cx, |shell, cx| shell.put_back(window, cx));
+        }))
+    } else {
+        control(button.dropdown_menu(menu))
+    };
+    div()
+        .id("stop")
+        .flex_none()
+        .key_context(STOP_CONTEXT)
+        .track_focus(&stop.around)
+        .child(button)
+}
+
+/// What marks the held pane, and the target that has the focus.
+fn mark(selector: &'static str, cx: &App) -> Div {
+    gpui_kit::InteractiveElement::debug_selector(div(), move || selector.to_owned())
+        .absolute()
+        .inset_0()
+        .bg(cx.theme().drop_target)
+        .border_1()
+        .border_color(cx.theme().drag_border)
 }
 
 impl Shell {
@@ -208,6 +297,8 @@ impl Shell {
             return;
         }
         self.editing = Some(0);
+        self.held = None;
+        self.returns = window.focused(cx).map(|focused| focused.downgrade());
         self.send(Request::Record(true));
         // A widget must not go on taking the keys from under its frame.
         window.focus(&self.focus, cx);
@@ -216,9 +307,19 @@ impl Shell {
 
     /// Turns edit mode off, and forgets what could be undone.
     fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
         self.send(Request::Record(false));
-        window.focus(&self.focus, cx);
+        self.end_editing(window, cx);
+    }
+
+    /// Leaves edit mode, and gives the focus back to what had it, if that is still there.
+    pub(super) fn end_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_none() {
+            return;
+        }
+        self.held = None;
+        self.stops.clear();
+        let returns = self.returns.take().and_then(|focus| focus.upgrade());
+        window.focus(returns.as_ref().unwrap_or(&self.focus), cx);
         cx.notify();
     }
 
@@ -270,13 +371,34 @@ impl Shell {
             removable: self.root.views().len() > 1,
         };
         let configured = placed.clone();
+        let movable = self.stops.keys().any(|target| self.takes(place, target));
+        let holding = self.holding(place, Target::Pane);
         let frame = div()
             .id(SharedString::from(format!("frame {}", element_id(place))))
             .absolute()
             .inset_0();
         let frame = self.draggable(frame, place, name, cx);
-        let button = menu_button("pane", place, format!("{name} pane").into()).dropdown_menu(
+        let view = placed.view.clone();
+        let Some(handles) = self.stops.get(place) else {
+            return view.into_any_element();
+        };
+        let accessible = self.pane_name(name, place);
+        let button = menu_button(
+            "pane",
+            place,
+            format!("{name} pane").into(),
+            accessible,
+            handles,
+        );
+        let button = around_button(
+            button,
+            handles,
+            holding,
+            cx.weak_entity(),
             move |popup, window, cx| {
+                if let Holding::Target(target) = holding {
+                    return menu.put(popup, target);
+                }
                 let popup = menu.splits(popup, window, cx);
                 let popup = menu.widgets(popup, Pick::Replace, window, cx);
                 let popup = if paged {
@@ -286,13 +408,15 @@ impl Shell {
                     menu.widgets(popup, pick, window, cx)
                 };
                 let popup = menu.settings(popup, &configured);
+                let popup = menu.moving(popup, name, movable);
                 menu.removal(popup)
             },
         );
+        let marked = self.marked(place).map(|selector| mark(selector, cx));
         div()
             .relative()
             .size_full()
-            .child(placed.view.clone())
+            .child(div().size_full().track_focus(&handles.widget).child(view))
             .child(
                 frame
                     // Nothing under the frame is hovered or clicked.
@@ -303,9 +427,28 @@ impl Shell {
                     .items_start()
                     .justify_start()
                     .p(tokens::SPACE_2)
-                    .child(control(button)),
+                    .children(marked)
+                    .child(button),
             )
             .into_any_element()
+    }
+
+    /// What the button at `place`, which takes a pane as `target`, does.
+    fn holding(&self, place: &[usize], target: Target) -> Holding {
+        match &self.held {
+            Some(held) if held.place == place => Holding::This,
+            Some(_) if self.can_take(place) => Holding::Target(target),
+            Some(_) | None => Holding::Nothing,
+        }
+    }
+
+    /// Which mark what is at `place` gets, by the name tests find it with.
+    fn marked(&self, place: &[usize]) -> Option<&'static str> {
+        if self.held.as_ref().is_some_and(|held| held.place == place) {
+            Some("held")
+        } else {
+            (self.aimed.as_deref() == Some(place)).then_some("aimed")
+        }
     }
 
     /// The tabs of the stack `node`, and beside them the menu of the stack.
@@ -326,8 +469,21 @@ impl Shell {
             BuiltNode::View(_) | BuiltNode::Split { .. } => None,
         }
         .unwrap_or_default();
-        let button = menu_button("stack", place, "Tab stack".into()).dropdown_menu(
+        let Some(handles) = self.stops.get(place) else {
+            return tabs.into_any_element();
+        };
+        let holding = self.holding(place, Target::Tabs);
+        let accessible = self.stack_name(&title, place);
+        let button = menu_button("stack", place, "Tab stack".into(), accessible, handles);
+        let button = around_button(
+            button,
+            handles,
+            holding,
+            cx.weak_entity(),
             move |popup, window, cx| {
+                if let Holding::Target(target) = holding {
+                    return menu.put(popup, target);
+                }
                 let popup = menu.splits(popup, window, cx);
                 // The stack has its pages, so no name is needed for a first one.
                 let pick = Pick::AddTab { first: "" };
@@ -351,8 +507,9 @@ impl Shell {
             .relative()
             .flex()
             .items_center()
+            .children(self.marked(place).map(|selector| mark(selector, cx)))
             .child(div().flex_1().min_w_0().child(tabs))
-            .child(control(button));
+            .child(button);
         self.page_target(bar, place, cx).into_any_element()
     }
 

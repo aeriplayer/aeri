@@ -16,13 +16,13 @@ const SPLIT_BELOW: usize = 3;
 const REPLACE: usize = 4;
 const ADD_TAB: usize = 5;
 pub(in crate::shell) const SETTINGS: usize = 6;
-const REMOVE: usize = 7;
+const REMOVE: usize = 8;
 const STACK_RENAME: usize = 5;
 /// A stack's menu has no `Settings…`.
 const STACK_REMOVE: usize = 6;
 
 /// Where a widget stands in a submenu.
-fn widget(id: &str) -> usize {
+pub(in crate::shell) fn widget(id: &str) -> usize {
     REGISTRY
         .iter()
         .position(|entry| entry.id == id)
@@ -97,7 +97,7 @@ pub(in crate::shell) fn saved(open: &Open) -> toml::Table {
 }
 
 /// The widgets of the file, in its order.
-fn widgets(open: &Open) -> Vec<String> {
+pub(in crate::shell) fn widgets(open: &Open) -> Vec<String> {
     fn held(node: &toml::Value, ids: &mut Vec<String>) {
         if let Some(id) = node.get("widget").and_then(toml::Value::as_str) {
             ids.push(id.to_owned());

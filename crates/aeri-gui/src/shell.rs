@@ -13,20 +13,23 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, EntityId, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div, px,
-    size,
+    KeyContext, MouseButton, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    WeakFocusHandle, Window, div, px, size,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::actions::{FocusSearch, NewPlaylist};
 use crate::load::{BuiltNode, Loaded, Reuse, weights_of};
 use crate::models::{Models, Request};
 use crate::presentation::window_title;
 use crate::tokens;
 use crate::widgets::control;
+use keyboard::{NextStop, PreviousStop, PutBack};
 
 mod change;
 mod drag;
 mod edit;
+mod keyboard;
 mod named;
 mod settings;
 mod shelf;
@@ -34,6 +37,7 @@ mod shelf;
 pub(crate) use named::Layouts;
 
 pub(crate) use change::Change;
+pub(crate) use keyboard::bindings;
 
 /// A size in whole pixels, which the first sizes of the panes are cut from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +230,14 @@ pub(crate) struct Shell {
     layouts: Option<Layouts>,
     /// Where the pane being dragged would go if it were let go.
     landing: Option<drag::Landing>,
+    /// The focus handles of the panes and tab stacks of edit mode, by place.
+    stops: HashMap<Vec<usize>, keyboard::TabStop>,
+    /// The pane picked up by key, to be moved.
+    held: Option<keyboard::Held>,
+    /// The target that has the focus while a pane is held, which is marked.
+    aimed: Option<Vec<usize>>,
+    /// What had the focus when edit mode began, which gets it back when it ends.
+    returns: Option<WeakFocusHandle>,
 }
 
 impl Shell {
@@ -283,6 +295,10 @@ impl Shell {
             editing: None,
             layouts: None,
             landing: None,
+            stops: HashMap::new(),
+            held: None,
+            aimed: None,
+            returns: None,
         };
         // The models notify only when they change, and nothing has yet.
         shell.retitle(window, cx);
@@ -323,6 +339,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let change::Made { edit, earlier } = step;
+        let undone = earlier.is_some();
         let Loaded {
             name: _,
             window: given,
@@ -357,8 +374,13 @@ impl Shell {
         if let Some(earlier) = earlier {
             show_again(&self.root, &[], &stood, &earlier, &mut self.pages);
         }
-        if let Some((stack, page)) = edit.reveal {
-            self.pages.insert(stack, page);
+        if let Some((stack, page)) = &edit.reveal {
+            self.pages.insert(stack.clone(), *page);
+        }
+        self.held = None;
+        if self.editing.is_some() {
+            self.make_stops(cx);
+            self.focus_changed(&edit, undone, window, cx);
         }
         let gone = reuse.left();
         self.models
@@ -494,14 +516,43 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let extent = self.extent;
+        let mut keys = KeyContext::default();
+        keys.add(crate::keys::ROOT_CONTEXT);
+        if self.editing.is_some() {
+            self.make_stops(cx);
+            keys.add(keyboard::EDITING_CONTEXT);
+        }
+        if self.held.is_some() {
+            keys.add(keyboard::HELD_CONTEXT);
+        }
+        self.aimed = self
+            .stops
+            .iter()
+            .find(|(place, stop)| self.can_take(place) && stop.around.contains_focused(window, cx))
+            .map(|(place, _)| place.clone());
         let focus = self.focus.clone();
         div()
             .id("shell")
             .size_full()
-            .key_context(crate::keys::ROOT_CONTEXT)
+            .key_context(keys)
             .track_focus(&self.focus)
+            .when(self.editing.is_some(), |shell| {
+                shell
+                    .on_action(cx.listener(|this, _: &NextStop, window, cx| {
+                        this.step(true, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &PreviousStop, window, cx| {
+                        this.step(false, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &PutBack, window, cx| {
+                        this.put_back(window, cx);
+                    }))
+                    // What these ask of a widget would take the focus into it.
+                    .on_action(|_: &FocusSearch, _, _| {})
+                    .on_action(|_: &NewPlaylist, _, _| {})
+            })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if window.focused(cx).is_none() {
                     window.focus(&focus, cx);

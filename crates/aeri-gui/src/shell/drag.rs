@@ -28,7 +28,7 @@ pub(super) struct Landing {
 
 /// Which part of what is at a [`Landing`]'s place it would go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum At {
+pub(super) enum At {
     /// An edge of a pane.
     Edge(Side),
     /// The tabs of a stack.
@@ -54,7 +54,7 @@ fn nearest_side(bounds: Bounds<Pixels>, point: Point<Pixels>) -> Side {
 
 /// What an element that takes a dragged pane draws.
 #[derive(Debug, Clone, Copy)]
-enum Target {
+pub(super) enum Target {
     /// A pane's frame.
     Pane,
     /// The tabs of a stack.
@@ -71,10 +71,31 @@ impl Target {
         bounds: Bounds<Pixels>,
         point: Point<Pixels>,
     ) -> Option<At> {
-        let holder = dragged.place.split_last().map(|(_, holder)| holder);
+        self.accepts(&dragged.place, place).then(|| match self {
+            Self::Pane => At::Edge(nearest_side(bounds, point)),
+            Self::Tabs => At::Tabs,
+        })
+    }
+
+    /// Whether the pane at `from` can go to this, drawn for what is at `place`: not onto itself,
+    /// nor onto the tabs of the stack whose page it is.
+    pub(super) fn accepts(self, from: &[usize], place: &[usize]) -> bool {
         match self {
-            Self::Pane => (dragged.place != place).then(|| At::Edge(nearest_side(bounds, point))),
-            Self::Tabs => (holder != Some(place)).then_some(At::Tabs),
+            Self::Pane => from != place,
+            Self::Tabs => from.split_last().map(|(_, holder)| holder) != Some(place),
+        }
+    }
+
+    /// Where on it a pane can go, as a menu offers it.
+    pub(super) const fn places(self) -> &'static [(&'static str, At)] {
+        match self {
+            Self::Pane => &[
+                ("Left", At::Edge(Side::Left)),
+                ("Right", At::Edge(Side::Right)),
+                ("Above", At::Edge(Side::Above)),
+                ("Below", At::Edge(Side::Below)),
+            ],
+            Self::Tabs => &[("As a tab", At::Tabs)],
         }
     }
 }
@@ -171,8 +192,17 @@ impl Shell {
         let Some(landing) = self.landing.take() else {
             return;
         };
-        let (from, to, name) = (dragged.place.clone(), landing.place, dragged.name);
-        let onto = match landing.at {
+        self.move_pane(
+            dragged.place.clone(),
+            landing.place,
+            landing.at,
+            dragged.name,
+        );
+    }
+
+    /// Moves the pane at `from`, whose widget is called `name`, to `at` of what is at `to`.
+    pub(super) fn move_pane(&self, from: Vec<usize>, to: Vec<usize>, at: At, name: &'static str) {
+        let onto = match at {
             At::Edge(side) => Onto::Beside(side),
             At::Tabs => Onto::Stack { name },
         };
@@ -194,4 +224,4 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

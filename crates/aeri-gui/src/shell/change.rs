@@ -453,8 +453,7 @@ pub(super) fn writer(
                     }
                     Outcome::Refused(text) => {
                         shell.reread += 1;
-                        shell.editing = None;
-                        cx.notify();
+                        shell.end_editing(window, cx);
                         (text, Made::default(), true)
                     }
                     Outcome::Failed(problem) => return shell.say(problem, cx),
