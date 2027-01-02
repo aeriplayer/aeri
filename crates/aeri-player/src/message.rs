@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::{Job, JobId, PlaybackOrder, ReplayGainMode, Track, Volume};
-use aeri_engine::EngineEvent;
+use aeri_engine::{Device, Devices, EngineEvent};
 use aeri_library::LibraryEvent;
 use aeri_script::{Query, SortKey};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::error::PlayerError;
 use crate::ids::{EntryId, PlaylistId, QueueId};
@@ -38,6 +38,9 @@ pub(crate) enum Message {
         fade: Duration,
         crossfade: Duration,
     },
+    /// The output device of the settings file, as last saved or reloaded, for the engine to
+    /// take up.
+    OutputDevice(Option<Device>),
     /// Sent when the last handle is dropped. The engine holds a sender to the inbox too, so
     /// closing the handles' side alone would not close it.
     Shutdown,
@@ -72,6 +75,8 @@ pub(crate) enum Command {
         playlist: PlaylistId,
         reply: Reply<()>,
     },
+    /// Starts watching the output devices, if nothing has yet.
+    OutputDevices(Reply<watch::Receiver<Devices>>),
     /// Numbers an open: each is given a higher number than all before it.
     TakeTurn(oneshot::Sender<u64>),
     Open(Open, Reply<()>),

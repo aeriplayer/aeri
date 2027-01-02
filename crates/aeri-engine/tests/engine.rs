@@ -884,6 +884,81 @@ mod tests {
         assert_eq!(configures(&observer), [spec(44_100)]);
     }
 
+    fn dac() -> Device {
+        Device {
+            id: DeviceId::new("dac"),
+            name: "DAC".into(),
+        }
+    }
+
+    /// An engine whose system default is "speakers", with "dac" connected beside it.
+    fn engine_with_two(sink: FakeSink) -> Engine {
+        let speakers = Device {
+            id: DeviceId::new("speakers"),
+            name: "Speakers".into(),
+        };
+        let default = speakers.id.clone();
+        let (_, devices) = watch::channel(Devices::new(vec![speakers, dac()], Some(&default)));
+        let (events, _) = mpsc::unbounded_channel::<EngineEvent>();
+        Engine::spawn_with(
+            Box::new(sink),
+            DeviceWatch::from(devices),
+            Duration::ZERO,
+            events,
+            Box::new(aeri_engine::fake_open),
+        )
+        .expect("the playback thread starts")
+    }
+
+    #[tokio::test]
+    async fn the_next_track_opens_the_device_chosen_by_then() {
+        let (sink, observer) = held_sink();
+        let engine = engine_with_two(sink);
+        let in_use = engine.device_in_use();
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("it plays");
+
+        engine
+            .set_device(Some(dac()))
+            .await
+            .expect("it is answered");
+
+        assert_eq!(
+            in_use.borrow().as_ref().map(|device| device.id.as_str()),
+            Some("speakers")
+        );
+        engine
+            .play(track("sine.flac", "two"))
+            .await
+            .expect("it plays");
+        assert_eq!(
+            observer.opened(),
+            [DeviceId::new("speakers"), DeviceId::new("dac")]
+        );
+        assert_eq!(*in_use.borrow(), Some(dac()));
+        let connected = engine.devices().await.expect("watched");
+        assert_eq!(connected.borrow().connected().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn no_device_is_in_use_once_it_is_lost() {
+        let (sink, observer) = held_sink();
+        let (engine, _, mut events) = engine(sink);
+        let in_use = engine.device_in_use();
+        engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("it plays");
+        assert!(in_use.borrow().is_some());
+
+        observer.lose();
+
+        assert_eq!(label(&next_event(&mut events).await), "output failed one");
+        assert_eq!(*in_use.borrow(), None);
+    }
+
     /// The track an output failure names, and how far into it.
     fn resume(event: &EngineEvent) -> (String, Option<Duration>) {
         match event {

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use aeri_core::{
     Job, JobId, Moves, PlaybackState, ReplayGainMode, Source, Track, Transport, Volume,
 };
-use aeri_engine::{Engine, EngineError, EngineEvent, Next, Transition};
+use aeri_engine::{Device, Devices, Engine, EngineError, EngineEvent, Next, Transition};
 use aeri_library::{Edit, Library, LibraryEvent, Snapshot};
 use aeri_script::{Query, SortKey};
 use tokio::sync::{mpsc, watch};
@@ -256,6 +256,7 @@ impl Actor {
                 Message::JobEnded(id) => self.job_ended(id),
                 Message::Searched(found) => self.searched(found),
                 Message::Fades { fade, crossfade } => self.set_fades(fade, crossfade),
+                Message::OutputDevice(device) => self.set_device(device),
                 Message::Shutdown => {
                     self.save_position(None);
                     self.count_what_is_playing(&mut inbox);
@@ -276,6 +277,19 @@ impl Actor {
         if let Err(error) = set {
             tracing::warn!(%error, "cannot change the fades");
         }
+    }
+
+    /// Hands the engine the output device of the settings.
+    fn set_device(&self, device: Option<Device>) {
+        if let Err(error) = block_on(self.engine.set_device(device)) {
+            tracing::warn!(%error, "cannot change the output device");
+        }
+    }
+
+    /// Answers with the engine's watch of the output devices, which this may start.
+    fn output_devices(&mut self, reply: Reply<watch::Receiver<Devices>>) {
+        let devices = block_on(self.engine.devices()).map_err(Into::into);
+        self.answer(reply, devices);
     }
 
     /// Stops the engine and counts what it says it was playing: it says so before it answers
@@ -1160,6 +1174,7 @@ impl Actor {
                 sequence.set_stop_after_current(stop);
                 Ok(())
             }),
+            Command::OutputDevices(reply) => self.output_devices(reply),
             Command::TakeTurn(reply) => self.take_turn(reply),
             Command::Open(open, reply) => {
                 let result = self.open(open);

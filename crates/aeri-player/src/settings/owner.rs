@@ -204,12 +204,17 @@ impl Owner {
             fade: saved.values.fade(),
             crossfade: saved.values.crossfade(),
         };
-        if self.player.send(fades).is_err() {
+        let device = Message::OutputDevice(saved.values.output_device.clone());
+        if self.player.send(fades).is_err() || self.player.send(device).is_err() {
             tracing::debug!("the player thread has exited");
         }
         self.state.send_modify(|state| {
             state.running.fade_ms = saved.values.fade_ms;
             state.running.crossfade_seconds = saved.values.crossfade_seconds;
+            state
+                .running
+                .output_device
+                .clone_from(&saved.values.output_device);
             state.saved = saved.values;
             state.running.files_format = text;
             state.running.convert = state.saved.convert.clone();
