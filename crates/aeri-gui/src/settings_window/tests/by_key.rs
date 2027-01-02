@@ -144,6 +144,17 @@ fn what_is_wrong_in_a_box_is_part_of_its_name(app: &TestAppContext) {
         reported_focus(&tree(cx))["label"],
         "Fields of fallback 5: A field in the list is empty"
     );
+    // A name's mistake is in the name of the box of the name, and not of its fields.
+    retype(cx, "a");
+    press(cx, &["shift-tab"]);
+    retype(cx, "artist");
+
+    assert_eq!(
+        reported_focus(&tree(cx))["label"],
+        "Name of fallback 5: This name is used twice"
+    );
+    press(cx, &["tab"]);
+    assert_eq!(reported_focus(&tree(cx))["label"], "Fields of fallback 5");
 }
 
 #[gpui_kit::test]

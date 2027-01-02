@@ -13,8 +13,8 @@ use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
-    Styled as _, Subscription, WeakEntity, Window, div,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
+    ParentElement as _, SharedString, Stateful, Styled as _, Subscription, WeakEntity, Window, div,
 };
 
 use super::{Cause, Outcome, SettingsView};
@@ -409,9 +409,10 @@ fn draw(
     disabled: bool,
     view: &WeakEntity<SettingsView>,
     cx: &App,
-) -> gpui_kit::Div {
+) -> Stateful<Div> {
     let line = div().flex().items_center().gap_2();
-    let column = div().flex().flex_col().gap_1();
+    // Names this row, so that what two rows say alike stays two things to a screen reader.
+    let column = div().id(("fallback", at)).flex().flex_col().gap_1();
     match row {
         Drawn::Locked((name, chain)) => column
             .child(
@@ -484,7 +485,7 @@ fn draw(
     }
 }
 
-fn buttons(disabled: bool, at_default: bool, view: &WeakEntity<SettingsView>) -> gpui_kit::Div {
+fn buttons(disabled: bool, at_default: bool, view: &WeakEntity<SettingsView>) -> Div {
     let (add, restore) = (view.clone(), view.clone());
     div()
         .flex()

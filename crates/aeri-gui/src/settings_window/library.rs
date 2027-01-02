@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
 };
 
 use super::SettingsView;
@@ -158,7 +158,7 @@ fn draw(
         )
 }
 
-fn draw_scan(at: usize, scan: &Scan) -> Div {
+fn draw_scan(at: usize, scan: &Scan) -> Stateful<Div> {
     let JobText {
         what,
         folder,
@@ -181,6 +181,8 @@ fn draw_scan(at: usize, scan: &Scan) -> Div {
         said.push_str(&count);
     }
     div()
+        // Two scans can say the same.
+        .id(("scan", scan.id))
         .flex()
         .items_center()
         .gap_2()
