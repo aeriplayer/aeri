@@ -52,7 +52,8 @@ pub(crate) fn coverage() -> Result<()> {
     Ok(())
 }
 
-/// Mutation-tests the lines changed since `MUTANTS_BASE` (default `origin/main`).
+/// Mutation-tests the lines changed since `MUTANTS_BASE` (default `origin/main`), or the
+/// share of them that `MUTANTS_SHARD` names, as `k/n`.
 pub(crate) fn mutants() -> Result<()> {
     let root = workspace_root()?;
     let base = std::env::var("MUTANTS_BASE").unwrap_or_else(|_| DEFAULT_MUTANTS_BASE.into());
@@ -70,12 +71,20 @@ pub(crate) fn mutants() -> Result<()> {
     fs_err::create_dir_all(root.join("target"))?;
     fs_err::write(root.join("target/mutants.diff"), &diff.stdout)?;
 
-    run(cargo().current_dir(root).args([
+    let mut command = cargo();
+    command.current_dir(root).args([
         "mutants",
         "--in-diff",
         "target/mutants.diff",
         "--no-shuffle",
-    ]))
+    ]);
+    if let Some(shard) = std::env::var_os("MUTANTS_SHARD") {
+        // Round-robin, so that no shard gets all of the slowest crate.
+        command
+            .args(["--sharding", "round-robin", "--shard"])
+            .arg(shard);
+    }
+    run(&mut command)
 }
 
 /// Runs `aeri-audio`'s tests under Miri: the only crate with `unsafe`. Isolation is off so tests
