@@ -79,12 +79,12 @@ fn a_rename_keeps_the_folder_and_a_move_starts_at_the_library_folder() {
 }
 
 #[test]
-fn a_move_uses_the_outermost_library_folder() {
-    let snapshot = library(&["/m/in", "/m"], &[("/m/in/a.flac", "A", "T")]);
+fn a_move_uses_the_library_folder_the_file_is_in() {
+    let snapshot = library(&["/m", "/m2"], &[("/m2/in/a.flac", "A", "T")]);
 
     assert_eq!(
         moves(&planned(&snapshot, &IN_LIBRARY)),
-        [("/m/in/a.flac", "/m/A/T.flac")]
+        [("/m2/in/a.flac", "/m2/A/T.flac")]
     );
 }
 

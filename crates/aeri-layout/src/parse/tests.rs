@@ -610,3 +610,19 @@ proptest! {
         let _ = Layout::parse(&text, &IDS);
     }
 }
+
+#[test]
+fn a_layout_is_called_what_it_says_and_my_layout_when_it_says_nothing() {
+    let named = |source: &str| {
+        Layout::parse(source, &["cover"]).map(|layout| layout.name.as_str().to_owned())
+    };
+    let root = "[root]\nkind = \"widget\"\nwidget = \"cover\"\n";
+
+    assert_eq!(named(root), Ok("My layout".to_owned()));
+    assert_eq!(
+        named(&format!("name = \"Mine\"\n{root}")),
+        Ok("Mine".to_owned())
+    );
+    let error = named(&format!("# a\nname = \"a/b\"\n{root}")).expect_err("not a file name");
+    assert_eq!((error.line, error.column), (2, 8));
+}
