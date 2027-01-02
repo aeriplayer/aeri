@@ -6,7 +6,7 @@ use gpui_kit::{
 
 use super::{Side, nearest_side};
 use crate::actions::EditLayout;
-use crate::shell::tests::{Open, open};
+use crate::shell::tests::{Open, ROW, open};
 use crate::testing::{click, drag, redraw};
 
 #[test]
@@ -304,4 +304,21 @@ fn a_pane_is_not_dragged_outside_edit_mode(app: &TestAppContext) {
     redraw(open.cx);
 
     assert_eq!(open.text(), THREE);
+}
+
+#[gpui_kit::test]
+fn two_identical_panes_that_trade_places_take_their_views_along(app: &TestAppContext) {
+    let twins = ROW.replace("{artist}", "{title}");
+    let mut open = open(app, &twins);
+    let before = open.views();
+    edit_mode(&mut open);
+
+    let to = edge(open.cx, "frame root/1", Side::Right);
+    move_to(&mut open, "frame root/0", to);
+
+    assert_eq!(open.views(), [before[1], before[0]]);
+
+    press_undo(&mut open);
+
+    assert_eq!(open.views(), before);
 }
