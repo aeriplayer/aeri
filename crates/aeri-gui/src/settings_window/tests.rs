@@ -19,6 +19,7 @@ use crate::models::Models;
 use crate::testing::{Rooted, bind_default_keys, click_id, opened, redraw};
 use crate::{menu, tokens};
 
+mod by_key;
 mod fallbacks;
 mod keys;
 mod library;

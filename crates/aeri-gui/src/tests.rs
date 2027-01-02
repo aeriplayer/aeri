@@ -508,3 +508,17 @@ fn why_aeri_cannot_start_has_roles_and_names(cx: &mut TestAppContext) {
         ["detail", "headline"]
     );
 }
+
+#[gpui_kit::test]
+fn why_aeri_cannot_start_is_walked_by_tab(cx: &TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| open_failure(Failure::new("headline", "detail"), cx));
+    cx.run_until_parked();
+    let window = cx.update(|cx| cx.windows())[0];
+    let cx = VisualTestContext::from_window(window, cx).into_mut();
+    crate::testing::redraw(cx);
+
+    let stops = crate::testing::walk(cx);
+
+    assert_eq!(stops, [("Alert".to_owned(), "headline".to_owned())]);
+}

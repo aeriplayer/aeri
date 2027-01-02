@@ -10,7 +10,7 @@ use aeri_player::{Job, on_read_under};
 use gpui_kit::{OwnedMenuItem, TestAppContext, VisualTestContext};
 
 use super::{Aeri, click_label, shows};
-use crate::testing::{click, click_id, names, redraw, tree};
+use crate::testing::{click, click_id, names, redraw, tab_to, tap, tree};
 
 mod first_run;
 
@@ -373,4 +373,60 @@ fn the_menu_item_adds_a_folder_with_the_settings_closed(app: &TestAppContext) {
 
     aeri.until_folders(&[(&music.root, 1)]);
     assert!(aeri.view().is_none(), "the settings stay closed");
+}
+
+#[gpui_kit::test]
+fn the_library_page_is_walked_by_tab_while_a_folder_is_scanned(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let (first, second) = (Music::new(&["a.flac"]), Music::new(&["b.flac"]));
+    let cx = aeri.open();
+    super::by_key::choose_page(cx, "Library");
+    tab_to(cx, "Button", "Add folder…");
+    tap(cx, "space");
+    answer(cx, &[&first.root, &second.root]);
+    aeri.until_folders(&[(&first.root, 1), (&second.root, 1)]);
+    let held = Held::new(&first.root);
+    first.put("c.flac");
+    aeri.models.folders.update(&mut app.clone(), |folders, cx| {
+        folders.rescan(first.root.clone(), cx);
+    });
+    aeri.until("the scan runs", || !aeri.jobs().is_empty());
+    redraw(cx);
+
+    let stops = super::by_key::walk_settings(cx);
+
+    let names: Vec<&str> = stops.iter().map(|(_, name)| name.as_str()).collect();
+    for name in ["Rescan", "Remove", "Stop scan 1", "Add folder…"] {
+        assert!(names.contains(&name), "{name:?} in {stops:?}");
+    }
+    held.release();
+}
+
+#[gpui_kit::test]
+fn the_library_folders_are_changed_with_keys_alone(app: &TestAppContext) {
+    let aeri = Aeri::new(app);
+    let music = Music::new(&["a.flac"]);
+    let cx = aeri.open();
+    super::by_key::choose_page(cx, "Library");
+
+    tab_to(cx, "Button", "Add folder…");
+    tap(cx, "space");
+    answer(cx, &[&music.root]);
+    aeri.until_folders(&[(&music.root, 1)]);
+    redraw(cx);
+    let held = Held::new(&music.root);
+    music.put("b.flac");
+    tab_to(cx, "Button", "Rescan");
+    tap(cx, "space");
+    aeri.until("the scan runs", || !aeri.jobs().is_empty());
+    redraw(cx);
+    tab_to(cx, "Button", "Stop scan 1");
+    tap(cx, "space");
+    held.release();
+    aeri.until("the scan ends", || aeri.jobs().is_empty());
+    redraw(cx);
+    tab_to(cx, "Button", "Remove");
+    tap(cx, "space");
+
+    aeri.until_folders(&[]);
 }

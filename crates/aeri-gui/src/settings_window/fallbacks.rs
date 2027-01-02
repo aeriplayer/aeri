@@ -13,8 +13,8 @@ use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
-    Styled as _, Subscription, WeakEntity, Window, div,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
+    ParentElement as _, SharedString, Stateful, Styled as _, Subscription, WeakEntity, Window, div,
 };
 
 use super::{Cause, Outcome, SettingsView};
@@ -409,9 +409,10 @@ fn draw(
     disabled: bool,
     view: &WeakEntity<SettingsView>,
     cx: &App,
-) -> gpui_kit::Div {
+) -> Stateful<Div> {
     let line = div().flex().items_center().gap_2();
-    let column = div().flex().flex_col().gap_1();
+    // Names this row, so that what two rows say alike stays two things to a screen reader.
+    let column = div().id(("fallback", at)).flex().flex_col().gap_1();
     match row {
         Drawn::Locked((name, chain)) => column
             .child(
@@ -436,22 +437,46 @@ fn draw(
             mistake,
         } => {
             let remove = view.clone();
+            let number = at + 1;
+            // A box has no description a screen reader would read, so the one that is wrong
+            // carries the error in its name.
+            let named = |what: &str, wrong: bool| {
+                let name = format!("{what} of fallback {number}");
+                match mistake.filter(|_| wrong) {
+                    Some(mistake) => format!("{name}: {}", mistake.said()),
+                    None => name,
+                }
+            };
+            let in_chain = *mistake == Some(Mistake::EmptyField);
             column
                 .child(
-                    line.child(div().w_40().child(Input::new(name).disabled(disabled)))
-                        .child(div().flex_1().child(Input::new(chain).disabled(disabled)))
-                        .child(control(
-                            Button::new(("remove-fallback", at))
-                                .icon(IconName::Delete)
-                                .ghost()
-                                .small()
-                                .tooltip("Remove")
-                                .disabled(disabled)
-                                .on_click(move |_, _, cx| {
-                                    // Gone only with the window that drew the button.
-                                    drop(remove.update(cx, |view, cx| view.remove_row(at, cx)));
-                                }),
-                        )),
+                    line.child(
+                        div().w_40().child(
+                            Input::new(name)
+                                .aria_label(named("Name", !in_chain))
+                                .disabled(disabled),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            Input::new(chain)
+                                .aria_label(named("Fields", in_chain))
+                                .disabled(disabled),
+                        ),
+                    )
+                    .child(control(
+                        Button::new(("remove-fallback", at))
+                            .icon(IconName::Delete)
+                            .accessibility_label(format!("Remove fallback {number}"))
+                            .ghost()
+                            .small()
+                            .tooltip("Remove")
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
+                                // Gone only with the window that drew the button.
+                                drop(remove.update(cx, |view, cx| view.remove_row(at, cx)));
+                            }),
+                    )),
                 )
                 .when_some(*mistake, |column, mistake| {
                     column.child(Label::new(mistake.said()).text_color(cx.theme().danger))
@@ -460,7 +485,7 @@ fn draw(
     }
 }
 
-fn buttons(disabled: bool, at_default: bool, view: &WeakEntity<SettingsView>) -> gpui_kit::Div {
+fn buttons(disabled: bool, at_default: bool, view: &WeakEntity<SettingsView>) -> Div {
     let (add, restore) = (view.clone(), view.clone());
     div()
         .flex()
