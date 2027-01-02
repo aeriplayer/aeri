@@ -1,16 +1,21 @@
 //! The one path a change to the layout takes: the file is written first, off the drawing thread
 //! and one change at a time, and then the window shows what the file says. Quitting waits for
 //! every change asked for, also one whose window is gone. While edit mode is on, the earlier
-//! text is kept of each change, and undoing puts it back by the same path.
+//! text is kept of each change, and undoing puts it back by the same path. Switching layouts is
+//! such a change too: the one in use goes to the shelf before the file takes the other.
 
-use aeri_layout::Edit;
+use std::path::Path;
+
+use aeri_layout::{BuiltIn, Edit, LayoutName, built_in, listed};
 use aeri_player::{ConfigEditError, ConfigFile};
 use aeri_script::Fallbacks;
 use gpui_kit::{App, AppContext as _, Context, Task, Window};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::Shell;
-use crate::load::load;
+use super::named::Layouts;
+use super::shelf::Shelf;
+use crate::load::{LoadError, load};
 use crate::startup::chain;
 use crate::widgets::REGISTRY;
 
@@ -29,6 +34,24 @@ pub(super) enum Step {
     Change(Change),
     /// Puts back the text from before the last change that was recorded.
     Undo,
+    /// Keeps the layout in use on the shelf and puts the one of this name in the file.
+    Switch(LayoutName),
+    /// Keeps the layout in use on the shelf and calls it this from now on.
+    SaveAs(LayoutName),
+    /// Puts back the built-in layout of this name, if it is the one in use.
+    Reset(LayoutName),
+}
+
+impl Step {
+    /// What is said when this cannot be done.
+    fn failure(&self) -> &'static str {
+        match self {
+            Self::Change(_) | Self::Undo => "the layout was not saved",
+            Self::Switch(_) => "the layout was not switched",
+            Self::SaveAs(_) => "the layout was not saved as a new one",
+            Self::Reset(_) => "the layout was not reset",
+        }
+    }
 }
 
 /// What the task that writes is sent.
@@ -53,47 +76,67 @@ enum Outcome {
     Refused(String),
     /// Not saved, and why.
     Failed(String),
+    /// The layouts there are now.
+    Listed(Layouts),
 }
 
-/// The layout file, and what to put back in it.
+/// Why a step stopped.
+enum Stop {
+    /// Something else has written the layout file.
+    Changed,
+    Failed(String),
+}
+
+impl<E: std::error::Error + 'static> From<ConfigEditError<E>> for Stop {
+    fn from(error: ConfigEditError<E>) -> Self {
+        match error {
+            ConfigEditError::Changed { .. } => Self::Changed,
+            other => Self::Failed(chain(&other)),
+        }
+    }
+}
+
+impl From<String> for Stop {
+    fn from(problem: String) -> Self {
+        Self::Failed(problem)
+    }
+}
+
+/// A recorded change, as undoing needs it.
+struct Past {
+    /// The layout file's text before it.
+    text: String,
+    edit: Edit,
+    /// The layout it made, which undoing it unmakes.
+    made: Option<LayoutName>,
+}
+
+/// The layout file, the layouts beside it, and what to put back in it.
 struct Writer {
     file: ConfigFile,
+    shelf: Shelf,
     fallbacks: Fallbacks,
-    /// The texts before each change, and what each did, while they are kept.
-    history: Option<Vec<(String, Edit)>>,
+    history: Option<Vec<Past>>,
 }
 
 impl Writer {
     fn take(&mut self, step: Step) -> Option<Outcome> {
-        let checked = &self.fallbacks;
-        let check = |text: &str| load(text, REGISTRY, checked).map(drop);
-        let (result, edit, undone) = match step {
-            Step::Change(change) => {
-                let before = self.file.text().to_owned();
-                let mut edit = Edit::default();
-                let result = self.file.edit(|table| edit = change(table), check);
-                if self.file.text() == before {
-                    // Nothing was written, so no widget moved.
-                    edit = Edit::default();
-                } else if let Some(history) = &mut self.history {
-                    history.push((before, edit.clone()));
-                }
-                (result, edit, None)
-            }
-            Step::Undo => {
-                let (text, edit) = self.history.as_mut()?.pop()?;
-                let result = self.file.replace(&text, check);
-                (result, edit.clone().undone(), Some((text, edit)))
-            }
+        let failure = step.failure();
+        let failed = |error: String| Outcome::Failed(format!("{failure}: {error}"));
+        let done = match step {
+            Step::Change(change) => self.change(change),
+            Step::Undo => self.undo(),
+            Step::Switch(name) => self.switch(&name),
+            Step::SaveAs(name) => self.save_as(name),
+            Step::Reset(name) => self.reset(&name),
         };
-        let failed = |error: String| Outcome::Failed(format!("the layout was not saved: {error}"));
-        Some(match result {
-            Ok(()) => Outcome::Saved {
+        Some(match done {
+            Ok(edit) => Outcome::Saved {
                 text: self.file.text().to_owned(),
-                edit,
+                edit: edit?,
                 steps: self.history.as_ref().map_or(0, Vec::len),
             },
-            Err(ConfigEditError::Changed { .. }) => match self.file.reload() {
+            Err(Stop::Changed) => match self.file.reload() {
                 Ok(()) => {
                     // The earlier texts are of a file that is no longer there.
                     self.history = None;
@@ -101,15 +144,198 @@ impl Writer {
                 }
                 Err(error) => failed(chain(&error)),
             },
-            Err(error) => {
-                // Still to be undone.
-                if let (Some(history), Some(kept)) = (&mut self.history, undone) {
-                    history.push(kept);
-                }
-                failed(chain(&error))
-            }
+            Err(Stop::Failed(error)) => failed(error),
         })
     }
+
+    fn record(&mut self, text: String, edit: &Edit, made: Option<LayoutName>) {
+        if let Some(history) = &mut self.history {
+            history.push(Past {
+                text,
+                edit: edit.clone(),
+                made,
+            });
+        }
+    }
+
+    /// Stops unless the layout file holds what was last read or saved, before another file is
+    /// written on the strength of it: putting its own text in its place writes nothing.
+    fn unchanged(&mut self) -> Result<String, Stop> {
+        let text = self.file.text().to_owned();
+        self.file.replace(&text, check(&self.fallbacks))?;
+        Ok(text)
+    }
+
+    /// What the layout in `text`, the layout file's, is called.
+    fn name(&self, text: &str) -> Result<LayoutName, Stop> {
+        load(text, REGISTRY, &self.fallbacks)
+            .map(|loaded| loaded.name)
+            .map_err(|error| Stop::Failed(unusable(self.file.path(), &error)))
+    }
+
+    fn change(&mut self, change: Change) -> Result<Option<Edit>, Stop> {
+        let before = self.file.text().to_owned();
+        let mut edit = Edit::default();
+        self.file
+            .edit(|table| edit = change(table), check(&self.fallbacks))?;
+        if self.file.text() == before {
+            // Nothing was written, so no widget moved.
+            edit = Edit::default();
+        } else {
+            self.record(before, &edit, None);
+        }
+        Ok(Some(edit))
+    }
+
+    fn undo(&mut self) -> Result<Option<Edit>, Stop> {
+        let Some(past) = self.history.as_ref().and_then(|history| history.last()) else {
+            return Ok(None);
+        };
+        let (text, edit, made) = (past.text.clone(), past.edit.clone(), past.made.clone());
+        let now = self.unchanged()?;
+        let (leaving, back) = (self.name(&now)?, self.name(&text)?);
+        let switched = !back.matches(leaving.as_str());
+        // What is left behind keeps its changes, as with any switch; a layout that the undone
+        // change made is unmade instead.
+        if switched && !made.is_some_and(|made| made.matches(leaving.as_str())) {
+            self.shelf.keep(&leaving, &now, check(&self.fallbacks))?;
+        }
+        self.file.replace(&text, check(&self.fallbacks))?;
+        if switched {
+            self.shelf.take(&back, &text);
+        }
+        if let Some(history) = &mut self.history {
+            history.pop();
+        }
+        Ok(Some(edit.undone()))
+    }
+
+    fn switch(&mut self, name: &LayoutName) -> Result<Option<Edit>, Stop> {
+        let before = self.unchanged()?;
+        let leaving = self.name(&before)?;
+        if name.matches(leaving.as_str()) {
+            return Ok(None);
+        }
+        let (name, path, text) = match self.shelf.stored(name)? {
+            Some((stored, path)) => {
+                let text = ConfigFile::read(&path)
+                    .map_err(|error| chain(&error))?
+                    .text()
+                    .to_owned();
+                // A built-in layout keeps its own spelling.
+                let name = match built_in(&stored) {
+                    Some(built_in) => spelled(built_in)?,
+                    None => stored,
+                };
+                (name, Some(path), text)
+            }
+            None => match built_in(name) {
+                Some(built_in) => (spelled(built_in)?, None, built_in.text.to_owned()),
+                None => return Err(Stop::Failed(format!("there is no layout named {name}"))),
+            },
+        };
+        // What aeri ships loads, and says its name.
+        let named = match &path {
+            Some(path) => {
+                load(&text, REGISTRY, &self.fallbacks)
+                    .map_err(|error| unusable(path, &error))?
+                    .name
+                    == name
+            }
+            None => true,
+        };
+        self.shelf.keep(&leaving, &before, check(&self.fallbacks))?;
+        // The file's name is the layout's: a file renamed outside aeri is told its new one.
+        let text = match &path {
+            Some(path) if !named => {
+                let mut stored = ConfigFile::read(path).map_err(|error| chain(&error))?;
+                stored.edit(call(&name), check(&self.fallbacks))?;
+                stored.text().to_owned()
+            }
+            _ => text,
+        };
+        self.file.replace(&text, check(&self.fallbacks))?;
+        self.shelf.take(&name, &text);
+        let edit = Edit::default();
+        self.record(before, &edit, None);
+        Ok(Some(edit))
+    }
+
+    fn save_as(&mut self, name: LayoutName) -> Result<Option<Edit>, Stop> {
+        let before = self.unchanged()?;
+        let leaving = self.name(&before)?;
+        // Read again: a file may have come since the name was asked for.
+        Layouts {
+            names: listed(&self.shelf.names()?, &leaving),
+            current: leaving.clone(),
+            resettable: false,
+        }
+        .new_name(name.as_str())?;
+        self.shelf.keep(&leaving, &before, check(&self.fallbacks))?;
+        self.file.edit(call(&name), check(&self.fallbacks))?;
+        let edit = Edit::default();
+        self.record(before, &edit, Some(name));
+        Ok(Some(edit))
+    }
+
+    fn reset(&mut self, asked: &LayoutName) -> Result<Option<Edit>, Stop> {
+        let before = self.unchanged()?;
+        let name = self.name(&before)?;
+        // Another may have been switched to while aeri asked.
+        let Some(built_in) = built_in(&name).filter(|_| name.matches(asked.as_str())) else {
+            return Ok(None);
+        };
+        self.file.replace(built_in.text, check(&self.fallbacks))?;
+        self.shelf.forget(&name);
+        let edit = Edit::default();
+        if self.file.text() != before {
+            self.record(before, &edit, None);
+        }
+        Ok(Some(edit))
+    }
+
+    /// The layouts there are, unless the layout file does not say which one it is.
+    fn layouts(&self) -> Option<Layouts> {
+        let text = self.file.text();
+        let current = load(text, REGISTRY, &self.fallbacks).ok()?.name;
+        let stored = self.shelf.names().unwrap_or_else(|problem| {
+            tracing::warn!("the layouts are not listed: {problem}");
+            Vec::new()
+        });
+        Some(Layouts {
+            names: listed(&stored, &current),
+            resettable: built_in(&current).is_some_and(|built_in| built_in.text != text),
+            current,
+        })
+    }
+}
+
+/// The check of a layout's text before it is saved.
+fn check(fallbacks: &Fallbacks) -> impl FnOnce(&str) -> Result<(), LoadError> {
+    move |text| load(text, REGISTRY, fallbacks).map(drop)
+}
+
+/// The name of `built_in`, as aeri spells it.
+fn spelled(built_in: &BuiltIn) -> Result<LayoutName, Stop> {
+    LayoutName::new(built_in.name).map_err(|error| Stop::Failed(error.to_string()))
+}
+
+/// A change to a layout file that calls it `name`.
+fn call(name: &LayoutName) -> impl FnOnce(&mut toml::Table) {
+    move |table| {
+        table.insert("name".to_owned(), name.as_str().into());
+    }
+}
+
+/// Why the layout file at `path` cannot be used.
+fn unusable(path: &Path, error: &LoadError) -> String {
+    format!(
+        "{} cannot be used: line {}, column {}: {}",
+        path.display(),
+        error.line,
+        error.column,
+        error.message
+    )
 }
 
 /// Starts the task that writes to `file` each change that the returned sender is given, and has
@@ -123,6 +349,7 @@ pub(super) fn writer(
     let (requests, mut asked) = unbounded_channel();
     let (outcomes, mut written) = unbounded_channel();
     let mut writer = Writer {
+        shelf: Shelf::beside(file.path()),
         file,
         fallbacks: fallbacks.clone(),
         history: None,
@@ -131,6 +358,10 @@ pub(super) fn writer(
     let writing = cx.background_spawn(async move {
         // Counts as `Shell::reread` does, which hears of each refusal only later.
         let mut reread = 0;
+        if let Some(layouts) = writer.layouts() {
+            // Nothing is shown once the window is gone.
+            let _ = outcomes.send(Outcome::Listed(layouts));
+        }
         while let Some(request) = asked.recv().await {
             let Asked { on, change } = match request {
                 Request::Step(asked) => asked,
@@ -147,20 +378,27 @@ pub(super) fn writer(
                 );
                 continue;
             }
-            let Some(outcome) = writer.take(change) else {
-                continue;
-            };
-            // Logged here, as nothing else is left to hear of it while aeri quits.
-            match &outcome {
-                Outcome::Saved { .. } => {}
-                Outcome::Refused(_) => {
-                    reread += 1;
-                    tracing::warn!("layout.toml changed outside aeri: your change was not saved");
+            let outcome = writer.take(change);
+            // Listed after every step, also one that failed: files come and go outside aeri.
+            let layouts = writer.layouts();
+            if let Some(outcome) = outcome {
+                // Logged here, as nothing else is left to hear of it while aeri quits.
+                match &outcome {
+                    Outcome::Saved { .. } | Outcome::Listed(_) => {}
+                    Outcome::Refused(_) => {
+                        reread += 1;
+                        tracing::warn!(
+                            "layout.toml changed outside aeri: your change was not saved"
+                        );
+                    }
+                    Outcome::Failed(problem) => tracing::warn!("{problem}"),
                 }
-                Outcome::Failed(problem) => tracing::warn!("{problem}"),
+                // Nothing is shown once the window is gone.
+                let _ = outcomes.send(outcome);
             }
-            // Nothing is shown once the window is gone.
-            let _ = outcomes.send(outcome);
+            if let Some(layouts) = layouts {
+                let _ = outcomes.send(Outcome::Listed(layouts));
+            }
         }
     });
     wait_on_quit(requests.clone(), writing, cx);
@@ -181,6 +419,7 @@ pub(super) fn writer(
                         (text, Edit::default(), true)
                     }
                     Outcome::Failed(problem) => return shell.say(problem, cx),
+                    Outcome::Listed(layouts) => return shell.list(layouts, cx),
                 };
                 match load(&text, REGISTRY, &fallbacks) {
                     Ok(loaded) => {

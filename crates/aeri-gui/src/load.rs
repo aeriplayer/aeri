@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use aeri_layout::{Axis, Layout, Node, Window};
+use aeri_layout::{Axis, Layout, LayoutName, Node, Window};
 use aeri_script::{Fallbacks, Format};
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::{AnyView, App, AppContext as _, Entity, EntityId, Pixels};
@@ -25,6 +25,8 @@ pub(crate) struct LoadError {
 
 /// A layout whose widgets are all read.
 pub(crate) struct Loaded {
+    /// What the layout is called.
+    pub(crate) name: LayoutName,
     /// The window's size.
     pub(crate) window: Window,
     /// What the window's title is made from while a track plays.
@@ -70,7 +72,7 @@ pub(crate) fn load(
         column: error.column,
         message: error.message,
     })?;
-    let Layout { window, root } = layout;
+    let Layout { name, window, root } = layout;
     let title = match &window.title {
         Some(title) => Format::parse(&title.format, fallbacks).map_err(|error| LoadError {
             line: title.line,
@@ -84,6 +86,7 @@ pub(crate) fn load(
         })?,
     };
     Ok(Loaded {
+        name,
         title,
         window,
         root: node(root, registry, fallbacks)?,

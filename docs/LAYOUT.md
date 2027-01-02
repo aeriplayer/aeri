@@ -1,6 +1,6 @@
 # aeri's window and keys
 
-The window is a tree of splits, tab stacks and widgets that `layout.toml` describes, and the keys are a table in `keys.toml`. Both sit in the directory of `config.toml` (`~/.config/aeri` on Linux and macOS unless `XDG_CONFIG_HOME` says otherwise). aeri writes each with its default the first time it starts, and after that only when you change something in aeri, changing only that and keeping your comments: edit them freely, and delete one to get the default back. A change you make to a file takes effect at the next start, or for `layout.toml` when aeri next [saves to it](#what-aeri-saves-to-it).
+The window is a tree of splits, tab stacks and widgets that `layout.toml` describes, and the keys are a table in `keys.toml`. Both sit in the directory of `config.toml` (`~/.config/aeri` on Linux and macOS unless `XDG_CONFIG_HOME` says otherwise). aeri writes each with its default the first time it starts, and after that only when you change something in aeri, changing only that and keeping your comments: edit them freely, and delete one to get the default back. A change you make to a file takes effect at the next start, or for `layout.toml` when aeri next [saves to it](#what-aeri-saves-to-it), and for a file in [`layouts/`](#named-layouts) when you switch to it.
 
 An application started from the Dock or Finder does not see variables set in a shell, so `aeri.app` may read other settings than `aeri-gui` started from a terminal does: `XDG_CONFIG_HOME` in your shell's profile does not reach it.
 
@@ -9,6 +9,8 @@ A file that cannot be used opens a window that says which file, line and column 
 ## `layout.toml`
 
 ```toml
+name = "Default"   # optional
+
 [window]
 width  = 1400
 height = 900
@@ -24,11 +26,29 @@ children = [
 ]
 ```
 
+`name` is what the layout is called in the Layout menu; a file without one is `My layout`. It is also a file name (see [named layouts](#named-layouts)), so it is at most 200 bytes, has no `/` or control character, and does not start with a dot or start or end with a space.
+
 ### What aeri saves to it
+
+aeri saves what you change in [edit mode](#edit-mode), what you choose in the [Layout menu](#named-layouts), and where you drag a divider.
 
 Dragging a divider saves where you let it go: that split's `sizes` then holds its panes' sizes in pixels, which are still relative shares.
 
 If the file has changed since aeri read it, aeri does not write over it. It reads the file again, shows the layout that is in it, the window's size and title included, and says that your change was not saved; make it again if you still want it. If the file cannot be used, the window stays as it is and the error gives the line.
+
+### Edit mode
+
+`Edit layout`, in the Layout menu, puts a frame and a menu on each pane and tab stack, and clicks no longer reach the widgets. The menu splits a pane to the left, right, above or below with a widget you choose, replaces the widget, adds or renames a tab, or removes the pane or the stack. The last widget can be replaced but not removed. A widget you add starts with its default settings.
+
+Each change is saved at once. `Undo` steps back through every change made since edit mode opened, switches of layout included, and `Done` leaves edit mode and forgets the steps, as does finding the file changed outside aeri.
+
+### Named layouts
+
+`layout.toml` is the layout in use. The others are whole layout files in `layouts/` beside it, one per name, which aeri writes as you leave a layout and removes as you switch to it (a symbolic link stays): `layouts/Jazz.toml` is the layout `Jazz`, whatever `name` it holds. Rename or delete a layout by renaming or deleting its file. Names that differ only in case are the same name.
+
+- **Switching**, by name in the Layout menu, saves the layout in use to its file in `layouts/` and puts the chosen one in `layout.toml`, so each layout keeps its changes. The window takes the chosen layout's size and title. A layout that cannot be used is refused, with its file and line, and the one in use stays.
+- **`Save as new…`** gives the layout in use a new name. The layout it was made from stays as it was at that moment.
+- **Built-in layouts.** aeri ships `Default`, `Columns` (filters for genre, album artist and album above the playlist) and `Compact` (playlist tabs, playlist and transport). One you have not changed has no file in `layouts/`, so a newer aeri's version of it arrives; a file there with its name is used in its place. `Reset to built-in` asks, then discards your changes to the one in use.
 
 ### The window
 
@@ -144,6 +164,7 @@ context = "global"
 | `edit-tags` | Open the tag editor on the selected tracks | `secondary-i`, playlist |
 | `move-or-rename` | Rename, move or copy the files of the selected tracks | none |
 | `open-settings` | Open the settings window | `secondary-,`, global and text |
+| `edit-layout` | Turn [edit mode](#edit-mode) on | none |
 | `quit` | Quit aeri, unless a write is still running | `secondary-q`, global and text |
 
 ### Keys built into lists
@@ -174,7 +195,7 @@ The rows of the write preview are a list too. The arrows, Home, End, Page Up and
 
 A whole text too long for its place scrolls, under the wheel and with `shift-pageup` and `shift-pagedown` while its rows have the focus. On a keyboard without Page Up and Page Down, macOS reads Fn-Up and Fn-Down as those keys.
 
-`open-settings` and `quit` are also in the menu bar, which is the system's on macOS and a row above the layout on Linux, whatever the layout holds. A `keys.toml` written before these actions existed does not bind them: add the bindings, or use the menu.
+`open-settings`, `edit-layout` and `quit` are also in the menu bar, which is the system's on macOS and a row above the layout on Linux, whatever the layout holds. A `keys.toml` written before these actions existed does not bind them: add the bindings, or use the menu.
 
 A `keys.toml` written before `move-selected-up` and `move-selected-down` existed does not move rows by key until you add:
 

@@ -1,0 +1,28 @@
+# aeri changes this layout only when you change it in aeri, and keeps your comments.
+name = "Columns"
+
+[window]
+width  = 1400
+height = 900
+
+[root]
+kind = "split"
+axis = "column"
+sizes = [1, 2]
+children = [
+    { kind = "split", axis = "row", sizes = [
+        1,
+        1,
+        1,
+    ], children = [
+        { kind = "widget", widget = "filter", settings = { key = "{genre}" } },
+        { kind = "widget", widget = "filter", settings = { key = "{albumartist}" } },
+        { kind = "widget", widget = "filter", settings = { key = "{album}" } },
+    ] },
+    { kind = "widget", widget = "playlist", settings = { group = "[{albumartist} — ][{date} — ]{album}", columns = [
+        { title = "#", format = "{tracknumber}", width = 40, align = "right" },
+        { title = "Title", format = "{title}" },
+        { title = "Artist", format = "{artist}" },
+        { title = "Length", format = "{length}", width = 64, align = "right" },
+    ] } },
+]
