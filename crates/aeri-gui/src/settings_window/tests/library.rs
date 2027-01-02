@@ -295,6 +295,8 @@ fn a_folder_that_is_not_there_says_so_until_a_rescan_finds_it(app: &TestAppConte
     let cx = aeri.open_library();
     choose(cx, &[&music.root]);
     aeri.until_folders(&[(&music.root, 1)]);
+    // A folder that goes before the scan adding it has ended is not added at all.
+    aeri.until_scans_end();
     let away = music.root.with_extension("away");
     fs_err::rename(&music.root, &away).expect("moved away");
 
