@@ -34,6 +34,7 @@ tracing.workspace    = true
 
 [dev-dependencies]
 nice-assert-no-alloc.workspace = true
+proptest.workspace             = true
 
 [target.'cfg(loom)'.dev-dependencies]
 loom.workspace = true
