@@ -3,9 +3,13 @@
 use std::num::NonZeroU32;
 use std::ops::Range;
 
+use crate::name::LayoutName;
+
 /// A layout file, read: the window and what is in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
+    /// What the layout is called.
+    pub name: LayoutName,
     /// The window's size when it opens.
     pub window: Window,
     /// What the window holds.

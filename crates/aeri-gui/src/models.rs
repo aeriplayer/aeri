@@ -4,6 +4,7 @@
 //! The playback and library models arrive with the first widget that reads them.
 
 use aeri_core::PlaybackState;
+use aeri_layout::LayoutName;
 use aeri_player::{Job, Player, PlayerState, PlaylistId, SettingsState, Snapshot};
 use aeri_script::Fallbacks;
 use std::sync::Arc;
@@ -54,7 +55,7 @@ pub(crate) struct Models {
 }
 
 /// What a key asks of a widget that has to be in the window to do it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Request {
     /// Put the cursor in the search box.
     FocusSearch,
@@ -62,6 +63,12 @@ pub(crate) enum Request {
     NewPlaylist,
     /// Turn edit mode on.
     EditLayout,
+    /// Show the layout of this name.
+    SwitchLayout(LayoutName),
+    /// Ask what to save the layout as.
+    SaveLayoutAs,
+    /// Ask whether to put the built-in layout back.
+    ResetLayout,
 }
 
 /// The last thing a key asked of the widgets; a widget that can do it observes this.

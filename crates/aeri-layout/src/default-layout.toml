@@ -1,5 +1,7 @@
 # Written by aeri on first run. aeri changes it only when you change the layout in aeri,
 # and keeps your comments. Delete it to get the default layout back.
+name = "Default"
+
 [window]
 width  = 1400
 height = 900

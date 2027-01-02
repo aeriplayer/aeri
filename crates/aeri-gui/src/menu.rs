@@ -4,11 +4,33 @@ use gpui_kit::component::GlobalState;
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::{App, Entity, Menu, MenuItem};
 
-use crate::actions::{AddFolder, EditLayout, OpenSettings, Quit};
+use crate::actions::{
+    AddFolder, EditLayout, OpenSettings, Quit, ResetLayout, SaveLayoutAs, SwitchLayout,
+};
 use crate::preview;
+use crate::shell::Layouts;
+
+/// The Layout menu: each layout there is, the one in use checked, and what can be done with them.
+fn layout_items(layouts: Option<&Layouts>) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    if let Some(layouts) = layouts {
+        items.extend(layouts.names.iter().map(|name| {
+            MenuItem::action(name.as_str().to_owned(), SwitchLayout(name.clone()))
+                .checked(name.matches(layouts.current.as_str()))
+        }));
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::action("Save as new…", SaveLayoutAs),
+            MenuItem::action("Reset to built-in", ResetLayout).disabled(!layouts.resettable),
+            MenuItem::separator(),
+        ]);
+    }
+    items.push(MenuItem::action("Edit layout", EditLayout));
+    items
+}
 
 /// Every menu, in the order they stand.
-fn menus() -> Vec<Menu> {
+fn menus(layouts: Option<&Layouts>) -> Vec<Menu> {
     vec![
         Menu {
             name: "aeri".into(),
@@ -22,7 +44,7 @@ fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "Layout".into(),
-            items: vec![MenuItem::action("Edit layout", EditLayout)],
+            items: layout_items(layouts),
             disabled: false,
         },
     ]
@@ -37,9 +59,14 @@ pub(crate) fn install(quit: impl Fn(&App) + 'static, cx: &mut App) {
             quit(cx);
         }
     });
-    cx.set_menus(menus());
+    set(None, cx);
+}
+
+/// Sets the menus, which list `layouts`. A row of menus that is there has to be reloaded.
+pub(crate) fn set(layouts: Option<&Layouts>, cx: &mut App) {
+    cx.set_menus(menus(layouts));
     // The row drawn by the component library reads its own copy.
-    let owned = menus().into_iter().map(Menu::owned).collect();
+    let owned = menus(layouts).into_iter().map(Menu::owned).collect();
     GlobalState::global_mut(cx).set_app_menus(owned);
 }
 

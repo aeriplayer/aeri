@@ -3,6 +3,7 @@
 //! The id is what `keys.toml` names. Add an action here and to [`ACTIONS`], and the keymap can
 //! bind it.
 
+use aeri_layout::LayoutName;
 use gpui_kit::Action;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
@@ -112,6 +113,19 @@ pub(crate) struct AddFolder;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri)]
 pub(crate) struct EditLayout;
+
+/// Shows the layout of this name. The menu's, which makes one for each layout there is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri, no_json)]
+pub(crate) struct SwitchLayout(pub(crate) LayoutName);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
+pub(crate) struct SaveLayoutAs;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
+pub(crate) struct ResetLayout;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri)]

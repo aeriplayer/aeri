@@ -27,6 +27,10 @@ use crate::widgets::control;
 mod change;
 mod drag;
 mod edit;
+mod named;
+mod shelf;
+
+pub(crate) use named::Layouts;
 
 pub(crate) use change::Change;
 
@@ -174,6 +178,8 @@ pub(crate) struct Shell {
     unsaved: Option<SharedString>,
     /// While edit mode is on, how many changes can be undone.
     editing: Option<usize>,
+    /// The layouts there are, once they have been read.
+    layouts: Option<Layouts>,
     /// Where the pane being dragged would go if it were let go.
     landing: Option<drag::Landing>,
 }
@@ -200,14 +206,21 @@ impl Shell {
             this.retitle(window, cx);
         })
         .detach();
-        cx.observe_in(&models.requests, window, |this, requests, window, cx| {
-            if requests.read(cx).0 == Some(Request::EditLayout) {
-                this.edit_layout(window, cx);
-            }
-        })
+        cx.observe_in(
+            &models.requests,
+            window,
+            |this, requests, window, cx| match requests.read(cx).0.clone() {
+                Some(Request::EditLayout) => this.edit_layout(window, cx),
+                Some(Request::SwitchLayout(name)) => this.ask(change::Step::Switch(name)),
+                Some(Request::SaveLayoutAs) => this.save_layout_as(window, cx),
+                Some(Request::ResetLayout) => this.reset_layout(window, cx),
+                Some(Request::FocusSearch | Request::NewPlaylist) | None => {}
+            },
+        )
         .detach();
         let changes = change::writer(file, models.fallbacks.clone(), window, cx);
         let Loaded {
+            name: _,
             window: given,
             title,
             root,
@@ -224,6 +237,7 @@ impl Shell {
             reread: 0,
             unsaved: None,
             editing: None,
+            layouts: None,
             landing: None,
         };
         // The models notify only when they change, and nothing has yet.
@@ -258,6 +272,7 @@ impl Shell {
     /// is in both keeps its view, and one that goes takes back what it chose.
     fn show(&mut self, loaded: Loaded, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         let Loaded {
+            name: _,
             window: given,
             title,
             mut root,

@@ -1715,3 +1715,83 @@ mod generated {
         }
     }
 }
+
+#[test]
+fn reading_a_file_that_is_not_there_creates_nothing() {
+    let directory = directory();
+    let path = directory.path().join("layout.toml");
+
+    let error = ConfigFile::read(&path).expect_err("nothing is there");
+
+    assert!(matches!(error, ConfigFileError::Read { .. }), "{error:?}");
+    assert!(!path.exists());
+    fs_err::write(&path, "a = 1").expect("it is written");
+    assert_eq!(ConfigFile::read(&path).expect("it reads").text(), "a = 1");
+}
+
+#[test]
+fn the_names_in_a_directory_are_its_toml_files() {
+    let directory = directory();
+    assert_eq!(
+        ConfigFile::names_in(&directory.path().join("none")).expect("no directory"),
+        Vec::<String>::new()
+    );
+    for file in [
+        "One.toml",
+        "two.words.toml",
+        "notes.txt",
+        ".One.toml.aeri-tmp",
+    ] {
+        fs_err::write(directory.path().join(file), "").expect("it is written");
+    }
+    fs_err::create_dir(directory.path().join("dir.toml")).expect("a directory");
+
+    let mut names = ConfigFile::names_in(directory.path()).expect("it reads");
+
+    names.sort();
+    assert_eq!(names, ["One", "two.words"]);
+    let file = directory.path().join("One.toml");
+    let error = ConfigFile::names_in(&file).expect_err("not a directory");
+    assert!(matches!(error, ConfigFileError::Read { .. }), "{error:?}");
+}
+
+#[test]
+fn deleting_removes_the_file_and_is_no_error_when_there_is_none() {
+    let directory = directory();
+    let path = directory.path().join("layout.toml");
+    fs_err::write(&path, "").expect("it is written");
+
+    ConfigFile::delete(&path).expect("it goes");
+    ConfigFile::delete(&path).expect("it is gone");
+
+    assert!(!path.exists());
+    let error = ConfigFile::delete(directory.path()).expect_err("a directory is not a file");
+    assert!(
+        error
+            .to_string()
+            .contains(&directory.path().display().to_string()),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_new_key_of_the_file_goes_above_its_tables() {
+    let directory = directory();
+    let path = directory.path().join("layout.toml");
+    let text = "# mine\n\n[window]\nwidth = 1 # wide\n";
+    fs_err::write(&path, text).expect("it is written");
+    let mut file = ConfigFile::read(&path).expect("it reads");
+
+    file.edit(
+        |table| {
+            table.insert("name".to_owned(), "x".into());
+        },
+        |_| Ok::<_, io::Error>(()),
+    )
+    .expect("it is saved");
+
+    let after: toml::Table = toml::from_str(file.text()).expect("TOML");
+    assert_eq!(after["name"].as_str(), Some("x"), "{}", file.text());
+    assert!(file.text().contains("# mine\n"), "{}", file.text());
+    assert!(file.text().contains("width = 1 # wide"), "{}", file.text());
+}

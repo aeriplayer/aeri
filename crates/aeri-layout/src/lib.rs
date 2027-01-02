@@ -10,6 +10,7 @@ mod clock;
 mod edit;
 mod error;
 mod keymap;
+mod name;
 mod parse;
 mod rows;
 mod selection;
@@ -25,6 +26,7 @@ pub use edit::{
 };
 pub use error::LayoutError;
 pub use keymap::{Binding, DEFAULT_KEYS, Keymap};
+pub use name::{BUILT_IN, BuiltIn, LayoutName, LayoutNameError, built_in, listed};
 pub use rows::{Row, row_of, rows, ungrouped};
 pub use selection::{Drop, Selection};
 pub use shares::shares;

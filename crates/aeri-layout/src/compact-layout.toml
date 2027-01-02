@@ -1,0 +1,20 @@
+# aeri changes this layout only when you change it in aeri, and keeps your comments.
+name = "Compact"
+
+[window]
+width  = 640
+height = 720
+
+[root]
+kind = "split"
+axis = "column"
+sizes = [1, 20, 1]
+children = [
+    { kind = "widget", widget = "playlist-tabs" },
+    { kind = "widget", widget = "playlist", settings = { columns = [
+        { title = "Title", format = "{title}" },
+        { title = "Artist", format = "{artist}" },
+        { title = "Length", format = "{length}", width = 64, align = "right" },
+    ] } },
+    { kind = "widget", widget = "transport" },
+]
