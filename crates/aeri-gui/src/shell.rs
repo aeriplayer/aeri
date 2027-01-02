@@ -25,6 +25,7 @@ use crate::tokens;
 use crate::widgets::control;
 
 mod change;
+mod drag;
 mod edit;
 
 pub(crate) use change::Change;
@@ -173,6 +174,8 @@ pub(crate) struct Shell {
     unsaved: Option<SharedString>,
     /// While edit mode is on, how many changes can be undone.
     editing: Option<usize>,
+    /// Where the pane being dragged would go if it were let go.
+    landing: Option<drag::Landing>,
 }
 
 impl Shell {
@@ -221,6 +224,7 @@ impl Shell {
             reread: 0,
             unsaved: None,
             editing: None,
+            landing: None,
         };
         // The models notify only when they change, and nothing has yet.
         shell.retitle(window, cx);
@@ -271,6 +275,12 @@ impl Shell {
         let mut reuse = Reuse::of(&self.root, edit.gone.as_deref());
         if let Some(fresh) = &edit.fresh {
             root.renew(fresh);
+        }
+        if let Some((was, is)) = &edit.moved
+            && let Some(BuiltNode::View(placed)) = self.root.at(was)
+            && let Some(view) = reuse.claim(placed.view.entity_id())
+        {
+            root.hold(is, view);
         }
         self.root = root.build(&mut reuse, &self.models, window, cx);
         let before = std::mem::take(&mut self.pages);
