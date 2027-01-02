@@ -1276,7 +1276,7 @@ mod loom_model {
             producer.join().expect("the producer does not panic");
             played.extend(render(&mut renderer, 4));
 
-            assert_eq!(played, []);
+            assert_eq!(played, [0.0_f32; 0]);
         });
     }
 

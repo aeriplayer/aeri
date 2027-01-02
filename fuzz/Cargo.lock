@@ -20,9 +20,13 @@ version = "0.1.0"
 dependencies = [
  "aeri-core",
  "coreaudio-rs",
+ "objc2-core-audio",
+ "objc2-core-foundation",
  "pipewire",
  "rtrb",
+ "serde_json",
  "thiserror",
+ "tokio",
  "tracing",
 ]
 

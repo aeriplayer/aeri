@@ -12,11 +12,11 @@ mod tests {
     use aeri_audio::CoreAudioSink as DeviceSink;
     #[cfg(target_os = "linux")]
     use aeri_audio::PipeWireSink as DeviceSink;
-    use aeri_audio::{FadeLength, OutputSink as _};
+    use aeri_audio::{DeviceWatch, FadeLength, OutputSink as _};
     use aeri_core::{Channels, SampleRate, StreamSpec};
 
     #[test]
-    #[ignore = "plays a tone through the speakers; run by hand and listen for glitches"]
+    #[ignore = "plays a tone through the default device; run by hand and listen for glitches"]
     fn plays_two_seconds_of_a_quiet_sine_without_gaps() {
         let rate = 44_100_u16;
         let spec = StreamSpec {
@@ -33,8 +33,15 @@ mod tests {
             .flat_map(|sample| [sample, sample])
             .collect();
 
+        let devices = DeviceWatch::system()
+            .current()
+            .expect("the devices can be watched");
+        let device = devices.default_device().expect("there is an output device");
         let mut sink = DeviceSink::new(FadeLength::new(Duration::ZERO));
-        assert_eq!(sink.configure(spec).expect("default output opens"), spec);
+        assert_eq!(
+            sink.configure(&device.id, spec).expect("the device opens"),
+            spec
+        );
 
         let mut rest = samples.as_slice();
         while !rest.is_empty() {

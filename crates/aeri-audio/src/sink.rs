@@ -4,22 +4,28 @@ use std::error::Error;
 
 use aeri_core::StreamSpec;
 
+use crate::DeviceId;
+
 /// An audio output that the engine pushes interleaved `f32` blocks into.
 ///
 /// Push-style and block-oriented: a device sink hides its ring buffer and real-time
 /// callback behind this trait, so neither appears in the engine.
 pub trait OutputSink: Send {
-    /// Opens (or re-opens) the output for `requested` and returns the spec actually
-    /// negotiated. The two differ when the device or server declines.
+    /// Opens (or re-opens) `device` for `requested` and returns the spec actually
+    /// negotiated. The caller says which device: a sink never picks one. The two differ when the device or server declines.
     ///
     /// Re-opening discards anything buffered and resets [`frames_played`](Self::frames_played).
     ///
     /// # Errors
     ///
-    /// [`SinkError::NoDevice`] when there is nothing to open, [`SinkError::FormatRefused`]
+    /// [`SinkError::NoDevice`] when the platform cannot be reached, [`SinkError::FormatRefused`]
     /// when no usable spec could be negotiated, [`SinkError::DeviceLost`] when the device
-    /// disappeared while opening.
-    fn configure(&mut self, requested: StreamSpec) -> Result<StreamSpec, SinkError>;
+    /// is gone by the time it is opened.
+    fn configure(
+        &mut self,
+        device: &DeviceId,
+        requested: StreamSpec,
+    ) -> Result<StreamSpec, SinkError>;
 
     /// Offers interleaved samples. Never blocks. Returns how many whole *frames* were
     /// accepted, which may be zero when the buffer is full.

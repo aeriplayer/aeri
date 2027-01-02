@@ -16,7 +16,7 @@ mod tests {
         Transport, Volume,
     };
     use aeri_decode::{DecodeError, Decoder};
-    use aeri_engine::{Engine, EngineEvent, Next, Transition};
+    use aeri_engine::{DeviceWatch, Engine, EngineEvent, Next, Transition};
     use proptest::prelude::*;
     use proptest::test_runner::TestCaseError;
     use tokio::sync::{mpsc, watch};
@@ -181,8 +181,14 @@ mod tests {
                 }))
             }
         };
-        let engine = Engine::spawn_with(Box::new(sink), Duration::ZERO, events, Box::new(open))
-            .expect("the playback thread starts");
+        let engine = Engine::spawn_with(
+            Box::new(sink),
+            DeviceWatch::fake(),
+            Duration::ZERO,
+            events,
+            Box::new(open),
+        )
+        .expect("the playback thread starts");
         engine
             .set_crossfade(Duration::from_millis(crossfade))
             .await
