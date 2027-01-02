@@ -10,6 +10,7 @@ use rusqlite::Connection;
 
 use super::*;
 use crate::schema;
+use crate::session::{Resume, State, StoredItem};
 use crate::testing::{fixture, on_read_under, silent};
 
 /// Keeps the message of each warning logged while it is the thread's subscriber.
@@ -111,6 +112,16 @@ fn insert_tag(connection: &Connection, id: i64, field: &str, ordinal: i64, value
             rusqlite::params![id, field, ordinal, value],
         )
         .expect("the tag is inserted");
+}
+
+/// Puts every row in the queue, so that each is in the library though it is under no folder.
+fn queue_all(connection: &Connection) {
+    connection
+        .execute(
+            "INSERT INTO queue (position, track_id) SELECT id, id FROM track",
+            [],
+        )
+        .expect("the tracks are queued");
 }
 
 fn tracks(library: &Library) -> Vec<Arc<Track>> {
@@ -295,6 +306,7 @@ fn the_snapshot_holds_present_tracks_with_their_properties_and_tags() {
     insert_tag(&connection, 2, "ARTIST", 0, "first");
     insert_tag(&connection, 2, "TITLE", 0, "Song");
     insert_tag(&connection, 1, "TITLE", 0, "Other");
+    queue_all(&connection);
     drop(connection);
 
     let library = Library::open(&tree.database(), silent()).expect("the database reopens");
@@ -348,6 +360,7 @@ fn a_missing_track_is_not_in_the_snapshot() {
     insert_track(&connection, 2, b"gone.flac", 1);
     insert_tag(&connection, 1, "TITLE", 0, "here");
     insert_tag(&connection, 2, "TITLE", 0, "gone");
+    queue_all(&connection);
     drop(connection);
 
     let library = Library::open(&tree.database(), silent()).expect("the database reopens");
@@ -363,6 +376,8 @@ fn a_path_that_is_not_utf8_survives_the_round_trip() {
     drop(Library::open(&tree.database(), silent()).expect("a new database opens"));
     let bytes: &[u8] = b"\xff\xfe.flac";
     insert_track(&raw(&tree.database()), 1, bytes, 0);
+
+    queue_all(&raw(&tree.database()));
 
     let library = Library::open(&tree.database(), silent()).expect("the database reopens");
 
@@ -384,6 +399,7 @@ fn a_property_that_makes_no_sense_is_unknown() {
             [],
         )
         .expect("the properties are set");
+    queue_all(&connection);
     drop(connection);
 
     let library = Library::open(&tree.database(), silent()).expect("the database reopens");
@@ -555,7 +571,7 @@ fn closing_during_an_add_reads_no_further_file_and_stores_none() {
 /// Adds a file that aeri trashes once the add has read it, and that is put back before the add
 /// stores it when `put_back`. Returns the added track's source, its path, and the tracks present.
 fn add_and_trash(put_back: bool) -> (Source, PathBuf, usize) {
-    let world = crate::testing::World::new();
+    let world = crate::testing::World::rooted();
     let path = world.put("id3v24-multi-artist.mp3", "a.mp3");
     let held = crate::testing::Held::at_first_read(&world.music());
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -750,6 +766,10 @@ fn store_and_play(tree: &Tree) -> (Store, watch::Receiver<Arc<Snapshot>>, Edit) 
             [b"/music/a.flac"],
         )
         .expect("the track is inserted");
+    // A library folder that holds the track.
+    connection
+        .execute("INSERT INTO root (path) VALUES (x'2f')", [])
+        .expect("the folder is inserted");
     let (store, snapshots) = Store::open(connection).expect("the store opens");
     let play = Edit::AddPlay {
         path: "/music/a.flac".into(),
@@ -773,7 +793,7 @@ fn a_play_that_is_stored_but_not_shown_is_logged_as_stored_and_shows_at_the_next
     store.distrust();
     rename_table(&store, "tag", "hidden");
 
-    let warnings = warnings_while(|| store_edit(&mut store, &play));
+    let warnings = warnings_while(|| store_edits(&mut store, std::slice::from_ref(&play)));
 
     assert_eq!(
         warnings,
@@ -792,10 +812,48 @@ fn a_play_that_is_not_stored_is_logged_as_not_written() {
     let (mut store, _snapshots, play) = store_and_play(&tree);
     rename_table(&store, "track", "hidden");
 
-    let warnings = warnings_while(|| store_edit(&mut store, &play));
+    let warnings = warnings_while(|| store_edits(&mut store, std::slice::from_ref(&play)));
 
     assert_eq!(
         warnings,
         ["a change to the stored player state was not written"]
     );
+}
+
+#[tokio::test]
+async fn a_track_that_one_action_lets_go_of_and_takes_up_never_leaves_the_library() {
+    let world = crate::testing::World::new();
+    let path = world.music().join("a.flac");
+    let queued = Edit::SetQueue(vec![StoredItem::Track(path.clone())]);
+    world.library.edit(queued).expect("the library runs");
+    world.library.settled().await.expect("the library runs");
+    world.put("no-tags.flac", "a.flac");
+    world
+        .library
+        .tracks(vec![path.clone()])
+        .await
+        .expect("resolves");
+    let mut snapshot = world.library.snapshot();
+    assert_eq!(snapshot.borrow_and_update().tracks().len(), 1);
+
+    // As when it starts to play: it leaves the queue and is what is playing.
+    let playing = Edit::SetState(State {
+        active: None,
+        cursor: None,
+        resume: Some(Resume {
+            item: StoredItem::Track(path),
+            position: Duration::ZERO,
+        }),
+        order: aeri_core::PlaybackOrder::Default,
+        volume: aeri_core::Volume::UNITY,
+        replay_gain: aeri_core::ReplayGainMode::Off,
+    });
+    world
+        .library
+        .edits(vec![Edit::SetQueue(Vec::new()), playing])
+        .expect("the library runs");
+    world.library.settled().await.expect("the library runs");
+
+    assert!(!snapshot.has_changed().expect("the library runs"));
+    assert_eq!(world.snapshot().len(), 1);
 }

@@ -226,7 +226,7 @@ async fn the_move_is_told_before_the_change_that_shows_it() {
 
 #[tokio::test]
 async fn a_track_stored_under_a_linked_path_is_named_by_it() {
-    let world = World::new();
+    let world = World::rooted();
     let target = world.put("no-tags.flac", "target.flac");
     let link = world.music().join("link.flac");
     fs_err::os::unix::fs::symlink(&target, &link).expect("linked");

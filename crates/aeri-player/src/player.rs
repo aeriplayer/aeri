@@ -528,13 +528,16 @@ impl Player {
         paths: Vec<PathBuf>,
     ) -> Result<Vec<EntryId>, PlayerError> {
         let tracks = self.library.tracks(paths).await?;
-        self.request(|reply| PlaylistCommand::Insert {
-            to,
-            before,
-            tracks,
-            reply,
-        })
-        .await
+        let entries = self
+            .request(|reply| PlaylistCommand::Insert {
+                to,
+                before,
+                tracks,
+                reply,
+            })
+            .await?;
+        self.library.settled().await?;
+        Ok(entries)
     }
 
     /// As [`append`](Self::append), for tracks already built: the library is not asked to read
@@ -550,13 +553,16 @@ impl Player {
         to: PlaylistId,
         tracks: Vec<Arc<Track>>,
     ) -> Result<Vec<EntryId>, PlayerError> {
-        self.request(|reply| PlaylistCommand::Insert {
-            to,
-            before: None,
-            tracks,
-            reply,
-        })
-        .await
+        let entries = self
+            .request(|reply| PlaylistCommand::Insert {
+                to,
+                before: None,
+                tracks,
+                reply,
+            })
+            .await?;
+        self.library.settled().await?;
+        Ok(entries)
     }
 
     /// Scans `root`, as [`Library::scan`](aeri_library::Library::scan) does. One that is not
@@ -568,6 +574,18 @@ impl Player {
     /// [`PlayerError::Library`] if the directory cannot be scanned.
     pub async fn scan(&self, root: PathBuf) -> Result<ScanReport, PlayerError> {
         Ok(self.library.scan(root).await?)
+    }
+
+    /// Takes a folder out of the library, as
+    /// [`Library::remove_folder`](aeri_library::Library::remove_folder) does: its tracks leave,
+    /// except those that a playlist or the queue holds, which stay where they are and play as
+    /// before.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] when `folder` is not a library folder, or the library fails.
+    pub async fn remove_folder(&self, folder: PathBuf) -> Result<(), PlayerError> {
+        Ok(self.library.remove_folder(folder).await?)
     }
 
     /// Says that the file of the track at `old` is now the one at `new`, as
@@ -1000,7 +1018,8 @@ impl Player {
             before,
             reply,
         })
-        .await
+        .await?;
+        Ok(self.library.settled().await?)
     }
 
     /// As [`enqueue_files`](Self::enqueue_files), for tracks already built, as

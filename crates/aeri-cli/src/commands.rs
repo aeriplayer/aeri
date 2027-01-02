@@ -16,6 +16,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::sync::watch;
 
 use crate::args::Files;
+use crate::args::FoldersCommand;
 use crate::log;
 use crate::output::{self, Doing};
 use crate::script;
@@ -49,14 +50,29 @@ pub(crate) async fn scan(player: &aeri_player::Player, directory: &Path) -> Resu
     Ok(())
 }
 
-/// Prints each library folder.
-pub(crate) fn folders(player: &aeri_player::Player) -> Result<()> {
+/// Prints each library folder, or makes the `change` asked for.
+pub(crate) async fn folders(
+    player: &aeri_player::Player,
+    change: Option<FoldersCommand>,
+) -> Result<()> {
+    if let Some(FoldersCommand::Remove { directory }) = change {
+        return remove_folder(player, &directory).await;
+    }
     let snapshot = player.library().borrow().clone();
     let mut stdout = io::stdout().lock();
     let to_terminal = stdout.is_terminal();
     for folder in snapshot.folders() {
         output::folder(&mut stdout, folder, to_terminal)?;
     }
+    Ok(())
+}
+
+async fn remove_folder(player: &aeri_player::Player, directory: &Path) -> Result<()> {
+    player
+        .remove_folder(directory.to_owned())
+        .await
+        .with_context(|| format!("cannot remove {}", directory.display()))?;
+    writeln!(io::stdout(), "{}", output::removed_folder(directory))?;
     Ok(())
 }
 

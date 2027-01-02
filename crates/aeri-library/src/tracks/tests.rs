@@ -35,7 +35,7 @@ fn rows(world: &World) -> i64 {
 
 #[tokio::test]
 async fn a_file_the_library_has_not_read_is_read_and_stored() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("id3v23-utf16.mp3", "a.mp3");
 
     let tracks = world
@@ -53,7 +53,7 @@ async fn a_file_the_library_has_not_read_is_read_and_stored() {
 
 #[tokio::test]
 async fn an_add_given_up_while_it_reads_stores_nothing() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("no-tags.flac", "a.flac");
     let held = Held::at_first_read(&world.music());
     let (cancel, cancelled) = oneshot::channel::<()>();
@@ -75,7 +75,7 @@ async fn an_add_given_up_while_it_reads_stores_nothing() {
 
 #[tokio::test]
 async fn an_add_not_given_up_answers_with_its_tracks() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("no-tags.flac", "a.flac");
 
     let added = world
@@ -89,7 +89,7 @@ async fn an_add_not_given_up_answers_with_its_tracks() {
 
 #[tokio::test]
 async fn a_track_is_the_snapshots_own_when_the_file_is_present() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("no-tags.flac", "a.flac");
 
     let tracks = world.library.tracks(vec![path]).await.expect("resolves");
@@ -99,7 +99,7 @@ async fn a_track_is_the_snapshots_own_when_the_file_is_present() {
 
 #[tokio::test]
 async fn a_file_that_has_not_changed_is_not_opened_again() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("id3v23-utf16.mp3", "a.mp3");
     world
         .library
@@ -120,7 +120,7 @@ async fn a_file_that_has_not_changed_is_not_opened_again() {
 
 #[tokio::test]
 async fn a_file_that_changed_is_read_again() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("no-tags.flac", "a.flac");
     let first = world
         .library
@@ -138,7 +138,7 @@ async fn a_file_that_changed_is_read_again() {
 
 #[tokio::test]
 async fn a_file_that_cannot_be_read_gets_a_row_without_tags() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.music().join("broken.flac");
     fs_err::write(&path, b"this is not audio").expect("the file is written");
 
@@ -156,7 +156,7 @@ async fn a_file_that_cannot_be_read_gets_a_row_without_tags() {
 
 #[tokio::test]
 async fn a_file_that_is_not_there_gets_a_row_marked_missing() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.music().join("gone.flac");
 
     let tracks = world
@@ -172,7 +172,7 @@ async fn a_file_that_is_not_there_gets_a_row_marked_missing() {
 
 #[tokio::test]
 async fn a_missing_file_behind_a_symlinked_directory_is_the_one_a_scan_later_finds() {
-    let world = World::new();
+    let world = World::rooted();
     let link = world.music().with_file_name("link");
     std::os::unix::fs::symlink(world.music(), &link).expect("linked");
 
@@ -191,7 +191,7 @@ async fn a_missing_file_behind_a_symlinked_directory_is_the_one_a_scan_later_fin
 
 #[tokio::test]
 async fn a_file_that_appears_where_a_missing_row_was_is_read_by_the_next_call() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.music().join("later.flac");
     world
         .library
@@ -213,7 +213,7 @@ async fn a_file_that_appears_where_a_missing_row_was_is_read_by_the_next_call() 
 
 #[tokio::test]
 async fn a_scan_fills_in_the_row_of_a_file_that_was_missing_when_it_was_asked_for() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.music().join("later.flac");
     world
         .library
@@ -230,7 +230,7 @@ async fn a_scan_fills_in_the_row_of_a_file_that_was_missing_when_it_was_asked_fo
 
 #[tokio::test]
 async fn a_track_the_scan_marked_missing_keeps_its_tags() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("id3v23-utf16.mp3", "a.mp3");
     world.library.scan(world.music()).await.expect("scans");
     fs_err::remove_file(&path).expect("the file is removed");
@@ -244,7 +244,7 @@ async fn a_track_the_scan_marked_missing_keeps_its_tags() {
 
 #[tokio::test]
 async fn the_same_path_twice_is_one_row_and_one_track() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("no-tags.flac", "a.flac");
 
     let tracks = world
@@ -260,7 +260,7 @@ async fn the_same_path_twice_is_one_row_and_one_track() {
 
 #[tokio::test]
 async fn tracks_come_back_in_the_order_the_paths_were_given() {
-    let world = World::new();
+    let world = World::rooted();
     let first = world.put("no-tags.flac", "z.flac");
     let second = world.put("no-tags.mp3", "a.mp3");
     let third = world.music().join("gone.flac");
@@ -275,7 +275,7 @@ async fn tracks_come_back_in_the_order_the_paths_were_given() {
 
 #[tokio::test]
 async fn no_paths_is_no_tracks() {
-    let world = World::new();
+    let world = World::rooted();
 
     assert_eq!(
         world
@@ -290,7 +290,7 @@ async fn no_paths_is_no_tracks() {
 
 #[tokio::test]
 async fn a_panic_while_reading_a_file_leaves_its_row_without_tags_and_the_others_are_read() {
-    let world = World::new();
+    let world = World::rooted();
     let paths = ["a.mp3", "b.mp3", "c.mp3"].map(|name| world.put("id3v23-utf16.mp3", name));
     panic_on_read(&paths[1], 0);
 
@@ -331,7 +331,7 @@ fn restore(from: &std::path::Path, to: &std::path::Path, modified: std::time::Sy
 
 #[tokio::test]
 async fn a_file_that_comes_back_unchanged_is_shown_again_without_being_opened() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("id3v23-utf16.mp3", "a.mp3");
     let modified = fs_err::metadata(&path)
         .expect("metadata")
@@ -358,7 +358,7 @@ async fn a_file_that_comes_back_unchanged_is_shown_again_without_being_opened() 
 
 #[tokio::test]
 async fn a_file_that_changed_into_something_unreadable_keeps_the_tags_it_had() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("id3v23-utf16.mp3", "a.mp3");
     world
         .library
@@ -385,7 +385,7 @@ async fn scanned_then_missing(world: &World) -> PathBuf {
 
 #[tokio::test]
 async fn a_missing_track_whose_file_returns_unreadable_keeps_its_tags_and_stays_missing() {
-    let world = World::new();
+    let world = World::rooted();
     let path = scanned_then_missing(&world).await;
     fs_err::write(&path, b"no longer audio").expect("another file takes its place");
 
@@ -404,7 +404,7 @@ async fn a_missing_track_whose_file_returns_unreadable_keeps_its_tags_and_stays_
 
 #[tokio::test]
 async fn a_missing_track_whose_returned_file_panics_the_parser_keeps_its_tags_and_stays_missing() {
-    let world = World::new();
+    let world = World::rooted();
     let path = scanned_then_missing(&world).await;
     fs_err::copy(fixture("no-tags.mp3"), &path).expect("another file takes its place");
     panic_on_read(&path, 0);
@@ -421,7 +421,7 @@ async fn a_missing_track_whose_returned_file_panics_the_parser_keeps_its_tags_an
 
 #[tokio::test]
 async fn an_unreadable_file_where_a_missing_row_was_leaves_it_missing_as_a_scan_does() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.music().join("later.flac");
     world
         .library
@@ -443,7 +443,7 @@ async fn an_unreadable_file_where_a_missing_row_was_leaves_it_missing_as_a_scan_
 
 #[tokio::test]
 async fn a_file_that_could_not_be_read_is_read_when_it_is_added_again() {
-    let world = World::new();
+    let world = World::rooted();
     let path = world.put("id3v23-utf16.mp3", "a.mp3");
     fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
     let first = world
@@ -553,7 +553,7 @@ mod during {
 
     #[tokio::test]
     async fn an_add_is_answered_while_a_scan_is_held_and_the_scans_pool_is_busy() {
-        let world = World::new();
+        let world = World::rooted();
         let (first, second) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
         let held = Held::under(&world.music());
         let library = world.library.clone();
@@ -588,7 +588,7 @@ mod during {
 
     #[tokio::test]
     async fn an_edit_is_stored_while_an_add_is_reading() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let held = Held::at_first_read(&world.music());
         let running = add(&world, vec![path]).await;
@@ -611,7 +611,7 @@ mod during {
 
     #[tokio::test]
     async fn an_add_does_not_wait_for_another_that_is_reading() {
-        let world = World::new();
+        let world = World::rooted();
         let (first, second) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
         let held = Held::at_first_read(&world.music());
         let slow = add(&world, vec![first]).await;
@@ -627,7 +627,7 @@ mod during {
 
     #[tokio::test]
     async fn a_file_scanned_and_added_at_once_is_one_track_with_its_newest_tags() {
-        let world = World::new();
+        let world = World::rooted();
         song(&world, "a.mp3");
         song(&world, "b.mp3");
         let held = Held::under(&world.music());
@@ -654,7 +654,7 @@ mod during {
 
     #[tokio::test]
     async fn a_tag_write_during_an_add_keeps_its_new_tags_where_the_file_had_no_row() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let held = Held::at_first_read(&world.music());
         let running = add(&world, vec![path.clone()]).await;
@@ -671,7 +671,7 @@ mod during {
 
     #[tokio::test]
     async fn a_tag_write_during_an_add_keeps_its_new_tags_where_the_file_had_a_row() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         added(add(&world, vec![path.clone()]).await).await;
         set_time(&path, 1);
@@ -689,7 +689,7 @@ mod during {
 
     #[tokio::test]
     async fn a_file_moved_after_an_add_read_it_is_stored_where_it_went() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let moved = world.music().join("moved.mp3");
         let held = Held::at_first_read(&world.music());
@@ -716,7 +716,7 @@ mod during {
 
     #[tokio::test]
     async fn a_file_with_a_row_moved_after_an_add_read_it_is_the_track_where_it_went() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let moved = world.music().join("moved.mp3");
         added(add(&world, vec![path.clone()]).await).await;
@@ -736,7 +736,7 @@ mod during {
 
     #[tokio::test]
     async fn a_file_written_and_moved_during_an_add_is_shown_where_it_went_with_its_new_tags() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let moved = world.music().join("moved.mp3");
         let held = Held::at_first_read(&world.music());
@@ -755,7 +755,7 @@ mod during {
 
     #[tokio::test]
     async fn a_file_moved_before_an_add_could_read_it_is_read_where_it_went() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let moved = world.music().join("moved.mp3");
         let held = Held::at_first_open(&world.music());
@@ -774,7 +774,7 @@ mod during {
 
     #[tokio::test]
     async fn a_name_taken_as_an_add_opens_it_is_stored_with_the_new_files_size_time_and_tags() {
-        let world = World::new();
+        let world = World::rooted();
         let (path, other) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
         retag_outside(&other);
         let opens = AtomicUsize::new(0);
@@ -795,7 +795,7 @@ mod during {
 
     #[tokio::test]
     async fn a_track_reconnected_during_an_add_is_the_one_added_by_its_old_path() {
-        let world = World::new();
+        let world = World::rooted();
         let old = song(&world, "old.mp3");
         added(add(&world, vec![old.clone()]).await).await;
         let new = world.music().join("new.mp3");
@@ -821,7 +821,7 @@ mod during {
 
     #[tokio::test]
     async fn a_tag_write_is_kept_by_an_add_that_another_started_after() {
-        let world = World::new();
+        let world = World::rooted();
         let (path, other) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
         let held = Held::at_first_read(&world.music());
         let running = add(&world, vec![path.clone()]).await;
@@ -837,7 +837,7 @@ mod during {
 
     #[tokio::test]
     async fn a_tag_write_while_a_moved_file_is_read_again_keeps_its_new_tags() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let moved = world.music().join("moved.mp3");
         let opening = Held::at_first_open(&world.music());
@@ -874,7 +874,7 @@ mod during {
 
     #[tokio::test]
     async fn an_edit_sent_while_a_large_add_is_stored_is_stored_before_the_add_ends() {
-        let world = World::new();
+        let world = World::rooted();
         let held = Held::after_first_part(&world.music());
         let running = add(&world, absent(&world, CHUNK + 1)).await;
         held.first();
@@ -897,7 +897,7 @@ mod during {
 
     #[tokio::test]
     async fn a_tag_write_between_two_parts_is_not_replaced_by_what_was_read_before_it() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let held = Held::after_first_part(&world.music());
         let running = add(&world, in_two_parts(&world, Vec::new(), vec![path.clone()])).await;
@@ -913,7 +913,7 @@ mod during {
 
     #[tokio::test]
     async fn a_file_moved_once_its_part_is_stored_is_answered_where_it_went() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let moved = world.music().join("moved.mp3");
         let held = Held::after_first_part(&world.music());
@@ -936,7 +936,7 @@ mod during {
 
     #[tokio::test]
     async fn a_track_reconnected_onto_a_stored_part_is_the_one_answered() {
-        let world = World::new();
+        let world = World::rooted();
         let old = song(&world, "old.mp3");
         added(add(&world, vec![old.clone()]).await).await;
         let new = world.music().join("new.mp3");
@@ -966,7 +966,7 @@ mod during {
 
     #[tokio::test]
     async fn a_moved_file_is_matched_once_every_part_is_stored() {
-        let world = World::new();
+        let world = World::rooted();
         let old = song(&world, "old/a.mp3");
         added(add(&world, vec![old.clone()]).await).await;
         fs_err::create_dir(world.music().join("new")).expect("made");
@@ -1014,7 +1014,7 @@ mod during {
 
     #[tokio::test]
     async fn a_library_closed_between_two_parts_keeps_what_is_stored() {
-        let world = World::new();
+        let world = World::rooted();
         let held = Held::after_first_part(&world.music());
         let running = add(&world, absent(&world, CHUNK + 1)).await;
         held.first();
@@ -1039,7 +1039,7 @@ mod during {
 
     #[tokio::test]
     async fn a_name_another_file_takes_once_its_part_is_stored_is_answered_with_its_own_track() {
-        let world = World::new();
+        let world = World::rooted();
         let (first, second) = (song(&world, "a.mp3"), song(&world, "b.mp3"));
         retag_outside(&second);
         let moved = world.music().join("c.mp3");
@@ -1059,7 +1059,7 @@ mod during {
 
     #[tokio::test]
     async fn a_track_reconnected_onto_a_stored_part_stays_where_it_was_put() {
-        let world = World::new();
+        let world = World::rooted();
         let chosen = song(&world, "old/chosen.mp3");
         let other = song(&world, "old/other.mp3");
         retag_outside(&other);
@@ -1110,7 +1110,7 @@ mod during {
 
     #[tokio::test]
     async fn an_add_given_up_once_a_part_is_stored_stores_no_further_part() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let paths = in_two_parts(
             &world,
@@ -1128,7 +1128,7 @@ mod during {
 
     #[tokio::test]
     async fn an_add_given_up_before_its_last_step_answers_none_and_shows_what_it_stored() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         let held = Held::after_first_part(&world.music());
 
@@ -1150,7 +1150,7 @@ mod during {
 
     #[tokio::test]
     async fn a_part_that_cannot_be_stored_ends_the_add_and_shows_the_parts_before_it() {
-        let world = World::new();
+        let world = World::rooted();
         let path = song(&world, "a.mp3");
         // Refuses the first row of the second part.
         refuse(
@@ -1204,7 +1204,7 @@ mod during {
 
     #[tokio::test]
     async fn an_add_that_cannot_reconnect_shows_what_it_stored() {
-        let world = World::new();
+        let world = World::rooted();
         let old = song(&world, "old.mp3");
         added(add(&world, vec![old.clone()]).await).await;
         let new = world.music().join("new.mp3");

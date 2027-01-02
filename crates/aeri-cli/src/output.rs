@@ -181,6 +181,11 @@ pub(crate) fn folder(out: &mut impl Write, path: &Path, to_terminal: bool) -> io
     }
 }
 
+/// What removing a library folder did.
+pub(crate) fn removed_folder(folder: &Path) -> String {
+    format!("removed {} from the library", Unquoted(folder))
+}
+
 /// Names the track that has started playing, on a line of its own.
 pub(crate) fn now_playing(out: &mut impl Write, style: Style, name: &str) -> io::Result<()> {
     write!(out, "{name}{}", style.newline)

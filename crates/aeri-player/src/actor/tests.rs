@@ -873,6 +873,8 @@ fn where_an_output_failure_left_off_is_stored_at_once() {
     let playing = heard(&harness);
 
     lost(&mut harness, playing, Some(HALF));
+    // As the actor does once it has handled the event.
+    harness.actor.flush();
 
     let stored = harness.actor.library.session().expect("the library loads");
     assert_eq!(

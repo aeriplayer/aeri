@@ -1580,6 +1580,38 @@ mod tests {
     }
 
     #[test]
+    fn folders_remove_takes_a_folder_out_of_the_library_though_it_is_gone() {
+        let world = World::new();
+        let music = world.music();
+        for folder in ["jazz", "rock"] {
+            fs_err::create_dir_all(music.join(folder)).expect("the folder is made");
+            world.stdout(&["scan", music.join(folder).to_str().expect("UTF-8")]);
+        }
+        let jazz = music.join("jazz");
+        let jazz = jazz.to_str().expect("UTF-8");
+        fs_err::remove_dir(jazz).expect("the folder is gone");
+
+        let said = world.stdout(&["folders", "remove", jazz]);
+
+        assert_eq!(said, format!("removed {jazz} from the library\n"));
+        assert_eq!(
+            world.stdout(&["folders"]),
+            format!("{}/rock\n", music.display())
+        );
+        let refusal = world.stderr_of_failure(&["folders", "remove", jazz]);
+        assert!(refusal.contains("is not a library folder"), "{refusal}");
+    }
+
+    #[test]
+    fn help_describes_how_a_folder_is_removed() {
+        let output = aeri(&["folders", "remove", "--help"]);
+
+        assert!(output.status.success());
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains("No file is touched"), "{help}");
+    }
+
+    #[test]
     fn help_describes_the_folders_command() {
         let output = aeri(&["folders", "--help"]);
 

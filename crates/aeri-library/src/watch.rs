@@ -15,7 +15,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use tokio::sync::{mpsc as jobs, oneshot};
 
 use crate::error::LibraryError;
-use crate::library::Job;
+use crate::library::{Job, Origin};
 
 /// How long a root must be quiet before it is rescanned.
 pub(crate) const QUIET: Duration = Duration::from_secs(2);
@@ -190,7 +190,7 @@ fn rescan(jobs: &jobs::UnboundedSender<Job>, roots: Vec<PathBuf>) -> bool {
         let job = Job::Scan {
             root: root.clone(),
             reply,
-            stopper: None,
+            origin: Origin::Rescan,
         };
         if jobs.send(job).is_err() {
             return false;
