@@ -114,6 +114,33 @@ pub(crate) fn placed(path: &Path) {
     }
 }
 
+/// What to run before a scan lists a folder.
+static LISTINGS: Mutex<Vec<(PathBuf, Watch)>> = Mutex::new(Vec::new());
+
+/// Runs `watch` each time a scan of a directory under `folder` is about to list it: after what
+/// the scan checks of its folders beforehand.
+pub(crate) fn on_listing_under(folder: &Path, watch: impl Fn() + Send + Sync + 'static) {
+    LISTINGS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((folder.to_owned(), Arc::new(watch)));
+}
+
+/// Called by a scan before it lists `root`.
+pub(crate) fn before_listing(root: &Path) {
+    // The lock is released before a watch runs.
+    let watching: Vec<Watch> = LISTINGS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(folder, _)| root.starts_with(folder))
+        .map(|(_, watch)| Arc::clone(watch))
+        .collect();
+    for watch in watching {
+        watch();
+    }
+}
+
 /// What to run before each open of a file under a folder.
 static OPENS: Mutex<Vec<(PathBuf, OpenWatch)>> = Mutex::new(Vec::new());
 

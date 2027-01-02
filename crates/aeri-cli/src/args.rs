@@ -388,8 +388,9 @@ pub(crate) enum Command {
     /// directory inside a library folder is scanned as that part of it, and no folder is added.
     ///
     /// A library folder that does not exist, or is empty though the library knows tracks under
-    /// it, is not there, as when its disk is not mounted: its scan fails and marks no track
-    /// missing.
+    /// it, is not there, as when its disk is not mounted: its scan, or one of a directory that
+    /// would take its place, fails and marks no track missing. Remove the folder to scan that
+    /// directory without it.
     ///
     /// With no directory, each folder is scanned in turn and reported on a line of its own. One
     /// that fails does not stop the others, and aeri then exits with an error.
