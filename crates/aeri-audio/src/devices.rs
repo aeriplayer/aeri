@@ -342,6 +342,7 @@ mod tests {
             receiver.clone()
         });
         assert_eq!(starts.load(Ordering::Relaxed), 0);
+        assert_eq!(format!("{watching:?}"), "DeviceWatch(idle)");
 
         let mut devices = watching.subscribe().expect("it starts");
         sender.send_replace(Devices::new(vec![device("a")], None));

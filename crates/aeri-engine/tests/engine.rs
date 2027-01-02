@@ -914,11 +914,12 @@ mod tests {
     async fn the_next_track_opens_the_device_chosen_by_then() {
         let (sink, observer) = held_sink();
         let engine = engine_with_two(sink);
-        let in_use = engine.device_in_use();
+        let mut in_use = engine.device_in_use();
         engine
             .play(track("sine.flac", "one"))
             .await
             .expect("it plays");
+        in_use.mark_unchanged();
 
         engine
             .set_device(Some(dac()))
@@ -937,6 +938,7 @@ mod tests {
             observer.opened(),
             [DeviceId::new("speakers"), DeviceId::new("dac")]
         );
+        assert!(in_use.has_changed().expect("the engine is there"));
         assert_eq!(*in_use.borrow(), Some(dac()));
         let connected = engine.devices().await.expect("watched");
         assert_eq!(connected.borrow().connected().len(), 2);
