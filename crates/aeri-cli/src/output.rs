@@ -172,13 +172,43 @@ pub(crate) fn rendered(format: &Format, track: &Track, to_terminal: bool) -> Str
 
 /// Writes a library folder on a line of its own: escaped for a terminal, and byte for byte for
 /// anything else, which may open it.
-pub(crate) fn folder(out: &mut impl Write, path: &Path, to_terminal: bool) -> io::Result<()> {
+pub(crate) fn folder(
+    out: &mut impl Write,
+    path: &Path,
+    to_terminal: bool,
+    absent: bool,
+) -> io::Result<()> {
     if to_terminal {
-        writeln!(out, "{}", Unquoted(path))
+        let mark = if absent { " (not there)" } else { "" };
+        writeln!(out, "{}{mark}", Unquoted(path))
     } else {
         out.write_all(path.as_os_str().as_bytes())?;
         out.write_all(b"\n")
     }
+}
+
+/// That the last scan of a library folder did not find it.
+pub(crate) fn folder_absent(folder: &Path) -> String {
+    format!("{} is not there", Unquoted(folder))
+}
+
+/// What a scan of one of the library folders did.
+pub(crate) fn folder_report(folder: &Path, report: &aeri_player::ScanReport) -> String {
+    format!("{}: {}", Unquoted(folder), scan_report(report))
+}
+
+/// Why one of the library folders was not scanned.
+pub(crate) fn folder_failed(folder: &Path, error: &dyn Error) -> String {
+    let why = causes(error);
+    format!("cannot scan {}: {}", Unquoted(folder), Printable(&why))
+}
+
+pub(crate) fn not_scanned(failed: usize, folders: usize) -> String {
+    format!("cannot scan {failed} of {folders} folders")
+}
+
+pub(crate) fn no_folders() -> &'static str {
+    "the library has no folders; `aeri scan DIR` adds one"
 }
 
 /// What removing a library folder did.

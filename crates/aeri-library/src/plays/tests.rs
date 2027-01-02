@@ -221,6 +221,7 @@ async fn plays_survive_a_file_that_goes_missing_and_returns() {
     scan(&world).await;
     play(&world, &path, at(1));
     for returns_as in ["custom-field.flac", "flac-picard-totals.flac"] {
+        world.keep_music_there();
         fs_err::remove_file(&path).expect("it is removed");
         scan(&world).await;
         world.put(returns_as, "a.flac");

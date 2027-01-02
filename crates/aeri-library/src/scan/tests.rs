@@ -53,6 +53,12 @@ impl World {
         Connection::open(self.directory.path().join("library.db")).expect("the database opens")
     }
 
+    /// Puts a file that is no audio in the music directory, so that it is not empty once a
+    /// test takes the audio out: an empty one is taken for a disk that is not there.
+    fn keep_music_there(&self) {
+        fs_err::write(self.music().join("notes.txt"), "not audio").expect("written");
+    }
+
     /// Copies a fixture to `to`, under the music directory.
     fn put(&self, fixture_name: &str, to: &str) -> PathBuf {
         let path = self.music().join(to);
@@ -316,6 +322,7 @@ async fn a_track_reconnected_to_a_name_without_an_audio_extension_stays_until_it
     assert_eq!(world.scan().await, report(0, 0, 1, 0, 0));
     assert_eq!(world.missing_flag(id), 0);
 
+    world.keep_music_there();
     fs_err::remove_file(&new).expect("the file is removed");
 
     assert_eq!(world.scan().await, report(0, 0, 0, 1, 0));
@@ -771,6 +778,7 @@ async fn a_file_that_goes_missing_sends_an_event() {
         next_change(&mut events).await,
         Some(crate::LibraryEvent::Changed)
     );
+    world.keep_music_there();
     fs_err::remove_file(path).expect("removed");
 
     world.scan().await;
@@ -998,6 +1006,7 @@ async fn a_file_that_comes_back_has_its_stamp() {
     let stamp = on_disk(&path);
     let bytes = fs_err::read(&path).expect("the bytes are read");
     world.scan().await;
+    world.keep_music_there();
     fs_err::remove_file(&path).expect("the file is removed");
     world.scan().await;
 
@@ -1106,6 +1115,7 @@ async fn a_never_read_file_that_comes_back_still_unreadable_is_shown_again() {
     let path = add_unreadable(&world).await;
     world.scan().await;
     let away = world.directory.path().join("away.mp3");
+    world.keep_music_there();
     fs_err::rename(&path, &away).expect("the file is moved away");
     world.scan().await;
     assert_eq!(world.present(), 0);
@@ -1123,6 +1133,7 @@ async fn a_never_read_file_that_comes_back_readable_is_read() {
     let path = add_unreadable(&world).await;
     world.scan().await;
     let away = world.directory.path().join("away.mp3");
+    world.keep_music_there();
     fs_err::rename(&path, &away).expect("the file is moved away");
     world.scan().await;
     set_mode(&away, 0o644);
@@ -1764,5 +1775,218 @@ mod during {
         let track = &stored.playlists[0].entries[0].track;
         assert!(track.tags.title().is_some(), "{track:?}");
         assert_eq!(world.snapshot().len(), 2);
+    }
+}
+
+/// Folders whose disk is not there: what the snapshot says of them, and what a scan refuses.
+mod absent {
+    use super::*;
+    use crate::testing::World;
+
+    /// A library folder `name` in the music directory, holding one track.
+    async fn folder(world: &World, name: &str) -> PathBuf {
+        let folder = world.music().join(name);
+        fs_err::create_dir(&folder).expect("the folder is made");
+        put(&folder);
+        world.library.scan(folder.clone()).await.expect("scans");
+        folder
+    }
+
+    fn put(folder: &Path) {
+        let fixture = crate::testing::fixture("no-tags.flac");
+        fs_err::copy(fixture, folder.join("a.flac")).expect("the fixture is copied");
+    }
+
+    fn is_absent(world: &World, folder: &Path) -> bool {
+        world.library.snapshot().borrow().is_absent(folder)
+    }
+
+    async fn refused(world: &World, root: &Path, named: &Path) {
+        let refusal = world.library.scan(root.to_owned()).await;
+
+        assert!(
+            matches!(&refusal, Err(LibraryError::NotThere { path }) if path == named),
+            "{refusal:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_folder_is_absent_until_a_scan_finds_it() {
+        let world = World::new();
+        let (one, two) = (folder(&world, "one").await, folder(&world, "two").await);
+        assert!(!is_absent(&world, &one));
+
+        fs_err::remove_dir_all(&one).expect("gone");
+        refused(&world, &one, &one).await;
+        fs_err::remove_file(two.join("a.flac")).expect("emptied");
+        refused(&world, &two, &two).await;
+
+        assert!(is_absent(&world, &one) && is_absent(&world, &two));
+        put(&two);
+        world.library.scan(two.clone()).await.expect("scans");
+        assert!(is_absent(&world, &one) && !is_absent(&world, &two));
+    }
+
+    #[tokio::test]
+    async fn an_absent_folder_is_still_absent_when_the_library_is_opened_again() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        fs_err::remove_dir_all(&one).expect("gone");
+        refused(&world, &one, &one).await;
+        let World { directory, library } = world;
+        drop(library);
+
+        let library = Library::open(&directory.path().join("library.db"), silent()).expect("opens");
+
+        assert!(library.snapshot().borrow().is_absent(&one));
+    }
+
+    /// Puts an empty folder where `folder` was, as a disk that is unmounted can leave.
+    fn unmount(folder: &Path) {
+        fs_err::rename(folder, away(folder)).expect("the disk goes");
+        fs_err::create_dir(folder).expect("the mount point stays");
+    }
+
+    fn mount(folder: &Path) {
+        fs_err::remove_dir(folder).expect("the mount point is empty");
+        fs_err::rename(away(folder), folder).expect("the disk is back");
+    }
+
+    /// Outside the music directory, so no scan of it finds what is there.
+    fn away(folder: &Path) -> PathBuf {
+        let music = folder.parent().expect("has a parent");
+        music.with_file_name("away")
+    }
+
+    /// Unmounts `folder` after the next scan of `scanned` has checked it, before it is listed.
+    fn unmount_during_scan(scanned: &Path, folder: &Path) {
+        let (folder, once) = (folder.to_owned(), std::sync::Once::new());
+        crate::testing::on_listing_under(scanned, move || once.call_once(|| unmount(&folder)));
+    }
+
+    fn folders(world: &World) -> Vec<PathBuf> {
+        world.library.snapshot().borrow().folders().to_vec()
+    }
+
+    #[tokio::test]
+    async fn a_parent_of_an_absent_folder_is_refused_and_replaces_nothing() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        unmount(&one);
+        // A copy of the track, which the disk being away must not give it to.
+        put(&world.music());
+
+        refused(&world, &world.music(), &one).await;
+
+        assert_eq!(folders(&world), std::slice::from_ref(&one));
+        assert!(is_absent(&world, &one));
+        assert_eq!(world.snapshot().len(), 1);
+        mount(&one);
+        let report = world.library.scan(world.music()).await.expect("scans");
+        assert_eq!((report.added, report.missing, report.moved), (1, 0, 0));
+        assert_eq!(folders(&world), [world.music()]);
+    }
+
+    #[tokio::test]
+    async fn a_parent_of_a_removed_absent_folder_is_scanned() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        fs_err::remove_dir_all(&one).expect("gone");
+        put(&world.music());
+        refused(&world, &world.music(), &one).await;
+        world
+            .library
+            .remove_folder(one.clone())
+            .await
+            .expect("removed");
+
+        world.library.scan(world.music()).await.expect("scans");
+
+        assert_eq!(folders(&world), [world.music()]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_goes_during_its_scan_is_refused_and_nothing_is_missing() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        unmount_during_scan(&one, &one);
+
+        refused(&world, &one, &one).await;
+
+        assert!(is_absent(&world, &one));
+        assert_eq!(world.snapshot().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_folder_that_goes_during_its_first_scan_is_not_added() {
+        let world = World::new();
+        let fresh = world.music().join("fresh");
+        fs_err::create_dir(&fresh).expect("the folder is made");
+        put(&fresh);
+        let (unplugged, once) = (fresh.clone(), std::sync::Once::new());
+        crate::testing::on_listing_under(&fresh, move || {
+            once.call_once(|| fs_err::rename(&unplugged, away(&unplugged)).expect("the disk goes"));
+        });
+
+        refused(&world, &fresh, &fresh).await;
+
+        assert!(folders(&world).is_empty() && !is_absent(&world, &fresh));
+    }
+
+    #[tokio::test]
+    async fn a_parent_scan_during_which_a_folder_goes_replaces_nothing() {
+        let world = World::new();
+        let (one, two) = (folder(&world, "one").await, folder(&world, "two").await);
+        put(&world.music());
+        unmount_during_scan(&world.music(), &one);
+
+        refused(&world, &world.music(), &one).await;
+
+        assert_eq!(folders(&world), [one.clone(), two.clone()]);
+        assert!(is_absent(&world, &one) && !is_absent(&world, &two));
+        // The two tracks of the folders: the file between them is in neither.
+        assert_eq!(world.snapshot().len(), 2);
+        mount(&one);
+        let report = world.library.scan(world.music()).await.expect("scans");
+        assert_eq!((report.missing, report.moved), (0, 0));
+        assert_eq!(folders(&world), [world.music()]);
+    }
+
+    #[tokio::test]
+    async fn a_gone_folder_with_no_tracks_is_refused_as_not_there() {
+        let world = World::new();
+        let empty = world.music().join("empty");
+        fs_err::create_dir(&empty).expect("made");
+        world.library.scan(empty.clone()).await.expect("scans");
+        fs_err::remove_dir(&empty).expect("gone");
+
+        refused(&world, &empty, &empty).await;
+    }
+
+    #[tokio::test]
+    async fn a_gone_directory_with_known_tracks_is_refused_though_in_no_folder() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        world
+            .library
+            .remove_folder(one.clone())
+            .await
+            .expect("removed");
+        fs_err::remove_dir_all(&one).expect("gone");
+
+        refused(&world, &one, &one).await;
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_looked_into_is_there() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        fs_err::set_permissions(&one, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let report = world.library.scan(one.clone()).await;
+
+        fs_err::set_permissions(&one, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(report.expect("scans").missing, 0);
+        assert!(!is_absent(&world, &one));
     }
 }
