@@ -1867,17 +1867,115 @@ mod absent {
         assert!(library.snapshot().borrow().is_absent(&one));
     }
 
+    /// Puts an empty folder where `folder` was, as a disk that is unmounted can leave.
+    fn unmount(folder: &Path) {
+        fs_err::rename(folder, away(folder)).expect("the disk goes");
+        fs_err::create_dir(folder).expect("the mount point stays");
+    }
+
+    fn mount(folder: &Path) {
+        fs_err::remove_dir(folder).expect("the mount point is empty");
+        fs_err::rename(away(folder), folder).expect("the disk is back");
+    }
+
+    /// Outside the music directory, so no scan of it finds what is there.
+    fn away(folder: &Path) -> PathBuf {
+        let music = folder.parent().expect("has a parent");
+        music.with_file_name("away")
+    }
+
+    /// Unmounts `folder` after the next scan of `scanned` has checked it, before it is listed.
+    fn unmount_during_scan(scanned: &Path, folder: &Path) {
+        let (folder, once) = (folder.to_owned(), std::sync::Once::new());
+        crate::testing::on_listing_under(scanned, move || once.call_once(|| unmount(&folder)));
+    }
+
+    fn folders(world: &World) -> Vec<PathBuf> {
+        world.library.snapshot().borrow().folders().to_vec()
+    }
+
     #[tokio::test]
-    async fn a_parent_takes_the_place_of_an_absent_folder() {
+    async fn a_parent_of_an_absent_folder_is_refused_and_replaces_nothing() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        unmount(&one);
+        // A copy of the track, which the disk being away must not give it to.
+        put(&world.music());
+
+        refused(&world, &world.music(), &one).await;
+
+        assert_eq!(folders(&world), std::slice::from_ref(&one));
+        assert!(is_absent(&world, &one));
+        assert_eq!(world.snapshot().len(), 1);
+        mount(&one);
+        let report = world.library.scan(world.music()).await.expect("scans");
+        assert_eq!((report.added, report.missing, report.moved), (1, 0, 0));
+        assert_eq!(folders(&world), [world.music()]);
+    }
+
+    #[tokio::test]
+    async fn a_parent_of_a_removed_absent_folder_is_scanned() {
         let world = World::new();
         let one = folder(&world, "one").await;
         fs_err::remove_dir_all(&one).expect("gone");
-        refused(&world, &one, &one).await;
-        fs_err::write(world.music().join("notes.txt"), "not audio").expect("written");
+        put(&world.music());
+        refused(&world, &world.music(), &one).await;
+        world
+            .library
+            .remove_folder(one.clone())
+            .await
+            .expect("removed");
 
         world.library.scan(world.music()).await.expect("scans");
 
-        assert!(!is_absent(&world, &one));
+        assert_eq!(folders(&world), [world.music()]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_goes_during_its_scan_is_refused_and_nothing_is_missing() {
+        let world = World::new();
+        let one = folder(&world, "one").await;
+        unmount_during_scan(&one, &one);
+
+        refused(&world, &one, &one).await;
+
+        assert!(is_absent(&world, &one));
+        assert_eq!(world.snapshot().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_folder_that_goes_during_its_first_scan_is_not_added() {
+        let world = World::new();
+        let fresh = world.music().join("fresh");
+        fs_err::create_dir(&fresh).expect("the folder is made");
+        put(&fresh);
+        let (unplugged, once) = (fresh.clone(), std::sync::Once::new());
+        crate::testing::on_listing_under(&fresh, move || {
+            once.call_once(|| fs_err::rename(&unplugged, away(&unplugged)).expect("the disk goes"));
+        });
+
+        refused(&world, &fresh, &fresh).await;
+
+        assert!(folders(&world).is_empty() && !is_absent(&world, &fresh));
+    }
+
+    #[tokio::test]
+    async fn a_parent_scan_during_which_a_folder_goes_replaces_nothing() {
+        let world = World::new();
+        let (one, two) = (folder(&world, "one").await, folder(&world, "two").await);
+        put(&world.music());
+        unmount_during_scan(&world.music(), &one);
+
+        refused(&world, &world.music(), &one).await;
+
+        assert_eq!(folders(&world), [one.clone(), two.clone()]);
+        assert!(is_absent(&world, &one) && !is_absent(&world, &two));
+        // The two tracks of the folders: the file between them is in neither.
+        assert_eq!(world.snapshot().len(), 2);
+        mount(&one);
+        let report = world.library.scan(world.music()).await.expect("scans");
+        assert_eq!((report.missing, report.moved), (0, 0));
+        assert_eq!(folders(&world), [world.music()]);
     }
 
     #[tokio::test]

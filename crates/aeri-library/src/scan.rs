@@ -24,7 +24,9 @@
 //!   exFAT and network volumes.
 //! - A walk that could not list a directory marks nothing missing, since its files would look gone.
 //! - A library folder that is gone, or empty with rows under it, is not there, as when its disk
-//!   is not mounted: the scan fails before it writes anything but that.
+//!   is not mounted. A scan in it, or one that would take its place, fails and writes nothing
+//!   but that. Those folders are looked at again before anything is marked missing: a scan one
+//!   of them has left meanwhile fails the same way, and gives back the folders it replaced.
 //! - A scan with nothing to do writes nothing.
 //! - A scan that got through the whole tree also reconnects the tracks whose files have moved, as
 //!   [`matching`] says which those are.
@@ -321,14 +323,16 @@ fn scan(
     let entered = enter(store, &canonical, &mut writer.watcher, halt_is_callers);
     let Entered {
         folder,
-        added,
+        replaced,
         known,
     } = match entered {
         Ok(entered) => entered,
         Err(source) => return Some(Err(LibraryError::database(&canonical, source))),
     };
     // A new folder shows from the start, for a frontend to show its scan at it.
-    if added && let Err(source) = store.publish() {
+    if replaced.is_some()
+        && let Err(source) = store.publish()
+    {
         return Some(Err(LibraryError::database(&canonical, source)));
     }
 
@@ -377,13 +381,10 @@ fn scan(
             }
             // The scanner may have got to its end before it saw that it should stop.
             Ok(Message::Finished(finished)) if !removed => {
-                break Some(finish(
-                    store,
-                    &canonical,
-                    &finished,
-                    &writer.notify,
-                    &mut tally,
-                ));
+                let there = look_again(store, &folder, replaced.as_deref(), &mut writer.watcher);
+                break Some(there.and_then(|()| {
+                    finish(store, &canonical, &finished, &writer.notify, &mut tally)
+                }));
             }
             Ok(Message::Finished(_) | Message::Stopped) => {
                 tally.report.stopped = true;
@@ -428,43 +429,99 @@ fn settle(
     Ok(())
 }
 
-/// Fails when the library folder that `root` is in, or `root` itself when it is in none, is not
-/// there, and records that of a library folder. A disk that is not mounted leaves no folder, or
-/// an empty one: its tracks are not to be marked missing, and an empty directory that had tracks
-/// is not taken for a new folder. Otherwise returns `root` resolved.
+/// Fails when a library folder that a scan of `root` is in, or would take the place of, is not
+/// there, or `root` itself when it is in none. A disk that is not mounted leaves no folder, or an
+/// empty one: its tracks are not to be marked missing, and an empty directory that had tracks is
+/// not taken for a new folder. Otherwise returns `root` resolved.
 fn look_for(store: &mut Store, root: &Path) -> Result<PathBuf, LibraryError> {
     let named = resolved(&std::path::absolute(root).unwrap_or_else(|_| root.to_owned()));
     let folders = store.roots().map_err(|source| store.error(source))?;
-    let folder = folders.iter().find(|folder| named.starts_with(folder));
-    let place = folder.map_or(named.as_path(), PathBuf::as_path);
-    let gone = match holds_anything(place) {
-        Ok(false) => {
-            knows_tracks_under(&store.connection, place).map_err(|source| store.error(source))?
+    if let Some(folder) = folders.iter().find(|folder| named.starts_with(folder)) {
+        require_there(store, std::slice::from_ref(folder))?;
+        return resolve(root);
+    }
+    if is_gone(&store.connection, &named, false).map_err(|source| store.error(source))? {
+        return Err(LibraryError::NotThere { path: named });
+    }
+    let canonical = resolve(root)?;
+    let inside: Vec<PathBuf> = folders
+        .into_iter()
+        .filter(|folder| folder.starts_with(&canonical))
+        .collect();
+    require_there(store, &inside)?;
+    Ok(canonical)
+}
+
+/// Fails when one of the library folders `folders` is not there, naming the first, and records
+/// that of each that is not.
+fn require_there(store: &mut Store, folders: &[PathBuf]) -> Result<(), LibraryError> {
+    let gone = gone_of(&store.connection, folders).map_err(|source| store.error(source))?;
+    record_absent(store, &gone)
+}
+
+/// Asks of a scan that has got to its end what [`look_for`] asked before it: whether `folder`,
+/// the library folder it was in, and those it `replaced` to become one are still there. A disk
+/// that went meanwhile was listed as an empty folder. If one is not there, the library folders
+/// are as they were before the scan.
+fn look_again(
+    store: &mut Store,
+    folder: &Path,
+    replaced: Option<&[Replaced]>,
+    watcher: &mut Watcher,
+) -> Result<(), LibraryError> {
+    let folders: Vec<PathBuf> = std::iter::once(folder)
+        .chain(replaced.into_iter().flatten().map(|old| old.path.as_path()))
+        .map(Path::to_owned)
+        .collect();
+    let gone = gone_of(&store.connection, &folders).map_err(|source| store.error(source))?;
+    if !gone.is_empty()
+        && let Some(replaced) = replaced
+    {
+        unplace(store, folder, replaced, watcher).map_err(|source| store.error(source))?;
+    }
+    record_absent(store, &gone)
+}
+
+fn gone_of(connection: &Connection, folders: &[PathBuf]) -> rusqlite::Result<Vec<PathBuf>> {
+    let mut gone = Vec::new();
+    for folder in folders {
+        if is_gone(connection, folder, true)? {
+            gone.push(folder.clone());
         }
+    }
+    Ok(gone)
+}
+
+/// Records that the folders `gone` are not there, and fails naming the first, if there is one.
+fn record_absent(store: &mut Store, gone: &[PathBuf]) -> Result<(), LibraryError> {
+    let roots = store.roots().map_err(|source| store.error(source))?;
+    // A folder the scan had only just added is a library folder no longer.
+    for folder in gone.iter().filter(|folder| roots.contains(folder)) {
+        store
+            .set_absent(folder, true)
+            .map_err(|source| store.error(source))?;
+    }
+    gone.first().map_or(Ok(()), |path| {
+        Err(LibraryError::NotThere { path: path.clone() })
+    })
+}
+
+/// Whether `place` is not there: gone, or empty with rows under it. A library folder (`rooted`)
+/// that is gone is not there whether or not it has rows.
+fn is_gone(connection: &Connection, place: &Path, rooted: bool) -> rusqlite::Result<bool> {
+    match holds_anything(place) {
+        Ok(false) => knows_tracks_under(connection, place),
         Err(error)
             if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) =>
         {
-            folder.is_some()
-                || knows_tracks_under(&store.connection, place)
-                    .map_err(|source| store.error(source))?
+            Ok(rooted || knows_tracks_under(connection, place)?)
         }
         // It is there, whatever else is wrong with it: the walk says what.
-        Ok(true) | Err(_) => false,
-    };
-    if !gone {
-        return resolve(root);
+        Ok(true) | Err(_) => Ok(false),
     }
-    if folder.is_some() {
-        store
-            .set_absent(place, true)
-            .map_err(|source| store.error(source))?;
-    }
-    Err(LibraryError::NotThere {
-        path: place.to_owned(),
-    })
 }
 
 /// Whether any row, of a file that is there or not, is of a file under `folder`.
@@ -497,8 +554,15 @@ enum Place {
     /// It is a folder of its own from now on.
     New {
         /// The folders that were inside it.
-        replaced: Vec<PathBuf>,
+        replaced: Vec<Replaced>,
     },
+}
+
+/// A library folder that another has taken the place of.
+struct Replaced {
+    /// Its row, which says where it comes in the order of the folders.
+    id: i64,
+    path: PathBuf,
 }
 
 /// Makes `scanned` a library folder, in place of those inside it, unless it is in one already.
@@ -509,26 +573,58 @@ fn place(connection: &mut Connection, scanned: &Path) -> rusqlite::Result<Place>
     }
     folders.retain(|folder| folder.starts_with(scanned));
     let transaction = writing(connection)?;
-    for folder in &folders {
-        transaction.execute(
-            "DELETE FROM root WHERE path = ?1",
-            [folder.as_os_str().as_bytes()],
+    let mut replaced = Vec::with_capacity(folders.len());
+    for path in folders {
+        let id = transaction.query_row(
+            "DELETE FROM root WHERE path = ?1 RETURNING id",
+            [path.as_os_str().as_bytes()],
+            |row| row.get(0),
         )?;
+        replaced.push(Replaced { id, path });
     }
     transaction.execute(
         "INSERT INTO root (path) VALUES (?1)",
         [scanned.as_os_str().as_bytes()],
     )?;
     transaction.commit()?;
-    Ok(Place::New { replaced: folders })
+    Ok(Place::New { replaced })
+}
+
+/// Undoes a [`place`] that made `scanned` a folder: those it `replaced` are library folders
+/// again, in place of it. The rows the scan added stay.
+fn unplace(
+    store: &mut Store,
+    scanned: &Path,
+    replaced: &[Replaced],
+    watcher: &mut Watcher,
+) -> rusqlite::Result<()> {
+    let transaction = writing(&mut store.connection)?;
+    transaction.execute(
+        "DELETE FROM root WHERE path = ?1",
+        [scanned.as_os_str().as_bytes()],
+    )?;
+    for folder in replaced {
+        transaction.execute(
+            "INSERT INTO root (id, path) VALUES (?1, ?2)",
+            params![folder.id, folder.path.as_os_str().as_bytes()],
+        )?;
+    }
+    transaction.commit()?;
+    // First, as in `enter`.
+    watcher.remove(scanned);
+    for folder in replaced {
+        watcher.add(&folder.path);
+    }
+    store.distrust();
+    store.publish()
 }
 
 /// A directory taken up for a scan.
 struct Entered {
     /// The library folder that is it, or that it is in.
     folder: PathBuf,
-    /// Whether that folder is a new one.
-    added: bool,
+    /// The folders it took the place of, if it is a new one.
+    replaced: Option<Vec<Replaced>>,
     /// The rows under the directory.
     known: KnownFiles,
 }
@@ -544,28 +640,28 @@ fn enter(
     watcher: &mut Watcher,
     asked: bool,
 ) -> rusqlite::Result<Entered> {
-    let (folder, added) = match place(&mut store.connection, scanned)? {
+    let (folder, replaced) = match place(&mut store.connection, scanned)? {
         Place::Within(folder) => {
             if asked {
                 watcher.refresh(&folder);
             } else {
                 watcher.add(&folder);
             }
-            (folder, false)
+            (folder, None)
         }
         Place::New { replaced } => {
             store.rooted(scanned);
             // First, since on Linux the watch on a folder is also that on the folders in it.
             for folder in &replaced {
-                watcher.remove(folder);
+                watcher.remove(&folder.path);
             }
             watcher.add(scanned);
-            (scanned.to_owned(), true)
+            (scanned.to_owned(), Some(replaced))
         }
     };
     Ok(Entered {
         folder,
-        added,
+        replaced,
         known: rows_under(&store.connection, scanned)?,
     })
 }
@@ -708,6 +804,8 @@ fn scan_tree(
     sender: &SyncSender<Message>,
 ) -> Result<(), Unheard> {
     let send = |message| sender.send(message).map_err(|_| Unheard);
+    #[cfg(test)]
+    crate::testing::before_listing(root);
     let Some(Listing {
         candidates,
         complete,
