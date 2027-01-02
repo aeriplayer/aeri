@@ -67,7 +67,7 @@ impl Writer {
     fn take(&mut self, step: Step) -> Option<Outcome> {
         let checked = &self.fallbacks;
         let check = |text: &str| load(text, REGISTRY, checked).map(drop);
-        let (result, edit, undone) = match step {
+        let (result, edit) = match step {
             Step::Change(change) => {
                 let before = self.file.text().to_owned();
                 let mut edit = Edit::default();
@@ -78,12 +78,17 @@ impl Writer {
                 } else if let Some(history) = &mut self.history {
                     history.push((before, edit.clone()));
                 }
-                (result, edit, None)
+                (result, edit)
             }
             Step::Undo => {
-                let (text, edit) = self.history.as_mut()?.pop()?;
-                let result = self.file.replace(&text, check);
-                (result, edit.clone().undone(), Some((text, edit)))
+                let (text, edit) = self.history.as_ref()?.last()?;
+                let result = self.file.replace(text, check);
+                let edit = edit.clone().undone();
+                // A step that was not saved is still to be undone.
+                if result.is_ok() {
+                    self.history.as_mut()?.pop();
+                }
+                (result, edit)
             }
         };
         let failed = |error: String| Outcome::Failed(format!("the layout was not saved: {error}"));
@@ -101,13 +106,7 @@ impl Writer {
                 }
                 Err(error) => failed(chain(&error)),
             },
-            Err(error) => {
-                // Still to be undone.
-                if let (Some(history), Some(kept)) = (&mut self.history, undone) {
-                    history.push(kept);
-                }
-                failed(chain(&error))
-            }
+            Err(error) => failed(chain(&error)),
         })
     }
 }
