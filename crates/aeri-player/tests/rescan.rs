@@ -238,7 +238,13 @@ mod tests {
         player.rescan().expect("it starts");
         folder_reads.recv_timeout(PATIENCE).expect("the scan reads");
 
-        let jobs = player.jobs().borrow().clone();
+        // The list is the player's, which hears of the scan as its files are already being read.
+        let mut listed = player.jobs();
+        let jobs = timeout(PATIENCE, listed.wait_for(|jobs| !jobs.is_empty()))
+            .await
+            .expect("the scan is listed")
+            .expect("the player is running")
+            .clone();
         assert_eq!(jobs.len(), 1, "{jobs:?}");
         assert!(matches!(jobs[0].kind, JobKind::Scan { .. }), "{jobs:?}");
         assert_eq!(jobs[0].stopper, None);
