@@ -6,6 +6,7 @@ use gpui_kit::{
 
 use super::{Side, nearest_side};
 use crate::actions::EditLayout;
+use crate::shell::edit::tests::{STACKS, show_page};
 use crate::shell::tests::{Open, ROW, open};
 use crate::testing::{click, drag, redraw};
 
@@ -340,4 +341,25 @@ fn a_drop_that_leaves_every_pane_where_it_was_is_no_step_of_undo(app: &TestAppCo
     press_undo(&mut open);
 
     assert_eq!(open.text(), ROW);
+}
+
+#[gpui_kit::test]
+fn undoing_a_move_out_of_a_stack_shows_the_moved_page_again(app: &TestAppContext) {
+    let mut open = open(app, STACKS);
+    edit_mode(&mut open);
+    show_page(&mut open, 0, 2);
+    let to = edge(open.cx, "frame root/1/0", Side::Below);
+    move_to(&mut open, "frame root/0/2", to);
+    assert_ne!(open.text(), STACKS);
+    // Picked since, in a stack that the move left as it was.
+    show_page(&mut open, 0, 1);
+
+    press_undo(&mut open);
+
+    assert_eq!(open.text(), STACKS);
+    assert_eq!(
+        open.shell
+            .read_with(open.cx, |shell, _| shell.pages.get([0].as_slice()).copied()),
+        Some(2)
+    );
 }

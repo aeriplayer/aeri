@@ -539,3 +539,52 @@ fn the_one_widget_cannot_pick_remove(app: &TestAppContext) {
 
     assert_eq!(widgets(&open), ["search", "text"]);
 }
+
+/// Two tab stacks side by side: one of three pages, and one of two.
+pub(in crate::shell) const STACKS: &str = r#"[window]
+width = 900
+height = 600
+
+[root]
+kind = "split"
+axis = "row"
+sizes = [1, 1]
+children = [
+    { kind = "tabs", titles = ["One", "Two", "Three"], children = [
+        { kind = "widget", widget = "text", settings = { format = "{title}" } },
+        { kind = "widget", widget = "text", settings = { format = "{artist}" } },
+        { kind = "widget", widget = "text", settings = { format = "{album}" } },
+    ] },
+    { kind = "tabs", titles = ["Four", "Five"], children = [
+        { kind = "widget", widget = "text", settings = { format = "{date}" } },
+        { kind = "widget", widget = "text", settings = { format = "{genre}" } },
+    ] },
+]
+"#;
+
+/// Shows `page` of the stack at `stack`, as clicking its tab does.
+pub(in crate::shell) fn show_page(open: &mut Open, stack: usize, page: usize) {
+    open.shell.update(open.cx, |shell, cx| {
+        shell.pages.insert(vec![stack], page);
+        cx.notify();
+    });
+    redraw(open.cx);
+}
+
+#[gpui_kit::test]
+fn undoing_a_removal_shows_the_removed_page_again(app: &TestAppContext) {
+    let mut open = open(app, STACKS);
+    edit_mode(&mut open);
+    show_page(&mut open, 0, 2);
+    // A page's menu has no `Add a tab`, so `Remove` stands one higher in it.
+    pick(&mut open, "pane root/0/2", REMOVE - 1);
+    assert_eq!(widgets(&open).len(), 4);
+    // Picked since, in a stack that the removal did not touch.
+    show_page(&mut open, 1, 1);
+
+    click_button(&mut open, "undo-layout");
+
+    assert_eq!(open.text(), STACKS);
+    assert_eq!(shown_page(&open, &[0]), Some(2));
+    assert_eq!(shown_page(&open, &[1]), Some(1));
+}

@@ -93,6 +93,9 @@ fn element_id(place: &[usize]) -> SharedString {
     id.into()
 }
 
+/// The page each tab stack shows, by its place in the tree.
+pub(crate) type Pages = HashMap<Vec<usize>, usize>;
+
 /// The page a tab stack of `count` pages shows, when `chosen` was the one picked: the first, when
 /// there was none or it is gone.
 fn shown_page(chosen: Option<usize>, count: usize) -> usize {
@@ -101,12 +104,7 @@ fn shown_page(chosen: Option<usize>, count: usize) -> usize {
 
 /// The views of `node`, which is at `place`, that are on screen when each tab stack shows what
 /// `pages` says.
-fn on_screen(
-    node: &BuiltNode,
-    place: &[usize],
-    pages: &HashMap<Vec<usize>, usize>,
-    views: &mut HashSet<EntityId>,
-) {
+fn on_screen(node: &BuiltNode, place: &[usize], pages: &Pages, views: &mut HashSet<EntityId>) {
     match node {
         BuiltNode::View(placed) => {
             views.insert(placed.view.entity_id());
@@ -131,8 +129,8 @@ fn keep_pages(
     node: &BuiltNode,
     place: &[usize],
     views: &HashSet<EntityId>,
-    before: &HashMap<Vec<usize>, usize>,
-    pages: &mut HashMap<Vec<usize>, usize>,
+    before: &Pages,
+    pages: &mut Pages,
 ) {
     match node {
         BuiltNode::View(_) => {}
@@ -156,6 +154,52 @@ fn keep_pages(
     }
 }
 
+/// The views of each tab stack in `node`, in the order its pages have them.
+fn stacks(node: &BuiltNode, views: &mut HashSet<Vec<EntityId>>) {
+    match node {
+        BuiltNode::View(_) => {}
+        BuiltNode::Split { panes, .. } => {
+            for (_, pane) in panes {
+                stacks(pane, views);
+            }
+        }
+        BuiltNode::Tabs { pages: held } => {
+            views.insert(node.views());
+            for (_, page) in held {
+                stacks(page, views);
+            }
+        }
+    }
+}
+
+/// Makes each tab stack in `node` that is not one of `stood`, the [`stacks`] from before an undo,
+/// show what `earlier` says the stack at its place showed before the change now undone.
+fn show_again(
+    node: &BuiltNode,
+    place: &[usize],
+    stood: &HashSet<Vec<EntityId>>,
+    earlier: &Pages,
+    pages: &mut Pages,
+) {
+    match node {
+        BuiltNode::View(_) => {}
+        BuiltNode::Split { panes, .. } => {
+            for (index, (_, pane)) in panes.iter().enumerate() {
+                show_again(pane, &within(place, index), stood, earlier, pages);
+            }
+        }
+        BuiltNode::Tabs { pages: held } => {
+            if !stood.contains(&node.views()) {
+                let shown = shown_page(earlier.get(place).copied(), held.len());
+                pages.insert(place.to_vec(), shown);
+            }
+            for (index, (_, page)) in held.iter().enumerate() {
+                show_again(page, &within(place, index), stood, earlier, pages);
+            }
+        }
+    }
+}
+
 /// The layout, built.
 pub(crate) struct Shell {
     root: BuiltNode,
@@ -164,8 +208,7 @@ pub(crate) struct Shell {
     /// What the window's title is made from while a track plays.
     title: Format,
     models: Models,
-    /// The page each tab stack shows, by its place in the tree.
-    pages: HashMap<Vec<usize>, usize>,
+    pages: Pages,
     /// Where focus rests when nothing in the window has it, so that the keys that belong to the
     /// window (`!Input` in `keys.toml`) have a context to be true of.
     focus: FocusHandle,
@@ -260,6 +303,7 @@ impl Shell {
     fn ask(&self, change: change::Step) {
         self.send(change::Request::Step(change::Asked {
             on: self.reread,
+            shown: self.pages.clone(),
             change,
         }));
     }
@@ -269,9 +313,16 @@ impl Shell {
         let _ = self.changes.send(request);
     }
 
-    /// Shows `loaded` in place of the layout on screen, which `edit` made it from. A widget that
+    /// Shows `loaded` in place of the layout on screen, which `step` made it from. A widget that
     /// is in both keeps its view, and one that goes takes back what it chose.
-    fn show(&mut self, loaded: Loaded, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(
+        &mut self,
+        loaded: Loaded,
+        step: change::Made,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change::Made { edit, earlier } = step;
         let Loaded {
             name: _,
             window: given,
@@ -288,6 +339,8 @@ impl Shell {
         }
         let mut seen = HashSet::new();
         on_screen(&self.root, &[], &self.pages, &mut seen);
+        let mut stood = HashSet::new();
+        stacks(&self.root, &mut stood);
         let mut reuse = Reuse::of(&self.root, edit.gone.as_deref());
         if let Some(fresh) = &edit.fresh {
             root.renew(fresh);
@@ -301,6 +354,9 @@ impl Shell {
         self.root = root.build(&mut reuse, &self.models, window, cx);
         let before = std::mem::take(&mut self.pages);
         keep_pages(&self.root, &[], &seen, &before, &mut self.pages);
+        if let Some(earlier) = earlier {
+            show_again(&self.root, &[], &stood, &earlier, &mut self.pages);
+        }
         if let Some((stack, page)) = edit.reveal {
             self.pages.insert(stack, page);
         }
