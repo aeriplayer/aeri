@@ -318,6 +318,18 @@ mod tests {
     }
 
     #[test]
+    fn what_is_playing_is_followed_when_it_moves_and_not_when_another_file_does() {
+        let (mut store, _receiver, _directory) = store();
+        store.playing = Some("/music/a.flac".into());
+
+        store.moved(Path::new("/music/b.flac"), Path::new("/music/c.flac"));
+        assert_eq!(store.playing.as_deref(), Some(Path::new("/music/a.flac")));
+
+        store.moved(Path::new("/music/a.flac"), Path::new("/music/d.flac"));
+        assert_eq!(store.playing.as_deref(), Some(Path::new("/music/d.flac")));
+    }
+
+    #[test]
     fn a_row_that_is_not_there_returns_nothing() {
         let (mut store, receiver, _directory) = store();
 
