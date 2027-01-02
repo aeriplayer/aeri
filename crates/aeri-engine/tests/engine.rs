@@ -6,7 +6,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread;
     use std::time::{Duration, Instant, SystemTime};
 
@@ -22,7 +22,7 @@ mod tests {
     use aeri_engine::{
         Engine, EngineError, EngineEvent, FadeLength, FakeDecoder, Next, Opener, Transition,
     };
-    use tokio::sync::{mpsc, watch};
+    use tokio::sync::{Notify, mpsc, watch};
     use tokio::time::timeout;
 
     const FRAMES: usize = 44_100;
@@ -2184,11 +2184,25 @@ mod tests {
         assert_eq!(bits(&observer.played()), bits(&decoded("sine.flac")));
     }
 
-    /// Like a device sink fading out a flush: once flushed it is not drained until `over`.
+    /// Like a device sink fading out a flush. Its fade is counted in the engine's looks at it,
+    /// not in time, so that no outcome depends on how fast either thread runs.
     struct Lingering {
         inner: FakeSink,
-        flushed: bool,
-        over: Arc<AtomicBool>,
+        /// How many looks after a flush find it still fading.
+        looks: usize,
+        /// Those left of the fade under way.
+        left: AtomicUsize,
+        cut_off: Arc<AtomicBool>,
+        written: Arc<Notify>,
+    }
+
+    impl Lingering {
+        /// To be told before the output is reopened or closed.
+        fn note_cut_off(&self) {
+            if self.left.load(Ordering::SeqCst) > 0 {
+                self.cut_off.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     impl OutputSink for Lingering {
@@ -2197,12 +2211,17 @@ mod tests {
             device: &DeviceId,
             requested: StreamSpec,
         ) -> Result<StreamSpec, SinkError> {
-            self.flushed = false;
+            self.note_cut_off();
+            self.left.store(0, Ordering::SeqCst);
             self.inner.configure(device, requested)
         }
 
         fn write(&mut self, interleaved: &[f32]) -> Result<usize, SinkError> {
-            self.inner.write(interleaved)
+            let frames = self.inner.write(interleaved)?;
+            if frames > 0 {
+                self.written.notify_one();
+            }
+            Ok(frames)
         }
 
         fn set_paused(&mut self, paused: bool) {
@@ -2210,7 +2229,7 @@ mod tests {
         }
 
         fn flush(&mut self) {
-            self.flushed = true;
+            self.left.store(self.looks, Ordering::SeqCst);
             self.inner.flush();
         }
 
@@ -2219,25 +2238,49 @@ mod tests {
         }
 
         fn is_drained(&self) -> bool {
-            (!self.flushed || self.over.load(Ordering::SeqCst)) && self.inner.is_drained()
+            let fading = self
+                .left
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                });
+            fading.is_err() && self.inner.is_drained()
         }
     }
 
-    /// A held engine playing "one" into a sink whose fade lasts until the flag is set.
-    async fn lingering() -> (Engine, FakeSinkObserver, Arc<AtomicBool>) {
+    impl Drop for Lingering {
+        fn drop(&mut self) {
+            self.note_cut_off();
+        }
+    }
+
+    /// A fade that is over by the engine's second look.
+    const ENDS: usize = 1;
+    /// A fade that outlasts any wait, as on a stalled output.
+    const STALLS: usize = usize::MAX;
+
+    /// A held engine playing "one", with audio in a sink whose fade lasts `looks`. The flag
+    /// says whether the sink was reopened or closed before a fade was over.
+    async fn lingering(looks: usize) -> (Engine, FakeSinkObserver, Arc<AtomicBool>) {
         let (inner, observer) = held_sink();
-        let over = Arc::new(AtomicBool::new(false));
+        let cut_off = Arc::new(AtomicBool::new(false));
+        let written = Arc::new(Notify::new());
         let sink = Lingering {
             inner,
-            flushed: false,
-            over: Arc::clone(&over),
+            looks,
+            left: AtomicUsize::new(0),
+            cut_off: Arc::clone(&cut_off),
+            written: Arc::clone(&written),
         };
         let (engine, _state, _events) = engine_fading(sink, FADE);
         engine
             .play(track("sine.flac", "one"))
             .await
             .expect("the fixture plays");
-        (engine, observer, over)
+        // `play` is answered before the first write, and an empty output has nothing to fade.
+        timeout(PATIENCE, written.notified())
+            .await
+            .expect("the engine writes");
+        (engine, observer, cut_off)
     }
 
     /// The longest the engine waits for an output to fall silent.
@@ -2257,31 +2300,27 @@ mod tests {
 
     #[tokio::test]
     async fn quitting_flushes_and_waits_for_the_fade_before_closing() {
-        let (engine, observer, over) = lingering().await;
+        let (engine, observer, cut_off) = lingering(ENDS).await;
 
-        let quitting = quit(engine);
-        // Proving that nothing happens needs a span of time in which it could have.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        quit(engine).join().expect("the engine drops");
+
         assert_eq!(flushes(&observer), 1);
-        assert!(!quitting.is_finished());
-
-        over.store(true, Ordering::SeqCst);
-        let took = quitting.join().expect("the engine drops");
-        assert!(took < DEADLINE, "{took:?}");
+        assert!(!cut_off.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn quitting_gives_up_on_a_stalled_output_at_the_deadline() {
-        let (engine, _observer, _over) = lingering().await;
+        let (engine, _observer, cut_off) = lingering(STALLS).await;
 
         let took = quit(engine).join().expect("the engine drops");
 
         assert!(took >= DEADLINE, "{took:?}");
+        assert!(cut_off.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn quitting_does_not_wait_for_a_lost_output() {
-        let (engine, observer, _over) = lingering().await;
+        let (engine, observer, _cut_off) = lingering(STALLS).await;
         observer.lose();
 
         let took = quit(engine).join().expect("the engine drops");
@@ -2291,24 +2330,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_skip_to_another_format_waits_for_the_fade_before_reopening() {
-        let (engine, observer, over) = lingering().await;
+        let (engine, observer, cut_off) = lingering(ENDS).await;
 
-        let skip = tokio::spawn({
-            let engine = engine.clone();
-            async move { engine.play(track("sine-48k.flac", "two")).await }
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        engine
+            .play(track("sine-48k.flac", "two"))
+            .await
+            .expect("the fixture plays");
+
         assert_eq!(flushes(&observer), 1);
-        assert_eq!(configures(&observer), [spec(44_100)]);
-
-        over.store(true, Ordering::SeqCst);
-        skip.await.expect("no panic").expect("the fixture plays");
         assert_eq!(configures(&observer), [spec(44_100), spec(48_000)]);
+        assert!(!cut_off.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn a_skip_to_another_format_gives_up_on_a_stalled_output_at_the_deadline() {
-        let (engine, observer, _over) = lingering().await;
+        let (engine, observer, cut_off) = lingering(STALLS).await;
         let started = Instant::now();
 
         engine
@@ -2318,11 +2354,12 @@ mod tests {
 
         assert!(started.elapsed() >= DEADLINE);
         assert_eq!(configures(&observer), [spec(44_100), spec(48_000)]);
+        assert!(cut_off.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn a_skip_within_a_format_does_not_wait() {
-        let (engine, observer, _over) = lingering().await;
+        let (engine, observer, _cut_off) = lingering(STALLS).await;
         let started = Instant::now();
 
         engine
