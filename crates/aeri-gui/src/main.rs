@@ -5,6 +5,7 @@ mod browse;
 mod commands;
 mod failure;
 mod file_drop;
+mod folders;
 mod keys;
 mod launch;
 mod load;
@@ -167,6 +168,7 @@ fn open_shell(ready: Ready, asked: Opened, urls: UnboundedReceiver<Vec<String>>,
     keys::handle(&models, cx);
     // Before the player is released on quit: the window saves what is still being typed.
     settings_window::install(&models, cx);
+    folders::install(&models, cx);
     menu::install(App::quit, cx);
     models.commands.release_on_quit(cx);
     // Quits as Quit does not: a signal waits for no report of a write of tags.

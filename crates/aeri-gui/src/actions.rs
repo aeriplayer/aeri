@@ -107,6 +107,10 @@ pub(crate) struct OpenSettings;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
 #[action(namespace = aeri)]
+pub(crate) struct AddFolder;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
+#[action(namespace = aeri)]
 pub(crate) struct EditLayout;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Action)]
@@ -143,6 +147,7 @@ const ACTIONS: &[(&str, Make)] = &[
     ("scan-replaygain", || Box::new(ScanReplayGain)),
     ("move-to-trash", || Box::new(MoveToTrash)),
     ("open-settings", || Box::new(OpenSettings)),
+    ("add-folder", || Box::new(AddFolder)),
     ("edit-layout", || Box::new(EditLayout)),
     ("quit", || Box::new(Quit)),
 ];

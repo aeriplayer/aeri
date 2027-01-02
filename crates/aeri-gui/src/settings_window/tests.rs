@@ -20,6 +20,7 @@ use crate::testing::{Rooted, bind_default_keys, click_id, opened, redraw};
 use crate::{menu, tokens};
 
 mod fallbacks;
+mod library;
 
 /// aeri's main window stood in for by an empty one, over a real player, with what the settings
 /// window needs installed as aeri installs it.
@@ -65,6 +66,7 @@ impl<'a> Aeri<'a> {
         let models = app.update(|cx| {
             let models = Models::new(player, cx);
             super::install(&models, cx);
+            crate::folders::install(&models, cx);
             menu::install(move |_| asked.set(true), cx);
             models.commands.release_on_quit(cx);
             models
@@ -413,8 +415,14 @@ fn the_menus_hold_the_same_items_for_the_system_and_the_row(app: &TestAppContext
     let system = app.update(|cx| cx.get_menus()).expect("set");
     let row = app.update(|cx| GlobalState::global(cx).app_menus().to_vec());
 
-    assert_eq!(names(&system), ["Settings…", "Quit aeri", "Edit layout"]);
-    assert_eq!(names(&row), ["Settings…", "Quit aeri", "Edit layout"]);
+    assert_eq!(
+        names(&system),
+        ["Add folder…", "Settings…", "Quit aeri", "Edit layout"]
+    );
+    assert_eq!(
+        names(&row),
+        ["Add folder…", "Settings…", "Quit aeri", "Edit layout"]
+    );
     drop(aeri);
 }
 

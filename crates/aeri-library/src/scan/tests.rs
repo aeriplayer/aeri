@@ -445,6 +445,32 @@ async fn a_new_folder_takes_the_place_of_those_inside_it_in_the_snapshot_and_of_
 }
 
 #[tokio::test]
+async fn a_new_folder_is_in_the_snapshot_before_a_file_of_it_is_read() {
+    let world = World::new();
+    world.put("no-tags.flac", "a.flac");
+    let music = fs_err::canonicalize(world.music()).expect("it exists");
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    crate::testing::on_read_under(&music, move || {
+        // Ends the wait when the sender is gone too, so a failed test does not hang.
+        let _ = released.lock().expect("no test panics under it").recv();
+    });
+    let mut snapshot = world.library.snapshot();
+
+    let scan = world.library.scan(music.clone());
+    let listed = async {
+        snapshot
+            .wait_for(|snapshot| snapshot.folders() == [music.clone()])
+            .await
+            .expect("the library runs");
+        drop(release);
+    };
+    let (report, ()) = tokio::join!(scan, listed);
+
+    assert_eq!(report.expect("scans").added, 1);
+}
+
+#[tokio::test]
 async fn a_root_whose_name_is_a_prefix_of_another_does_not_claim_its_files() {
     let world = World::new();
     world.put("no-tags.flac", "album/a.flac");

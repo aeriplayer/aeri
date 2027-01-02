@@ -327,7 +327,10 @@ fn scan(
         Ok(entered) => entered,
         Err(source) => return Some(Err(LibraryError::database(&canonical, source))),
     };
-    let published = store.published();
+    // A new folder shows from the start, for a frontend to show its scan at it.
+    if added && let Err(source) = store.publish() {
+        return Some(Err(LibraryError::database(&canonical, source)));
+    }
 
     let (sender, receiver) = sync_channel(IN_FLIGHT);
     let walker = canonical.clone();
@@ -401,7 +404,7 @@ fn scan(
     }
     // A folder that left the library has nothing to record.
     let folder = (!removed).then_some(folder.as_path());
-    if let Err(source) = settle(store, folder, added, published, outcome.as_ref()) {
+    if let Err(source) = settle(store, folder, outcome.as_ref()) {
         return Some(Err(LibraryError::database(&canonical, source)));
     }
     if let Some(Ok(done)) = &outcome {
@@ -414,8 +417,6 @@ fn scan(
 fn settle(
     store: &mut Store,
     folder: Option<&Path>,
-    added: bool,
-    published: u64,
     outcome: Option<&Result<ScanReport, LibraryError>>,
 ) -> rusqlite::Result<()> {
     // A stopped scan says nothing about whether the folder is there.
@@ -423,10 +424,6 @@ fn settle(
         && matches!(outcome, Some(Ok(report)) if !report.stopped)
     {
         store.set_absent(folder, false)?;
-    }
-    // A new root shows in the snapshot even when the scan found nothing to publish.
-    if added && store.published() == published {
-        store.publish()?;
     }
     Ok(())
 }

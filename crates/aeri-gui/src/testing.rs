@@ -592,12 +592,17 @@ pub(crate) fn rig_with_library(
         error: error.clone(),
     };
     let moved = app.update(|cx| cx.new(|cx| Moved::new(sources, cx)));
+    let folders = app.update(|cx| {
+        let (commands, library, error) = (commands.clone(), library.clone(), error.clone());
+        cx.new(|cx| crate::folders::Folders::new(commands, library, error, cx))
+    });
     let replay_gain = app.update(|cx| {
         cx.new(|_| crate::replay_gain::Scan::new(commands.clone(), jobs.clone(), error.clone()))
     });
     let models = Models {
         made: made.clone(),
         replay_gain,
+        folders,
         library: library.clone(),
         browse: browse.clone(),
         requests: requests.clone(),

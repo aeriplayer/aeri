@@ -112,7 +112,7 @@ fn not_written(source: &Source) -> String {
     }
 }
 
-fn no_dialog(failed: &dyn std::fmt::Display) -> String {
+pub(crate) fn no_dialog(failed: &dyn std::fmt::Display) -> String {
     format!("cannot open the file dialog: {failed:#}")
 }
 

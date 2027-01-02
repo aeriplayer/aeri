@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use crate::browse::Browse;
 use crate::commands::{Commands, LastError, Made};
+use crate::folders::Folders;
 use crate::moved::{Moved, Sources};
 use crate::replay_gain::Scan;
 
@@ -28,6 +29,8 @@ pub(crate) struct Models {
     pub(crate) library: Entity<Arc<Snapshot>>,
     /// The jobs that are running.
     pub(crate) jobs: Entity<Arc<[Job]>>,
+    /// The library's folders.
+    pub(crate) folders: Entity<Folders>,
     /// The tracks whose files may have moved.
     pub(crate) moved: Entity<Moved>,
     /// The loudness scan and its result.
@@ -120,8 +123,13 @@ impl Models {
             error: error.clone(),
         };
         let replay_gain = cx.new(|_| Scan::new(commands.clone(), jobs.clone(), error.clone()));
+        let folders = {
+            let (commands, library, error) = (commands.clone(), library.clone(), error.clone());
+            cx.new(|cx| Folders::new(commands, library, error, cx))
+        };
         Self {
             replay_gain,
+            folders,
             library,
             browse,
             requests: cx.new(|_| Requests::default()),

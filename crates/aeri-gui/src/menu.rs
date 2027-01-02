@@ -4,7 +4,7 @@ use gpui_kit::component::GlobalState;
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::{App, Entity, Menu, MenuItem};
 
-use crate::actions::{EditLayout, OpenSettings, Quit};
+use crate::actions::{AddFolder, EditLayout, OpenSettings, Quit};
 use crate::preview;
 
 /// Every menu, in the order they stand.
@@ -13,6 +13,7 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "aeri".into(),
             items: vec![
+                MenuItem::action("Add folder…", AddFolder),
                 MenuItem::action("Settings…", OpenSettings),
                 MenuItem::separator(),
                 MenuItem::action("Quit aeri", Quit),
