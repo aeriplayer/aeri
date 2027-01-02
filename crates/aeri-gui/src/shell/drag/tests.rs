@@ -29,7 +29,7 @@ fn a_point_is_by_the_edge_it_is_the_smallest_share_of_the_way_from() {
 }
 
 /// A row of two panes with comments, and a stack of one page beside them.
-const THREE: &str = r#"# mine
+pub(in crate::shell) const THREE: &str = r#"# mine
 [window]
 width = 900
 height = 600
@@ -54,13 +54,22 @@ fn edit_mode(open: &mut Open) {
     redraw(open.cx);
 }
 
+/// A point on the tabs of the stack of [`THREE`].
+pub(in crate::shell) fn on_tabs(open: &mut Open) -> Point<Pixels> {
+    bounds(open.cx, "bar root/2").center()
+}
+
 fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
     redraw(cx);
     cx.debug_bounds(id).expect("drawn")
 }
 
 /// A point near the `side` edge of the element `id`.
-fn edge(cx: &mut VisualTestContext, id: &'static str, side: Side) -> Point<Pixels> {
+pub(in crate::shell) fn edge(
+    cx: &mut VisualTestContext,
+    id: &'static str,
+    side: Side,
+) -> Point<Pixels> {
     let bounds = bounds(cx, id);
     let (center, inset) = (bounds.center(), px(8.0));
     match side {
@@ -91,14 +100,14 @@ fn hold(cx: &mut VisualTestContext, id: &'static str) -> Point<Pixels> {
     bounds(cx, id).center()
 }
 
-fn move_to(open: &mut Open, from: &'static str, to: Point<Pixels>) {
+pub(in crate::shell) fn move_to(open: &mut Open, from: &'static str, to: Point<Pixels>) {
     let from = hold(open.cx, from);
     drag(open.cx, from, to);
     redraw(open.cx);
 }
 
 /// What the file says of each widget, in its order: the format it shows.
-fn formats(open: &Open) -> Vec<String> {
+pub(in crate::shell) fn formats(open: &Open) -> Vec<String> {
     fn held(node: &toml::Value, formats: &mut Vec<String>) {
         if let Some(format) = node
             .get("settings")
