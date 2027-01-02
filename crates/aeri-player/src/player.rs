@@ -196,7 +196,13 @@ impl Player {
             settings::load(settings)?,
             (open_for_tests, |events| {
                 let open = Box::new(aeri_engine::fake_open);
-                Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
+                Engine::spawn_with(
+                    Box::new(sink),
+                    aeri_engine::DeviceWatch::fake(),
+                    Duration::ZERO,
+                    events,
+                    open,
+                )
             }),
             Analyzer::with_opener(Arc::new(aeri_engine::fake_open)),
             seed,
@@ -224,7 +230,13 @@ impl Player {
             settings::load(&settings_beside(database)?)?,
             (open_for_tests, |events| {
                 let open = Box::new(move |source: &aeri_core::Source| for_engine(source));
-                Engine::spawn_with(Box::new(sink), Duration::ZERO, events, open)
+                Engine::spawn_with(
+                    Box::new(sink),
+                    aeri_engine::DeviceWatch::fake(),
+                    Duration::ZERO,
+                    events,
+                    open,
+                )
             }),
             Analyzer::with_opener(open),
             seed,

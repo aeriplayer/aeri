@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use aeri_core::{FieldName, PlaybackOrder, Source, Tags};
-use aeri_engine::{FakeSink, FakeSinkObserver};
+use aeri_engine::{DeviceWatch, FakeSink, FakeSinkObserver};
 
 use super::*;
 use crate::ids::{EntryId, PlaylistId};
@@ -69,6 +69,7 @@ fn harness_of(tracks: Vec<Arc<Track>>) -> Harness {
     let inbox_for_search = inbox.clone();
     let engine = Engine::spawn_with(
         Box::new(sink),
+        DeviceWatch::fake(),
         Duration::ZERO,
         inbox,
         Box::new(aeri_engine::fake_open),

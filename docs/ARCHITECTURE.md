@@ -9,7 +9,7 @@ aeri-core       playback and track types, tag names, text folding, planned file 
 aeri-script     formats and queries over a track; no I/O (the language: SCRIPTING.md)
 aeri-layout     the layout and keys files, parsed without a toolkit
 aeri-analysis   ReplayGain loudness and peak by ebur128, on threads of its own; writes nothing
-aeri-audio      OutputSink, CoreAudioSink, PipeWireSink, the real-time bridge, FakeSink
+aeri-audio      OutputSink, CoreAudioSink, PipeWireSink, the watch of the output devices, the real-time bridge, FakeSink
 aeri-decode     Decoder over symphonia: FLAC and MP3
 aeri-dsp        DspNode, the chain, the registry
 aeri-engine     the engine actor: decode, DSP, sink; a current track and a next slot
@@ -38,6 +38,7 @@ flowchart TD
     engine["engine thread<br/>decode → DSP → sink.write"]
     library["library threads<br/>SQLite writer · scanner · one reader per add, with its pool · watcher · cover reader · apply · convert · health · daily copy"]
     callback["audio callback, real-time<br/>reads the ring and the atomics, nothing else"]
+    devices["device watch<br/>CoreAudio's notices, or a thread of its own on PipeWire"]
     frontend -->|"commands: mpsc + oneshot reply"| player
     frontend -->|"setting changes and reloads: oneshot reply"| settings
     listener -->|"commands, as a frontend's"| player
@@ -49,6 +50,7 @@ flowchart TD
     frontend -->|"paths to read: oneshot reply"| paths
     frontend -->|"loudness scan: oneshot reply"| analysis
     engine -->|"rtrb ring + atomics"| callback
+    devices -.->|"connected devices: watch"| engine
     engine -.->|events| player
     library -.->|events| player
     analysis -.->|events| player
@@ -69,7 +71,7 @@ Each holds everywhere. Changing one is the owner's decision, made in the pull re
 5. **Frontends reach the application through one concrete `Player` handle.** It is a struct, not a trait: tests use the real `Player` over `FakeSink`. Platform integrations (MPRIS, Now Playing) are frontends too. *One seam to keep stable, and no mock to drift.*
 6. **Extension points are traits with a compiled-in registry** of stable string ids: `Decoder`, `OutputSink`, `DspNode`, `Widget`. Saved configuration names implementations by id, never by Rust type. No plugin ABI and no runtime loading. *The compiler checks every extension, and saved files survive refactors.*
 7. **The engine knows two tracks**, the one playing and an optional next. Playlists, the queue, order and history live in `aeri-player`, the slot's only caller. Gapless holds across transitions that keep sample rate and channel layout, unless the user has turned crossfade on, and then still between consecutive tracks of an album; a format change reopens the output. *Order logic stays pure and testable without audio.*
-8. **Audio is interleaved `f32` from decoder to sink**, in blocks of at most 1024 frames through the DSP chain. Each device is asked for the source rate and never taken exclusively; where it declines, the platform converts and aeri logs the rate it got. Bit-perfect output is claimed only when the rates match. *Other applications keep their audio, and no claim outruns what was checked.*
+8. **Audio is interleaved `f32` from decoder to sink**, in blocks of at most 1024 frames through the DSP chain. Each output is opened on a device the engine names: a sink never picks one (`OutputSink::configure`). Each device is asked for the source rate and never taken exclusively; where it declines, the platform converts and aeri logs the rate it got. Bit-perfect output is claimed only when the rates match. *Other applications keep their audio, and no claim outruns what was checked.*
 9. **Decoding is pure Rust.** symphonia, FLAC and MP3; a format is added when someone needs it, with fixtures and a fuzz run. No C codec. A conversion the user asks for may run a program they configured, as a process of its own, on the user's file. aeri links no codec in C, and checks what the program wrote with its own readers (`aeri-player`'s `tests/convert.rs`). *No C parser in aeri's process handles untrusted files.*
 10. **The library persists in SQLite and is queried in memory.** One connection on one writer thread owns every write; every track is loaded into an immutable snapshot published on a `watch` channel, and filters, sorts and searches are scripts over it. A track is its path. A vanished file is marked missing, never deleted; when its file is found at another path, the track moves there and takes in any track that path had. *SQLite serializes writes anyway, and memory is faster than any index for one person's library.*
 11. **A tag field has one canonical name** (upper-case ASCII, such as `ALBUMARTIST`) and one or more values in file order. The database also keeps each value's key as the file spelled it, so the mapping can change without reading a file again. *Scripts see one name per concept; nothing in the file is lost.*

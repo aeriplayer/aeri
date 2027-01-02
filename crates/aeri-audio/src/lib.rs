@@ -9,6 +9,7 @@
 mod bridge;
 #[cfg(target_os = "macos")]
 mod coreaudio;
+mod devices;
 #[cfg(any(test, feature = "test-util"))]
 mod fake;
 #[cfg(test)]
@@ -23,6 +24,8 @@ pub use bridge::FadeLength;
 pub use coreaudio::CoreAudioSink;
 #[cfg(target_os = "linux")]
 pub use pipewire::PipeWireSink;
+
+pub use devices::{Device, DeviceId, DeviceWatch, Devices, WatchError};
 
 #[cfg(any(test, feature = "test-util"))]
 pub use fake::{FakeSink, FakeSinkObserver, SinkCall};

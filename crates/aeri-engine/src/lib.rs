@@ -35,7 +35,7 @@ pub use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
 #[cfg(feature = "test-util")]
 pub use aeri_decode::{FakeDecoder, fake_open, open as open_file};
 
-pub use aeri_audio::FadeLength;
+pub use aeri_audio::{DeviceWatch, FadeLength};
 
 pub use crate::error::EngineError;
 pub use crate::event::EngineEvent;
@@ -98,7 +98,9 @@ impl Drop for Inner {
 }
 
 impl Engine {
-    /// Starts the playback thread, which takes ownership of `sink`. `fade` is how long `sink`
+    /// Starts the playback thread, which takes ownership of `sink`. Each output it opens is on
+    /// the system default of `devices` at that moment; with none there, opening fails with
+    /// [`SinkError::NoDevice`](aeri_audio::SinkError::NoDevice). `fade` is how long `sink`
     /// takes to fade out a pause or a flush, so give a device sink a clone of it, which
     /// [`set_fade`](Self::set_fade) then changes for both. It is also how long the engine fades
     /// in after a seek and on a start part-way. After a pause the thread works on for that long,
@@ -114,13 +116,14 @@ impl Engine {
     /// [`EngineError::Spawn`] if the operating system refuses a new thread.
     pub fn spawn<E>(
         sink: Box<dyn OutputSink>,
+        devices: DeviceWatch,
         fade: FadeLength,
         events: mpsc::UnboundedSender<E>,
     ) -> Result<Self, EngineError>
     where
         E: From<EngineEvent> + Send + 'static,
     {
-        Self::start(sink, fade, events, Box::new(aeri_decode::open))
+        Self::start(sink, devices, fade, events, Box::new(aeri_decode::open))
     }
 
     /// As [`spawn`](Self::spawn), opening tracks with `open`: for tests that need no audio files.
@@ -131,6 +134,7 @@ impl Engine {
     #[cfg(feature = "test-util")]
     pub fn spawn_with<E>(
         sink: Box<dyn OutputSink>,
+        devices: DeviceWatch,
         fade: Duration,
         events: mpsc::UnboundedSender<E>,
         open: Opener,
@@ -138,11 +142,12 @@ impl Engine {
     where
         E: From<EngineEvent> + Send + 'static,
     {
-        Self::start(sink, FadeLength::new(fade), events, open)
+        Self::start(sink, devices, FadeLength::new(fade), events, open)
     }
 
     fn start<E>(
         sink: Box<dyn OutputSink>,
+        devices: DeviceWatch,
         fade: FadeLength,
         events: mpsc::UnboundedSender<E>,
         open: Opener,
@@ -160,7 +165,11 @@ impl Engine {
         let thread = thread::Builder::new()
             .name("aeri-playback".into())
             .spawn(move || {
-                let output = Output { sink, fade };
+                let output = Output {
+                    sink,
+                    devices,
+                    fade,
+                };
                 Playback::new(output, receiver, publisher, emit, guard::opener(open)).run();
             })
             .map_err(EngineError::Spawn)?;
@@ -173,13 +182,13 @@ impl Engine {
         })
     }
 
-    /// Starts the playback thread on this platform's default output device, fading over `fade`
+    /// Starts the playback thread on this platform's output devices, fading over `fade`
     /// as for [`spawn`](Self::spawn).
     ///
     /// # Errors
     ///
-    /// [`EngineError::Spawn`] as for [`spawn`](Self::spawn). On platforms without a device
-    /// sink, [`EngineError::Output`].
+    /// [`EngineError::Spawn`] as for [`spawn`](Self::spawn), and [`EngineError::Devices`] if the
+    /// devices cannot be watched. On platforms without a device sink, [`EngineError::Output`].
     pub fn with_default_output<E>(
         fade: Duration,
         events: mpsc::UnboundedSender<E>,
@@ -191,13 +200,13 @@ impl Engine {
         {
             let fade = FadeLength::new(fade);
             let sink = aeri_audio::CoreAudioSink::new(fade.clone());
-            Self::spawn(Box::new(sink), fade, events)
+            Self::spawn(Box::new(sink), DeviceWatch::system()?, fade, events)
         }
         #[cfg(target_os = "linux")]
         {
             let fade = FadeLength::new(fade);
             let sink = aeri_audio::PipeWireSink::new(fade.clone());
-            Self::spawn(Box::new(sink), fade, events)
+            Self::spawn(Box::new(sink), DeviceWatch::system()?, fade, events)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
