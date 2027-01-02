@@ -212,7 +212,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     env:
-      MUTANTS_BASE: origin/${{ github.base_ref }}
+      MUTANTS_BASE: 7af4c96fe04a03f992a792cb78714e7ad5010edf # TEMPORARY: a 213-mutant diff
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
