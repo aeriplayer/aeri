@@ -465,3 +465,20 @@ fn dropping_the_library_stops_the_watcher_even_while_it_has_something_to_rescan(
         .expect("the drop returns once the watcher has stopped");
     dropper.join().expect("the dropper finishes");
 }
+
+#[tokio::test]
+async fn watching_a_root_anew_keeps_the_rescan_that_is_due() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let root = fs_err::canonicalize(directory.path()).expect("it resolves");
+    let (jobs, mut sent) = unbounded_channel();
+    // Long enough that the change is heard, and the root watched anew, before it is due.
+    let mut watcher = Watcher::start(jobs, Duration::from_secs(2));
+    watcher.add(&root);
+    fs_err::write(root.join("a.flac"), "new").expect("written");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    watcher.refresh(&root);
+
+    let job = timeout(PATIENCE, sent.recv()).await.expect("it is due");
+    assert!(matches!(job, Some(Job::Scan { .. })), "{job:?}");
+}

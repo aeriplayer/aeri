@@ -61,7 +61,8 @@ pub enum LibraryError {
     /// tracks: its disk may not be mounted.
     #[error(
         "{} is not there: it does not exist or is empty, so no track was marked missing; connect \
-         its disk and scan again, or, if you emptied it on purpose, remove it from the library",
+         its disk or put its files back, then scan again, or, if you emptied a library folder on \
+         purpose, remove it from the library",
         path.display()
     )]
     NotThere {

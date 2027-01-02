@@ -23,6 +23,8 @@
 //!   name of a folder on the way, starts with a dot, because macOS writes `._name.flac` companions with no audio on
 //!   exFAT and network volumes.
 //! - A walk that could not list a directory marks nothing missing, since its files would look gone.
+//! - A library folder that is gone, or empty with rows under it, is not there, as when its disk
+//!   is not mounted: the scan fails before it writes anything but that.
 //! - A scan with nothing to do writes nothing.
 //! - A scan that got through the whole tree also reconnects the tracks whose files have moved, as
 //!   [`matching`] says which those are.

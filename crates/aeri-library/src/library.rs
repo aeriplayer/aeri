@@ -419,6 +419,12 @@ impl Library {
     /// those inside it, and the library follows changes under it. One inside a library folder
     /// is scanned as that part of it, adds no folder, and marks nothing missing outside itself.
     ///
+    /// A library folder that does not exist, or is empty though the library knows tracks under it,
+    /// is not there, as when its disk is not mounted. Its scan, or one of a directory in it,
+    /// fails, marks nothing missing, and has the snapshot say so
+    /// ([`Snapshot::is_absent`]) until a scan that is not stopped finds it. A directory in no
+    /// library folder that is gone or empty, with tracks the library knows under it, is not added.
+    ///
     /// The library goes on with everything else while it runs: an [`edit`](Self::edit) is stored,
     /// a track is reconnected and a write reports without waiting for the scan. Another scan
     /// waits for it. A result the scan has for a file whose row
@@ -436,7 +442,8 @@ impl Library {
     ///
     /// # Errors
     ///
-    /// [`LibraryError::Root`] when `root` is not a directory that can be resolved,
+    /// [`LibraryError::NotThere`] as above, [`LibraryError::Root`] when `root` is otherwise not a
+    /// directory that can be resolved,
     /// [`LibraryError::Database`] when SQLite fails, and [`LibraryError::Stopped`] when the
     /// library shuts down first. A file that cannot be read is counted in the report, not an error.
     pub async fn scan(&self, root: PathBuf) -> Result<ScanReport, LibraryError> {

@@ -120,7 +120,13 @@ impl Watcher {
     /// Watches `root` anew: a watch holds on to the directory it was given, not to what is at
     /// its path since a disk was mounted there, taken away or put back.
     pub(crate) fn refresh(&mut self, root: &Path) {
-        self.remove(root);
+        // Only the watch itself: the thread keeps the root, and a rescan of it that is due.
+        if let Some(active) = &mut self.active
+            && active.watched.remove(root)
+            && let Err(error) = active.notify.unwatch(root)
+        {
+            tracing::debug!(%error, root = %root.display(), "there was no watch on this root");
+        }
         self.add(root);
     }
 
