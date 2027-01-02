@@ -197,6 +197,11 @@ pub(crate) fn reorder(playlist: PlaylistId, order: &[EntryId]) -> Edit {
     }
 }
 
+/// The file being played, which the library holds whether or not an entry still names it.
+pub(crate) fn playing(path: Option<&Path>) -> Edit {
+    Edit::SetPlaying(path.map(Path::to_owned))
+}
+
 pub(crate) fn queue(queue: &[Queued]) -> Edit {
     Edit::SetQueue(
         queue

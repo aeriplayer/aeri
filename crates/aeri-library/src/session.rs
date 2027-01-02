@@ -87,6 +87,10 @@ pub enum Edit {
     SetQueue(Vec<StoredItem<PathBuf>>),
     /// The rest of the player's state.
     SetState(State<PathBuf>),
+    /// The file of the track being played, or `None` when nothing plays. It is held for as
+    /// long as that lasts, whether or not an entry or a place still names it. Nothing of it is
+    /// stored: a restart plays nothing.
+    SetPlaying(Option<PathBuf>),
     /// One play of the track at a path. The snapshot that has it is published.
     AddPlay {
         /// The track's path.
@@ -105,7 +109,8 @@ impl Edit {
             | Self::Remove { .. }
             | Self::SetQuery { .. }
             | Self::SetQueue(_)
-            | Self::SetState(_) => true,
+            | Self::SetState(_)
+            | Self::SetPlaying(_) => true,
             Self::CreatePlaylist { .. }
             | Self::RenamePlaylist { .. }
             | Self::MovePlaylistBefore { .. }
@@ -117,8 +122,8 @@ impl Edit {
 }
 
 /// The rows of the tracks that are held, each of which is in the library wherever its file is:
-/// by an ordinary playlist, by the queue, or as what is playing. An autoplaylist does not hold
-/// its entries.
+/// by an ordinary playlist, by the queue, or as what a restart resumes. An autoplaylist does not
+/// hold its entries. [`Store`] adds what is playing now, which the database does not have.
 pub(crate) fn held(connection: &Connection) -> rusqlite::Result<HashSet<i64>> {
     connection
         .prepare(
@@ -303,6 +308,13 @@ pub(crate) fn apply(store: &mut Store, edit: &Edit) -> rusqlite::Result<Option<i
             }
         }
         Edit::SetState(state) => set_state(&transaction, &store.moves, state)?,
+        Edit::SetPlaying(path) => {
+            let path = path.as_deref().map(|path| {
+                reconnect::moved_to(&transaction, &store.moves, path)
+                    .map(|to| to.unwrap_or(path).to_owned())
+            });
+            store.playing = path.transpose()?;
+        }
         Edit::AddPlay { path, began } => {
             let path = reconnect::moved_to(&transaction, &store.moves, path)?.unwrap_or(path);
             let track = track_row(&transaction, path)?;

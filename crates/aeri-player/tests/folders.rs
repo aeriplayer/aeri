@@ -418,6 +418,112 @@ mod tests {
         assert_eq!(world.tracks(), [file, other]);
     }
 
+    /// An outside file playing from the only entry of a playlist, which is then taken away by
+    /// removing the entry or by deleting the playlist.
+    async fn playing_with_no_entry(world: &World, delete_the_playlist: bool) -> PathBuf {
+        world.scan("").await;
+        // The fake decoder that plays it knows the file by its name.
+        let file = world.outside("sine.flac");
+        let (list, entries) = world.playlist("mine", &[&file]).await;
+        world
+            .player
+            .play_entry(list, entries[0])
+            .await
+            .expect("plays");
+        if delete_the_playlist {
+            world.player.delete_playlist(list).await.expect("deleted");
+        } else {
+            world.player.remove(list, entries).await.expect("removed");
+        }
+        file
+    }
+
+    #[tokio::test]
+    async fn the_playing_track_stays_when_its_last_entry_is_removed() {
+        let world = World::new();
+        let file = playing_with_no_entry(&world, false).await;
+        // A later change, published after those of the removal.
+        let other = world.put("b.flac");
+        world.scan("").await;
+
+        assert_eq!(world.tracks(), [file.clone(), other]);
+        assert!(world.can_be_tagged(&file));
+    }
+
+    #[tokio::test]
+    async fn the_playing_track_stays_when_its_playlist_is_deleted_until_playback_stops() {
+        let world = World::new();
+        let file = playing_with_no_entry(&world, true).await;
+        let other = world.put("b.flac");
+        world.scan("").await;
+        assert_eq!(world.tracks(), [file, other.clone()]);
+
+        world.player.stop().await.expect("stops");
+
+        world.until_tracks(&[&other]).await;
+    }
+
+    #[tokio::test]
+    async fn the_playing_track_with_no_entry_leaves_once_another_is_current() {
+        let world = World::new();
+        playing_with_no_entry(&world, false).await;
+        let other = world.put("sine.flac");
+        world.scan("").await;
+        let (list, entries) = world.playlist("next", &[&other]).await;
+
+        world
+            .player
+            .play_entry(list, entries[0])
+            .await
+            .expect("plays");
+
+        world.until_tracks(&[&other]).await;
+    }
+
+    #[tokio::test]
+    async fn the_playing_track_with_no_entry_stays_when_its_file_is_moved() {
+        let world = World::new();
+        let file = playing_with_no_entry(&world, false).await;
+        let snapshot = world.player.library().borrow().clone();
+        let format = Format::parse("{filename}", &world.player.fallbacks()).expect("a format");
+        let folder = world.directory.path().join("elsewhere");
+        let to = FileAction::Move {
+            to: Some(folder.clone()),
+        };
+        let plan = world
+            .player
+            .plan_files(snapshot, vec![file], to, format)
+            .await
+            .expect("planned");
+
+        let report = world
+            .player
+            .apply(Arc::new(plan.changes))
+            .await
+            .expect("moved");
+
+        assert!(report.failed.is_none(), "{report:?}");
+        let moved = fs_err::canonicalize(folder)
+            .expect("made")
+            .join("sine.flac");
+        // An edit of a playlist, after which what is held is worked out again.
+        let other = world.put("b.flac");
+        world.scan("").await;
+        world.playlist("other", &[&other]).await;
+        assert_eq!(world.tracks(), [moved, other]);
+    }
+
+    #[tokio::test]
+    async fn what_a_restart_resumes_does_not_hold_a_track_whose_entry_was_removed() {
+        let world = World::new();
+        playing_with_no_entry(&world, false).await;
+
+        let world = world.reopened();
+
+        assert_eq!(world.tracks(), Vec::<PathBuf>::new());
+        assert!(world.player.subscribe().borrow().resume.is_none());
+    }
+
     /// A scan of `below`, held while it reads its second file.
     fn hold_reads(under: &Path) -> (Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (reached, at_second) = channel();
