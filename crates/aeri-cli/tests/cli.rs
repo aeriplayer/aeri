@@ -1664,7 +1664,9 @@ mod tests {
         let output = aeri(&["scan", "--help"]);
 
         assert!(output.status.success());
+        // As one line: where it wraps depends on the terminal's width.
         let help = String::from_utf8_lossy(&output.stdout);
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(help.contains("every library folder"), "{help}");
         assert!(help.contains("not there"), "{help}");
     }
