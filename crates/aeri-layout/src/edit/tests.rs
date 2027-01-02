@@ -3,7 +3,10 @@ use std::num::NonZeroU32;
 use proptest::prelude::*;
 use toml::Table;
 
-use super::{Edit, Side, add_tab, removable, remove, rename_tab, replace, resize, split, widget};
+use super::{
+    Edit, Onto, Side, add_tab, move_widget, removable, remove, rename_tab, replace, resize, split,
+    widget,
+};
 use crate::Layout;
 use crate::tree::{Node, Split};
 
@@ -239,6 +242,7 @@ fn undoing_swaps_what_went_and_what_came() {
     let edit = Edit {
         gone: Some(vec![0]),
         fresh: Some(vec![1]),
+        moved: None,
         reveal: Some((vec![], 1)),
     };
 
@@ -247,6 +251,7 @@ fn undoing_swaps_what_went_and_what_came() {
         Edit {
             gone: Some(vec![1]),
             fresh: Some(vec![0]),
+            moved: None,
             reveal: None,
         }
     );
@@ -345,17 +350,24 @@ enum Operation {
     AddTab,
     Rename,
     Remove,
+    /// To the node that the index picks: beside it on that side, or else into it as a page.
+    Move(Option<Side>, prop::sample::Index),
+}
+
+fn side() -> impl Strategy<Value = Side> {
+    prop_oneof![
+        Just(Side::Left),
+        Just(Side::Right),
+        Just(Side::Above),
+        Just(Side::Below)
+    ]
 }
 
 fn operation() -> impl Strategy<Value = Operation> {
     prop_oneof![
-        prop_oneof![
-            Just(Side::Left),
-            Just(Side::Right),
-            Just(Side::Above),
-            Just(Side::Below)
-        ]
-        .prop_map(Operation::Split),
+        side().prop_map(Operation::Split),
+        (prop::option::of(side()), any::<prop::sample::Index>())
+            .prop_map(|(side, to)| Operation::Move(side, to)),
         Just(Operation::Replace),
         Just(Operation::AddTab),
         Just(Operation::Rename),
@@ -390,6 +402,10 @@ proptest! {
                     Edit::default()
                 }
                 Operation::Remove => remove(&mut file, &place),
+                Operation::Move(side, to) => {
+                    let onto = side.map_or(Onto::Stack { name: "moved" }, Onto::Beside);
+                    move_widget(&mut file, &place, to.get(&all), onto)
+                }
             };
             let after = read(&file).root;
 
@@ -399,6 +415,10 @@ proptest! {
             let came = edit.fresh.as_deref().map(|fresh| numbers(node_at(&after, fresh)));
             if let Some(came) = &came {
                 prop_assert_eq!(came, &vec![next]);
+            }
+            if let Some((was, is)) = &edit.moved {
+                prop_assert_eq!(numbers(node_at(&before, was)), numbers(node_at(&after, is)));
+                prop_assert!(matches!(node_at(&after, is), Node::Widget(_)));
             }
             let mut expected = numbers(&before);
             expected.retain(|n| !went.contains(n));
@@ -453,4 +473,140 @@ fn a_node_that_does_not_say_as_much_of_each_child_as_it_has_is_left_alone() {
 
         assert_eq!(file, before, "{root}");
     }
+}
+
+/// A row of widget 0, and a stack of widget 1 and of a column of widgets 2 and 3.
+fn nested() -> Table {
+    toml::from_str(
+        "[root]\nkind = 'split'\naxis = 'row'\nsizes = [2, 2]\nchildren = [
+    { kind = 'widget', widget = 'w', settings = { n = 0 } },
+    { kind = 'tabs', titles = ['One', 'Two'], children = [
+        { kind = 'widget', widget = 'w', settings = { n = 1 } },
+        { kind = 'split', axis = 'column', sizes = [1, 1], children = [
+            { kind = 'widget', widget = 'w', settings = { n = 2 } },
+            { kind = 'widget', widget = 'w', settings = { n = 3 } },
+        ] },
+    ] },
+]",
+    )
+    .expect("TOML")
+}
+
+/// What moving did, as the places of the widget before and after.
+fn moved(from: &[usize], to: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    (from.to_vec(), to.to_vec())
+}
+
+#[test]
+fn a_widget_moved_along_its_split_keeps_the_split_and_halves_its_new_neighbors_room() {
+    let mut file = row("[4, 2]");
+
+    let edit = move_widget(&mut file, &[1], &[0], Onto::Beside(Side::Left));
+
+    assert_eq!(shape(&read(&file).root), "r[2 1, 2 0]");
+    assert_eq!(edit.moved, Some(moved(&[1], &[0])));
+}
+
+#[test]
+fn a_widget_moved_across_its_split_of_two_takes_the_splits_place() {
+    let mut file = row("[1, 3]");
+
+    let edit = move_widget(&mut file, &[0], &[1], Onto::Beside(Side::Below));
+
+    assert_eq!(shape(&read(&file).root), "c[1 1, 1 0]");
+    assert_eq!(edit.moved, Some(moved(&[0], &[1])));
+}
+
+#[test]
+fn a_widget_moved_out_of_a_split_lifts_what_stays_there() {
+    let mut file = nested();
+
+    let edit = move_widget(&mut file, &[1, 1, 0], &[0], Onto::Beside(Side::Right));
+
+    assert_eq!(shape(&read(&file).root), "r[1 0, 1 2, 2 t[One 1, Two 3]]");
+    assert_eq!(edit.moved, Some(moved(&[1, 1, 0], &[1])));
+}
+
+#[test]
+fn a_widget_moved_to_before_the_split_it_was_in_is_found_there() {
+    let mut file = nested();
+
+    let edit = move_widget(&mut file, &[0], &[1, 1, 1], Onto::Beside(Side::Above));
+
+    assert_eq!(shape(&read(&file).root), "t[One 1, Two c[2 2, 1 0, 1 3]]");
+    assert_eq!(edit.moved, Some(moved(&[0], &[1, 1])));
+}
+
+#[test]
+fn a_widget_moved_into_a_stack_is_its_last_page_and_is_shown() {
+    let mut file = nested();
+
+    let edit = move_widget(&mut file, &[0], &[1], Onto::Stack { name: "Zero" });
+
+    assert_eq!(
+        shape(&read(&file).root),
+        "t[One 1, Two c[1 2, 1 3], Zero 0]"
+    );
+    assert_eq!(edit.moved, Some(moved(&[0], &[2])));
+    assert_eq!(edit.reveal, Some((Vec::new(), 2)));
+}
+
+#[test]
+fn a_page_moved_to_another_stack_takes_its_title_along() {
+    let mut file = nested();
+    add_tab(&mut file, &[0], new_widget(4), "Zero", "Four");
+
+    let edit = move_widget(&mut file, &[1, 0], &[0], Onto::Stack { name: "unused" });
+
+    assert_eq!(
+        shape(&read(&file).root),
+        "r[2 t[Zero 0, Four 4, One 1], 2 t[Two c[1 2, 1 3]]]"
+    );
+    assert_eq!(edit.reveal, Some((vec![0], 2)));
+}
+
+#[test]
+fn a_widget_deeper_in_a_page_can_become_a_page_of_the_stack() {
+    let mut file = nested();
+
+    let edit = move_widget(&mut file, &[1, 1, 1], &[1], Onto::Stack { name: "Three" });
+
+    assert_eq!(
+        shape(&read(&file).root),
+        "r[2 0, 2 t[One 1, Two 2, Three 3]]"
+    );
+    assert_eq!(edit.moved, Some(moved(&[1, 1, 1], &[1, 2])));
+}
+
+#[test]
+fn a_move_that_would_change_nothing_or_cannot_be_made_changes_nothing() {
+    for (from, to, onto) in [
+        // Beside itself.
+        (&[0][..], &[0][..], Onto::Beside(Side::Right)),
+        // Into the stack whose page it is.
+        (&[1, 0], &[1], Onto::Stack { name: "x" }),
+        // What is no widget does not move, and nothing goes beside it.
+        (&[1], &[0], Onto::Beside(Side::Left)),
+        (&[0], &[1], Onto::Beside(Side::Left)),
+        // Only a stack takes a page.
+        (&[0], &[1, 0], Onto::Stack { name: "x" }),
+        // Nothing is there.
+        (&[5], &[0], Onto::Beside(Side::Left)),
+        (&[0], &[5], Onto::Beside(Side::Left)),
+    ] {
+        let mut file = nested();
+
+        let edit = move_widget(&mut file, from, to, onto);
+
+        assert_eq!((edit, file), (Edit::default(), nested()), "{from:?} {to:?}");
+    }
+}
+
+#[test]
+fn undoing_a_move_moves_the_widget_back() {
+    let mut file = nested();
+
+    let edit = move_widget(&mut file, &[0], &[1], Onto::Stack { name: "x" });
+
+    assert_eq!(edit.undone().moved, Some(moved(&[2], &[0])));
 }

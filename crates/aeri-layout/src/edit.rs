@@ -17,6 +17,8 @@ pub struct Edit {
     pub gone: Option<Vec<usize>>,
     /// The place, in the layout as it is now, of what is new.
     pub fresh: Option<Vec<usize>>,
+    /// The widget that moved: its place in the layout as it was, and as it is now.
+    pub moved: Option<(Vec<usize>, Vec<usize>)>,
     /// The tab stack that has a page to show, by its place, and that page.
     pub reveal: Option<(Vec<usize>, usize)>,
 }
@@ -28,6 +30,7 @@ impl Edit {
         Self {
             gone: self.fresh,
             fresh: self.gone,
+            moved: self.moved.map(|(was, is)| (is, was)),
             reveal: None,
         }
     }
@@ -61,6 +64,19 @@ impl Side {
             Self::Right | Self::Below => 1,
         }
     }
+}
+
+/// Where a widget that is moved goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Onto<'a> {
+    /// Beside a widget, on that side of it.
+    Beside(Side),
+    /// Into a tab stack, as its last page. The page is called what the widget's own page was, or
+    /// else `name`.
+    Stack {
+        /// What the page is called when the widget was none.
+        name: &'a str,
+    },
 }
 
 const fn axis_name(axis: Axis) -> &'static str {
@@ -221,7 +237,7 @@ pub fn replace(file: &mut Table, place: &[usize], new: Table) -> Edit {
             Edit {
                 gone: Some(place.to_vec()),
                 fresh: Some(place.to_vec()),
-                reveal: None,
+                ..Edit::default()
             }
         }
         _ => Edit::default(),
@@ -252,9 +268,9 @@ pub fn add_tab(file: &mut Table, place: &[usize], new: Table, first: &str, title
         1
     };
     Edit {
-        gone: None,
         fresh: Some([place, &[page]].concat()),
         reveal: Some((place.to_vec(), page)),
+        ..Edit::default()
     }
 }
 
@@ -277,14 +293,9 @@ pub fn removable(file: &Table, place: &[usize]) -> bool {
         .is_some_and(|(node, root)| widgets(node) < widgets(root))
 }
 
-/// Removes the node at `place`. A split left with one pane becomes that pane, and a split or a
-/// tab stack left with none goes. The last widget is not removed.
-pub fn remove(file: &mut Table, place: &[usize]) -> Edit {
-    if !removable(file, place) {
-        return Edit::default();
-    }
+/// The place of what goes when the node at `place` does: what holds nothing else goes with it.
+fn going<'a>(file: &Table, place: &'a [usize]) -> &'a [usize] {
     let mut gone = place;
-    // What holds nothing else goes with it.
     while let Some((_, parent)) = gone.split_last() {
         if node(file, parent).is_some_and(|parent| children(parent).len() == 1) {
             gone = parent;
@@ -292,6 +303,16 @@ pub fn remove(file: &mut Table, place: &[usize]) -> Edit {
             break;
         }
     }
+    gone
+}
+
+/// Removes the node at `place`. A split left with one pane becomes that pane, and a split or a
+/// tab stack left with none goes. The last widget is not removed.
+pub fn remove(file: &mut Table, place: &[usize]) -> Edit {
+    if !removable(file, place) {
+        return Edit::default();
+    }
+    let gone = going(file, place);
     let Some((&index, parent)) = gone.split_last() else {
         return Edit::default();
     };
@@ -322,6 +343,86 @@ pub fn remove(file: &mut Table, place: &[usize]) -> Edit {
     }
     Edit {
         gone: Some(gone.to_vec()),
+        ..Edit::default()
+    }
+}
+
+/// Where the node at `place` is once the node at `gone` is removed. `lifted` says that this left
+/// a split with one pane, which then became that pane.
+fn without(mut place: Vec<usize>, gone: &[usize], lifted: bool) -> Vec<usize> {
+    if let Some((&index, parent)) = gone.split_last()
+        && place.starts_with(parent)
+        && let Some(at) = place.get_mut(parent.len())
+    {
+        // A place that stays is not in what went, so `at` is never `index` itself.
+        if lifted {
+            place.remove(parent.len());
+        } else if *at >= index {
+            *at -= 1;
+        }
+    }
+    place
+}
+
+/// Moves the widget at `from` to `onto` of the node at `to`, and removes where it was as
+/// [`remove`] does. Nothing changes when it is moved beside itself, or into the stack whose page
+/// it is.
+pub fn move_widget(file: &mut Table, from: &[usize], to: &[usize], onto: Onto<'_>) -> Edit {
+    let Some((moved, target)) = node(file, from)
+        .filter(|moved| kind(moved) == Some("widget"))
+        .and_then(Value::as_table)
+        .zip(node(file, to))
+    else {
+        return Edit::default();
+    };
+    let moved = moved.clone();
+    // Added first, and removed after: a split of two that the widget moves within stays.
+    let added = match onto {
+        Onto::Beside(side) if from != to && kind(target) == Some("widget") => {
+            split(file, to, side, moved)
+        }
+        Onto::Stack { name }
+            if kind(target) == Some("tabs")
+                && from.split_last().map(|(_, holder)| holder) != Some(to) =>
+        {
+            let title = from
+                .split_last()
+                .and_then(|(&page, holder)| node(file, holder)?.get("titles")?.get(page)?.as_str())
+                .unwrap_or(name)
+                .to_owned();
+            // The stack is there, so no name is needed for a first page.
+            add_tab(file, to, moved, "", &title)
+        }
+        Onto::Beside(_) | Onto::Stack { .. } => return Edit::default(),
+    };
+    let Some(new) = added.fresh else {
+        return Edit::default();
+    };
+    // Where the widget to remove is now: one further on when the new one joined its split, at
+    // or before it.
+    let mut old = from.to_vec();
+    if new.len() == to.len()
+        && let Some((&at, holder)) = new.split_last()
+        && from.starts_with(holder)
+        && let Some(index) = old.get_mut(holder.len())
+        && *index >= at
+    {
+        *index += 1;
+    }
+    let gone = going(file, &old).to_vec();
+    let lifted = gone.split_last().is_some_and(|(_, holder)| {
+        node(file, holder)
+            .is_some_and(|holder| kind(holder) == Some("split") && children(holder).len() == 2)
+    });
+    remove(file, &old);
+    let new = without(new, &gone, lifted);
+    let reveal = added.reveal.and_then(|_| {
+        let (&page, stack) = new.split_last()?;
+        Some((stack.to_vec(), page))
+    });
+    Edit {
+        moved: Some((from.to_vec(), new)),
+        reveal,
         ..Edit::default()
     }
 }
