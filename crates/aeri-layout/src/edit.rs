@@ -352,13 +352,12 @@ pub fn remove(file: &mut Table, place: &[usize]) -> Edit {
 fn without(mut place: Vec<usize>, gone: &[usize], lifted: bool) -> Vec<usize> {
     if let Some((&index, parent)) = gone.split_last()
         && place.starts_with(parent)
-        && place.len() > parent.len()
+        && let Some(at) = place.get_mut(parent.len())
     {
+        // A place that stays is not in what went, so `at` is never `index` itself.
         if lifted {
             place.remove(parent.len());
-        } else if let Some(at) = place.get_mut(parent.len())
-            && *at > index
-        {
+        } else if *at >= index {
             *at -= 1;
         }
     }

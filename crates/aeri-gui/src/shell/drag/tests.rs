@@ -21,6 +21,8 @@ fn a_point_is_by_the_edge_it_is_the_smallest_share_of_the_way_from() {
     assert_eq!(side(490.0, 150.0), Side::Right);
     assert_eq!(side(300.0, 110.0), Side::Above);
     assert_eq!(side(300.0, 190.0), Side::Below);
+    // As close to two edges: the side of a row comes first.
+    assert_eq!(side(100.0, 100.0), Side::Left);
     // 60 of 400 pixels across is a smaller share than 25 of 100 down.
     assert_eq!(side(160.0, 125.0), Side::Left);
 }
@@ -321,4 +323,21 @@ fn two_identical_panes_that_trade_places_take_their_views_along(app: &TestAppCon
     press_undo(&mut open);
 
     assert_eq!(open.views(), before);
+}
+
+#[gpui_kit::test]
+fn a_drop_that_leaves_every_pane_where_it_was_is_no_step_of_undo(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+    edit_mode(&mut open);
+    open.change(|file| {
+        file["root"]["children"][0]["settings"]["format"] = "{album}".into();
+    });
+    let changed = open.text();
+
+    let to = edge(open.cx, "frame root/1", Side::Left);
+    move_to(&mut open, "frame root/0", to);
+    assert_eq!(open.text(), changed);
+    press_undo(&mut open);
+
+    assert_eq!(open.text(), ROW);
 }
