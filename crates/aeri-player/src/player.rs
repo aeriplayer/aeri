@@ -588,6 +588,20 @@ impl Player {
         Ok(self.library.scan(root).await?)
     }
 
+    /// Notices what changed while aeri was closed, as
+    /// [`Library::rescan`](aeri_library::Library::rescan) does: rescans every library folder and
+    /// looks at the files outside them that a playlist or the queue holds. Returns at once.
+    ///
+    /// For a frontend that stays open, each time it opens a player.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Library`] when the library refuses, as when the operating system gives no
+    /// thread.
+    pub fn rescan(&self) -> Result<(), PlayerError> {
+        Ok(self.library.rescan()?)
+    }
+
     /// Takes a folder out of the library, as
     /// [`Library::remove_folder`](aeri_library::Library::remove_folder) does: its tracks leave,
     /// except those that a playlist or the queue holds, which stay where they are and play as

@@ -41,9 +41,11 @@
 //!   told: what aeri read back of one it wrote stands in for what the scan read, and one it moved
 //!   is stored where it went.
 //!
-//! The last two rules hold for files being added too, which [`tracks`](crate::tracks) reads.
+//! The last two rules hold for files being added too, which [`tracks`](crate::tracks) reads, and
+//! for the files outside every folder that [`Library::rescan`](crate::Library::rescan) has read
+//! there.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
@@ -192,7 +194,7 @@ impl Known {
     }
 }
 
-type KnownFiles = HashMap<Vec<u8>, Known>;
+pub(crate) type KnownFiles = HashMap<Vec<u8>, Known>;
 
 /// What the scanner tells the writer.
 enum Message {
@@ -204,7 +206,7 @@ enum Message {
     Stopped,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Batch {
     /// The files looked at: the counts beside it overlap, so they do not add up to this.
     examined: u64,
@@ -240,6 +242,7 @@ pub(crate) enum Found {
 }
 
 /// Something to write for a file, and what it was planned from.
+#[derive(Debug)]
 pub(crate) struct Planned {
     pub(crate) path: PathBuf,
     /// The row at `path` when the scan or the add looked, if there was one.
@@ -249,6 +252,74 @@ pub(crate) struct Planned {
     pub(crate) opened: Option<Opened>,
     /// Whether the batch already counts this file, as unchanged or unreadable.
     pub(crate) counted: bool,
+}
+
+/// What was found of some of the files outside every folder, which no walk lists.
+#[derive(Debug, Default)]
+pub(crate) struct Rechecked {
+    batch: Batch,
+    /// Rows whose files are gone from a folder that is there.
+    gone: Vec<(PathBuf, Known)>,
+}
+
+impl Rechecked {
+    /// Looks at the file of `row`, which is at `path`, by the rules of a scan.
+    pub(crate) fn examine(&mut self, path: &Path, known: &KnownFiles, interner: &mut Interner) {
+        let Some(row) = known.get(path.as_os_str().as_bytes()) else {
+            return;
+        };
+        let gone = match fs_err::metadata(path) {
+            Ok(metadata) => !metadata.is_file(),
+            Err(error) => matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ),
+        };
+        if !gone {
+            examine(path, known, interner, &mut self.batch);
+        } else if path
+            .parent()
+            // A folder that is gone or empty may be a disk that is not there.
+            .is_some_and(|folder| holds_anything(folder).unwrap_or(false))
+        {
+            self.gone.push((path.to_owned(), *row));
+        }
+    }
+}
+
+/// Stores what was found of files outside every folder, by the rules of a scan: what is not
+/// older than what is stored, and then that files are gone, reconnecting those the library has
+/// a copy of.
+pub(crate) fn store_rechecked(
+    store: &mut Store,
+    part: Rechecked,
+    notify: &Notify,
+) -> rusqlite::Result<()> {
+    // Every file has a row, so the row alone says whether aeri did something to it meanwhile.
+    apply(store, part.batch, &mut Tally::default())?;
+
+    let roots = store.roots()?;
+    let transaction = writing(&mut store.connection)?;
+    let mut vanished = BTreeSet::new();
+    {
+        let mut rows = Rows::prepare(&transaction)?;
+        for (path, row) in &part.gone {
+            if !row.missing && rows.at(path)? == Some(*row) {
+                transaction.execute("UPDATE track SET missing = 1 WHERE id = ?1", [row.id])?;
+                vanished.insert(row.id);
+            }
+        }
+    }
+    if vanished.is_empty() {
+        return Ok(());
+    }
+    let moved = matching::of_trashed(&transaction, &roots, &vanished)?;
+    transaction.commit()?;
+    for id in &vanished {
+        store.gone(*id);
+    }
+    reconnect::announce(store, &moved, notify)?;
+    store.publish()
 }
 
 struct Finished {
@@ -668,14 +739,31 @@ fn enter(
     })
 }
 
+/// The columns of a [`Known`], after its path.
+const ROW: &str = "SELECT path, id, size, mtime_ns, missing, codec IS NOT NULL, \
+                   codec IS NOT NULL AND audio IS NULL FROM track";
+
 /// The rows of the files under `root`.
 fn rows_under(connection: &Connection, root: &Path) -> rusqlite::Result<KnownFiles> {
-    let [from, until] = under(root);
-    let mut statement = connection.prepare(
-        "SELECT path, id, size, mtime_ns, missing, codec IS NOT NULL, \
-         codec IS NOT NULL AND audio IS NULL FROM track WHERE path >= ?1 AND path < ?2",
-    )?;
-    let rows = statement.query_map([from, until], |row| {
+    known_files(
+        connection,
+        &format!("{ROW} WHERE path >= ?1 AND path < ?2"),
+        under(root),
+    )
+}
+
+/// Every row there is.
+pub(crate) fn every_row(connection: &Connection) -> rusqlite::Result<KnownFiles> {
+    known_files(connection, ROW, [])
+}
+
+fn known_files(
+    connection: &Connection,
+    query: &str,
+    values: impl rusqlite::Params,
+) -> rusqlite::Result<KnownFiles> {
+    let mut statement = connection.prepare(query)?;
+    let rows = statement.query_map(values, |row| {
         Ok((
             row.get::<_, Vec<u8>>(0)?,
             Known {

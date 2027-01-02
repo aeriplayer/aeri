@@ -184,7 +184,7 @@ fn run(inbox: &Receiver<Message>, jobs: &jobs::UnboundedSender<Job>, quiet: Dura
                     Ok(message) => message,
                     Err(RecvTimeoutError::Timeout) => {
                         last_hint = None;
-                        if !rescan(jobs, roots.take_dirty()) {
+                        if !rescan_each(jobs, roots.take_dirty()) {
                             break;
                         }
                         continue;
@@ -210,7 +210,7 @@ fn run(inbox: &Receiver<Message>, jobs: &jobs::UnboundedSender<Job>, quiet: Dura
 }
 
 /// Scans each root through the writer, one at a time; false once the writer has stopped.
-fn rescan(jobs: &jobs::UnboundedSender<Job>, roots: Vec<PathBuf>) -> bool {
+pub(crate) fn rescan_each(jobs: &jobs::UnboundedSender<Job>, roots: Vec<PathBuf>) -> bool {
     for root in roots {
         let (reply, answer) = oneshot::channel();
         let job = Job::Scan {
@@ -225,7 +225,7 @@ fn rescan(jobs: &jobs::UnboundedSender<Job>, roots: Vec<PathBuf>) -> bool {
             Ok(Ok(_)) => {}
             Ok(Err(LibraryError::Stopped)) | Err(_) => return false,
             Ok(Err(error)) => {
-                tracing::warn!(%error, root = %root.display(), "rescanning after a change failed");
+                tracing::warn!(%error, root = %root.display(), "rescanning a folder failed");
             }
         }
     }

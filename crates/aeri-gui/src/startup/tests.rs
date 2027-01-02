@@ -1,6 +1,7 @@
 use std::io;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use aeri_layout::DEFAULT_LAYOUT;
 use aeri_player::{BringForward, ConfigEditError, FakeSink, LibraryError, Listener};
@@ -586,4 +587,49 @@ fn a_queue_column_that_does_not_parse_is_a_failure_naming_the_file_and_the_line(
         "{}",
         failure.detail
     );
+}
+
+/// The files of the library's snapshot once there are `count` of them.
+fn files_once(player: &Player, count: usize) -> Vec<PathBuf> {
+    let started = Instant::now();
+    loop {
+        let snapshot = player.library().borrow().clone();
+        if snapshot.tracks().len() == count {
+            return snapshot
+                .tracks()
+                .iter()
+                .filter_map(|track| track.source.file().map(Path::to_owned))
+                .collect();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{count} tracks"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn preparing_the_window_notices_what_changed_while_aeri_was_closed() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let music = directory
+        .path()
+        .canonicalize()
+        .expect("it resolves")
+        .join("music");
+    fs_err::create_dir(&music).expect("made");
+    let running = Running::start(&directory, None);
+    crate::testing::block_on(running.player.scan(music)).expect("scanned");
+    let locations = running.locations.clone();
+    drop(running);
+    let added = audio(&directory, "music/added.flac");
+    let added = added.canonicalize().expect("it resolves");
+    let sink = FakeSink::new(NonZeroUsize::new(4_096).expect("non-zero"));
+    let player = Player::with_fake_sink(sink, 7, &locations.database).expect("the player opens");
+
+    let Ok(ready) = prepare(&locations, player, REGISTRY) else {
+        panic!("the layout and the keys load");
+    };
+
+    assert_eq!(files_once(&ready.player, 1), [added]);
 }
