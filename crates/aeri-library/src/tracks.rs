@@ -177,14 +177,11 @@ impl Adds {
 
     /// Starts reading `paths` on a thread that answers `reply`.
     pub(crate) fn start(&mut self, paths: Vec<PathBuf>, given_up: Stopper, reply: Reply) {
-        self.running
-            .retain(|_, adding| !adding.thread.is_finished());
         // Every handle is gone, so nobody waits for the answer.
         let Some(writer) = self.writer.upgrade() else {
             return;
         };
-        self.next += 1;
-        let add = self.next;
+        let add = self.admit();
         let halt = Halt {
             closing: self.halt.clone(),
             given_up: given_up.clone(),
@@ -225,11 +222,17 @@ impl Adds {
         }
     }
 
+    /// The number of a thread about to start, once those that have ended are forgotten.
+    fn admit(&mut self) -> u64 {
+        self.running
+            .retain(|_, adding| !adding.thread.is_finished());
+        self.next += 1;
+        self.next
+    }
+
     /// Starts looking at `files`, which have rows, on a thread and a pool as those of an add.
     /// What it finds comes back in [`Step::Recheck`].
     pub(crate) fn recheck(&mut self, files: KnownFiles) {
-        self.running
-            .retain(|_, adding| !adding.thread.is_finished());
         if files.is_empty() {
             return;
         }
@@ -237,7 +240,7 @@ impl Adds {
         let Some(writer) = self.writer.upgrade() else {
             return;
         };
-        self.next += 1;
+        let add = self.admit();
         let closing = self.halt.clone();
         let thread = thread::Builder::new()
             .name("aeri-library-add".into())
@@ -245,7 +248,7 @@ impl Adds {
         match thread {
             Ok(thread) => {
                 self.running.insert(
-                    self.next,
+                    add,
                     Adding {
                         thread,
                         given_up: Stopper::default(),
