@@ -91,7 +91,7 @@ impl Snapshot {
     }
 
     /// The folders the library has been given to scan, resolved, in the order they were added.
-    /// One may be inside another.
+    /// None is inside another.
     #[must_use]
     pub fn folders(&self) -> &[PathBuf] {
         &self.folders

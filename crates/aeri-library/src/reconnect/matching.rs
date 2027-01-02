@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -253,13 +253,10 @@ pub(super) fn has_file(path: &Path, others: &HashSet<&Path>) -> bool {
     }
 }
 
-/// Whether the innermost library folder that held `path`, or else the folder it was in, exists
+/// Whether the library folder that held `path`, or else the folder it was in, exists
 /// and is not empty.
 fn place_is_there(path: &Path, roots: &[PathBuf]) -> bool {
-    let root = roots
-        .iter()
-        .filter(|root| path.starts_with(root))
-        .max_by_key(|root| root.as_os_str().as_bytes().len());
+    let root = roots.iter().find(|root| path.starts_with(root));
     root.map(PathBuf::as_path)
         .or_else(|| path.parent())
         .is_some_and(|place| scan::holds_anything(place).unwrap_or(false))

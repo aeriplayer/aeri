@@ -1,9 +1,8 @@
 //! The matches a scan would not make by itself, for the owner of the library to accept.
 //!
-//! Only a track that a playlist or the queue holds, or that was playing on its own, and whose
-//! file is gone has one. Its
-//! candidates are the files there that have the same audio, and the same length when both are
-//! known. A track that lost its file before its audio was stored has those with the same
+//! Only a track that is in a playlist, an autoplaylist included, or in the queue, or that was
+//! playing on its own, and whose file is gone has one. Its candidates are the files there that
+//! have the same audio, and the same length when both are known. A track that lost its file before its audio was stored has those with the same
 //! format, length, title, artist and album. The matches are not stored: they are found when
 //! asked for. Only that the user dismissed a track is, until its file is found again.
 
@@ -51,10 +50,10 @@ struct Pair {
     file: (i64, PathBuf),
 }
 
-/// The rows that something of the user's refers to, as the table `held`.
-macro_rules! held {
+/// The rows that something of the user's refers to, as the table `referred`.
+macro_rules! referred {
     () => {
-        "held(id) AS (SELECT track_id FROM playlist_entry \
+        "referred(id) AS (SELECT track_id FROM playlist_entry \
          UNION SELECT track_id FROM queue WHERE track_id IS NOT NULL \
          UNION SELECT current_track FROM player_state WHERE current_track IS NOT NULL) "
     };
@@ -62,22 +61,22 @@ macro_rules! held {
 
 const SAME_AUDIO: &str = concat!(
     "WITH ",
-    held!(),
+    referred!(),
     "SELECT gone.id, gone.path, found.id, found.path \
      FROM track AS gone JOIN track AS found \
      ON found.audio = gone.audio AND found.id <> gone.id AND found.missing = 0 \
      AND coalesce(found.duration_ns = gone.duration_ns, 1) \
-     WHERE length(gone.audio) > 0 AND gone.id IN (SELECT id FROM held)"
+     WHERE length(gone.audio) > 0 AND gone.id IN (SELECT id FROM referred)"
 );
 
-// The held rows are gathered first and the library is read once against them: joined the other
-// way, SQLite reads every row once for each held one, seconds for a large library.
+// The referred rows are gathered first and the library is read once against them: joined the
+// other way, SQLite reads every row once for each referred one, seconds for a large library.
 const BEFORE_AUDIO_WAS_STORED: &str = concat!(
     "WITH ",
-    held!(),
+    referred!(),
     ", gone AS MATERIALIZED (\
      SELECT id, path, codec, duration_ns FROM track \
-     WHERE audio IS NULL AND id IN (SELECT id FROM held)) \
+     WHERE audio IS NULL AND id IN (SELECT id FROM referred)) \
      SELECT gone.id, gone.path, found.id, found.path \
      FROM track AS found CROSS JOIN gone \
      ON found.codec = gone.codec AND found.duration_ns = gone.duration_ns \

@@ -584,9 +584,9 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
 
-    /// The tracks a scan would not reconnect by itself, ordered by path: each one that a
-    /// playlist holds, the queue's included, whose file is gone, and that some file there may
-    /// be. Its audio and length are that file's, or, for a track that lost its file before
+    /// The tracks a scan would not reconnect by itself, ordered by path: each one that is in a
+    /// playlist, an autoplaylist included, or in the queue, whose file is gone, and that some
+    /// file there may be. Its audio and length are that file's, or, for a track that lost its file before
     /// its audio was stored, its format, length, title, artist and album. Looks at the disk,
     /// and changes nothing.
     ///
