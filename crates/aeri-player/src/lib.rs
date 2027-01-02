@@ -22,7 +22,8 @@
 //!.
 //!
 //! The `test-util` feature adds [`Player::with_fake_sink`],
-//! [`Player::with_fake_sink_and_settings`], [`Player::with_fake_sink_opening`] and [`Player::append_tracks`], and re-exports the fake sink
+//! [`Player::with_fake_sink_and_settings`], [`Player::with_fake_sink_and_devices`],
+//! [`Player::with_fake_sink_opening`] and [`Player::append_tracks`], and re-exports the fake sink
 //! they take, so frontends can test against a real player. It is for dev-dependencies
 //! only.
 
@@ -63,8 +64,9 @@ pub use aeri_core::{
     Change, ChangeSet, Codec, Converter, ConverterError, FileChange, FileStamp, FolderNote, Job,
     JobId, JobKind, KeepReason, PlaybackOrder, StayReason, StayingFile, Stopper,
 };
+pub use aeri_engine::{Device, DeviceId, Devices};
 #[cfg(feature = "test-util")]
-pub use aeri_engine::{FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};
+pub use aeri_engine::{DeviceWatch, FakeDecoder, FakeSink, FakeSinkObserver, Opened, open_file};
 #[cfg(feature = "test-util")]
 pub use aeri_library::on_read_under;
 pub use aeri_library::{

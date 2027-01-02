@@ -11,7 +11,7 @@ use aeri_analysis::Analyzer;
 use aeri_core::{
     ChangeSet, Job, JobKind, PlaybackOrder, PlaybackState, ReplayGainMode, Stopper, Track, Volume,
 };
-use aeri_engine::{Engine, EngineError};
+use aeri_engine::{Device, Devices, Engine, EngineError};
 use aeri_library::{
     ApplyReport, CheckReport, Cover, DoubtfulMatch, Library, LibraryError, ScanReport, Snapshot,
 };
@@ -42,6 +42,7 @@ pub struct Player {
     inner: Arc<Inner>,
     state: watch::Receiver<PlayerState>,
     playback: watch::Receiver<PlaybackState>,
+    device_in_use: watch::Receiver<Option<Device>>,
     jobs: watch::Receiver<Arc<[Job]>>,
     settings: SettingsThread,
     analyzer: Analyzer,
@@ -126,7 +127,7 @@ impl Drop for Inner {
 
 impl Player {
     /// Opens the database, restores what it holds, and starts a player on this platform's
-    /// default output device.
+    /// output devices: the one the settings choose, or the system default.
     ///
     /// Blocks while the library opens and loads: on an async executor, call it where blocking is
     /// acceptable.
@@ -190,19 +191,36 @@ impl Player {
         database: &Path,
         settings: &Path,
     ) -> Result<Self, PlayerError> {
+        Self::with_fake_sink_and_devices(
+            sink,
+            seed,
+            database,
+            settings,
+            aeri_engine::DeviceWatch::fake(),
+        )
+    }
+
+    /// As [`with_fake_sink_and_settings`](Self::with_fake_sink_and_settings), but with the
+    /// output devices that `devices` lists.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open).
+    #[cfg(feature = "test-util")]
+    pub fn with_fake_sink_and_devices(
+        sink: aeri_engine::FakeSink,
+        seed: u64,
+        database: &Path,
+        settings: &Path,
+        devices: aeri_engine::DeviceWatch,
+    ) -> Result<Self, PlayerError> {
         let lock = DatabaseLock::acquire(database)?;
         Self::start(
             lock,
             settings::load(settings)?,
             (open_for_tests, |events| {
                 let open = Box::new(aeri_engine::fake_open);
-                Engine::spawn_with(
-                    Box::new(sink),
-                    aeri_engine::DeviceWatch::fake(),
-                    Duration::ZERO,
-                    events,
-                    open,
-                )
+                Engine::spawn_with(Box::new(sink), devices, Duration::ZERO, events, open)
             }),
             Analyzer::with_opener(Arc::new(aeri_engine::fake_open)),
             seed,
@@ -258,6 +276,7 @@ impl Player {
         let restored = persist::restore(seed, library.session()?, &settings.parsed.fallbacks);
         let engine = make_engine(inbox.clone())?;
         let playback = engine.subscribe();
+        let device_in_use = engine.device_in_use();
         let (volume, replay_gain, resume) = (
             restored.volume,
             restored.replay_gain,
@@ -272,6 +291,9 @@ impl Player {
         let crossfade = settings.parsed.values.crossfade();
         if !crossfade.is_zero() {
             block_on(engine.set_crossfade(crossfade))?;
+        }
+        if let Some(device) = settings.parsed.values.output_device.clone() {
+            block_on(engine.set_device(Some(device)))?;
         }
         let (publisher, state) = watch::channel(Actor::snapshot(
             &restored.sequence,
@@ -299,6 +321,7 @@ impl Player {
             }),
             state,
             playback,
+            device_in_use,
             jobs,
             settings: SettingsThread::spawn(settings, to_player).map_err(PlayerError::Spawn)?,
             analyzer,
@@ -403,6 +426,27 @@ impl Player {
     #[must_use]
     pub fn playback(&self) -> watch::Receiver<PlaybackState> {
         self.playback.clone()
+    }
+
+    /// The connected output devices and the system default, kept up to date: what
+    /// `device` in the `[output]` section of `config.toml` chooses among. The saved choice is
+    /// [`Settings::output_device`](crate::Settings::output_device), and
+    /// [`device_in_use`](Self::device_in_use) is what plays.
+    ///
+    /// The first call starts watching the devices, when nothing has been played yet.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerError::Engine`] if the output devices cannot be watched.
+    pub async fn output_devices(&self) -> Result<watch::Receiver<Devices>, PlayerError> {
+        self.request(Command::OutputDevices).await
+    }
+
+    /// The device the output is open on, `None` while none is. With a saved choice that is
+    /// not connected, it is the system default.
+    #[must_use]
+    pub fn device_in_use(&self) -> watch::Receiver<Option<Device>> {
+        self.device_in_use.clone()
     }
 
     /// Creates an empty playlist. The first one created becomes the active playlist.

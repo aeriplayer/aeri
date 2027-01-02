@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use aeri_audio::{DeviceId, DeviceWatch, FadeLength, OutputSink, SinkError};
+use aeri_audio::{Device, DeviceWatch, Devices, FadeLength, OutputSink, SinkError};
 use aeri_core::{PlaybackState, ReplayGainMode, SampleRate, StreamSpec, Track, Transport, Volume};
 use aeri_decode::{DecodeError, Decoder};
 use aeri_dsp::{Chain, Control, MIX_CHAIN, Registry, TRACK_CHAIN, TrackStart};
@@ -89,6 +89,11 @@ pub(crate) enum Command {
         length: Duration,
         reply: Reply,
     },
+    SetDevice {
+        chosen: Option<Device>,
+        reply: Reply,
+    },
+    Devices(oneshot::Sender<Result<watch::Receiver<Devices>, EngineError>>),
 }
 
 /// The slot's track, opened.
@@ -106,9 +111,16 @@ pub(crate) struct Output {
     pub(crate) fade: FadeLength,
 }
 
+/// The latest values the thread publishes.
+pub(crate) struct Published {
+    pub(crate) state: watch::Sender<PlaybackState>,
+    /// The device the output is open on.
+    pub(crate) device_in_use: watch::Sender<Option<Device>>,
+}
+
 /// What the sink is open for.
 struct OpenOutput {
-    device: DeviceId,
+    device: Device,
     /// The stream spec asked for, and the spec negotiated.
     spec: StreamSpec,
     negotiated: StreamSpec,
@@ -117,6 +129,11 @@ struct OpenOutput {
 pub(crate) struct Playback {
     sink: Box<dyn OutputSink>,
     devices: DeviceWatch,
+    /// The device the user has chosen, which the next output is opened on while it is
+    /// connected.
+    chosen: Option<Device>,
+    /// The device of `opened`, published.
+    device_in_use: watch::Sender<Option<Device>>,
     /// As in [`Output`]. The sink's callback reads it too.
     fade: FadeLength,
     commands: mpsc::Receiver<Command>,
@@ -468,13 +485,18 @@ impl Playback {
             fade,
         }: Output,
         commands: mpsc::Receiver<Command>,
-        state: watch::Sender<PlaybackState>,
+        Published {
+            state,
+            device_in_use,
+        }: Published,
         events: Emit,
         open: Opener,
     ) -> Self {
         Self {
             sink,
             devices,
+            chosen: None,
+            device_in_use,
             fade,
             commands,
             state,
@@ -610,6 +632,17 @@ impl Playback {
                 self.crossfade = length;
                 (reply, Ok(()))
             }
+            Command::SetDevice { chosen, reply } => {
+                self.chosen = chosen;
+                (reply, Ok(()))
+            }
+            Command::Devices(reply) => {
+                let devices = self.devices.subscribe().map_err(EngineError::from);
+                if reply.send(devices).is_err() {
+                    tracing::debug!("the devices were asked for and not waited for");
+                }
+                return;
+            }
             Command::SetFade { length, reply } => {
                 self.fade.set(length);
                 (reply, Ok(()))
@@ -682,13 +715,16 @@ impl Playback {
     ) -> Result<(), EngineError> {
         let spec = decoder.spec();
         self.stop_hearing();
-        let device = self
-            .devices
-            .current()
-            .map(|devices| devices.default_device().map(|device| device.id.clone()));
+        // The right device of this moment, and whether the chosen one is missing.
+        let chosen = self.chosen.as_ref();
+        let right = self.devices.current().map(|devices| {
+            let missing = chosen.is_some_and(|chosen| devices.find(chosen).is_none());
+            (devices.pick(chosen).cloned(), missing)
+        });
         // An output whose device went away unused is opened again: only `write` says so.
         let reuse = self.opened.as_ref().is_some_and(|open| {
-            open.spec == spec && matches!(&device, Ok(Some(device)) if *device == open.device)
+            open.spec == spec
+                && matches!(&right, Ok((Some(device), _)) if device.id == open.device.id)
         });
         if reuse && self.sink.write(&[]).is_ok() {
             self.sink.flush();
@@ -697,9 +733,17 @@ impl Playback {
                 self.sink.flush();
                 self.wait_for_silence();
             }
-            self.opened = None;
-            let device = device?.ok_or(SinkError::NoDevice)?;
-            let negotiated = self.sink.configure(&device, spec)?;
+            self.set_opened(None);
+            let (device, missing) = right?;
+            if let Some(chosen) = self.chosen.as_ref().filter(|_| missing) {
+                tracing::warn!(
+                    id = chosen.id.as_str(),
+                    name = %chosen.name,
+                    "the chosen output device is not connected; playing through the system default"
+                );
+            }
+            let device = device.ok_or(SinkError::NoDevice)?;
+            let negotiated = self.sink.configure(&device.id, spec)?;
             if negotiated != spec {
                 tracing::warn!(
                     ?spec,
@@ -707,11 +751,11 @@ impl Playback {
                     "the output differs from the stream and nothing converts it yet"
                 );
             }
-            self.opened = Some(OpenOutput {
+            self.set_opened(Some(OpenOutput {
                 device,
                 spec,
                 negotiated,
-            });
+            }));
         }
         let start = TrackStart::new(spec, decoder.replay_gain());
         self.mix.reset();
@@ -724,6 +768,17 @@ impl Playback {
         }
         self.active = Some(active);
         Ok(())
+    }
+
+    /// Records what the sink is open for, and publishes its device.
+    fn set_opened(&mut self, opened: Option<OpenOutput>) {
+        let device = opened.as_ref().map(|open| open.device.clone());
+        self.device_in_use.send_if_modified(|in_use| {
+            let changed = *in_use != device;
+            *in_use = device;
+            changed
+        });
+        self.opened = opened;
     }
 
     fn set_paused(&mut self, paused: bool) {
@@ -954,7 +1009,7 @@ impl Playback {
         tracing::error!(reason = %chain(error), "the audio output failed; stopping");
         self.active = None;
         self.next = None;
-        self.opened = None;
+        self.set_opened(None);
         self.refresh();
         (self.events)(EngineEvent::OutputFailed { track, at });
     }
@@ -1235,7 +1290,7 @@ mod tests {
                 fade: FadeLength::new(Duration::ZERO),
             },
             inbox,
-            watch::channel(PlaybackState::Stopped).0,
+            unread(),
             Box::new(|_| {}),
             open,
         );
@@ -1266,6 +1321,14 @@ mod tests {
         assert_eq!(heard(44_100), (false, Duration::ZERO));
     }
 
+    /// What a thread publishes, for a test that reads none of it.
+    fn unread() -> Published {
+        Published {
+            state: watch::channel(PlaybackState::Stopped).0,
+            device_in_use: watch::channel(None).0,
+        }
+    }
+
     fn second_of_audio() -> Box<dyn Decoder> {
         aeri_decode::fake_open(&Source::File("sine.flac".into())).expect("the fixture opens")
     }
@@ -1281,7 +1344,7 @@ mod tests {
                 fade: FadeLength::new(Duration::ZERO),
             },
             inbox,
-            watch::channel(PlaybackState::Stopped).0,
+            unread(),
             Box::new(|_| {}),
             Box::new(aeri_decode::fake_open),
         );

@@ -1,6 +1,6 @@
 //! The settings file, `config.toml`: what the user can change about aeri without
 //! rebuilding it: the fallback table of the script language, the format that names files, how
-//! playback fades and crossfades, and the programs that convert.
+//! playback fades and crossfades, which device it plays through, and the programs that convert.
 //!
 //! The file is created with the defaults in full, and after that changed only as the user changes
 //! a setting in aeri (see [`ConfigFile`]). A section missing from it
@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aeri_core::ConverterError;
+use aeri_engine::{Device, DeviceId};
 use aeri_script::{Fallbacks, Format};
 use serde::Deserialize;
 use toml::Spanned;
@@ -50,6 +51,9 @@ pub struct Settings {
     /// `crossfade_seconds` in `[playback]`: how long a track that ends by itself overlaps the
     /// next; zero is gapless.
     pub crossfade_seconds: u8,
+    /// `device` in `[output]`: the device to play through, by its id and the name it had when
+    /// it was chosen; `None` is the system default.
+    pub output_device: Option<Device>,
     /// `format` in `[files]`: where a renamed, moved or copied file goes.
     pub files_format: String,
     /// `[convert]`: the profiles, each a program that converts.
@@ -81,6 +85,7 @@ impl Default for Settings {
         Self {
             fade_ms: DEFAULT_FADE_MS,
             crossfade_seconds: 0,
+            output_device: None,
             files_format: DEFAULT_FILES_FORMAT.to_owned(),
             convert: ConvertSettings::default(),
             fallbacks: Fallbacks::defaults().entries().collect(),
@@ -108,6 +113,9 @@ pub enum SettingsChange {
     FadeMs(u16),
     /// `crossfade_seconds` in `[playback]`.
     CrossfadeSeconds(u8),
+    /// `device` in `[output]`; `None` takes it out, which is the system default. It is used
+    /// from the next play on.
+    OutputDevice(Option<Device>),
     /// `format` in `[files]`.
     FilesFormat(String),
     /// The whole `[fallbacks]` section. An entry spelled as the file has it keeps its line and
@@ -122,6 +130,21 @@ impl SettingsChange {
             Self::FadeMs(millis) => ("playback", "fade_ms", i64::from(millis).into()),
             Self::CrossfadeSeconds(seconds) => {
                 ("playback", "crossfade_seconds", i64::from(seconds).into())
+            }
+            Self::OutputDevice(Some(device)) => {
+                let written = [("id", device.id.as_str()), ("name", &*device.name)];
+                let table: toml::Table = written
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value.into()))
+                    .collect();
+                ("output", "device", table.into())
+            }
+            Self::OutputDevice(None) => {
+                // With no section, there is no device to take out, and none to add.
+                if let Some(toml::Value::Table(output)) = file.get_mut("output") {
+                    output.remove("device");
+                }
+                return;
             }
             Self::FilesFormat(format) => ("files", "format", format.into()),
             Self::Fallbacks(entries) => {
@@ -244,6 +267,8 @@ struct File {
     /// `None` when the file has no such section, which is not the same as an empty one.
     fallbacks: Option<Entries>,
     files: Option<Files>,
+    #[serde(default)]
+    output: Output,
     convert: Option<convert::Section>,
     #[serde(default)]
     playback: Playback,
@@ -251,6 +276,19 @@ struct File {
 
 /// `[fallbacks]` as it is read, each name with where it is.
 type Entries = BTreeMap<Spanned<String>, Vec<Spanned<String>>>;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Output {
+    device: Option<WrittenDevice>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenDevice {
+    id: String,
+    name: String,
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -376,6 +414,10 @@ fn parse(path: &Path, text: &str) -> Result<Parsed, SettingsError> {
         values: Settings {
             fade_ms,
             crossfade_seconds,
+            output_device: file.output.device.map(|WrittenDevice { id, name }| Device {
+                id: DeviceId::new(id),
+                name: name.into(),
+            }),
             files_format,
             convert,
             fallbacks: fallbacks_written,
@@ -426,6 +468,13 @@ fn default_text() -> String {
     );
     let _ = writeln!(text, "format = '{DEFAULT_FILES_FORMAT}'");
     convert::write_default(&mut text);
+    text.push_str(
+        "\n# The device aeri plays through. Without `device`, the system default, and so while the\n\
+         # chosen one is not connected. A device is found by its `id`, CoreAudio's device UID or\n\
+         # PipeWire's `node.name`, and failing that by its `name` when only one has it.\n\
+         [output]\n\
+         # device = { id = \"...\", name = \"...\" }\n",
+    );
     text.push_str(
         "\n# How long, in milliseconds, pause, resume, stop, seek and skip take to fade: 0 to 150,\n\
          # where 0 cuts. And how long, in seconds, a track that ends by itself overlaps the next:\n\

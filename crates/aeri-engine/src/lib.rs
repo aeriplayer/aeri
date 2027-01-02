@@ -35,11 +35,11 @@ pub use aeri_audio::{FakeSink, FakeSinkObserver, SinkCall};
 #[cfg(feature = "test-util")]
 pub use aeri_decode::{FakeDecoder, fake_open, open as open_file};
 
-pub use aeri_audio::{DeviceWatch, FadeLength};
+pub use aeri_audio::{Device, DeviceId, DeviceWatch, Devices, FadeLength};
 
 pub use crate::error::EngineError;
 pub use crate::event::EngineEvent;
-use crate::playback::{Command, Output, Playback};
+use crate::playback::{Command, Output, Playback, Published};
 
 /// How a track is opened: [`aeri_decode::open`] in the engine you get from
 /// [`spawn`](Engine::spawn), anything else through `spawn_with`.
@@ -77,6 +77,7 @@ const COMMAND_QUEUE: usize = 32;
 pub struct Engine {
     inner: Arc<Inner>,
     state: watch::Receiver<PlaybackState>,
+    in_use: watch::Receiver<Option<Device>>,
 }
 
 #[derive(Debug)]
@@ -99,7 +100,9 @@ impl Drop for Inner {
 
 impl Engine {
     /// Starts the playback thread, which takes ownership of `sink`. Each output it opens is on
-    /// the system default of `devices` at that moment; with none there, opening fails with
+    /// the device of `devices` that [`set_device`](Self::set_device) chose, while that is
+    /// connected, and otherwise on the system default of that moment; with neither there,
+    /// opening fails with
     /// [`SinkError::NoDevice`](aeri_audio::SinkError::NoDevice). `fade` is how long `sink`
     /// takes to fade out a pause or a flush, so give a device sink a clone of it, which
     /// [`set_fade`](Self::set_fade) then changes for both. It is also how long the engine fades
@@ -157,6 +160,7 @@ impl Engine {
     {
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
         let (publisher, state) = watch::channel(PlaybackState::Stopped);
+        let (device_in_use, in_use) = watch::channel(None);
         let emit = Box::new(move |event: EngineEvent| {
             if events.send(E::from(event)).is_err() {
                 tracing::debug!("nothing is listening for engine events");
@@ -170,7 +174,11 @@ impl Engine {
                     devices,
                     fade,
                 };
-                Playback::new(output, receiver, publisher, emit, guard::opener(open)).run();
+                let latest = Published {
+                    state: publisher,
+                    device_in_use,
+                };
+                Playback::new(output, receiver, latest, emit, guard::opener(open)).run();
             })
             .map_err(EngineError::Spawn)?;
         Ok(Self {
@@ -179,6 +187,7 @@ impl Engine {
                 thread: Some(thread),
             }),
             state,
+            in_use,
         })
     }
 
@@ -340,16 +349,46 @@ impl Engine {
             .await
     }
 
+    /// Chooses the device to play through, or the system default with `None`, from the next
+    /// output opened on: a track that is playing stays where it is. The choice is kept while
+    /// the device is not connected (see [`Devices::pick`]).
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::Stopped`] if the playback thread has exited.
+    pub async fn set_device(&self, chosen: Option<Device>) -> Result<(), EngineError> {
+        self.request(|reply| Command::SetDevice { chosen, reply })
+            .await
+    }
+
+    /// The connected output devices, from now on. The first call starts watching them, when
+    /// nothing has been played yet.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::Devices`] if the output devices cannot be watched;
+    /// [`EngineError::Stopped`] if the playback thread has exited.
+    pub async fn devices(&self) -> Result<watch::Receiver<Devices>, EngineError> {
+        self.request(Command::Devices).await
+    }
+
+    /// Latest-value subscription to the device the output is open on, `None` while no output
+    /// is open.
+    #[must_use]
+    pub fn device_in_use(&self) -> watch::Receiver<Option<Device>> {
+        self.in_use.clone()
+    }
+
     /// Latest-value subscription. A new subscriber sees the current state at once.
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<PlaybackState> {
         self.state.clone()
     }
 
-    async fn request(
+    async fn request<T>(
         &self,
-        command: impl FnOnce(oneshot::Sender<Result<(), EngineError>>) -> Command,
-    ) -> Result<(), EngineError> {
+        command: impl FnOnce(oneshot::Sender<Result<T, EngineError>>) -> Command,
+    ) -> Result<T, EngineError> {
         let commands = self.inner.commands.as_ref().ok_or(EngineError::Stopped)?;
         let (reply, response) = oneshot::channel();
         commands

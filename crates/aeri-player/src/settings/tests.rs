@@ -26,6 +26,7 @@ fn the_default_text_holds_the_defaults_in_full() {
     assert!(default_text().contains("[fallbacks]\n"));
     assert!(default_text().contains("artist = [\"albumartist\", \"composer\", \"performer\"]\n"));
     assert!(default_text().contains("title = [\"filename\"]\n"));
+    assert!(default_text().contains("\n[output]\n"));
 }
 
 #[test]
@@ -533,4 +534,16 @@ fn a_bad_convert_section_is_an_error_with_its_line() {
         );
         assert!(error.contains(why), "{text}: {error}");
     }
+}
+
+#[test]
+fn the_device_the_default_text_shows_is_read_once_its_comment_mark_is_taken_off() {
+    let text = default_text().replace("# device = {", "device = {");
+
+    let parsed = parse(Path::new("config.toml"), &text).expect("it parses");
+
+    assert_eq!(
+        parsed.values.output_device.map(|device| device.id),
+        Some(DeviceId::new("..."))
+    );
 }
