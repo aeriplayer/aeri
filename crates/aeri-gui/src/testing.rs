@@ -539,7 +539,8 @@ pub(crate) fn search_part() -> Part {
     Part::Search(EntityId::from(2))
 }
 
-/// A library of `tracks`, as if each file had been read.
+/// A library of `tracks`, as if each file had been read, with a folder, so that no view offers
+/// to add one.
 pub(crate) fn snapshot(tracks: Vec<Arc<Track>>) -> Snapshot {
     let stamp = FileStamp {
         size: 1,
@@ -551,6 +552,7 @@ pub(crate) fn snapshot(tracks: Vec<Arc<Track>>) -> Snapshot {
             .map(|track| (track, Some(stamp)))
             .collect(),
     )
+    .with_folders(vec!["/m".into()])
 }
 
 /// As [`rig`], with a library of `tracks`.

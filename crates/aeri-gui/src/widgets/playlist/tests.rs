@@ -1215,3 +1215,31 @@ fn the_keys_move_no_track_of_the_library(app: &mut TestAppContext) {
 
     assert_eq!(harness.sent(), []);
 }
+
+#[gpui_kit::test]
+fn an_empty_playlist_with_no_folder_takes_files_dropped_on_the_offer(app: &mut TestAppContext) {
+    let (state, other) = playlists();
+    let (harness, cx) = harness(app, state, SETTINGS);
+    harness.library.update(cx, |library, cx| {
+        *library = Arc::new(aeri_player::Snapshot::default());
+        cx.notify();
+    });
+    harness.viewed.update(cx, |viewed, cx| {
+        *viewed = Viewed::Playlist(Some(other));
+        cx.notify();
+    });
+    redraw(cx);
+    let offer = cx.update(|window, cx| {
+        use gpui_kit::test::TestWindowExt as _;
+        window.render_frame(cx);
+        window.find("playlist-add-folder").bounds().center()
+    });
+
+    drop_files(cx, offer, &["a.flac"]);
+
+    let onto = Onto::Playlist {
+        playlist: other,
+        before: None,
+    };
+    assert_eq!(harness.sent(), [added(onto)]);
+}

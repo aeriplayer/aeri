@@ -9,6 +9,7 @@ use gpui_kit::{
 use crate::tokens;
 use crate::widget::{SettingsError, WidgetEntry};
 
+mod add_folder;
 mod add_to;
 mod cover;
 mod filter;
