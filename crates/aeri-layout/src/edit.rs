@@ -150,11 +150,7 @@ fn pair<const N: usize>(
 fn halve(sizes: &mut [Value], index: usize) -> Option<i64> {
     let mut whole: Vec<u32> = sizes
         .iter()
-        .map(|size| {
-            size.as_integer()
-                .and_then(|size| u32::try_from(size).ok())
-                .filter(|size| *size > 0)
-        })
+        .map(|size| size.as_integer().and_then(|size| u32::try_from(size).ok()))
         .collect::<Option<_>>()?;
     // A size has no halves, so an odd one is first doubled, with all the others.
     if whole.get(index)? % 2 == 1
@@ -309,7 +305,7 @@ pub fn remove(file: &mut Table, place: &[usize]) -> Edit {
         "titles"
     };
     match array(holder, of_each) {
-        Some(held) if index < held.len() && held.len() == count => {
+        Some(held) if held.len() == count => {
             held.remove(index);
         }
         _ => return Edit::default(),

@@ -7,7 +7,7 @@ use crate::actions::EditLayout;
 use crate::browse::Part;
 use crate::commands::Command;
 use crate::shell::tests::{Open, PANELS, ROW, drag_divider, open};
-use crate::testing::{click, redraw, settle, tap, tree};
+use crate::testing::{click, names, redraw, settle, tap, tree};
 use crate::widgets::REGISTRY;
 
 /// Where each item stands in the menu of a pane, of a pane that is a tab's page, and of a stack.
@@ -453,4 +453,65 @@ fn the_rename_dialogs_buttons_answer_to_enter(app: &TestAppContext) {
             "{button}"
         );
     }
+}
+
+#[gpui_kit::test]
+fn a_panes_menu_names_what_it_does(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+    edit_mode(&mut open);
+
+    click_button(&mut open, "pane root/0");
+
+    let tree = tree(open.cx);
+    let items = names(&tree, "MenuItem");
+    for item in [
+        "Add a tab",
+        "Remove",
+        "Replace with",
+        "Split above",
+        "Split below",
+        "Split left",
+        "Split right",
+    ] {
+        assert!(items.iter().any(|name| name == item), "{item}: {items:?}");
+    }
+}
+
+/// Opens the menu of `button` and picks the last item that can be picked.
+fn pick_last(open: &mut Open, button: &'static str) {
+    click_button(open, button);
+    press_keys(open.cx, "up", 1);
+    press_keys(open.cx, "enter", 1);
+    redraw(open.cx);
+}
+
+#[gpui_kit::test]
+fn a_stack_that_holds_every_widget_cannot_pick_remove(app: &TestAppContext) {
+    let mut open = open(
+        app,
+        "[root]\nkind = \"tabs\"\ntitles = [\"One\"]\n\
+         children = [{ kind = \"widget\", widget = \"search\" }]\n",
+    );
+    edit_mode(&mut open);
+
+    // `Remove` cannot be picked, which leaves `Rename tab…` last.
+    pick_last(&mut open, "stack root");
+    settle(open.cx);
+
+    assert!(tree(open.cx).to_string().contains("Name of the tab"));
+}
+
+#[gpui_kit::test]
+fn the_one_widget_cannot_pick_remove(app: &TestAppContext) {
+    let mut open = open(app, "[root]\nkind = \"widget\"\nwidget = \"search\"\n");
+    edit_mode(&mut open);
+
+    // `Remove` cannot be picked, which leaves `Add a tab` last.
+    click_button(&mut open, "pane root");
+    press_keys(open.cx, "up", 1);
+    press_keys(open.cx, "right", 1);
+    press_keys(open.cx, "enter", 1);
+    redraw(open.cx);
+
+    assert_eq!(widgets(&open), ["search", "text"]);
 }

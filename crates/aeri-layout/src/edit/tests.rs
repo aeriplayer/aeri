@@ -411,3 +411,46 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_widget_alone_in_nested_splits_stays() {
+    let mut file: Table = toml::from_str(
+        "[root]\nkind = 'split'\naxis = 'row'\nsizes = [1]\nchildren = [\n\
+         { kind = 'split', axis = 'column', sizes = [1], children = [\n\
+         { kind = 'widget', widget = 'w' },\n] },\n]",
+    )
+    .expect("TOML");
+    let before = file.clone();
+
+    assert!(!removable(&file, &[0, 0]));
+    remove(&mut file, &[0, 0]);
+
+    assert_eq!(file, before);
+}
+
+#[test]
+fn a_node_that_does_not_say_as_much_of_each_child_as_it_has_is_left_alone() {
+    // Sizes for fewer and for more than the two children, and the same of titles.
+    for root in [
+        "kind = 'split'\naxis = 'row'\nsizes = [1]",
+        "kind = 'split'\naxis = 'row'\nsizes = [1, 1, 1]",
+        "kind = 'tabs'\ntitles = ['a']",
+        "kind = 'tabs'\ntitles = ['a', 'b', 'c']",
+    ] {
+        let mut file: Table = toml::from_str(&format!(
+            "[root]\n{root}\nchildren = [\n\
+             {{ kind = 'widget', widget = 'w' }},\n\
+             {{ kind = 'widget', widget = 'w' }},\n]"
+        ))
+        .expect("TOML");
+        let before = file.clone();
+
+        assert_eq!(remove(&mut file, &[1]), Edit::default(), "{root}");
+        if root.contains("tabs") {
+            let added = add_tab(&mut file, &[], new_widget(2), "one", "two");
+            assert_eq!(added, Edit::default(), "{root}");
+        }
+
+        assert_eq!(file, before, "{root}");
+    }
+}
