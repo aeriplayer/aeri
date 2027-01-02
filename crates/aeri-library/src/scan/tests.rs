@@ -411,6 +411,25 @@ async fn two_roots_share_one_library() {
 }
 
 #[tokio::test]
+async fn a_new_folder_takes_the_place_of_those_inside_it_in_the_snapshot_and_of_no_other() {
+    let world = World::new();
+    world.put("no-tags.flac", "one/a.flac");
+    world.put("custom-field.flac", "two/inner/b.flac");
+    let music = fs_err::canonicalize(world.music()).expect("it exists");
+
+    for folder in ["one", "two/inner", "two"] {
+        world
+            .library
+            .scan(music.join(folder))
+            .await
+            .expect("the folder is scanned");
+    }
+
+    let snapshot = world.library.snapshot().borrow().clone();
+    assert_eq!(snapshot.folders(), [music.join("one"), music.join("two")]);
+}
+
+#[tokio::test]
 async fn a_root_whose_name_is_a_prefix_of_another_does_not_claim_its_files() {
     let world = World::new();
     world.put("no-tags.flac", "album/a.flac");
