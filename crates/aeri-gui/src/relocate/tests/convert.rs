@@ -17,7 +17,7 @@ use super::{
 };
 use crate::models::Models;
 use crate::signals;
-use crate::testing::{Library, button, click_id, labels, redraw};
+use crate::testing::{Library, button, click_id, labels, wait_until};
 
 /// A script that makes the fixture at `fixture`, a path from the crates' folder, its copy.
 fn makes(fixture: &str) -> String {
@@ -217,19 +217,6 @@ fn the_report_lists_the_failures_and_the_copies_of_another_shape(app: &TestAppCo
         ),
         "{drawn:?}"
     );
-}
-
-/// Draws until `done`, while the player's threads and the programs they run get on with it.
-fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        redraw(cx);
-        if done(cx) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "{:?}", labels(cx));
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// The processes the [`HANGS`] scripts of `library` have started.
