@@ -114,8 +114,8 @@ impl Shell {
         self.target(bar, Target::Tabs, place, cx)
     }
 
-    /// Makes `element`, the `target` of what is at `place`, take a dragged pane, and shows
-    /// where it would go.
+    /// Makes `element`, the `target` of what is at `place`, say where a dragged pane over it
+    /// would go, and show it.
     fn target(
         &self,
         element: Stateful<Div>,
@@ -145,11 +145,6 @@ impl Shell {
                 cx.notify();
             }
         });
-        let here = place.to_vec();
-        let dropped = cx.listener(move |this, dragged: &DraggedPane, _, cx| {
-            this.land(&here, dragged);
-            cx.notify();
-        });
         let shown = self
             .landing
             .as_ref()
@@ -168,12 +163,12 @@ impl Shell {
                     At::Tabs => mark.inset_0(),
                 }
             });
-        element.on_drag_move(moved).on_drop(dropped).children(shown)
+        element.on_drag_move(moved).children(shown)
     }
 
-    /// Moves `dragged` to where it was shown to go, when that is at `place`.
-    fn land(&mut self, place: &[usize], dragged: &DraggedPane) {
-        let Some(landing) = self.landing.take_if(|landing| landing.place == place) else {
+    /// Moves `dragged` to where it was last shown to go, if anywhere.
+    fn land(&mut self, dragged: &DraggedPane) {
+        let Some(landing) = self.landing.take() else {
             return;
         };
         let (from, to, name) = (dragged.place.clone(), landing.place, dragged.name);
@@ -182,6 +177,19 @@ impl Shell {
             At::Tabs => Onto::Stack { name },
         };
         self.change(Box::new(move |file| move_widget(file, &from, &to, onto)));
+    }
+
+    /// What lets a dragged pane go, to be drawn over the whole layout: wherever a landing is
+    /// shown, that is where it moves. A divider hides what is under it from the pointer, so the
+    /// frames and tabs themselves would not hear of a pane let go over one.
+    pub(super) fn drop_zone(cx: &Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .on_drop(cx.listener(|this, dragged: &DraggedPane, _, cx| {
+                this.land(dragged);
+                cx.notify();
+            }))
     }
 }
 
