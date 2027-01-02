@@ -1,6 +1,7 @@
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 
+use super::{dialog_width, form_height};
 use crate::shell::edit::tests::{
     SETTINGS, click_button, edit_mode, is_drawn, pick, press_keys, saved,
 };
@@ -132,6 +133,11 @@ fn levels_are_added_moved_and_removed(app: &TestAppContext) {
     let mut open = open(app, &one("library-tree", "{ levels = [\"{artist}\"] }"));
 
     settings_of(&mut open, "pane root");
+    let buttons = names(&tree(open.cx), "Button");
+    assert!(
+        buttons.iter().any(|name| name == "Add level"),
+        "{buttons:?}"
+    );
     retype(open.cx, "{genre}");
     click_button(&mut open, "add-levels");
     retype(open.cx, "{album}");
@@ -241,19 +247,19 @@ fn a_format_that_does_not_parse_is_named_at_its_box_and_not_saved(app: &TestAppC
 #[gpui_kit::test]
 fn a_mistake_in_a_column_is_named_at_that_columns_box(app: &TestAppContext) {
     let source = one("playlist", COLUMNS);
-    for (box_name, steps, typed, starts) in [
+    for (box_name, back, typed, starts) in [
         (
             "Format of column 2",
-            7,
+            1,
             "{artist",
             "`format` does not parse",
         ),
-        ("Width of column 2", 8, "wide", "`width` is a whole number"),
-        ("Sort of column 2", 10, "{artist", "`sort` does not parse"),
+        ("Width of column 2", 1, "wide", "`width` is a whole number"),
+        ("Sort of column 2", 2, "{artist", "`sort` does not parse"),
     ] {
         let mut open = open(app, &source);
         settings_of(&mut open, "pane root");
-        // From the group header: the first column has eight stops, its `up` being off.
+        // From the group header to the box.
         for _ in 0..20 {
             let focused = crate::testing::reported_focus(&tree(open.cx))["label"].clone();
             if focused == box_name {
@@ -262,12 +268,18 @@ fn a_mistake_in_a_column_is_named_at_that_columns_box(app: &TestAppContext) {
             press_keys(open.cx, "tab", 1);
         }
         retype(open.cx, typed);
-        // Enter saves from any box.
+        // Enter saves from any box: this one is not the one that is wrong.
+        press_keys(open.cx, "shift-tab", back);
         enter(open.cx);
 
         let (said, boxes) = mistake(&mut open);
-        assert!(said.starts_with(starts), "{box_name} {steps}: {said}");
+        assert!(said.starts_with(starts), "{box_name}: {said}");
         assert!(boxes.contains(&format!("{box_name}: {said}")), "{boxes:?}");
+        // The keys are in the box that is wrong.
+        assert_eq!(
+            crate::testing::reported_focus(&tree(open.cx))["label"],
+            format!("{box_name}: {said}")
+        );
         assert_eq!(boxes.iter().filter(|name| name.contains(&said)).count(), 1);
         assert_eq!(open.text(), source);
     }
@@ -318,6 +330,8 @@ fn the_keyboard_reaches_every_box_and_button(app: &TestAppContext) {
         "Alignment of column 3: Left",
         "Sort of column 3",
         "Move column 2 up",
+        "Remove column 1",
+        "Remove column 3",
         "Move column 2 down",
         "Remove column 2",
         "Add column",
@@ -394,4 +408,42 @@ fn a_line_moved_to_an_end_by_key_leaves_the_keys_in_the_dialog(app: &TestAppCont
         focused.as_str().is_some_and(|name| name.contains("column")),
         "{focused}"
     );
+}
+
+#[test]
+fn the_dialog_keeps_inside_its_window() {
+    assert_eq!(dialog_width(px(2000.0)), px(760.0));
+    assert_eq!(dialog_width(px(600.0)), px(568.0));
+    assert_eq!(form_height(px(900.0)), px(680.0));
+    assert_eq!(form_height(px(100.0)), crate::tokens::ROW_HEIGHT * 4.);
+}
+
+#[gpui_kit::test]
+fn the_wheel_scrolls_away_from_the_line_that_has_the_keys(app: &TestAppContext) {
+    let columns: Vec<String> = (0..30)
+        .map(|at| format!("{{ title = \"{at}\", format = \"{{title}}\" }}"))
+        .collect();
+    let settings = format!("{{ columns = [{}] }}", columns.join(", "));
+    let mut open = open(app, &one("playlist", &settings));
+    settings_of(&mut open, "pane root");
+    let top = |open: &mut Open| {
+        open.cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("add-columns").bounds().top()
+        })
+    };
+    let before = top(&mut open);
+    let size = open.cx.update(|window, _| window.viewport_size());
+
+    open.cx.simulate_event(ScrollEvent {
+        position: point(size.width / 2., size.height / 2.),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+        ..ScrollEvent::default()
+    });
+    redraw(open.cx);
+    redraw(open.cx);
+    redraw(open.cx);
+
+    let after = top(&mut open);
+    assert!(after < before - px(100.0), "{before:?} {after:?}");
 }

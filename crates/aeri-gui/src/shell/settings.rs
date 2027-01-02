@@ -35,6 +35,16 @@ const SORT_WIDTH: Pixels = px(140.0);
 /// What a dialog takes of the window's height around the form.
 const DIALOG_CHROME: Pixels = px(220.0);
 
+/// How wide the dialog is in a window `window` wide: never up to its edges.
+fn dialog_width(window: Pixels) -> Pixels {
+    WIDTH.min(window - tokens::SPACE_4 * 2.)
+}
+
+/// How tall the form may be in a window `window` tall, before it scrolls.
+fn form_height(window: Pixels) -> Pixels {
+    (window - DIALOG_CHROME).max(tokens::ROW_HEIGHT * 4.)
+}
+
 /// The boxes of one column.
 struct ColumnBoxes {
     from: toml::Table,
@@ -201,7 +211,7 @@ pub(super) fn open(target: Target, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _| {
         let (form, save) = (shown.clone(), shown.clone());
         dialog
-            .w(WIDTH.min(window.viewport_size().width - tokens::SPACE_4 * 2.))
+            .w(dialog_width(window.viewport_size().width))
             .title(title.clone())
             .child(form)
             // Enter in a box is what saves, and the dialog stays while there is a mistake.
@@ -413,7 +423,7 @@ impl SettingsForm {
             index.checked_sub(1)
         };
         if let Some(other) = other
-            && other < control.lines.len()
+            && control.lines.get(other).is_some()
         {
             control.lines.swap(index, other);
             self.mistake = None;
@@ -687,7 +697,7 @@ impl Render for SettingsForm {
             self.scroll.scroll_to_item(focused);
         }
         self.followed = focused;
-        let height = (window.viewport_size().height - DIALOG_CHROME).max(tokens::ROW_HEIGHT * 4.);
+        let height = form_height(window.viewport_size().height);
         div()
             .id("settings-form")
             .track_focus(&self.focus)

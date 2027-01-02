@@ -182,7 +182,7 @@ mod tests {
     use super::{Value, apply, value_of};
     use crate::widget::tests::keys_of;
     use crate::widgets::REGISTRY;
-    use crate::widgets::track_rows::ColumnFile;
+    use crate::widgets::track_rows::{Align, ColumnFile};
 
     fn applied(source: &str) -> impl Iterator<Item = (&'static str, toml::Table, toml::Table)> {
         let table: toml::Table = source.parse().expect("TOML");
@@ -226,6 +226,38 @@ mod tests {
         for (id, table, written) in applied(source) {
             if id == "playlist" || id == "queue" {
                 assert_eq!(written["columns"], table["columns"], "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_is_written_with_the_alignment_picked_whatever_it_said() {
+        let columns = REGISTRY
+            .iter()
+            .filter(|entry| entry.id == "playlist")
+            .flat_map(|entry| entry.fields)
+            .find(|field| field.key == "columns")
+            .expect("the playlist's columns");
+        for said in [
+            "",
+            ", align = 'left'",
+            ", align = 'center'",
+            ", align = 'right'",
+        ] {
+            for picked in Align::ALL {
+                let source = format!("columns = [{{ title = 'A', format = '{{a}}'{said} }}]");
+                let mut table: toml::Table = source.parse().expect("TOML");
+                let Value::Columns(mut held) = value_of(&table, columns) else {
+                    panic!("columns");
+                };
+                held[0].align = picked;
+
+                apply(&mut table, columns, &Value::Columns(held)).expect("it applies");
+
+                let Value::Columns(read) = value_of(&table, columns) else {
+                    panic!("columns");
+                };
+                assert_eq!(read[0].align, picked, "{said}");
             }
         }
     }
