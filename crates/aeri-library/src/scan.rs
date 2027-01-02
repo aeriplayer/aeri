@@ -539,18 +539,17 @@ struct Entered {
 /// Takes up `scanned` for a scan: makes it a library folder where it is to be one, watches the
 /// folder it is in, and reads the rows under it.
 ///
-/// A scan a caller asked for, of a whole folder or of one that was not there, watches anew: the
-/// watch there may be of a directory that a disk has since covered or left.
+/// A scan a caller asked for watches the folder anew: the watch there may be of a directory that
+/// a disk has since covered or left.
 fn enter(
     store: &mut Store,
     scanned: &Path,
     watcher: &mut Watcher,
     asked: bool,
 ) -> rusqlite::Result<Entered> {
-    let absent = store::absent_folders(&store.connection)?;
     let (folder, added) = match place(&mut store.connection, scanned)? {
         Place::Within(folder) => {
-            if asked && (folder == scanned || absent.contains(&folder)) {
+            if asked {
                 watcher.refresh(&folder);
             } else {
                 watcher.add(&folder);
