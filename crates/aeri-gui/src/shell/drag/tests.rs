@@ -6,7 +6,7 @@ use gpui_kit::{
 
 use super::{Side, nearest_side};
 use crate::actions::EditLayout;
-use crate::shell::tests::{Open, ROW, open};
+use crate::shell::tests::{Open, ROW, drag_divider, open};
 use crate::testing::{click, drag, redraw};
 
 #[test]
@@ -340,4 +340,48 @@ fn a_drop_that_leaves_every_pane_where_it_was_is_no_step_of_undo(app: &TestAppCo
     press_undo(&mut open);
 
     assert_eq!(open.text(), ROW);
+}
+
+#[gpui_kit::test]
+fn a_pane_let_go_over_a_divider_lands_where_it_was_shown_to(app: &TestAppContext) {
+    let column = THREE.replace("\"row\"", "\"column\"");
+    for (layout, axis) in [(THREE, "row"), (column.as_str(), "column")] {
+        let mut open = open(app, layout);
+        edit_mode(&mut open);
+        let from = hold(open.cx, "frame root/0");
+        // The divider after the middle pane reaches a few pixels into it.
+        let target = bounds(open.cx, "frame root/1");
+        let to = if axis == "row" {
+            point(target.right() - px(2.0), target.center().y)
+        } else {
+            point(target.center().x, target.bottom() - px(2.0))
+        };
+
+        open.cx
+            .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        for at in [point(from.x, from.y + px(6.0)), to] {
+            open.cx
+                .simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+            redraw(open.cx);
+        }
+        assert!(open.cx.debug_bounds("landing").is_some(), "{axis}");
+        open.cx
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        redraw(open.cx);
+        redraw(open.cx);
+
+        assert_eq!(formats(&open), ["{artist}", "{title}", "{album}"], "{axis}");
+        assert_eq!(open.error(), None);
+    }
+}
+
+#[gpui_kit::test]
+fn a_divider_is_still_dragged_in_edit_mode(app: &TestAppContext) {
+    let mut open = open(app, ROW);
+    edit_mode(&mut open);
+
+    drag_divider(&mut open, 300.0);
+
+    let sizes = open.sizes();
+    assert!(sizes[0].abs_diff(300) < 8, "{sizes:?}");
 }

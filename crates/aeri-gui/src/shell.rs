@@ -472,9 +472,14 @@ impl Render for Shell {
             })
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(self.element(&self.root, &[], extent, cx)),
+                    .child(self.element(&self.root, &[], extent, cx))
+                    // Last, so that it is above the dividers.
+                    .when(self.editing.is_some(), |layout| {
+                        layout.child(Self::drop_zone(cx))
+                    }),
             )
     }
 }
