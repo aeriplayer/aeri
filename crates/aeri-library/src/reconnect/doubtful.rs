@@ -1,8 +1,8 @@
 //! The matches a scan would not make by itself, for the owner of the library to accept.
 //!
 //! Only a track that is in a playlist, an autoplaylist included, or in the queue, or that was
-//! playing on its own, and whose file is gone has one. Its candidates are the files there that have the same audio, and the same length when both are
-//! known. A track that lost its file before its audio was stored has those with the same
+//! playing on its own, and whose file is gone has one. Its candidates are the files there that
+//! have the same audio, and the same length when both are known. A track that lost its file before its audio was stored has those with the same
 //! format, length, title, artist and album. The matches are not stored: they are found when
 //! asked for. Only that the user dismissed a track is, until its file is found again.
 
