@@ -549,4 +549,20 @@ mod tests {
         assert_eq!(observer.played(), ramp(4));
         assert_eq!(observer.calls().len(), 2);
     }
+
+    #[test]
+    fn the_observer_names_the_device_of_each_configure() {
+        let mut sink = FakeSink::new(NonZeroUsize::MIN);
+        let observer = sink.observer();
+
+        for id in ["speakers", "headphones"] {
+            sink.configure(&DeviceId::new(id), stereo(48_000))
+                .expect("the fake opens anything");
+        }
+
+        assert_eq!(
+            observer.opened(),
+            [DeviceId::new("speakers"), DeviceId::new("headphones")]
+        );
+    }
 }

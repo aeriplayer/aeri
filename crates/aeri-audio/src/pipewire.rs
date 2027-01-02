@@ -16,6 +16,7 @@
 //! loss: every later `write` returns `SinkError::DeviceLost`.
 
 mod devices;
+mod server;
 
 use std::fmt;
 use std::io::{self, Cursor};
@@ -31,7 +32,7 @@ use pw::stream::{StreamFlags, StreamState};
 use crate::bridge::{FadeLength, Renderer, RingReader, Writer, device_bridge};
 use crate::{DeviceId, OutputSink, SinkError};
 
-pub(crate) use devices::watch_devices;
+pub(crate) use server::watch_devices;
 
 /// How long [`configure`](OutputSink::configure) waits for the stream to start.
 const STARTUP: Duration = Duration::from_secs(2);
