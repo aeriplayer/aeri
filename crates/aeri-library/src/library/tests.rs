@@ -820,6 +820,119 @@ fn a_play_that_is_not_stored_is_logged_as_not_written() {
     );
 }
 
+/// A library with the folders `a` and `b` in it, each with one track.
+async fn world_of_two_folders() -> (crate::testing::World, PathBuf, PathBuf) {
+    let world = crate::testing::World::new();
+    let (a, b) = (world.music().join("a"), world.music().join("b"));
+    world.put("no-tags.flac", "a/one.flac");
+    world.put("no-tags.flac", "b/two.flac");
+    for folder in [&a, &b] {
+        world.library.scan(folder.clone()).await.expect("scans");
+    }
+    (world, a, b)
+}
+
+#[tokio::test]
+async fn removing_a_folder_takes_its_tracks_out_and_leaves_the_others() {
+    let (world, a, b) = world_of_two_folders().await;
+
+    world.library.remove_folder(a).await.expect("removes it");
+
+    for world in [&world.snapshot(), &world.reopened().snapshot()] {
+        let paths: Vec<_> = world
+            .iter()
+            .filter_map(|track| track.source.file())
+            .collect();
+        assert_eq!(paths, [b.join("two.flac")]);
+    }
+}
+
+#[tokio::test]
+async fn removing_what_is_not_a_library_folder_changes_nothing() {
+    let (world, a, b) = world_of_two_folders().await;
+
+    let refused = world.library.remove_folder(world.music()).await;
+
+    assert!(
+        matches!(&refused, Err(LibraryError::NotAFolder { path }) if *path == world.music()),
+        "{refused:?}"
+    );
+    assert_eq!(world.library.snapshot().borrow().folders(), [a, b]);
+    assert_eq!(world.snapshot().len(), 2);
+}
+
+#[tokio::test]
+async fn a_rescan_of_a_folder_the_library_does_not_have_adds_nothing() {
+    let world = crate::testing::World::new();
+    world.put("no-tags.flac", "a.flac");
+    let (reply, answer) = oneshot::channel();
+    let rescan = Job::Scan {
+        root: world.music(),
+        reply,
+        origin: Origin::Rescan,
+    };
+
+    world.library.inner.jobs.send(rescan).expect("running");
+    let report = answer.await.expect("answered").expect("it succeeds");
+
+    assert_eq!(report, ScanReport::default());
+    assert_eq!(
+        world.library.snapshot().borrow().folders(),
+        [] as [PathBuf; 0]
+    );
+}
+
+#[tokio::test]
+async fn a_scan_that_had_read_everything_when_its_folder_was_removed_answers_as_stopped() {
+    let world = crate::testing::World::new();
+    world.put("no-tags.flac", "a.flac");
+    world.put("no-tags.flac", "b.flac");
+    // Held with the last file open: the scanner does not look again whether to stop.
+    let held = crate::testing::Held::under(&world.music());
+    let (library, music) = (world.library.clone(), world.music());
+    let scan = tokio::spawn(async move { library.scan(music).await });
+    // The runtime has one thread: without this, the scan is not sent while the test waits.
+    tokio::task::yield_now().await;
+    held.first();
+
+    world
+        .library
+        .remove_folder(world.music())
+        .await
+        .expect("removes it");
+    drop(held);
+
+    let report = scan.await.expect("joined").expect("it answers");
+    assert!(report.stopped, "{report:?}");
+}
+
+#[test]
+fn a_play_of_a_track_outside_the_library_publishes_nothing() {
+    let tree = Tree::new();
+    let connection = schema::connect(&tree.database()).expect("the database opens");
+    insert_track(&connection, 1, b"/music/a.flac", 0);
+    let (mut store, _snapshots) = Store::open(connection).expect("the store opens");
+    let before = store.published();
+    let play = Edit::AddPlay {
+        path: "/music/a.flac".into(),
+        began: std::time::UNIX_EPOCH,
+    };
+
+    store_edits(&mut store, &[play]);
+
+    assert_eq!(store.published(), before);
+}
+
+#[test]
+fn only_an_edit_of_the_playlists_the_queue_or_what_plays_changes_what_is_held() {
+    let renamed = Edit::RenamePlaylist {
+        playlist: 1,
+        name: "name".into(),
+    };
+    assert!(!renamed.changes_what_is_held());
+    assert!(Edit::DeletePlaylist { playlist: 1 }.changes_what_is_held());
+}
+
 #[tokio::test]
 async fn a_track_that_one_action_lets_go_of_and_takes_up_never_leaves_the_library() {
     let world = crate::testing::World::new();

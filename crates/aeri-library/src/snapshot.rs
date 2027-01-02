@@ -457,6 +457,54 @@ mod tests {
         catalog
     }
 
+    fn paths(snapshot: &Snapshot) -> Vec<&Path> {
+        let tracks = snapshot.tracks().iter();
+        tracks.filter_map(|track| track.source.file()).collect()
+    }
+
+    #[test]
+    fn a_track_outside_every_folder_is_shown_only_while_it_is_held() {
+        let mut catalog = Catalog::default();
+        catalog.add_folder(Path::new("/music"));
+        catalog.insert(1, Entry::new(track("/music/a.flac"), None));
+        assert!(!catalog.any_outside());
+        assert!(!catalog.needs_held());
+
+        catalog.insert(2, Entry::new(track("/other/b.flac"), None));
+
+        assert!(catalog.any_outside());
+        assert!(catalog.needs_held());
+        assert!(catalog.shows(1));
+        assert!(!catalog.shows(2));
+        assert_eq!(paths(&catalog.snapshot()), [Path::new("/music/a.flac")]);
+
+        assert!(catalog.hold(HashSet::from([2])));
+        assert!(!catalog.needs_held());
+        assert!(catalog.shows(2));
+        assert_eq!(paths(&catalog.snapshot()).len(), 2);
+        assert!(!catalog.hold(HashSet::from([1, 2])), "1 is in its folder");
+        assert!(catalog.hold(HashSet::new()));
+        assert!(!catalog.shows(2));
+
+        catalog.forget_held();
+        assert!(catalog.needs_held());
+    }
+
+    #[test]
+    fn removing_a_folder_leaves_the_others_and_their_tracks() {
+        let mut catalog = Catalog::default();
+        catalog.add_folder(Path::new("/a"));
+        catalog.add_folder(Path::new("/b"));
+        catalog.insert(1, Entry::new(track("/a/one.flac"), None));
+        catalog.insert(2, Entry::new(track("/b/two.flac"), None));
+
+        catalog.remove_folder(Path::new("/a"));
+
+        let snapshot = catalog.snapshot();
+        assert_eq!(snapshot.folders(), [PathBuf::from("/b")]);
+        assert_eq!(paths(&snapshot), [Path::new("/b/two.flac")]);
+    }
+
     fn snapshot_of(paths: &[&str]) -> Snapshot {
         let mut catalog = catalog();
         for (id, path) in paths.iter().enumerate() {

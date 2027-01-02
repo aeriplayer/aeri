@@ -547,13 +547,49 @@ mod control {
     }
 
     fn scan_job() -> (Job, oneshot::Receiver<Result<ScanReport, LibraryError>>) {
+        scan_job_of("/nowhere")
+    }
+
+    fn scan_job_of(root: &str) -> (Job, oneshot::Receiver<Result<ScanReport, LibraryError>>) {
         let (reply, receiver) = oneshot::channel();
         let job = Job::Scan {
-            root: PathBuf::from("/nowhere"),
+            root: PathBuf::from(root),
             reply,
             origin: Origin::Rescan,
         };
         (job, receiver)
+    }
+
+    #[test]
+    fn removing_a_folder_answers_the_waiting_scans_within_it_as_stopped() {
+        let (sender, mut queue) = queue();
+        let (reply, _receiver) = oneshot::channel();
+        let (inside, mut inside_reply) = scan_job_of("/gone/music/album");
+        let (outside, mut outside_reply) = scan_job_of("/gone/other");
+        sender.send(inside).expect("queued");
+        sender.send(outside).expect("queued");
+        assert!(matches!(queue.look(&reply), Control::Continue));
+
+        queue.stop_scans_within(Path::new("/gone/music"));
+
+        let report = inside_reply
+            .try_recv()
+            .expect("answered")
+            .expect("a report");
+        assert_eq!(
+            report,
+            ScanReport {
+                stopped: true,
+                ..ScanReport::default()
+            }
+        );
+        assert!(outside_reply.try_recv().is_err());
+        drop(sender);
+        assert!(matches!(
+            queue.next(),
+            Some(Job::Scan { root, .. }) if root == Path::new("/gone/other")
+        ));
+        assert!(queue.next().is_none());
     }
 
     #[test]
