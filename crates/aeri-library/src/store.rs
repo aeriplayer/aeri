@@ -8,6 +8,7 @@
 //! next publish rebuilds the catalog from the database. The interner lives as long as the library
 //! and never evicts, and the time zone is the system's as it was when the library opened.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use crate::file_check::Folders;
 use crate::intern::Interner;
 use crate::plays;
 use crate::read::TrackRead;
+use crate::reconnect;
 use crate::session;
 use crate::snapshot::{self, Catalog, Snapshot};
 
@@ -39,6 +41,9 @@ pub(crate) struct Store {
     /// The files that moved since the library opened, for requests sent with a path from
     /// before.
     pub(crate) moves: Moves,
+    /// The file of the track being played, which is held while it is. It is not in the
+    /// database: nothing plays when it is opened.
+    pub(crate) playing: Option<PathBuf>,
     publisher: watch::Sender<Arc<Snapshot>>,
     /// The catalog may differ from the database, so the next publish rebuilds it.
     stale: bool,
@@ -67,6 +72,7 @@ impl Store {
             zone,
             catalog,
             moves: Moves::default(),
+            playing: None,
             publisher,
             stale: false,
             published: 0,
@@ -102,11 +108,28 @@ impl Store {
             self.catalog.forget_held();
             return Ok(());
         }
-        let held = session::held(&self.connection).inspect_err(|_| self.stale = true)?;
+        let held = self.held().inspect_err(|_| self.stale = true)?;
         if self.catalog.hold(held) {
             self.publish()?;
         }
         Ok(())
+    }
+
+    /// The rows that are held: by what the database keeps, and by what is playing.
+    fn held(&self) -> rusqlite::Result<HashSet<i64>> {
+        let mut held = session::held(&self.connection)?;
+        if let Some(path) = &self.playing {
+            held.extend(reconnect::row_at(&self.connection, path)?);
+        }
+        Ok(held)
+    }
+
+    /// Records that the file at `from` is now at `to`, so that a path from before still finds it.
+    pub(crate) fn moved(&mut self, from: &Path, to: &Path) {
+        if self.playing.as_deref() == Some(from) {
+            self.playing = Some(to.to_owned());
+        }
+        self.moves.add(from.to_owned(), to.to_owned());
     }
 
     /// The roots and the paths of the rows, for a check of the files.
@@ -197,7 +220,8 @@ impl Store {
             self.stale = false;
         }
         if self.catalog.needs_held() {
-            self.catalog.hold(session::held(&self.connection)?);
+            let held = self.held()?;
+            self.catalog.hold(held);
         }
         self.publisher
             .send_replace(Arc::new(self.catalog.snapshot()));

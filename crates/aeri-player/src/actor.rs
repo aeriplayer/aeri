@@ -8,7 +8,7 @@
 //! playlist has entries, the player stops and reports the error.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -136,6 +136,8 @@ pub(crate) struct Actor {
     stored_queue: Vec<Queued>,
     /// The rest of the state as the library has it, apart from how far into the track.
     stored: Option<Kept>,
+    /// The file the library was last told is playing.
+    stored_playing: Option<PathBuf>,
     /// Runs the queries of autoplaylists, off this thread.
     searcher: Searcher,
     /// The newest search asked for of each autoplaylist, until its answer is applied. An answer
@@ -220,6 +222,7 @@ impl Actor {
             waiting: HashMap::new(),
             resume,
             stored_queue,
+            stored_playing: None,
             stored,
             sequence,
             engine,
@@ -413,6 +416,17 @@ impl Actor {
         if queue != self.stored_queue {
             self.send(persist::queue(&queue));
             self.stored_queue = queue;
+        }
+        // The offer's own track, which is there when the entry is not. The library follows
+        // it when its file moves.
+        let playing = self
+            .playing
+            .as_ref()
+            .and_then(|offer| offer.track.source.file());
+        if playing != self.stored_playing.as_deref() {
+            let playing = playing.map(Path::to_owned);
+            self.send(persist::playing(playing.as_deref()));
+            self.stored_playing = playing;
         }
         let kept = self.kept(None);
         if self
@@ -695,7 +709,7 @@ impl Actor {
         // A new file where a moved one was is its own track.
         self.moves.forget(|path| snapshot.get(path).is_some());
         self.follow_moves(&snapshot);
-        let newest = |path: &std::path::Path| snapshot.get(path).cloned();
+        let newest = |path: &Path| snapshot.get(path).cloned();
         let entries = self.sequence.follow(newest);
         if self.retrack(|track| newest_of(track, newest)) || entries {
             // New tags can change whether the slot's track follows on.
