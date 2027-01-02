@@ -563,6 +563,7 @@ impl Actor {
         reply: Reply<T>,
         value: T,
     ) {
+        self.flush();
         let send = move || {
             if reply.send(Ok(value)).is_err() {
                 tracing::debug!("a caller stopped waiting for its reply");
@@ -774,6 +775,8 @@ impl Actor {
         self.searching.remove(&playlist);
         self.refresh(playlist, tracks);
         self.publish();
+        // As in `answer`, for the callers that waited for this search.
+        self.flush();
         for done in self.waiting.remove(&playlist).unwrap_or_default() {
             done();
         }

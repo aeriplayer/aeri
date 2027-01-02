@@ -32,7 +32,6 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
-/// What one `aeri` asks of another that is running.
 /// What `aeri folders` can do beside listing them.
 #[derive(Debug, Subcommand)]
 pub(crate) enum FoldersCommand {
@@ -48,6 +47,7 @@ pub(crate) enum FoldersCommand {
     },
 }
 
+/// What one `aeri` asks of another that is running.
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub(crate) enum Control {
     /// Pause the running aeri. Does nothing when it is already paused.
