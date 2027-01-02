@@ -136,12 +136,11 @@ pub(crate) fn is_audio_on_disk(disk: &Disk, file: &Path) -> bool {
     is_audio(file) && !disk.is_nothing(file)
 }
 
-/// The outermost library folder `path` is in: one inside another is part of it.
+/// The library folder `path` is in.
 pub(crate) fn library_folder<'a>(folders: &'a [PathBuf], path: &Path) -> Option<&'a Path> {
     folders
         .iter()
-        .filter(|folder| path.starts_with(folder))
-        .min_by_key(|folder| folder.as_os_str().len())
+        .find(|folder| path.starts_with(folder))
         .map(PathBuf::as_path)
 }
 

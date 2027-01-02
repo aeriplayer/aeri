@@ -26,8 +26,7 @@ pub enum FileAction {
     Rename,
     /// Each file takes its whole path under a folder.
     Move {
-        /// The folder. `None`: the library folder the file is in, the outermost one when
-        /// folders are inside one another.
+        /// The folder. `None`: the library folder the file is in.
         to: Option<PathBuf>,
     },
     /// Each file is copied to its whole path under a folder, and the original stays as it is.

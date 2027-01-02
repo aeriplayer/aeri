@@ -144,7 +144,7 @@ A function that tests something returns an empty text when true and nothing (mis
 - **Two files with the same destination are refused,** both named. Destinations are compared ignoring case and Unicode form. No file is ever replaced.
 - **A folder whose name differs only in case or Unicode form keeps its name,** and the file stays in it.
 
-**Rename** keeps the file in its folder and uses the last part of the path. **Move** puts the whole path under the library folder the track is in (the outermost one, when folders are inside one another), or under the folder `--to` gives.
+**Rename** keeps the file in its folder and uses the last part of the path. **Move** puts the whole path under the library folder the track is in, or under the folder `--to` gives.
 
 A move also takes a folder's other files, such as covers, logs and booklets, when every audio file in the folder and below it moves and its subfolders keep their names. "Every audio file" means those on the disk, in the library or not. Otherwise they stay, and the preview says so. Folders the move leaves empty are removed; a `.DS_Store` counts as nothing. Both happen only inside a library folder, never to the library folder itself. Rename does neither.
 
