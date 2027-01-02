@@ -21,7 +21,7 @@ cargo xtask install-hooks                  # once per clone
 cargo xtask install-tools                  # once per clone: every tool in .config/cargo-tools.toml
 just check                                 # the gate: both hook stages
 just fix <files>                           # format and autofix the given files
-prek run <hook> --stage manual --all-files # coverage, mutants, miri, loom, fuzz (FUZZ_SECONDS)
+prek run <hook> --stage manual --all-files # coverage, mutants (MUTANTS_SHARD), miri, loom, fuzz (FUZZ_SECONDS)
 ```
 
 The `mutants` hook diffs committed history against `origin/main`; to test uncommitted work, run `git diff HEAD > target/mutants.diff && cargo mutants --in-diff target/mutants.diff`.

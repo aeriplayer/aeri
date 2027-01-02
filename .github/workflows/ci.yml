@@ -198,14 +198,19 @@ jobs:
           mode: simulation
           run: cargo codspeed run -p aeri-dsp
 
+  # The shards split the mutants between them; adding one to the list is all it takes.
   mutants:
-    name: mutants
+    name: mutants ${{ matrix.shard }}
     needs: plan
     if: github.event_name == 'pull_request' && needs.plan.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+    strategy:
+      fail-fast: false # every shard reports its missed mutants
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       MUTANTS_BASE: origin/${{ github.base_ref }}
     steps:
@@ -218,8 +223,16 @@ jobs:
         with:
           tools: "cargo-nextest cargo-mutants"
           cache-key: mutants
+          # Pull requests save no cache and this job runs on nothing else, so it reads the
+          # dependencies that the Linux `target` job saves on main.
+          restore-cache: x86_64-unknown-linux-gnu-target
 
       - name: cargo mutants (changed lines)
+        env:
+          MUTANTS_SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
+          # cargo mutants builds in a copy of the tree, which would not see the restored `target`.
+          # Set here, not on the job: a `CARGO_*` variable there changes the cache's name.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: prek run mutants --all-files --stage manual
 
   miri:

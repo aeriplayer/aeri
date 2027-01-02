@@ -15,6 +15,12 @@ inputs:
   cache-key:
     description: Distinguishes caches of jobs that build differently
     required: true
+  restore-cache:
+    description: >-
+      The whole name of another job's cache to read in place of this job's own,
+      as `<its cache-key>-<its job id>`; empty reads this job's own
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -40,6 +46,7 @@ runs:
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         key: ${{ inputs.cache-key }}
+        shared-key: ${{ inputs.restore-cache }}
         save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2

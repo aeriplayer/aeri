@@ -20,7 +20,8 @@ tasks:
   notices        write THIRD-PARTY-NOTICES.md with cargo-about (`--check`: fail when stale)
   bundle         build the application into target/bundle (`--profile <name>`, default release)
   coverage       tests once, then the coverage floors (cargo llvm-cov)
-  mutants        mutation-test the lines changed since $MUTANTS_BASE (default origin/main)
+  mutants        mutation-test the lines changed since $MUTANTS_BASE (default origin/main);
+                 with $MUTANTS_SHARD (`k/n`, k from 0), only that shard of their mutants
   miri           aeri-audio's tests under Miri (needs a nightly with miri)
   loom           the loom model of the real-time bridge
   fuzz           every fuzz target for $FUZZ_SECONDS (default 60)
