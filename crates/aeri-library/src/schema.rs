@@ -21,6 +21,7 @@ pub(crate) const STEPS: &[M<'static>] = &[
     M::up(include_str!("migrations/0008_reread_mp3_lengths.sql")),
     M::up(include_str!("migrations/0009_plays.sql")),
     M::up(include_str!("migrations/0010_queued_tracks.sql")),
+    M::up(include_str!("migrations/0011_folders_do_not_overlap.sql")),
 ];
 
 pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
@@ -97,6 +98,8 @@ fn migrate(connection: &mut Connection, path: &Path) -> Result<(), LibraryError>
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStrExt as _;
+
     use super::*;
 
     #[test]
@@ -106,7 +109,7 @@ mod tests {
 
     #[test]
     fn the_schema_version_is_the_number_of_migrations() {
-        assert_eq!(STEPS.len(), 10);
+        assert_eq!(STEPS.len(), 11);
     }
 
     #[test]
@@ -199,5 +202,86 @@ mod tests {
             )
             .expect("the entry is there");
         assert_eq!(entry, 7);
+    }
+
+    #[test]
+    fn a_database_with_overlapping_folders_opens_with_the_outer_ones_and_every_track() {
+        let directory = tempfile::tempdir().expect("the temporary directory is created");
+        let database = directory.path().join("library.db");
+        let mut connection = Connection::open(&database).expect("opens");
+        MIGRATIONS
+            .to_version(&mut connection, 10)
+            .expect("the first ten migrations apply");
+        // The inner ones first, and among them names that only begin as another folder does, and
+        // one that is not text.
+        let folders: [&[u8]; 8] = [
+            b"/music/rock/live",
+            b"/music/rock",
+            b"/music",
+            b"/music2",
+            b"/other/sub",
+            b"/other-music",
+            b"/mix\xE9/in",
+            b"/mix\xE9",
+        ];
+        for folder in folders {
+            connection
+                .execute("INSERT INTO root (path) VALUES (?1)", [folder])
+                .expect("the folder is inserted");
+        }
+        for (id, path) in
+            (1_i64..).zip([b"/music/a".as_slice(), b"/music/rock/live/b", b"/music2/c"])
+        {
+            connection
+                .execute(
+                    "INSERT INTO track (id, path, size, mtime_ns) VALUES (?1, ?2, 1, 1)",
+                    rusqlite::params![id, path],
+                )
+                .expect("the track is inserted");
+        }
+        drop(connection);
+
+        let events = tokio::sync::mpsc::unbounded_channel::<crate::LibraryEvent>().0;
+        let library = crate::Library::open(&database, events).expect("it opens");
+        let snapshot = library.snapshot().borrow().clone();
+
+        let kept: Vec<&[u8]> = snapshot
+            .folders()
+            .iter()
+            .map(|folder| folder.as_os_str().as_bytes())
+            .collect();
+        let outer: [&[u8]; 5] = [
+            b"/music",
+            b"/music2",
+            b"/other/sub",
+            b"/other-music",
+            b"/mix\xE9",
+        ];
+        assert_eq!(kept, outer);
+        assert_eq!(snapshot.tracks().len(), 3);
+    }
+
+    #[test]
+    fn a_folder_at_the_top_of_the_disk_holds_every_other() {
+        let mut connection = Connection::open_in_memory().expect("opens");
+        MIGRATIONS
+            .to_version(&mut connection, 10)
+            .expect("the first ten migrations apply");
+        connection
+            .execute_batch("INSERT INTO root (path) VALUES (CAST('/music' AS BLOB)), (x'2F')")
+            .expect("the folders are inserted");
+
+        MIGRATIONS
+            .to_latest(&mut connection)
+            .expect("the rest apply");
+
+        let kept: Vec<Vec<u8>> = connection
+            .prepare("SELECT path FROM root")
+            .expect("prepares")
+            .query_map([], |row| row.get(0))
+            .expect("queries")
+            .collect::<rusqlite::Result<_>>()
+            .expect("the rows are there");
+        assert_eq!(kept, [b"/"]);
     }
 }

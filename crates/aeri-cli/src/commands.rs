@@ -1,4 +1,4 @@
-//! The commands that read or change the library and play nothing: `scan`, `tag`, `convert`,
+//! The commands that read or change the library and play nothing: `scan`, `folders`, `tag`, `convert`,
 //! `replaygain`, `health`, `reconnect`, `import`, `export`, and reading the paths `play` is given.
 
 use std::collections::HashSet;
@@ -46,6 +46,17 @@ pub(crate) async fn scan(player: &aeri_player::Player, directory: &Path) -> Resu
         .await
         .with_context(|| format!("cannot scan {}", directory.display()))?;
     writeln!(io::stdout(), "{}", output::scan_report(&report))?;
+    Ok(())
+}
+
+/// Prints each library folder.
+pub(crate) fn folders(player: &aeri_player::Player) -> Result<()> {
+    let snapshot = player.library().borrow().clone();
+    let mut stdout = io::stdout().lock();
+    let to_terminal = stdout.is_terminal();
+    for folder in snapshot.folders() {
+        output::folder(&mut stdout, folder, to_terminal)?;
+    }
     Ok(())
 }
 

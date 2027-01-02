@@ -366,11 +366,19 @@ pub(crate) enum Command {
     /// A file that was moved or renamed is found again by its audio, whatever its tags now say,
     /// and its track keeps its places in the playlists and the queue. A doubtful match is left
     /// alone.
+    ///
+    /// A directory that is not in a library folder becomes one, in place of those inside it. A
+    /// directory inside a library folder is scanned as that part of it, and no folder is added.
     Scan {
         /// The directory to scan.
         #[arg(value_name = "DIR")]
         directory: PathBuf,
     },
+
+    /// List the library folders, each on a line of its own, in the order they were added.
+    ///
+    /// `aeri scan` adds one. They never overlap, so each track is under one folder at most.
+    Folders,
 
     /// Put a copy of the database back, or with no copy list those there are. The database it
     /// replaces is kept among them.

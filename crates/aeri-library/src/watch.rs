@@ -39,6 +39,7 @@ struct Active {
 enum Message {
     Event(notify::Result<notify::Event>),
     Root(PathBuf),
+    Unroot(PathBuf),
     Stop,
 }
 
@@ -102,6 +103,27 @@ impl Watcher {
             tracing::warn!(%error, root = %root.display(), "the library cannot watch this root and will not follow changes under it");
         }
     }
+
+    /// Stops watching `root`, which is a root no longer. A watch that never started has nothing
+    /// to stop.
+    pub(crate) fn remove(&mut self, root: &Path) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if !active.watched.remove(root) {
+            return;
+        }
+        if active
+            .messages
+            .send(Message::Unroot(root.to_owned()))
+            .is_err()
+        {
+            tracing::debug!("the library watcher had already stopped");
+        }
+        if let Err(error) = active.notify.unwatch(root) {
+            tracing::debug!(%error, root = %root.display(), "there was no watch on this root");
+        }
+    }
 }
 
 impl Drop for Watcher {
@@ -148,6 +170,7 @@ fn run(inbox: &Receiver<Message>, jobs: &jobs::UnboundedSender<Job>, quiet: Dura
         match message {
             Message::Stop => break,
             Message::Root(root) => roots.add(root),
+            Message::Unroot(root) => roots.remove(&root),
             Message::Event(event) => {
                 if let Err(error) = &event {
                     tracing::warn!(%error, "the file system watcher reported an error; every root will be rescanned");
@@ -187,7 +210,7 @@ fn rescan(jobs: &jobs::UnboundedSender<Job>, roots: Vec<PathBuf>) -> bool {
 #[derive(Debug, Default)]
 struct Roots {
     watched: Vec<PathBuf>,
-    dirty: BTreeSet<usize>,
+    dirty: BTreeSet<PathBuf>,
 }
 
 impl Roots {
@@ -195,6 +218,11 @@ impl Roots {
         if !self.watched.contains(&root) {
             self.watched.push(root);
         }
+    }
+
+    fn remove(&mut self, root: &Path) {
+        self.watched.retain(|watched| watched != root);
+        self.dirty.remove(root);
     }
 
     /// Notes what an event says, and whether it said anything: an access is not a change, and a
@@ -211,9 +239,9 @@ impl Roots {
             return self.everything();
         }
         let mut named = false;
-        for (index, root) in self.watched.iter().enumerate() {
+        for root in &self.watched {
             if event.paths.iter().any(|path| path.starts_with(root)) {
-                self.dirty.insert(index);
+                self.dirty.insert(root.clone());
                 named = true;
             }
         }
@@ -221,16 +249,13 @@ impl Roots {
     }
 
     fn everything(&mut self) -> bool {
-        self.dirty.extend(0..self.watched.len());
+        self.dirty.extend(self.watched.iter().cloned());
         !self.watched.is_empty()
     }
 
     /// The roots to rescan now, forgetting that they were dirty.
     fn take_dirty(&mut self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.dirty)
-            .into_iter()
-            .filter_map(|index| self.watched.get(index).cloned())
-            .collect()
+        std::mem::take(&mut self.dirty).into_iter().collect()
     }
 }
 

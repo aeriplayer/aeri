@@ -6,6 +6,7 @@ use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::iter;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -166,6 +167,17 @@ pub(crate) fn rendered(format: &Format, track: &Track, to_terminal: bool) -> Str
         format.render_with(track, |value| Printable(value).to_string())
     } else {
         format.render(track)
+    }
+}
+
+/// Writes a library folder on a line of its own: escaped for a terminal, and byte for byte for
+/// anything else, which may open it.
+pub(crate) fn folder(out: &mut impl Write, path: &Path, to_terminal: bool) -> io::Result<()> {
+    if to_terminal {
+        writeln!(out, "{}", Unquoted(path))
+    } else {
+        out.write_all(path.as_os_str().as_bytes())?;
+        out.write_all(b"\n")
     }
 }
 
