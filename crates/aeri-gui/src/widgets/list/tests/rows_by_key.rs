@@ -10,16 +10,19 @@ use crate::models::Viewed;
 const KEYS: &str = aeri_layout::DEFAULT_KEYS;
 
 /// Carries out the move the view just asked for, and shows it what the player then holds.
-fn carry_out(cx: &mut VisualTestContext, harness: &Harness<PlaylistView>, seed: &Seed) {
-    let Some(Command::MoveEntriesBefore {
-        playlist,
-        entries,
-        before,
-    }) = harness.rig.sent().pop()
-    else {
-        panic!("a move, got {:?}", harness.rig.sent());
-    };
-    block_on(seed.player.move_entries_before(playlist, entries, before)).expect("moved");
+fn carry_out<V: Tested>(cx: &mut VisualTestContext, harness: &Harness<V>, seed: &Seed) {
+    match harness.rig.sent().pop() {
+        Some(Command::MoveEntriesBefore {
+            playlist,
+            entries,
+            before,
+        }) => block_on(seed.player.move_entries_before(playlist, entries, before)),
+        Some(Command::MoveQueued { places, before }) => {
+            block_on(seed.player.move_queued(places, before))
+        }
+        other => panic!("a move, got {other:?}"),
+    }
+    .expect("moved");
     let state: PlayerState = seed.player.subscribe().borrow().clone();
     harness.rig.session.update(cx, |session, cx| {
         *session = state;
@@ -28,22 +31,83 @@ fn carry_out(cx: &mut VisualTestContext, harness: &Harness<PlaylistView>, seed: 
     redraw(cx);
 }
 
-/// The titles of the playlist the view shows, in order.
-fn order(cx: &VisualTestContext, harness: &Harness<PlaylistView>) -> Vec<String> {
+/// The titles of the rows the view shows, in order.
+fn order<V: Tested>(cx: &VisualTestContext, harness: &Harness<V>) -> Vec<String> {
     harness.rig.session.read_with(cx, |session, _| {
-        session.playlists[0]
-            .entries()
+        V::tracks(session)
             .iter()
-            .map(|entry| entry.track.tags.title().expect("a title").to_owned())
+            .map(|track| track.tags.title().expect("a title").to_owned())
             .collect()
     })
 }
 
-#[gpui_kit::test]
-fn separate_rows_are_selected_and_moved_with_keys_and_stay_selected(app: &TestAppContext) {
+/// The five tracks `c a b e d` in `V`, with the focus on its rows.
+fn at_the_rows<'a, V: Tested>(
+    app: &'a TestAppContext,
+    keys_file: &str,
+) -> (Seed, Harness<V>, &'a mut VisualTestContext) {
     let seed = seed();
-    let (harness, cx) = open_over::<PlaylistView>(app, seed.state.clone(), KEYS);
-    keys(cx, PlaylistView::TO_ROWS);
+    let state = V::fill(&seed, false);
+    let (harness, cx) = open_over::<V>(app, state, keys_file);
+    keys(cx, V::TO_ROWS);
+    (seed, harness, cx)
+}
+
+fn one_row_moves_up_and_down<V: Tested>(app: &TestAppContext) {
+    let (seed, harness, cx) = at_the_rows::<V>(app, KEYS);
+    keys(cx, "down");
+
+    keys(cx, "alt-down");
+    carry_out(cx, &harness, &seed);
+    assert_eq!(order(cx, &harness), ["c", "b", "a", "e", "d"]);
+    assert_eq!(harness.selected(cx), [2]);
+    assert_eq!(harness.current(cx), Some(2));
+
+    keys(cx, "alt-up");
+    carry_out(cx, &harness, &seed);
+    assert_eq!(order(cx, &harness), ["c", "a", "b", "e", "d"]);
+    assert_eq!(harness.selected(cx), [1]);
+}
+
+#[gpui_kit::test]
+fn one_row_of_the_playlist_moves_up_and_down(app: &TestAppContext) {
+    one_row_moves_up_and_down::<PlaylistView>(app);
+}
+
+#[gpui_kit::test]
+fn one_row_of_the_queue_moves_up_and_down(app: &TestAppContext) {
+    one_row_moves_up_and_down::<QueueView>(app);
+}
+
+fn several_rows_move_up_and_down<V: Tested>(app: &TestAppContext) {
+    let (seed, harness, cx) = at_the_rows::<V>(app, KEYS);
+    keys(cx, "down shift-down");
+
+    keys(cx, "alt-down");
+    carry_out(cx, &harness, &seed);
+    assert_eq!(order(cx, &harness), ["c", "e", "a", "b", "d"]);
+    assert_eq!(harness.selected(cx), [2, 3]);
+
+    keys(cx, "alt-up");
+    carry_out(cx, &harness, &seed);
+    assert_eq!(order(cx, &harness), ["c", "a", "b", "e", "d"]);
+    assert_eq!(harness.selected(cx), [1, 2]);
+}
+
+#[gpui_kit::test]
+fn several_rows_of_the_playlist_move_up_and_down(app: &TestAppContext) {
+    several_rows_move_up_and_down::<PlaylistView>(app);
+}
+
+#[gpui_kit::test]
+fn several_rows_of_the_queue_move_up_and_down(app: &TestAppContext) {
+    several_rows_move_up_and_down::<QueueView>(app);
+}
+
+fn separate_rows_are_selected_and_moved_with_keys_and_stay_selected<V: Tested>(
+    app: &TestAppContext,
+) {
+    let (seed, harness, cx) = at_the_rows::<V>(app, KEYS);
 
     keys(
         cx,
@@ -65,9 +129,17 @@ fn separate_rows_are_selected_and_moved_with_keys_and_stay_selected(app: &TestAp
 }
 
 #[gpui_kit::test]
-fn a_block_at_either_end_is_not_moved_past_it(app: &TestAppContext) {
-    let (harness, cx) = open::<PlaylistView>(app, false, KEYS);
-    keys(cx, PlaylistView::TO_ROWS);
+fn separate_rows_of_the_playlist_move_with_keys_and_stay_selected(app: &TestAppContext) {
+    separate_rows_are_selected_and_moved_with_keys_and_stay_selected::<PlaylistView>(app);
+}
+
+#[gpui_kit::test]
+fn separate_rows_of_the_queue_move_with_keys_and_stay_selected(app: &TestAppContext) {
+    separate_rows_are_selected_and_moved_with_keys_and_stay_selected::<QueueView>(app);
+}
+
+fn a_block_at_either_end_is_not_moved_past_it<V: Tested>(app: &TestAppContext) {
+    let (_, harness, cx) = at_the_rows::<V>(app, KEYS);
 
     keys(cx, "shift-space shift-down alt-up");
     keys(cx, "end shift-up alt-down");
@@ -76,11 +148,20 @@ fn a_block_at_either_end_is_not_moved_past_it(app: &TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn moving_rows_scrolls_to_keep_the_current_one_in_view(app: &TestAppContext) {
+fn a_block_at_either_end_of_the_playlist_stays(app: &TestAppContext) {
+    a_block_at_either_end_is_not_moved_past_it::<PlaylistView>(app);
+}
+
+#[gpui_kit::test]
+fn a_block_at_either_end_of_the_queue_stays(app: &TestAppContext) {
+    a_block_at_either_end_is_not_moved_past_it::<QueueView>(app);
+}
+
+fn moving_rows_scrolls_to_keep_the_current_one_in_view<V: Tested>(app: &TestAppContext) {
     let seed = seed();
-    let state = PlaylistView::fill(&seed, true);
-    let (harness, cx) = open_over::<PlaylistView>(app, state, KEYS);
-    keys(cx, PlaylistView::TO_ROWS);
+    let state = V::fill(&seed, true);
+    let (harness, cx) = open_over::<V>(app, state, KEYS);
+    keys(cx, V::TO_ROWS);
     keys(cx, "shift-space");
 
     for _ in 0..2 * PAGE {
@@ -90,6 +171,62 @@ fn moving_rows_scrolls_to_keep_the_current_one_in_view(app: &TestAppContext) {
 
     assert_eq!(harness.current(cx), Some(2 * PAGE));
     assert!(marked_row(cx).is_some(), "the row is still drawn");
+}
+
+#[gpui_kit::test]
+fn moving_rows_of_the_playlist_keeps_the_current_one_in_view(app: &TestAppContext) {
+    moving_rows_scrolls_to_keep_the_current_one_in_view::<PlaylistView>(app);
+}
+
+#[gpui_kit::test]
+fn moving_rows_of_the_queue_keeps_the_current_one_in_view(app: &TestAppContext) {
+    moving_rows_scrolls_to_keep_the_current_one_in_view::<QueueView>(app);
+}
+
+#[gpui_kit::test]
+fn a_row_that_has_left_the_queue_is_not_brought_back(app: &TestAppContext) {
+    let (seed, harness, cx) = at_the_rows::<QueueView>(app, KEYS);
+    keys(cx, "shift-space shift-down");
+    let front = seed.player.subscribe().borrow().queue[0].id;
+
+    // Gone before the key, and before the view has drawn without it.
+    block_on(seed.player.remove_queued(vec![front])).expect("removed");
+    let state = seed.player.subscribe().borrow().clone();
+    harness
+        .rig
+        .session
+        .update(cx, |session, _| *session = state);
+    cx.simulate_keystrokes("alt-down");
+    carry_out(cx, &harness, &seed);
+
+    assert_eq!(order(cx, &harness), ["b", "a", "e", "d"]);
+    assert_eq!(harness.selected(cx), [1]);
+}
+
+fn a_key_changed_in_keys_toml_moves_rows<V: Tested>(app: &TestAppContext) {
+    let changed = KEYS
+        .replace("\"alt-up\"", "\"ctrl-k\"")
+        .replace("\"alt-down\"", "\"ctrl-j\"");
+    let (seed, harness, cx) = at_the_rows::<V>(app, &changed);
+    keys(cx, "down alt-down");
+    assert_eq!(harness.rig.sent(), [], "the key it had does nothing");
+
+    keys(cx, "ctrl-j");
+    carry_out(cx, &harness, &seed);
+    assert_eq!(order(cx, &harness), ["c", "b", "a", "e", "d"]);
+    keys(cx, "ctrl-k");
+    carry_out(cx, &harness, &seed);
+    assert_eq!(order(cx, &harness), ["c", "a", "b", "e", "d"]);
+}
+
+#[gpui_kit::test]
+fn a_changed_key_moves_rows_of_the_playlist(app: &TestAppContext) {
+    a_key_changed_in_keys_toml_moves_rows::<PlaylistView>(app);
+}
+
+#[gpui_kit::test]
+fn a_changed_key_moves_rows_of_the_queue(app: &TestAppContext) {
+    a_key_changed_in_keys_toml_moves_rows::<QueueView>(app);
 }
 
 fn separate_rows_are_selected_without_an_entry<V: Tested>(app: &TestAppContext) {

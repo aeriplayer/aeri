@@ -24,7 +24,9 @@ use serde::Deserialize;
 use super::add_to::{self, AddTracks, Destination, DraggedTracks, Rearranged, SELECTION_NAME};
 use super::list::{self, Drawing, ListState, ListView, RowMenu};
 use super::track_rows::{self, Column, ColumnFile, Listed, TrackRows};
-use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
+use crate::actions::{
+    Activate, AddToQueue, MoveSelectedDown, MoveSelectedUp, PlayNext, RemoveSelected,
+};
 use crate::commands::Command;
 use crate::models::Models;
 use crate::tokens;
@@ -60,6 +62,8 @@ pub(crate) struct QueueView {
     /// The queue the rows were last drawn from, which the selection's positions are of.
     shown: Arc<[Queued]>,
     selection: Selection,
+    /// Whether a key has moved rows, so that the list scrolls to where they land.
+    follow_move: bool,
 }
 
 impl Widget for QueueView {
@@ -97,6 +101,7 @@ impl Widget for QueueView {
             list: ListState::new(cx),
             shown: Arc::from([]),
             selection: Selection::default(),
+            follow_move: false,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -142,6 +147,32 @@ impl QueueView {
         }
     }
 
+    fn move_selected_up(&mut self, _: &MoveSelectedUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let to = self.selection.drop_up();
+        self.follow_move = self.move_selected(to, cx);
+    }
+
+    fn move_selected_down(&mut self, _: &MoveSelectedDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let to = self.selection.drop_down(ListView::len(self));
+        self.follow_move = self.move_selected(to, cx);
+    }
+
+    /// Moves the selected places `to`, and says whether that was asked of the player.
+    fn move_selected(&self, to: Drop, cx: &mut Context<Self>) -> bool {
+        let before = match to {
+            Drop::Nothing => return false,
+            Drop::Before(at) => Some(self.shown[at].id),
+            Drop::End => None,
+        };
+        let places = self.selected_places();
+        self.models
+            .commands
+            .send(Command::MoveQueued { places, before }, cx);
+        true
+    }
+
     /// Queues the selected tracks once more, by file: the rows can come from several playlists
     /// or none.
     fn add_to_queue(&mut self, _: &AddToQueue, _: &mut Window, cx: &mut Context<Self>) {
@@ -177,15 +208,8 @@ impl QueueView {
             let found = self.shown.iter().position(|queued| queued.id == onto);
             found.unwrap_or(0)
         });
-        let before = match self.selection.drop_before(at, self.shown.len()) {
-            Drop::Nothing => return,
-            Drop::Before(at) => Some(self.shown[at].id),
-            Drop::End => None,
-        };
-        let places = self.selected_places();
-        self.models
-            .commands
-            .send(Command::MoveQueued { places, before }, cx);
+        let to = self.selection.drop_before(at, self.shown.len());
+        self.move_selected(to, cx);
     }
 
     /// The selected places, in queue order.
@@ -296,6 +320,11 @@ impl ListView for QueueView {
             .collect();
         self.selection
             .remap(|at| places.get(&was.get(at)?.id).copied());
+        if std::mem::take(&mut self.follow_move)
+            && let Some(current) = self.current()
+        {
+            self.reveal(current);
+        }
     }
 
     fn len(&self) -> usize {
@@ -412,6 +441,8 @@ impl Render for QueueView {
             .flex_col()
             .on_action(cx.listener(Self::activate))
             .on_action(cx.listener(Self::remove_selected))
+            .on_action(cx.listener(Self::move_selected_up))
+            .on_action(cx.listener(Self::move_selected_down))
             .on_action(cx.listener(Self::add_to_queue))
             .on_action(cx.listener(Self::play_next))
             .child(header)
