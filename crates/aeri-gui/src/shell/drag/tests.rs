@@ -351,7 +351,7 @@ fn undoing_a_move_out_of_a_stack_shows_the_moved_page_again(app: &TestAppContext
     let to = edge(open.cx, "frame root/1/0", Side::Below);
     move_to(&mut open, "frame root/0/2", to);
     assert_ne!(open.text(), STACKS);
-    // Picked since, in a stack that the move left as it was.
+    // Another tab picked since, in the stack the page was moved out of.
     show_page(&mut open, 0, 1);
 
     press_undo(&mut open);
