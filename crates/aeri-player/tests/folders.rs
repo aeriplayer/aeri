@@ -115,6 +115,22 @@ mod tests {
                 .expect("the folder is removed");
         }
 
+        /// Waits until every job that began before this call has left the list of jobs. A
+        /// job's own call can answer before the player has listed it, let alone taken it off.
+        async fn until_no_jobs(&self) {
+            // The player handles what it is told in order: its answer to this comes after it
+            // has listed those jobs.
+            self.player
+                .create_playlist("a round trip".to_owned())
+                .await
+                .expect("the player answers");
+            let mut jobs = self.player.jobs();
+            timeout(PATIENCE, jobs.wait_for(|jobs| jobs.is_empty()))
+                .await
+                .expect("the jobs end")
+                .expect("the player lives");
+        }
+
         /// Waits until the snapshot's tracks are `wanted`.
         async fn until_tracks(&self, wanted: &[&PathBuf]) {
             let mut library = self.player.library();
@@ -608,8 +624,8 @@ mod tests {
         world.put("rock/a.flac");
         world.scan("rock").await;
         world.remove("rock").await;
+        world.until_no_jobs().await;
         let mut jobs = world.player.jobs();
-        jobs.mark_unchanged();
 
         world.put("rock/b.flac");
 
