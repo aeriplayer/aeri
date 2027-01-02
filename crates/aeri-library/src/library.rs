@@ -428,8 +428,13 @@ impl Library {
     /// A library folder that does not exist, or is empty though the library knows tracks under it,
     /// is not there, as when its disk is not mounted. Its scan, or one of a directory in it,
     /// fails, marks nothing missing, and has the snapshot say so
-    /// ([`Snapshot::is_absent`]) until a scan that is not stopped finds it. A directory in no
-    /// library folder that is gone or empty, with tracks the library knows under it, is not added.
+    /// ([`Snapshot::is_absent`]) until a scan that is not stopped finds it. So does a scan of a
+    /// directory that would take its place, which replaces nothing; [`remove_folder`] lets that
+    /// scan go ahead. A folder that goes while it is being scanned fails the scan the same way. A
+    /// directory in no library folder that is gone or empty, with tracks the library knows under
+    /// it, is not added.
+    ///
+    /// [`remove_folder`]: Self::remove_folder
     ///
     /// The library goes on with everything else while it runs: an [`edit`](Self::edit) is stored,
     /// a track is reconnected and a write reports without waiting for the scan. Another scan
@@ -617,9 +622,9 @@ impl Library {
         answer.await.map_err(|_| LibraryError::Stopped)?
     }
 
-    /// The tracks a scan would not reconnect by itself, ordered by path: each one that a
-    /// playlist holds, the queue's included, whose file is gone, and that some file there may
-    /// be. Its audio and length are that file's, or, for a track that lost its file before
+    /// The tracks a scan would not reconnect by itself, ordered by path: each one that is in a
+    /// playlist, an autoplaylist included, or in the queue, whose file is gone, and that some
+    /// file there may be. Its audio and length are that file's, or, for a track that lost its file before
     /// its audio was stored, its format, length, title, artist and album. Looks at the disk,
     /// and changes nothing.
     ///
