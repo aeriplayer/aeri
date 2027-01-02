@@ -136,9 +136,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Autoplaylist { name, query } => {
             commands::autoplaylist(&open(cli.database, cli.config.clone())?, &name, &query).await
         }
-        Command::Scan { directory } => {
-            commands::scan(&open(cli.database, cli.config.clone())?, &directory).await
-        }
+        Command::Scan { directory } => scan(cli.database, cli.config, directory).await,
         Command::Folders { change } => folders(cli.database, cli.config, change).await,
         Command::Queue { paths } => queue(cli.database, &paths),
         Command::Control(control) => remote(cli.database, control.into()),
@@ -162,6 +160,14 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         ),
     }?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn scan(
+    database: Option<PathBuf>,
+    config: Option<PathBuf>,
+    directory: Option<PathBuf>,
+) -> Result<()> {
+    commands::scan(&open(database, config)?, directory.as_deref()).await
 }
 
 async fn folders(

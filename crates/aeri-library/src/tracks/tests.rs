@@ -233,6 +233,7 @@ async fn a_track_the_scan_marked_missing_keeps_its_tags() {
     let world = World::rooted();
     let path = world.put("id3v23-utf16.mp3", "a.mp3");
     world.library.scan(world.music()).await.expect("scans");
+    world.keep_music_there();
     fs_err::remove_file(&path).expect("the file is removed");
     world.library.scan(world.music()).await.expect("scans");
     assert_eq!(world.snapshot().len(), 0);
@@ -338,6 +339,7 @@ async fn a_file_that_comes_back_unchanged_is_shown_again_without_being_opened() 
         .modified()
         .expect("a modification time");
     world.library.scan(world.music()).await.expect("scans");
+    world.keep_music_there();
     fs_err::remove_file(&path).expect("the file is removed");
     world.library.scan(world.music()).await.expect("scans");
     assert_eq!(world.snapshot().len(), 0);
@@ -377,6 +379,7 @@ async fn a_file_that_changed_into_something_unreadable_keeps_the_tags_it_had() {
 async fn scanned_then_missing(world: &World) -> PathBuf {
     let path = world.put("id3v23-utf16.mp3", "a.mp3");
     world.library.scan(world.music()).await.expect("scans");
+    world.keep_music_there();
     fs_err::remove_file(&path).expect("the file is removed");
     world.library.scan(world.music()).await.expect("scans");
     assert_eq!(missing_flag(world, &path), Some(1));

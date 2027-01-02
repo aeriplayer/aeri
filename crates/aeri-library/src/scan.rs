@@ -23,6 +23,8 @@
 //!   name of a folder on the way, starts with a dot, because macOS writes `._name.flac` companions with no audio on
 //!   exFAT and network volumes.
 //! - A walk that could not list a directory marks nothing missing, since its files would look gone.
+//! - A library folder that is gone, or empty with rows under it, is not there, as when its disk
+//!   is not mounted: the scan fails before it writes anything but that.
 //! - A scan with nothing to do writes nothing.
 //! - A scan that got through the whole tree also reconnects the tracks whose files have moved, as
 //!   [`matching`] says which those are.
@@ -67,6 +69,7 @@ use crate::read::{self, TrackRead};
 use crate::reconnect::{self, matching};
 use crate::running::Running;
 use crate::store::{self, Store};
+use crate::tracks::resolved;
 use crate::watch::Watcher;
 
 /// What a scan found, counted per file.
@@ -298,10 +301,11 @@ fn scan(
     stopper: Option<Stopper>,
     writer: &mut Writer,
 ) -> Option<Result<ScanReport, LibraryError>> {
-    let canonical = match resolve(root) {
+    let canonical = match look_for(store, root) {
         Ok(path) => path,
         Err(error) => return Some(Err(error)),
     };
+    let halt_is_callers = stopper.is_some();
     // What ends the scanner. A rescan nobody asked for has one too, which only the writer holds.
     let halt = stopper.clone().unwrap_or_default();
     let notify = Arc::clone(&writer.notify);
@@ -314,7 +318,12 @@ fn scan(
         stopper,
     );
     // Listed first: on Linux, watching a folder walks its whole tree.
-    let (added, known) = match enter(store, &canonical, &mut writer.watcher) {
+    let entered = enter(store, &canonical, &mut writer.watcher, halt_is_callers);
+    let Entered {
+        folder,
+        added,
+        known,
+    } = match entered {
         Ok(entered) => entered,
         Err(source) => return Some(Err(LibraryError::database(&canonical, source))),
     };
@@ -390,17 +399,85 @@ fn scan(
     if scanner.join().is_err() {
         tracing::error!("the library scan thread panicked");
     }
-    // A new root shows in the snapshot even when the scan found nothing to publish.
-    if added
-        && store.published() == published
-        && let Err(source) = store.publish()
-    {
+    // A folder that left the library has nothing to record.
+    let folder = (!removed).then_some(folder.as_path());
+    if let Err(source) = settle(store, folder, added, published, outcome.as_ref()) {
         return Some(Err(LibraryError::database(&canonical, source)));
     }
     if let Some(Ok(done)) = &outcome {
         tracing::info!(report = ?done, root = %canonical.display(), "scan finished");
     }
     outcome
+}
+
+/// Records and shows what a scan that has ended says of `folder`, the library folder it was in.
+fn settle(
+    store: &mut Store,
+    folder: Option<&Path>,
+    added: bool,
+    published: u64,
+    outcome: Option<&Result<ScanReport, LibraryError>>,
+) -> rusqlite::Result<()> {
+    // A stopped scan says nothing about whether the folder is there.
+    if let Some(folder) = folder
+        && matches!(outcome, Some(Ok(report)) if !report.stopped)
+    {
+        store.set_absent(folder, false)?;
+    }
+    // A new root shows in the snapshot even when the scan found nothing to publish.
+    if added && store.published() == published {
+        store.publish()?;
+    }
+    Ok(())
+}
+
+/// Fails when the library folder that `root` is in, or `root` itself when it is in none, is not
+/// there, and records that of a library folder. A disk that is not mounted leaves no folder, or
+/// an empty one: its tracks are not to be marked missing, and an empty directory that had tracks
+/// is not taken for a new folder. Otherwise returns `root` resolved.
+fn look_for(store: &mut Store, root: &Path) -> Result<PathBuf, LibraryError> {
+    let named = resolved(&std::path::absolute(root).unwrap_or_else(|_| root.to_owned()));
+    let folders = store.roots().map_err(|source| store.error(source))?;
+    let folder = folders.iter().find(|folder| named.starts_with(folder));
+    let place = folder.map_or(named.as_path(), PathBuf::as_path);
+    let gone = match holds_anything(place) {
+        Ok(false) => {
+            knows_tracks_under(&store.connection, place).map_err(|source| store.error(source))?
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            folder.is_some()
+                || knows_tracks_under(&store.connection, place)
+                    .map_err(|source| store.error(source))?
+        }
+        // It is there, whatever else is wrong with it: the walk says what.
+        Ok(true) | Err(_) => false,
+    };
+    if !gone {
+        return resolve(root);
+    }
+    if folder.is_some() {
+        store
+            .set_absent(place, true)
+            .map_err(|source| store.error(source))?;
+    }
+    Err(LibraryError::NotThere {
+        path: place.to_owned(),
+    })
+}
+
+/// Whether any row, of a file that is there or not, is of a file under `folder`.
+fn knows_tracks_under(connection: &Connection, folder: &Path) -> rusqlite::Result<bool> {
+    let [from, until] = under(folder);
+    connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM track WHERE path >= ?1 AND path < ?2)",
+        [from, until],
+        |row| row.get(0),
+    )
 }
 
 /// The directory as the library knows it: resolved, so two spellings are one directory.
@@ -449,17 +526,35 @@ fn place(connection: &mut Connection, scanned: &Path) -> rusqlite::Result<Place>
     Ok(Place::New { replaced: folders })
 }
 
+/// A directory taken up for a scan.
+struct Entered {
+    /// The library folder that is it, or that it is in.
+    folder: PathBuf,
+    /// Whether that folder is a new one.
+    added: bool,
+    /// The rows under the directory.
+    known: KnownFiles,
+}
+
 /// Takes up `scanned` for a scan: makes it a library folder where it is to be one, watches the
-/// folder it is in, and reads the rows under it. Says whether the folder is a new one.
+/// folder it is in, and reads the rows under it.
+///
+/// A scan a caller asked for watches the folder anew: the watch there may be of a directory that
+/// a disk has since covered or left.
 fn enter(
     store: &mut Store,
     scanned: &Path,
     watcher: &mut Watcher,
-) -> rusqlite::Result<(bool, KnownFiles)> {
-    let added = match place(&mut store.connection, scanned)? {
+    asked: bool,
+) -> rusqlite::Result<Entered> {
+    let (folder, added) = match place(&mut store.connection, scanned)? {
         Place::Within(folder) => {
-            watcher.add(&folder);
-            false
+            if asked {
+                watcher.refresh(&folder);
+            } else {
+                watcher.add(&folder);
+            }
+            (folder, false)
         }
         Place::New { replaced } => {
             store.rooted(scanned);
@@ -468,10 +563,14 @@ fn enter(
                 watcher.remove(folder);
             }
             watcher.add(scanned);
-            true
+            (scanned.to_owned(), true)
         }
     };
-    Ok((added, rows_under(&store.connection, scanned)?))
+    Ok(Entered {
+        folder,
+        added,
+        known: rows_under(&store.connection, scanned)?,
+    })
 }
 
 /// The rows of the files under `root`.

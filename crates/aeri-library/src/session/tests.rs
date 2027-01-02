@@ -194,6 +194,7 @@ async fn an_entry_for_a_file_that_is_gone_keeps_the_tags_it_had() {
     world.library.scan(world.music()).await.expect("scans");
     playlist(&world, 1, "main");
     append(&world, 1, &[(5, &path)]);
+    world.keep_music_there();
     fs_err::remove_file(&path).expect("the file is removed");
     world.library.scan(world.music()).await.expect("scans");
     assert_eq!(world.snapshot().len(), 0);
