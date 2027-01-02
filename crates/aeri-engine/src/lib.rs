@@ -187,8 +187,7 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`EngineError::Spawn`] as for [`spawn`](Self::spawn), and [`EngineError::Devices`] if the
-    /// devices cannot be watched. On platforms without a device sink, [`EngineError::Output`].
+    /// [`EngineError::Spawn`] as for [`spawn`](Self::spawn). On platforms without a device sink, [`EngineError::Output`].
     pub fn with_default_output<E>(
         fade: Duration,
         events: mpsc::UnboundedSender<E>,
@@ -200,13 +199,13 @@ impl Engine {
         {
             let fade = FadeLength::new(fade);
             let sink = aeri_audio::CoreAudioSink::new(fade.clone());
-            Self::spawn(Box::new(sink), DeviceWatch::system()?, fade, events)
+            Self::spawn(Box::new(sink), DeviceWatch::system(), fade, events)
         }
         #[cfg(target_os = "linux")]
         {
             let fade = FadeLength::new(fade);
             let sink = aeri_audio::PipeWireSink::new(fade.clone());
-            Self::spawn(Box::new(sink), DeviceWatch::system()?, fade, events)
+            Self::spawn(Box::new(sink), DeviceWatch::system(), fade, events)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -220,7 +219,9 @@ impl Engine {
     /// # Errors
     ///
     /// [`EngineError::Decode`] if the track cannot be opened, leaving playback as it was;
-    /// [`EngineError::Output`] if the output cannot be opened for it, which stops playback.
+    /// [`EngineError::Output`] if the output cannot be opened for it, and
+    /// [`EngineError::Devices`] if the output devices cannot be watched, both of which stop
+    /// playback.
     pub async fn play(&self, track: Arc<Track>) -> Result<(), EngineError> {
         self.request(|reply| Command::Play { track, reply }).await
     }

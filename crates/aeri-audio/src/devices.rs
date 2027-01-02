@@ -74,44 +74,68 @@ impl Devices {
 /// through a [`watch`] channel and makes this from its receiver.
 #[derive(Debug)]
 pub struct DeviceWatch {
+    /// `None` until [`system`](Self::system)'s watch is first asked for the devices.
+    watching: Option<Watching>,
+}
+
+#[derive(Debug)]
+struct Watching {
     devices: watch::Receiver<Devices>,
     /// Stops the platform's notices when dropped.
     _watcher: Option<Box<dyn Any + Send>>,
 }
 
 impl DeviceWatch {
-    /// Watches this system's output devices. The list is complete on return, except that it is
-    /// empty while the platform's audio server cannot be reached.
+    /// Watches this system's output devices, from the first time they are asked for: until
+    /// then nothing reaches for the platform's audio, so a command that plays nothing neither
+    /// waits for the audio server nor reports that there is none.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[must_use]
+    pub const fn system() -> Self {
+        Self { watching: None }
+    }
+
+    /// The devices connected now. The list is complete, except that it is empty while the
+    /// platform's audio server cannot be reached.
     ///
     /// # Errors
     ///
-    /// [`WatchError`] if the platform refuses to give notice of changes.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn system() -> Result<Self, WatchError> {
-        #[cfg(target_os = "macos")]
-        use crate::coreaudio::watch_devices;
-        #[cfg(target_os = "linux")]
-        use crate::pipewire::watch_devices;
-
-        let (devices, watcher) = watch_devices()?;
-        Ok(Self {
-            devices,
-            _watcher: Some(Box::new(watcher)),
-        })
+    /// [`WatchError`] if the platform's devices cannot be watched; the next call tries again.
+    pub fn current(&mut self) -> Result<Devices, WatchError> {
+        let watching = match &mut self.watching {
+            Some(watching) => watching,
+            None => self.watching.insert(watch_system()?),
+        };
+        Ok(watching.devices.borrow().clone())
     }
+}
 
-    /// The devices connected now.
-    #[must_use]
-    pub fn current(&self) -> Devices {
-        self.devices.borrow().clone()
-    }
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn watch_system() -> Result<Watching, WatchError> {
+    #[cfg(target_os = "macos")]
+    use crate::coreaudio::watch_devices;
+    #[cfg(target_os = "linux")]
+    use crate::pipewire::watch_devices;
+
+    let (devices, watcher) = watch_devices()?;
+    Ok(Watching {
+        devices,
+        _watcher: Some(Box::new(watcher)),
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn watch_system() -> Result<Watching, WatchError> {
+    Err(WatchError("this platform has no audio backend".into()))
 }
 
 impl From<watch::Receiver<Devices>> for DeviceWatch {
     fn from(devices: watch::Receiver<Devices>) -> Self {
         Self {
-            devices,
-            _watcher: None,
+            watching: Some(Watching {
+                devices,
+                _watcher: None,
+            }),
         }
     }
 }
@@ -153,11 +177,11 @@ mod tests {
     #[test]
     fn a_watch_follows_the_lists_sent_to_it() {
         let (sender, receiver) = watch::channel(Devices::default());
-        let watching = DeviceWatch::from(receiver);
+        let mut watching = DeviceWatch::from(receiver);
         let one = Devices::new(vec![device("a")], Some(&DeviceId::new("a")));
 
         sender.send_replace(one.clone());
 
-        assert_eq!(watching.current(), one);
+        assert_eq!(watching.current().expect("a list is sent"), one);
     }
 }

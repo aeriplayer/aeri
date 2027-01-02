@@ -33,8 +33,9 @@ mod tests {
             .flat_map(|sample| [sample, sample])
             .collect();
 
-        let watch = DeviceWatch::system().expect("the devices can be watched");
-        let devices = watch.current();
+        let devices = DeviceWatch::system()
+            .current()
+            .expect("the devices can be watched");
         let device = devices.default_device().expect("there is an output device");
         let mut sink = DeviceSink::new(FadeLength::new(Duration::ZERO));
         assert_eq!(

@@ -685,13 +685,11 @@ impl Playback {
         let device = self
             .devices
             .current()
-            .default_device()
-            .map(|device| device.id.clone());
+            .map(|devices| devices.default_device().map(|device| device.id.clone()));
         // An output whose device went away unused is opened again: only `write` says so.
-        let reuse = self
-            .opened
-            .as_ref()
-            .is_some_and(|open| open.spec == spec && Some(&open.device) == device.as_ref());
+        let reuse = self.opened.as_ref().is_some_and(|open| {
+            open.spec == spec && matches!(&device, Ok(Some(device)) if *device == open.device)
+        });
         if reuse && self.sink.write(&[]).is_ok() {
             self.sink.flush();
         } else {
@@ -700,7 +698,7 @@ impl Playback {
                 self.wait_for_silence();
             }
             self.opened = None;
-            let device = device.ok_or(SinkError::NoDevice)?;
+            let device = device?.ok_or(SinkError::NoDevice)?;
             let negotiated = self.sink.configure(&device, spec)?;
             if negotiated != spec {
                 tracing::warn!(

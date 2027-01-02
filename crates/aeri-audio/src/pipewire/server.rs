@@ -253,17 +253,17 @@ fn run(
 /// The watch's thread, stopped and joined on drop.
 pub(crate) struct Watcher {
     stop: pw::channel::Sender<()>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<Result<(), pw::Error>>>,
 }
 
 impl Drop for Watcher {
     fn drop(&mut self) {
         // Fails only when the loop has already stopped.
         let _ = self.stop.send(());
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            tracing::error!("the PipeWire device watch panicked");
+        match self.thread.take().map(JoinHandle::join) {
+            Some(Ok(Err(error))) => tracing::error!(%error, "the PipeWire device watch failed"),
+            Some(Err(_)) => tracing::error!("the PipeWire device watch panicked"),
+            Some(Ok(Ok(()))) | None => {}
         }
     }
 }
@@ -274,14 +274,21 @@ pub(crate) fn watch_devices() -> Result<(watch::Receiver<Devices>, Watcher), Wat
     let (stop, stop_rx) = pw::channel::channel();
     let thread = thread::Builder::new()
         .name("aeri-devices".into())
-        .spawn(move || {
-            if let Err(error) = run(sender, ready, stop_rx) {
-                tracing::error!(%error, "cannot watch PipeWire's devices");
-            }
-        })
+        .spawn(move || run(sender, ready, stop_rx))
         .map_err(|error| WatchError(Box::new(error)))?;
-    if let Err(error) = ready_rx.recv_timeout(super::STARTUP) {
-        tracing::warn!(%error, "PipeWire has not listed its devices yet");
+    match ready_rx.recv_timeout(super::STARTUP) {
+        Ok(()) => {}
+        // The thread ended before it could listen.
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let failed = match thread.join() {
+                Ok(Err(error)) => error.into(),
+                _ => "the device watch's thread ended".into(),
+            };
+            return Err(WatchError(failed));
+        }
+        Err(error @ mpsc::RecvTimeoutError::Timeout) => {
+            tracing::warn!(%error, "PipeWire has not listed its devices yet");
+        }
     }
     let watcher = Watcher {
         stop,
@@ -334,15 +341,33 @@ mod tests {
         assert_eq!(left, ["headphones"]);
     }
 
+    /// A loop with no connection, so that it runs on a machine with no PipeWire at all.
     #[test]
     #[cfg_attr(miri, ignore = "runs PipeWire's main loop, which is C")]
     fn dropping_a_watch_stops_its_thread() {
-        let (devices, watcher) = watch_devices().expect("the thread starts");
+        let (stop, stop_rx) = pw::channel::channel();
+        let (done, done_rx) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("test-devices".into())
+            .spawn(move || {
+                pw::init();
+                let main_loop = pw::main_loop::MainLoopRc::new(None)?;
+                let stopper = main_loop.clone();
+                let _stop = stop_rx.attach(main_loop.loop_(), move |()| stopper.quit());
+                main_loop.run();
+                // The test waits for this only after the drop.
+                let _ = done.send(());
+                Ok(())
+            })
+            .expect("the thread starts");
 
-        drop(watcher);
+        drop(Watcher {
+            stop,
+            thread: Some(thread),
+        });
 
         assert!(
-            devices.has_changed().is_err(),
+            done_rx.try_recv().is_ok(),
             "drop returned before the thread ended"
         );
     }
