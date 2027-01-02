@@ -111,7 +111,8 @@ fn hand_over(database: &Path, opened: &Opened) -> Result<(Front, Vec<String>), R
     Ok((front, problems))
 }
 
-/// Reads the layout and the keys for `player`, or says why not.
+/// Reads the layout and the keys for `player`, or says why not, and then has it notice what
+/// changed while aeri was closed. For every player the window is about to show.
 pub(crate) fn prepare(
     locations: &Locations,
     player: Player,
@@ -119,6 +120,13 @@ pub(crate) fn prepare(
 ) -> Result<Ready, Failure> {
     let (loaded, layout) = read_layout(&locations.layout, registry, &player.fallbacks())?;
     let keymap = read_keymap(&locations.keys)?;
+    // The window opens whether or not it can: what is shown is what aeri last knew.
+    if let Err(error) = player.rescan() {
+        tracing::warn!(
+            "what changed while aeri was closed is not looked for: {}",
+            chain(&error)
+        );
+    }
     Ok(Ready {
         player,
         loaded,

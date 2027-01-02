@@ -26,6 +26,7 @@ use crate::intern::Interner;
 use crate::plays;
 use crate::read::TrackRead;
 use crate::reconnect;
+use crate::scan;
 use crate::session;
 use crate::snapshot::{self, Catalog, Snapshot};
 
@@ -142,6 +143,22 @@ impl Store {
             self.playing = Some(to.to_owned());
         }
         self.moves.add(from.to_owned(), to.to_owned());
+    }
+
+    /// The rows of the tracks that are in the library though no folder has them: held, and under
+    /// no root.
+    pub(crate) fn outside(&self) -> rusqlite::Result<scan::KnownFiles> {
+        let held = self.held()?;
+        if held.is_empty() {
+            return Ok(scan::KnownFiles::default());
+        }
+        let roots = self.roots()?;
+        let mut rows = scan::every_row(&self.connection)?;
+        rows.retain(|path, row| {
+            let path = Path::new(OsStr::from_bytes(path));
+            held.contains(&row.id) && !roots.iter().any(|root| path.starts_with(root))
+        });
+        Ok(rows)
     }
 
     /// The roots and the paths of the rows, for a check of the files.

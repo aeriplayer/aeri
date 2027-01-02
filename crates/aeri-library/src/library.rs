@@ -26,6 +26,10 @@
 //! pool of its own, so that no add waits for another or for the scan's pool. It asks the writer
 //! for the rows, and hands it what it read, as [`tracks`] tells. The writer never
 //! waits on it but when it closes: it then stops the adds and joins them.
+//!
+//! [`Library::rescan`] has two more: `aeri-library-rescan` asks for a scan of each folder in turn,
+//! and ends when the writer does, unjoined, since it holds nothing; an `aeri-library-add` thread
+//! reads the files outside every folder.
 
 use std::collections::VecDeque;
 use std::future::{self, Future};
@@ -52,7 +56,7 @@ use crate::snapshot::Snapshot;
 use crate::store::Store;
 use crate::tracks::{self, Adds, resolved};
 use crate::trash::Trash;
-use crate::watch::{QUIET, Watcher};
+use crate::watch::{QUIET, Watcher, rescan_each};
 
 /// What the library tells its owner, on the channel given to [`Library::open`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +144,8 @@ pub(crate) enum Request {
     Settled {
         done: oneshot::Sender<()>,
     },
+    /// Looks at the files outside every folder that are in the library, on a thread of an add.
+    Recheck,
     /// Takes a folder out of the library, and stops the scans of it.
     RemoveFolder {
         folder: PathBuf,
@@ -457,6 +463,38 @@ impl Library {
             })
             .map_err(|_| LibraryError::Stopped)?;
         answer.await.map_err(|_| LibraryError::Stopped)?
+    }
+
+    /// Notices what changed while nothing was watching: scans every library folder, one after
+    /// another, and looks at the files outside them that are in the library. Returns at once.
+    ///
+    /// Each scan is one that nobody asked for: on the list of jobs without a [`Stopper`]. A folder
+    /// removed before its turn is not scanned, and one whose scan fails does not stop the rest.
+    ///
+    /// A file outside every folder is read again on a thread of its own when its size or
+    /// modification time changed, and marked missing when it is gone, unless the folder it was in
+    /// is not there: gone, or empty. What was read is stored by the rule a scan keeps.
+    ///
+    /// Dropping the library ends all of this between two files.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Stopped`] when the library has shut down, and [`LibraryError::Spawn`] when
+    /// the operating system refuses a thread.
+    pub fn rescan(&self) -> Result<(), LibraryError> {
+        self.inner
+            .jobs
+            .send(Request::Recheck.into())
+            .map_err(|_| LibraryError::Stopped)?;
+        let folders = self.inner.snapshot.borrow().folders().to_vec();
+        let jobs = self.inner.jobs.clone();
+        thread::Builder::new()
+            .name("aeri-library-rescan".into())
+            .spawn(move || {
+                rescan_each(&jobs, folders);
+            })
+            .map_err(LibraryError::Spawn)?;
+        Ok(())
     }
 
     /// Takes `folder`, one of [`Snapshot::folders`], out of the library, and stops following
@@ -1009,6 +1047,7 @@ fn handle(store: &mut Store, request: Request, writer: &mut Writer) -> Overtaken
             reply,
         } => adds.start(paths, given_up, reply),
         Request::Add(step) => tracks::step(store, step, adds, notify),
+        Request::Recheck => recheck(store, adds),
         Request::Edits(edits) => {
             store_edits(store, &edits);
             changed(store);
@@ -1065,6 +1104,17 @@ fn handle(store: &mut Store, request: Request, writer: &mut Writer) -> Overtaken
         Request::Session(reply) => send_session(store, &reply),
     }
     Overtaken::Nothing
+}
+
+/// Starts looking at the files outside every folder that are in the library.
+fn recheck(store: &Store, adds: &mut Adds) {
+    match store.outside() {
+        Ok(files) => adds.recheck(files),
+        Err(source) => {
+            let error = store.error(source);
+            tracing::warn!(%error, "the files outside the folders are not looked at");
+        }
+    }
 }
 
 /// Removes the folder that `named` names, sees to it that nothing scans or watches it any more,
