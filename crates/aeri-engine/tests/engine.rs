@@ -1220,6 +1220,36 @@ mod tests {
         );
     }
 
+    /// The device in use may yet be lost: the change of format waits for the change of default.
+    #[tokio::test]
+    async fn a_change_of_format_does_not_follow_a_new_default_before_its_wait_is_over() {
+        let mut rig = rig(NEVER);
+        rig.engine
+            .play(track("sine.flac", "one"))
+            .await
+            .expect("it plays");
+        rig.engine
+            .set_next(Some(next(track("sine-48k.flac", "two"))))
+            .await
+            .expect("it is answered");
+        rig.sink.allow(FRAMES as u64 - 441);
+        assert_eq!(label(&next_event(&mut rig.events).await), "took two");
+        rig.devices.send_replace(list(&[speakers(), dac()], &dac()));
+        rig.sync().await;
+
+        rig.sink.release();
+        position_reaches(&mut rig.state, lasting(FRAMES)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_eq!(rig.opened(), ["speakers"]);
+        rig.devices.send_replace(list(&[dac()], &dac()));
+        assert_eq!(
+            label(&next_event(&mut rig.events).await),
+            "output failed two"
+        );
+        assert_eq!(rig.opened(), ["speakers"]);
+    }
+
     /// Like a device sink, each of whose outputs starts unpaused.
     struct Unpaused(FakeSink);
 

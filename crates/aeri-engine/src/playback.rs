@@ -1333,12 +1333,13 @@ impl Playback {
         if let Err(error) = self.sink.write(&[]) {
             return self.lost_while_draining(played, &error);
         }
-        // While paused the track is held, even if the fade played the last of it.
-        let paused = self
-            .active
-            .as_ref()
-            .is_some_and(|active| !matches!(active.pause, Pause::No));
-        if paused || !self.sink.is_drained() {
+        // While paused the track is held, even if the fade played the last of it. And no
+        // output is reopened ahead of a move that is waiting: the device may be about to go.
+        let held = self.active.as_ref().is_some_and(|active| {
+            !matches!(active.pause, Pause::No)
+                || (matches!(active.end, End::Reopen(_)) && self.move_due.is_some())
+        });
+        if held || !self.sink.is_drained() {
             thread::sleep(BACKOFF);
             return;
         }
