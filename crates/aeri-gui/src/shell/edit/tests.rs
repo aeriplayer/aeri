@@ -588,3 +588,18 @@ fn undoing_a_removal_shows_the_removed_page_again(app: &TestAppContext) {
     assert_eq!(shown_page(&open, &[0]), Some(2));
     assert_eq!(shown_page(&open, &[1]), Some(1));
 }
+
+#[gpui_kit::test]
+fn a_change_that_writes_nothing_leaves_what_an_undo_shows(app: &TestAppContext) {
+    let mut open = open(app, STACKS);
+    edit_mode(&mut open);
+    show_page(&mut open, 0, 2);
+    pick(&mut open, "pane root/0/2", REMOVE - 1);
+    show_page(&mut open, 0, 1);
+    open.change(|_| {});
+
+    click_button(&mut open, "undo-layout");
+
+    assert_eq!(open.text(), STACKS);
+    assert_eq!(shown_page(&open, &[0]), Some(2));
+}
