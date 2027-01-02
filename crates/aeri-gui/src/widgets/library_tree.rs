@@ -28,7 +28,7 @@ use crate::commands::{Command, Commands};
 use crate::keys::MENU_CONTEXT;
 use crate::models::Models;
 use crate::tokens;
-use crate::widget::{self, SettingsError, Widget};
+use crate::widget::{self, Field, Kind, SettingsError, Widget};
 
 type Path = Vec<Arc<str>>;
 
@@ -55,7 +55,7 @@ pub(crate) fn bindings() -> [KeyBinding; 2] {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File {
+pub(crate) struct File {
     levels: Vec<String>,
 }
 
@@ -86,21 +86,33 @@ impl Widget for LibraryTree {
     const ID: &'static str = "library-tree";
     const NAME: &'static str = "Library tree";
     const DEFAULTS: &'static str = "levels = ['{albumartist}', '{album}']";
+    const FIELDS: &'static [Field] = &[Field {
+        key: "levels",
+        name: "Levels",
+        kind: Kind::Keys { one: "Level" },
+    }];
+    type File = File;
     type Settings = Vec<Key>;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Vec<Key>, SettingsError> {
-        let File { levels } = widget::read(table)?;
+        let File { levels } = widget::read::<Self>(table)?;
         if levels.is_empty() {
-            return Err(super::invalid(
-                "`levels` needs at least one level".to_owned(),
-            ));
+            return Err(SettingsError::Value {
+                key: "levels",
+                message: "`levels` needs at least one level".to_owned(),
+            });
         }
         levels
             .iter()
-            .map(|level| {
-                Key::parse(level, fallbacks).map_err(|source| SettingsError::Script {
+            .enumerate()
+            .map(|(index, level)| {
+                Key::parse(level, fallbacks).map_err(|source| SettingsError::Entry {
                     key: "levels",
-                    source,
+                    index,
+                    source: Box::new(SettingsError::Script {
+                        key: "levels",
+                        source,
+                    }),
                 })
             })
             .collect()

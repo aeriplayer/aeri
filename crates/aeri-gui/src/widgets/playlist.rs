@@ -35,7 +35,7 @@ use crate::models::{Models, Viewed, shown_playlist};
 use crate::preview;
 use crate::startup::chain;
 use crate::tokens;
-use crate::widget::{self, SettingsError, Widget};
+use crate::widget::{self, Field, Kind, SettingsError, Widget};
 
 mod columns;
 
@@ -43,7 +43,7 @@ pub(crate) use columns::bindings as column_bindings;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File {
+pub(crate) struct File {
     group: Option<String>,
     columns: Vec<ColumnFile>,
 }
@@ -174,18 +174,31 @@ columns = [
     { title = "Length", format = "{length}", width = 64, align = "right" },
 ]
 "##;
+    const FIELDS: &'static [Field] = &[
+        Field {
+            key: "group",
+            name: "Group header",
+            kind: Kind::OptionalFormat,
+        },
+        Field {
+            key: "columns",
+            name: "Columns",
+            kind: Kind::Columns {
+                sorts: true,
+                absent: Vec::new,
+            },
+        },
+    ];
+    type File = File;
     type Settings = Settings;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Settings, SettingsError> {
-        let File { group, columns } = widget::read(table)?;
+        let File { group, columns } = widget::read::<Self>(table)?;
         let group = group
             .map(|source| Format::parse(&source, fallbacks))
             .transpose()
             .map_err(script("group"))?;
-        let columns = columns
-            .into_iter()
-            .map(|column| Column::parse(column, fallbacks))
-            .collect::<Result<_, _>>()?;
+        let columns = Column::parse_all(columns, |column| Column::parse(column, fallbacks))?;
         Ok(Settings { group, columns })
     }
 

@@ -40,7 +40,7 @@ use crate::file_drop::{self, Onto};
 use crate::models::{Models, Request, Viewed, shown_playlist};
 use crate::playlist_files;
 use crate::tokens;
-use crate::widget::{SettingsError, Widget};
+use crate::widget::{Field, NoSettings, SettingsError, Widget};
 
 /// The keymap context of the whole strip.
 const CONTEXT: &str = "PlaylistTabs";
@@ -124,6 +124,8 @@ impl Widget for PlaylistTabs {
     const ID: &'static str = "playlist-tabs";
     const NAME: &'static str = "Playlist tabs";
     const DEFAULTS: &'static str = "";
+    const FIELDS: &'static [Field] = &[];
+    type File = NoSettings;
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

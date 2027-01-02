@@ -28,14 +28,14 @@ use crate::actions::{Activate, AddToQueue, PlayNext, RemoveSelected};
 use crate::commands::Command;
 use crate::models::Models;
 use crate::tokens;
-use crate::widget::{self, SettingsError, Widget};
+use crate::widget::{self, Field, Kind, SettingsError, Widget};
 
 /// What the view says while nothing is queued.
 const EMPTY: &str = "The queue is empty.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File {
+pub(crate) struct File {
     #[serde(default = "default_columns")]
     columns: Vec<ColumnFile>,
 }
@@ -66,20 +66,26 @@ impl Widget for QueueView {
     const ID: &'static str = "queue";
     const NAME: &'static str = "Queue";
     const DEFAULTS: &'static str = "";
+    const FIELDS: &'static [Field] = &[Field {
+        key: "columns",
+        name: "Columns",
+        kind: Kind::Columns {
+            sorts: false,
+            absent: default_columns,
+        },
+    }];
+    type File = File;
     type Settings = Settings;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Settings, SettingsError> {
-        let File { columns } = widget::read(table)?;
-        let columns = columns
-            .into_iter()
-            .map(|column| {
-                // The queue is an order of play, which there is nothing to sort by.
-                if column.sort.is_some() {
-                    return Err(super::invalid("unknown field `sort`".to_owned()));
-                }
-                Column::parse(column, fallbacks)
-            })
-            .collect::<Result<_, _>>()?;
+        let File { columns } = widget::read::<Self>(table)?;
+        let columns = Column::parse_all(columns, |column| {
+            // The queue is an order of play, which there is nothing to sort by.
+            if column.sort.is_some() {
+                return Err(super::invalid("unknown field `sort`".to_owned()));
+            }
+            Column::parse(column, fallbacks)
+        })?;
         Ok(Settings { columns })
     }
 

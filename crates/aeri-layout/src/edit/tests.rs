@@ -4,8 +4,8 @@ use proptest::prelude::*;
 use toml::Table;
 
 use super::{
-    Edit, Onto, Side, add_tab, move_widget, removable, remove, rename_tab, replace, resize, split,
-    widget,
+    Edit, Onto, Side, add_tab, configure, move_widget, removable, remove, rename_tab, replace,
+    resize, split, widget,
 };
 use crate::Layout;
 use crate::tree::{Node, Split};
@@ -609,4 +609,50 @@ fn undoing_a_move_moves_the_widget_back() {
     let edit = move_widget(&mut file, &[0], &[1], Onto::Stack { name: "x" });
 
     assert_eq!(edit.undone().moved, Some(moved(&[2], &[0])));
+}
+
+#[test]
+fn a_widget_given_other_settings_is_gone_and_fresh_where_it_is() {
+    let mut changed = row("[1, 1]");
+    let mut settings = Table::new();
+    settings.insert("n".to_owned(), 5.into());
+
+    let edit = configure(&mut changed, &[1], "w", settings);
+
+    assert_eq!(edit.gone, Some(vec![1]));
+    assert_eq!(edit.fresh, Some(vec![1]));
+    assert_eq!(
+        changed["root"]["children"][1]["settings"]["n"].as_integer(),
+        Some(5)
+    );
+}
+
+#[test]
+fn settings_left_empty_are_left_out() {
+    let mut changed = row("[1, 1]");
+
+    configure(&mut changed, &[0], "w", Table::new());
+
+    assert!(changed["root"]["children"][0].get("settings").is_none());
+}
+
+#[test]
+fn the_settings_it_has_and_another_widget_change_nothing() {
+    let mut changed = row("[1, 1]");
+    let held = changed["root"]["children"][0]["settings"]
+        .as_table()
+        .expect("settings")
+        .clone();
+
+    assert_eq!(configure(&mut changed, &[0], "w", held), Edit::default());
+    assert_eq!(
+        configure(&mut changed, &[0], "other", Table::new()),
+        Edit::default()
+    );
+    assert_eq!(
+        configure(&mut changed, &[], "w", Table::new()),
+        Edit::default()
+    );
+
+    assert_eq!(changed, row("[1, 1]"));
 }

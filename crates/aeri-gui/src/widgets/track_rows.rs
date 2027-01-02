@@ -69,13 +69,36 @@ pub(crate) fn bindings() -> [KeyBinding; 3] {
     ]
 }
 
-#[derive(Deserialize, Clone, Copy, Default)]
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum Align {
+pub(crate) enum Align {
     #[default]
     Left,
     Right,
     Center,
+}
+
+impl Align {
+    /// Every alignment, in the order the settings form goes through them.
+    pub(crate) const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+
+    /// As the settings write it.
+    pub(crate) const fn written(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Center => "center",
+        }
+    }
+
+    /// As the settings form shows it.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Center => "Center",
+        }
+    }
 }
 
 /// A column as a widget's settings write it.
@@ -86,7 +109,7 @@ pub(crate) struct ColumnFile {
     pub(crate) format: String,
     pub(crate) width: Option<u16>,
     #[serde(default)]
-    align: Align,
+    pub(crate) align: Align,
     pub(crate) sort: Option<String>,
 }
 
@@ -120,6 +143,24 @@ pub(crate) fn script(key: &'static str) -> impl Fn(aeri_script::ParseError) -> S
 }
 
 impl Column {
+    /// Reads each of `files` as `parse` does, saying of an error which column it is in.
+    pub(crate) fn parse_all(
+        files: Vec<ColumnFile>,
+        parse: impl Fn(ColumnFile) -> Result<Self, SettingsError>,
+    ) -> Result<Vec<Self>, SettingsError> {
+        files
+            .into_iter()
+            .enumerate()
+            .map(|(index, file)| {
+                parse(file).map_err(|source| SettingsError::Entry {
+                    key: "columns",
+                    index,
+                    source: Box::new(source),
+                })
+            })
+            .collect()
+    }
+
     /// Reads a column, parsing its format and what it sorts by.
     pub(crate) fn parse(file: ColumnFile, fallbacks: &Fallbacks) -> Result<Self, SettingsError> {
         let ColumnFile {

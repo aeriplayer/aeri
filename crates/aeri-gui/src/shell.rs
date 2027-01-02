@@ -28,6 +28,7 @@ mod change;
 mod drag;
 mod edit;
 mod named;
+mod settings;
 mod shelf;
 
 pub(crate) use named::Layouts;

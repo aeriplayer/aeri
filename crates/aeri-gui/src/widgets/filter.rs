@@ -26,13 +26,13 @@ use crate::browse::{Browse, Part, Scope};
 use crate::commands::{Command, Commands};
 use crate::models::Models;
 use crate::tokens;
-use crate::widget::{self, SettingsError, Widget};
+use crate::widget::{self, Field, Kind, SettingsError, Widget};
 
 type Counts = Vec<(Arc<str>, usize)>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File {
+pub(crate) struct File {
     key: String,
 }
 
@@ -66,10 +66,16 @@ impl Widget for Filter {
     const ID: &'static str = "filter";
     const NAME: &'static str = "Filter";
     const DEFAULTS: &'static str = "key = '{genre}'";
+    const FIELDS: &'static [Field] = &[Field {
+        key: "key",
+        name: "Key",
+        kind: Kind::Key,
+    }];
+    type File = File;
     type Settings = Settings;
 
     fn settings(table: &toml::Table, fallbacks: &Fallbacks) -> Result<Settings, SettingsError> {
-        let File { key: written } = widget::read(table)?;
+        let File { key: written } = widget::read::<Self>(table)?;
         let key = Key::parse(&written, fallbacks)
             .map_err(|source| SettingsError::Script { key: "key", source })?;
         // `{genre}` and `genre` are the same key, and neither is read with its braces.

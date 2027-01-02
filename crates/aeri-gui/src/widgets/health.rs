@@ -29,7 +29,7 @@ use crate::presentation::{files_checked, job_text};
 use crate::preview::with_tooltip;
 use crate::startup::chain;
 use crate::tokens;
-use crate::widget::{SettingsError, Widget};
+use crate::widget::{Field, NoSettings, SettingsError, Widget};
 use crate::widgets::control;
 use crate::widgets::list::{self, Drawing, ListState, ListView, RowFacts};
 use crate::widgets::whole_row::{self, WholeRow};
@@ -77,6 +77,8 @@ impl Widget for Health {
     const ID: &'static str = "health";
     const NAME: &'static str = "Health";
     const DEFAULTS: &'static str = "";
+    const FIELDS: &'static [Field] = &[];
+    type File = NoSettings;
     type Settings = ();
 
     fn settings(table: &toml::Table, _: &Fallbacks) -> Result<(), SettingsError> {

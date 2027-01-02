@@ -15,8 +15,11 @@ const SPLIT_RIGHT: usize = 1;
 const SPLIT_BELOW: usize = 3;
 const REPLACE: usize = 4;
 const ADD_TAB: usize = 5;
-const REMOVE: usize = 6;
+pub(in crate::shell) const SETTINGS: usize = 6;
+const REMOVE: usize = 7;
 const STACK_RENAME: usize = 5;
+/// A stack's menu has no `Settings…`.
+const STACK_REMOVE: usize = 6;
 
 /// Where a widget stands in a submenu.
 fn widget(id: &str) -> usize {
@@ -26,35 +29,35 @@ fn widget(id: &str) -> usize {
         .expect("a widget")
 }
 
-fn edit_mode(open: &mut Open) {
+pub(in crate::shell) fn edit_mode(open: &mut Open) {
     open.cx.dispatch_action(EditLayout);
     redraw(open.cx);
     redraw(open.cx);
 }
 
 /// The middle of the element `id`.
-fn middle(cx: &mut VisualTestContext, id: &'static str) -> Point<Pixels> {
+pub(in crate::shell) fn middle(cx: &mut VisualTestContext, id: &'static str) -> Point<Pixels> {
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.find(id).bounds().center()
     })
 }
 
-fn is_drawn(cx: &mut VisualTestContext, id: &'static str) -> bool {
+pub(in crate::shell) fn is_drawn(cx: &mut VisualTestContext, id: &'static str) -> bool {
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.try_find(id).is_some()
     })
 }
 
-fn press_keys(cx: &mut VisualTestContext, key: &'static str, times: usize) {
+pub(in crate::shell) fn press_keys(cx: &mut VisualTestContext, key: &'static str, times: usize) {
     for _ in 0..times {
         cx.simulate_keystrokes(key);
         redraw(cx);
     }
 }
 
-fn click_button(open: &mut Open, id: &'static str) {
+pub(in crate::shell) fn click_button(open: &mut Open, id: &'static str) {
     let at = middle(open.cx, id);
     click(open.cx, at);
     redraw(open.cx);
@@ -62,7 +65,7 @@ fn click_button(open: &mut Open, id: &'static str) {
 }
 
 /// Opens the menu of `button` and picks the item at `item`.
-fn pick(open: &mut Open, button: &'static str, item: usize) {
+pub(in crate::shell) fn pick(open: &mut Open, button: &'static str, item: usize) {
     click_button(open, button);
     press_keys(open.cx, "down", item + 1);
     press_keys(open.cx, "enter", 1);
@@ -86,7 +89,7 @@ fn pick_widget(open: &mut Open, button: &'static str, item: usize, id: &str) {
 }
 
 /// The layout in the file, which loads.
-fn saved(open: &Open) -> toml::Table {
+pub(in crate::shell) fn saved(open: &Open) -> toml::Table {
     let ids: Vec<&str> = REGISTRY.iter().map(|entry| entry.id).collect();
     let text = open.text();
     Layout::parse(&text, &ids).unwrap_or_else(|error| panic!("{error}\n{text}"));
@@ -410,13 +413,14 @@ fn a_tab_stack_is_split_grown_and_removed_by_its_own_menu(app: &TestAppContext) 
     );
 
     // A page's own menu has no `Add a tab`, so `Remove` stands one higher in it.
-    pick(&mut open, "pane root/2/0/2", REMOVE - 1);
+    // Its `Settings…` is passed over too, as a cover has none.
+    pick(&mut open, "pane root/2/0/2", REMOVE - 2);
     assert_eq!(
         widgets(&open),
         ["search", "filter", "text", "text", "volume"]
     );
 
-    pick(&mut open, "stack root/2/0", REMOVE);
+    pick(&mut open, "stack root/2/0", STACK_REMOVE);
     assert_eq!(widgets(&open), ["search", "filter", "volume"]);
     assert_eq!(open.views()[..2], before[..2]);
 }
