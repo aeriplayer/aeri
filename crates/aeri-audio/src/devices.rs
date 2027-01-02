@@ -110,23 +110,25 @@ impl DeviceWatch {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+// One function for every platform, so that mutation testing on one has no body it cannot compile.
 fn watch_system() -> Result<Watching, WatchError> {
-    #[cfg(target_os = "macos")]
-    use crate::coreaudio::watch_devices;
-    #[cfg(target_os = "linux")]
-    use crate::pipewire::watch_devices;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        #[cfg(target_os = "macos")]
+        use crate::coreaudio::watch_devices;
+        #[cfg(target_os = "linux")]
+        use crate::pipewire::watch_devices;
 
-    let (devices, watcher) = watch_devices()?;
-    Ok(Watching {
-        devices,
-        _watcher: Some(Box::new(watcher)),
-    })
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn watch_system() -> Result<Watching, WatchError> {
-    Err(WatchError("this platform has no audio backend".into()))
+        let (devices, watcher) = watch_devices()?;
+        Ok(Watching {
+            devices,
+            _watcher: Some(Box::new(watcher)),
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Err(WatchError("this platform has no audio backend".into()))
+    }
 }
 
 impl From<watch::Receiver<Devices>> for DeviceWatch {

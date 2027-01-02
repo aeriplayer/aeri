@@ -26,8 +26,10 @@ const RETRY: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Session {
     graph: Graph,
-    /// The `default` metadata, by its global number: the listener first, so that it goes first.
-    metadata: Option<(u32, MetadataListener, Metadata)>,
+    /// The global number of the `default` metadata, while there is one.
+    default_global: Option<u32>,
+    /// Its listener and proxy: the listener first, so that it goes first.
+    metadata: Option<(MetadataListener, Metadata)>,
     /// Whether the server has answered for everything there was on connecting. Until then the
     /// list is part of one, and is not sent on.
     complete: bool,
@@ -44,11 +46,8 @@ impl Session {
     /// Forgets the global `id`, whatever it was.
     fn remove(&mut self, id: u32) {
         self.graph.sinks.remove(&id);
-        if self
-            .metadata
-            .as_ref()
-            .is_some_and(|(global, ..)| *global == id)
-        {
+        if self.default_global == Some(id) {
+            self.default_global = None;
             self.metadata = None;
             self.graph.default = None;
         }
@@ -158,8 +157,9 @@ fn follow_globals(
                         match registry.bind::<Metadata, _>(global) {
                             Ok(metadata) => {
                                 let listener = follow_default(&metadata, &session, &sender);
-                                session.borrow_mut().metadata =
-                                    Some((global.id, listener, metadata));
+                                let mut session = session.borrow_mut();
+                                session.default_global = Some(global.id);
+                                session.metadata = Some((listener, metadata));
                             }
                             Err(error) => {
                                 tracing::warn!(%error, "cannot follow PipeWire's default sink");
@@ -268,6 +268,14 @@ impl Drop for Watcher {
     }
 }
 
+/// Why the watch's thread, which has ended, never listened.
+fn setup_failure(ended: thread::Result<Result<(), pw::Error>>) -> WatchError {
+    WatchError(match ended {
+        Ok(Err(error)) => error.into(),
+        _ => "the device watch's thread ended".into(),
+    })
+}
+
 pub(crate) fn watch_devices() -> Result<(watch::Receiver<Devices>, Watcher), WatchError> {
     let (sender, receiver) = watch::channel(Devices::default());
     let (ready, ready_rx) = mpsc::sync_channel(1);
@@ -279,13 +287,7 @@ pub(crate) fn watch_devices() -> Result<(watch::Receiver<Devices>, Watcher), Wat
     match ready_rx.recv_timeout(super::STARTUP) {
         Ok(()) => {}
         // The thread ended before it could listen.
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            let failed = match thread.join() {
-                Ok(Err(error)) => error.into(),
-                _ => "the device watch's thread ended".into(),
-            };
-            return Err(WatchError(failed));
-        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => return Err(setup_failure(thread.join())),
         Err(error @ mpsc::RecvTimeoutError::Timeout) => {
             tracing::warn!(%error, "PipeWire has not listed its devices yet");
         }
@@ -369,6 +371,61 @@ mod tests {
         assert!(
             done_rx.try_recv().is_ok(),
             "drop returned before the thread ended"
+        );
+    }
+
+    #[test]
+    fn the_default_is_forgotten_only_when_its_metadata_goes() {
+        let mut session = Session {
+            default_global: Some(40),
+            ..Session::default()
+        };
+        sink(&mut session.graph, 31, "speakers");
+        sink(&mut session.graph, 32, "headphones");
+        session
+            .graph
+            .property(0, None, Some(r#"{"name":"speakers"}"#));
+        let default = |session: &Session| {
+            session
+                .graph
+                .devices()
+                .default_device()
+                .map(|device| device.id.as_str().to_owned())
+        };
+
+        session.remove(32);
+        assert_eq!(default(&session).as_deref(), Some("speakers"));
+
+        session.remove(40);
+        assert_eq!(default(&session), None);
+        assert_eq!(session.default_global, None);
+    }
+
+    #[test]
+    fn the_watch_is_told_once_that_the_list_is_ready() {
+        let (sender, receiver) = mpsc::sync_channel(2);
+        let ready: Ready = Rc::new(Cell::new(Some(sender)));
+
+        signal(&ready);
+        signal(&ready);
+
+        assert_eq!(receiver.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_watch_that_could_not_be_set_up_says_why() {
+        let why = |ended| {
+            let error = setup_failure(ended);
+            std::error::Error::source(&error).map(ToString::to_string)
+        };
+
+        assert_eq!(
+            why(Ok(Err(pw::Error::CreationFailed))),
+            Some(pw::Error::CreationFailed.to_string())
+        );
+        assert_eq!(
+            why(Ok(Ok(()))).as_deref(),
+            Some("the device watch's thread ended")
         );
     }
 }
