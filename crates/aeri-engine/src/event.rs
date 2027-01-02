@@ -3,7 +3,8 @@
 //!
 //! - `TookNext`: the slot was taken because the current track ran out, or because its crossfade
 //!   into the next one started, up to a ring's length before the change is heard.
-//! - `PutBack`: a seek returned a taken track, not yet heard, to the slot.
+//! - `PutBack`: a seek, or a move to another device, returned a taken track, not yet heard,
+//!   to the slot.
 //! - `NowPlaying`: a track reached through the slot is now the one heard.
 //! - `Failed`: a track could not be opened, or failed while decoding, and was skipped.
 //! - `Heard`: a track is no longer heard, with how much of it was. Its order against the other
@@ -28,8 +29,8 @@ pub enum EngineEvent {
     /// the change is heard, so the owner can refill the slot in time. A later `set_next` fills
     /// the slot for the track after this one.
     TookNext(Arc<Track>),
-    /// A seek made before the change to this taken track was heard moved the track before it,
-    /// and this one is back in the slot, as it was offered, in place of whatever was there.
+    /// A seek, or a move to another device, made before the change to this taken track was
+    /// heard moved the track before it, and this one is back in the slot, as it was offered, in place of whatever was there.
     /// Any taken after it have been dropped. It comes after the [`TookNext`](Self::TookNext)
     /// it undoes, and the slot can be set again as before: taking it again is another
     /// `TookNext`.
@@ -68,8 +69,9 @@ pub enum EngineEvent {
     /// slot is empty.
     ///
     /// This is not [`Ended`](Self::Ended): the owner must not continue with another track
-    /// until the user asks. The next `play` opens the default output of that moment. The
-    /// state already reads stopped when this arrives, so the event says where playback was.
+    /// until the user asks. The next `play` opens the right device of that moment (see
+    /// [`Engine::set_device`](crate::Engine::set_device)). The state already reads stopped when
+    /// this arrives, so the event says where playback was.
     OutputFailed {
         /// The track to continue with: the one being heard, which is the one before the
         /// decoder's while a change is still on its way through the output. A track heard to

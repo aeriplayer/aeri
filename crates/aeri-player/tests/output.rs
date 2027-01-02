@@ -6,6 +6,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use aeri_player::{
         Device, DeviceId, DeviceWatch, Devices, FakeSink, FakeSinkObserver, Player, PlayerError,
@@ -189,6 +190,50 @@ mod tests {
         );
         play(&fixture.player).await;
         assert_eq!(fixture.sink.opened(), [dac().id]);
+    }
+
+    #[tokio::test]
+    async fn changing_the_setting_moves_the_sound() {
+        let fixture = fixture("[playback]\nfade_ms = 0\n", both());
+        // The track must not end before the choice is made.
+        fixture.sink.hold();
+        play(&fixture.player).await;
+
+        fixture
+            .player
+            .change_setting(SettingsChange::OutputDevice(Some(dac())))
+            .await
+            .expect("saved");
+
+        in_use(&fixture.player, &dac()).await;
+        assert_eq!(fixture.sink.opened(), [speakers().id, dac().id]);
+        let settings = fixture.player.settings().borrow().clone();
+        assert_eq!(settings.running.output_device, Some(dac()));
+        assert_eq!(settings.saved.output_device, Some(dac()));
+    }
+
+    #[tokio::test]
+    async fn a_reload_moves_the_sound() {
+        let fixture = fixture("[playback]\nfade_ms = 0\n", both());
+        fixture.sink.hold();
+        play(&fixture.player).await;
+
+        fs_err::write(&fixture.path, CHOSEN).expect("written");
+        fixture.player.reload_settings().await.expect("reloaded");
+
+        in_use(&fixture.player, &dac()).await;
+    }
+
+    async fn in_use(player: &Player, wanted: &Device) {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            player
+                .device_in_use()
+                .wait_for(|device| device.as_ref() == Some(wanted)),
+        )
+        .await
+        .expect("the device is taken into use")
+        .expect("the engine is there");
     }
 
     #[tokio::test]

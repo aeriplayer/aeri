@@ -113,8 +113,9 @@ pub enum SettingsChange {
     FadeMs(u16),
     /// `crossfade_seconds` in `[playback]`.
     CrossfadeSeconds(u8),
-    /// `device` in `[output]`; `None` takes it out, which is the system default. It is used
-    /// from the next play on.
+    /// `device` in `[output]`; `None` takes it out, which is the system default. What is
+    /// playing or paused moves to the device at once, as
+    /// [`device_in_use`](crate::Player::device_in_use) then says.
     OutputDevice(Option<Device>),
     /// `format` in `[files]`.
     FilesFormat(String),
