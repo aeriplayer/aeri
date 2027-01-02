@@ -69,6 +69,8 @@ trait Tested: ListView + Render + TrackRows {
     /// Puts `LONG` tracks, or the five of the seed, in the list.
     fn fill(seed: &Seed, long: bool) -> PlayerState;
     fn new(settings: &str, models: &Models, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    /// The tracks the list shows of `state`, in order.
+    fn tracks(state: &PlayerState) -> Vec<Arc<Track>>;
 }
 
 fn long_tracks() -> Vec<Arc<Track>> {
@@ -112,6 +114,11 @@ impl Tested for PlaylistView {
         let settings = Self::settings(&table, &Fallbacks::default()).expect("they read");
         <Self as Widget>::new(settings, models, window, cx)
     }
+
+    fn tracks(state: &PlayerState) -> Vec<Arc<Track>> {
+        let entries = state.playlists[0].entries().iter();
+        entries.map(|entry| Arc::clone(&entry.track)).collect()
+    }
 }
 
 impl Tested for QueueView {
@@ -140,6 +147,13 @@ impl Tested for QueueView {
         let table = settings.parse().expect("the settings are TOML");
         let settings = Self::settings(&table, &Fallbacks::default()).expect("they read");
         <Self as Widget>::new(settings, models, window, cx)
+    }
+
+    fn tracks(state: &PlayerState) -> Vec<Arc<Track>> {
+        let items = state.queue.iter().map(|queued| &queued.item);
+        items
+            .filter_map(|item| state.track(item).map(Arc::clone))
+            .collect()
     }
 }
 
