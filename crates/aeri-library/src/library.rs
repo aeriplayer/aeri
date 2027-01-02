@@ -28,8 +28,8 @@
 //! waits on it but when it closes: it then stops the adds and joins them.
 //!
 //! [`Library::rescan`] has two more: `aeri-library-rescan` asks for a scan of each folder in turn,
-//! and ends when the writer does, unjoined, since it holds nothing; an `aeri-library-add` thread
-//! reads the files outside every folder.
+//! and ends when the writer does, unjoined, since it holds nothing; then an `aeri-library-add`
+//! thread reads the files outside every folder.
 
 use std::collections::VecDeque;
 use std::future::{self, Future};
@@ -466,32 +466,32 @@ impl Library {
     }
 
     /// Notices what changed while nothing was watching: scans every library folder, one after
-    /// another, and looks at the files outside them that are in the library. Returns at once.
+    /// another, and then looks at the files outside them that are in the library. Returns at
+    /// once.
     ///
     /// Each scan is one that nobody asked for: on the list of jobs without a [`Stopper`]. A folder
     /// removed before its turn is not scanned, and one whose scan fails does not stop the rest.
     ///
     /// A file outside every folder is read again on a thread of its own when its size or
     /// modification time changed, and marked missing when it is gone, unless the folder it was in
-    /// is not there: gone, or empty. What was read is stored by the rule a scan keeps.
+    /// is not there: gone, or empty. What was read is stored by the rule a scan keeps. This comes
+    /// after the folders, whose scans can reconnect a gone track to a file outside them, which
+    /// would discard what was being read of that file.
     ///
     /// Dropping the library ends all of this between two files.
     ///
     /// # Errors
     ///
-    /// [`LibraryError::Stopped`] when the library has shut down, and [`LibraryError::Spawn`] when
-    /// the operating system refuses a thread.
+    /// [`LibraryError::Spawn`] when the operating system refuses a thread.
     pub fn rescan(&self) -> Result<(), LibraryError> {
-        self.inner
-            .jobs
-            .send(Request::Recheck.into())
-            .map_err(|_| LibraryError::Stopped)?;
         let folders = self.inner.snapshot.borrow().folders().to_vec();
         let jobs = self.inner.jobs.clone();
         thread::Builder::new()
             .name("aeri-library-rescan".into())
             .spawn(move || {
-                rescan_each(&jobs, folders);
+                if rescan_each(&jobs, folders) && jobs.send(Request::Recheck.into()).is_err() {
+                    tracing::debug!("the library closed before its files were looked at");
+                }
             })
             .map_err(LibraryError::Spawn)?;
         Ok(())

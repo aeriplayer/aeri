@@ -283,13 +283,6 @@ impl Rechecked {
             self.gone.push((path.to_owned(), *row));
         }
     }
-
-    pub(crate) fn merge(&mut self, other: Self) {
-        self.batch.files.extend(other.batch.files);
-        self.batch.unchanged += other.batch.unchanged;
-        self.batch.unreadable += other.batch.unreadable;
-        self.gone.extend(other.gone);
-    }
 }
 
 /// Stores what was found of files outside every folder, by the rules of a scan: what is not
@@ -298,16 +291,10 @@ impl Rechecked {
 pub(crate) fn store_rechecked(
     store: &mut Store,
     part: Rechecked,
-    meanwhile: &mut Meanwhile,
     notify: &Notify,
 ) -> rusqlite::Result<()> {
-    let mut tally = Tally {
-        meanwhile: std::mem::take(meanwhile),
-        ..Tally::default()
-    };
-    let applied = apply(store, part.batch, &mut tally);
-    *meanwhile = tally.meanwhile;
-    applied?;
+    // Every file has a row, so the row alone says whether aeri did something to it meanwhile.
+    apply(store, part.batch, &mut Tally::default())?;
 
     let roots = store.roots()?;
     let transaction = writing(&mut store.connection)?;

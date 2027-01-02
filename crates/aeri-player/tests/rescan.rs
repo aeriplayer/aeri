@@ -237,9 +237,6 @@ mod tests {
 
         player.rescan().expect("it starts");
         folder_reads.recv_timeout(PATIENCE).expect("the scan reads");
-        outside_reads
-            .recv_timeout(PATIENCE)
-            .expect("the outside file is read");
 
         let jobs = player.jobs().borrow().clone();
         assert_eq!(jobs.len(), 1, "{jobs:?}");
@@ -276,7 +273,15 @@ mod tests {
         .await
         .expect("it plays")
         .expect("running");
-        drop((folder, downloads));
+        drop(folder);
+        outside_reads
+            .recv_timeout(PATIENCE)
+            .expect("the outside file is read");
+        timeout(PATIENCE, player.create_playlist("later".to_owned()))
+            .await
+            .expect("the edit is stored")
+            .expect("made");
+        drop(downloads);
         until(&player, "the rescans", |snapshot| {
             snapshot.get(&sine).is_some()
         })

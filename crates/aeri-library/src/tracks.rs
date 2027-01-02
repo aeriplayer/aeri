@@ -25,6 +25,7 @@ use std::thread::{self, JoinHandle};
 use aeri_core::{Moves, Source, Stopper, Track, caught};
 use rayon::prelude::{
     IntoParallelRefIterator as _, IntoParallelRefMutIterator as _, ParallelIterator as _,
+    ParallelSlice as _,
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use rusqlite::Connection;
@@ -66,11 +67,7 @@ pub(crate) enum Step {
         answer: Answer<Stored>,
     },
     /// Stores what a recheck read of some of the files outside every folder.
-    Recheck {
-        add: u64,
-        part: Rechecked,
-        answer: Answer<()>,
-    },
+    Recheck { part: Rechecked, answer: Answer<()> },
     /// Every part is stored: reconnects what has moved, and gives a track for each file.
     Finish {
         add: u64,
@@ -241,20 +238,18 @@ impl Adds {
             return;
         };
         self.next += 1;
-        let add = self.next;
         let closing = self.halt.clone();
         let thread = thread::Builder::new()
             .name("aeri-library-add".into())
-            .spawn(move || recheck(add, &files, &writer, &closing));
+            .spawn(move || recheck(&files, &writer, &closing));
         match thread {
             Ok(thread) => {
                 self.running.insert(
-                    add,
+                    self.next,
                     Adding {
                         thread,
                         given_up: Stopper::default(),
-                        // The rows were looked at just now, on the writer.
-                        meanwhile: Some(Meanwhile::default()),
+                        meanwhile: None,
                     },
                 );
             }
@@ -408,7 +403,7 @@ fn read_and_store(
 }
 
 /// The thread of a recheck: reads `files` a part at a time, until the library closes.
-fn recheck(add: u64, files: &KnownFiles, writer: &mpsc::UnboundedSender<Job>, closing: &Stopper) {
+fn recheck(files: &KnownFiles, writer: &mpsc::UnboundedSender<Job>, closing: &Stopper) {
     let pool = match pool_for(files.len()) {
         Ok(pool) => pool,
         Err(error) => {
@@ -416,41 +411,31 @@ fn recheck(add: u64, files: &KnownFiles, writer: &mpsc::UnboundedSender<Job>, cl
             return;
         }
     };
-    let paths: Vec<&Path> = files
+    let mut paths: Vec<&Path> = files
         .keys()
         .map(|path| Path::new(OsStr::from_bytes(path)))
         .collect();
-    for paths in paths.chunks(CHUNK) {
-        let part = pool.install(|| {
-            paths
-                .par_iter()
-                .fold(
-                    || (Rechecked::default(), Interner::default()),
-                    |(mut part, mut interner), path| {
-                        if !closing.stop_requested() {
-                            part.examine(path, files, &mut interner);
-                        }
-                        (part, interner)
-                    },
-                )
-                .map(|(part, _)| part)
-                .reduce(Rechecked::default, |mut all, part| {
-                    all.merge(part);
-                    all
-                })
-        });
-        if closing.stop_requested() {
-            return;
-        }
-        match ask(writer, |answer| Step::Recheck { add, part, answer }) {
-            Some(Ok(())) => {}
-            Some(Err(error)) => {
-                tracing::warn!(%error, "what was read outside the folders is not stored");
-                return;
+    paths.sort_unstable();
+    // `None` once the library closes, or the part cannot be stored.
+    pool.install(|| {
+        paths.par_chunks(CHUNK).try_for_each(|chunk| {
+            let mut interner = Interner::default();
+            let mut part = Rechecked::default();
+            for path in chunk {
+                if closing.stop_requested() {
+                    return None;
+                }
+                part.examine(path, files, &mut interner);
             }
-            None => return,
-        }
-    }
+            match ask(writer, |answer| Step::Recheck { part, answer })? {
+                Ok(()) => Some(()),
+                Err(error) => {
+                    tracing::warn!(%error, "what was read outside the folders is not stored");
+                    None
+                }
+            }
+        })
+    });
 }
 
 /// Reads each of `files` that is yet to be read. `None` once `halted`, without reading the rest.
@@ -614,12 +599,10 @@ pub(crate) fn step(store: &mut Store, step: Step, adds: &mut Adds, notify: &Noti
                 tracing::debug!("the add had already ended");
             }
         }
-        Step::Recheck { add, part, answer } => {
+        Step::Recheck { part, answer } => {
             let published = store.published();
-            let mut meanwhile = adds.take_meanwhile(add);
-            let result = scan::store_rechecked(store, part, &mut meanwhile, notify)
-                .map_err(|source| store.error(source));
-            adds.give_back(add, meanwhile);
+            let result =
+                scan::store_rechecked(store, part, notify).map_err(|source| store.error(source));
             if store.published() != published {
                 notify(LibraryEvent::Changed);
             }
