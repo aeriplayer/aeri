@@ -8,6 +8,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::error::{LayoutError, position};
+use crate::name::LayoutName;
 use crate::tree::{Axis, Layout, Node, Page, Pane, Settings, Split, Tabs, Title, Widget, Window};
 
 #[cfg(test)]
@@ -23,6 +24,7 @@ const DEFAULT_HEIGHT: NonZeroU32 = NonZeroU32::new(900).unwrap();
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFile {
+    name: Option<Spanned<String>>,
     window: Option<Spanned<RawWindow>>,
     root: Spanned<RawNode>,
 }
@@ -50,7 +52,7 @@ struct RawNode {
 impl Layout {
     /// Reads `source` as a layout whose widgets are among `widgets`.
     ///
-    /// A missing `[window]` is 1400 by 900, with no title format. Every table rejects keys it does not know, a split
+    /// A missing `name` is `My layout`. A missing `[window]` is 1400 by 900, with no title format. Every table rejects keys it does not know, a split
     /// needs one size per child, tabs one title per child, and a widget an id from `widgets`, so
     /// nothing the file says is ignored.
     ///
@@ -66,6 +68,11 @@ impl Layout {
             )
         })?;
         let reader = Reader { source, widgets };
+        let name = match &raw.name {
+            None => LayoutName::default(),
+            Some(name) => LayoutName::new(name.as_ref())
+                .map_err(|error| reader.error(name.span(), error.to_string()))?,
+        };
         let window = match &raw.window {
             None => Window {
                 width: DEFAULT_WIDTH,
@@ -86,7 +93,7 @@ impl Layout {
             },
         };
         let root = reader.node(&raw.root, 1)?;
-        Ok(Self { window, root })
+        Ok(Self { name, window, root })
     }
 }
 

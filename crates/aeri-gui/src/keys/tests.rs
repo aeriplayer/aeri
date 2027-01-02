@@ -163,7 +163,7 @@ fn secondary_f_puts_the_cursor_in_the_search_box(app: &mut TestAppContext) {
 
     assert_eq!(typed(cx, &view), "abc");
     assert_eq!(
-        cx.read_entity(&rig.requests, |requests, _| requests.0),
+        cx.read_entity(&rig.requests, |requests, _| requests.0.clone()),
         Some(Request::FocusSearch)
     );
 }

@@ -1,5 +1,6 @@
-//! aeri's settings files, `config.toml`, `layout.toml` and `keys.toml`: how each is read, how it
-//! is made on a first run, and how aeri changes it without losing what the user wrote.
+//! aeri's settings files, `config.toml`, `layout.toml`, `keys.toml` and the layouts in
+//! `layouts/`: how each is read, how it is made on a first run, and how aeri changes it without
+//! losing what the user wrote.
 
 use std::ffi::OsString;
 use std::fs::Permissions;
@@ -116,6 +117,69 @@ impl ConfigFile {
     /// [`ConfigFileError`], naming the file.
     pub fn open(path: &Path, default: &str) -> Result<Self, ConfigFileError> {
         Self::open_with(path, default, |_| Ok(()))
+    }
+
+    /// Reads the file at `path`, which must be there.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigFileError::Read`].
+    pub fn read(path: &Path) -> Result<Self, ConfigFileError> {
+        let mut file = Self {
+            path: path.to_owned(),
+            text: String::new(),
+        };
+        file.reload()?;
+        Ok(file)
+    }
+
+    /// The names, without `.toml`, of the TOML files in `directory`, in no particular order:
+    /// none when there is no such directory. A name that is not Unicode is left out.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigFileError::Read`], naming the directory.
+    pub fn names_in(directory: &Path) -> Result<Vec<String>, ConfigFileError> {
+        let read = |source| ConfigFileError::Read {
+            path: directory.to_owned(),
+            source,
+        };
+        let entries = match fs_err::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(read(error)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(read)?.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "toml")
+                && path.is_file()
+                && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+
+    /// Removes the file at `path`, if it is there. Of a symbolic link, the link goes.
+    ///
+    /// # Errors
+    ///
+    /// What the operating system said, naming the file.
+    pub fn delete(path: &Path) -> io::Result<()> {
+        match fs_err::remove_file(path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Where the file is.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// What the file held when it was last read or saved.
