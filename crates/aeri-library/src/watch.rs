@@ -82,12 +82,12 @@ impl Watcher {
     }
 
     /// Watches `root`, a canonical path, unless it is watched already. Failing to is logged: the
-    /// library works, it is just not live under that root.
+    /// library works, it is just not live under that root until a later call succeeds.
     pub(crate) fn add(&mut self, root: &Path) {
         let Some(active) = &mut self.active else {
             return;
         };
-        if !active.watched.insert(root.to_owned()) {
+        if active.watched.contains(root) {
             return;
         }
         // The thread must know the root before the first event under it can arrive.
@@ -99,9 +99,29 @@ impl Watcher {
             tracing::debug!("the library watcher had already stopped");
             return;
         }
-        if let Err(error) = active.notify.watch(root, RecursiveMode::Recursive) {
-            tracing::warn!(%error, root = %root.display(), "the library cannot watch this root and will not follow changes under it");
+        match active.notify.watch(root, RecursiveMode::Recursive) {
+            Ok(()) => {
+                active.watched.insert(root.to_owned());
+            }
+            // Not counted as watched, so that the next scan of it tries again.
+            Err(error) => {
+                tracing::warn!(%error, root = %root.display(), "the library cannot watch this root and will not follow changes under it");
+                if active
+                    .messages
+                    .send(Message::Unroot(root.to_owned()))
+                    .is_err()
+                {
+                    tracing::debug!("the library watcher had already stopped");
+                }
+            }
         }
+    }
+
+    /// Watches `root` anew: a watch holds on to the directory it was given, not to what is at
+    /// its path since a disk was mounted there, taken away or put back.
+    pub(crate) fn refresh(&mut self, root: &Path) {
+        self.remove(root);
+        self.add(root);
     }
 
     /// Stops watching `root`, which is a root no longer. A watch that never started has nothing

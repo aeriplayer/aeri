@@ -53,6 +53,12 @@ impl World {
         Connection::open(self.directory.path().join("library.db")).expect("the database opens")
     }
 
+    /// Puts a file that is no audio in the music directory, so that it is not empty once a
+    /// test takes the audio out: an empty one is taken for a disk that is not there.
+    fn keep_music_there(&self) {
+        fs_err::write(self.music().join("notes.txt"), "not audio").expect("written");
+    }
+
     /// Copies a fixture to `to`, under the music directory.
     fn put(&self, fixture_name: &str, to: &str) -> PathBuf {
         let path = self.music().join(to);
@@ -316,6 +322,7 @@ async fn a_track_reconnected_to_a_name_without_an_audio_extension_stays_until_it
     assert_eq!(world.scan().await, report(0, 0, 1, 0, 0));
     assert_eq!(world.missing_flag(id), 0);
 
+    world.keep_music_there();
     fs_err::remove_file(&new).expect("the file is removed");
 
     assert_eq!(world.scan().await, report(0, 0, 0, 1, 0));
@@ -771,6 +778,7 @@ async fn a_file_that_goes_missing_sends_an_event() {
         next_change(&mut events).await,
         Some(crate::LibraryEvent::Changed)
     );
+    world.keep_music_there();
     fs_err::remove_file(path).expect("removed");
 
     world.scan().await;
@@ -998,6 +1006,7 @@ async fn a_file_that_comes_back_has_its_stamp() {
     let stamp = on_disk(&path);
     let bytes = fs_err::read(&path).expect("the bytes are read");
     world.scan().await;
+    world.keep_music_there();
     fs_err::remove_file(&path).expect("the file is removed");
     world.scan().await;
 
@@ -1106,6 +1115,7 @@ async fn a_never_read_file_that_comes_back_still_unreadable_is_shown_again() {
     let path = add_unreadable(&world).await;
     world.scan().await;
     let away = world.directory.path().join("away.mp3");
+    world.keep_music_there();
     fs_err::rename(&path, &away).expect("the file is moved away");
     world.scan().await;
     assert_eq!(world.present(), 0);
@@ -1123,6 +1133,7 @@ async fn a_never_read_file_that_comes_back_readable_is_read() {
     let path = add_unreadable(&world).await;
     world.scan().await;
     let away = world.directory.path().join("away.mp3");
+    world.keep_music_there();
     fs_err::rename(&path, &away).expect("the file is moved away");
     world.scan().await;
     set_mode(&away, 0o644);

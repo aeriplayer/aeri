@@ -42,6 +42,8 @@ pub struct Snapshot {
     /// Indices into `tracks`, ordered by path; built the first time a path is looked up.
     by_path: OnceLock<Box<[usize]>>,
     folders: Arc<[PathBuf]>,
+    /// Those of `folders` that the last scan of each did not find.
+    absent: Arc<[PathBuf]>,
 }
 
 impl Snapshot {
@@ -67,6 +69,7 @@ impl Snapshot {
             stamps: stamps.into(),
             by_path: OnceLock::new(),
             folders: Arc::default(),
+            absent: Arc::default(),
         }
     }
 
@@ -92,6 +95,13 @@ impl Snapshot {
     #[must_use]
     pub fn folders(&self) -> &[PathBuf] {
         &self.folders
+    }
+
+    /// Whether the last scan of the library folder `folder` found it not there: gone, or empty
+    /// though the library knows tracks under it. A stopped scan changes nothing here.
+    #[must_use]
+    pub fn is_absent(&self, folder: &Path) -> bool {
+        self.absent.iter().any(|absent| absent == folder)
     }
 
     /// The tracks, in the order they were first added to the library.
@@ -185,6 +195,8 @@ pub(crate) struct Catalog {
     tracks: BTreeMap<i64, Entry>,
     /// Shared with each snapshot, and replaced when a folder is added or removed.
     folders: Arc<[PathBuf]>,
+    /// Those of `folders` that are not there, shared as `folders` is.
+    absent: Arc<[PathBuf]>,
     /// The rows that a playlist or the queue holds, which keeps a track outside every folder in
     /// the library. `None` until it is asked for, which only such a track needs.
     held: Option<HashSet<i64>>,
@@ -209,6 +221,7 @@ impl Catalog {
             stamps: stamps.into(),
             by_path: OnceLock::new(),
             folders: Arc::clone(&self.folders),
+            absent: Arc::clone(&self.absent),
         }
     }
 
@@ -254,6 +267,8 @@ impl Catalog {
     pub(crate) fn add_folder(&mut self, folder: &Path) {
         let folders = self.folders.iter().filter(|old| !old.starts_with(folder));
         self.folders = folders.cloned().chain([folder.to_owned()]).collect();
+        let absent = self.absent.iter().filter(|old| !old.starts_with(folder));
+        self.absent = absent.cloned().collect();
         self.place_tracks();
     }
 
@@ -261,7 +276,19 @@ impl Catalog {
     pub(crate) fn remove_folder(&mut self, folder: &Path) {
         let folders = self.folders.iter().filter(|old| *old != folder);
         self.folders = folders.cloned().collect();
+        self.set_absent(folder, false);
         self.place_tracks();
+    }
+
+    /// Says whether a library folder is not there, and whether that is news.
+    pub(crate) fn set_absent(&mut self, folder: &Path, absent: bool) -> bool {
+        if self.absent.iter().any(|old| old == folder) == absent {
+            return false;
+        }
+        let others = self.absent.iter().filter(|old| *old != folder);
+        let also = absent.then(|| folder.to_owned());
+        self.absent = others.cloned().chain(also).collect();
+        true
     }
 
     /// Says of each track whether it is under a folder, after the folders changed.
@@ -358,6 +385,7 @@ pub(crate) fn load(
 
     let mut catalog = Catalog {
         folders: store::folders(connection)?.into(),
+        absent: store::absent_folders(connection)?.into(),
         ..Catalog::default()
     };
     for row in track_rows {

@@ -330,6 +330,8 @@ async fn a_removed_file_leaves_the_snapshot() {
     world.scan().await;
     world.has(&path).await;
 
+    // A folder with nothing in it would not be there.
+    fs_err::write(world.music().join("notes.txt"), "not audio").expect("written");
     fs_err::remove_file(&path).expect("the file is removed");
 
     world.lacks(&path).await;

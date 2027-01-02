@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use tokio::sync::watch;
 
 use aeri_core::{FileStamp, Moves, Track};
@@ -82,6 +82,18 @@ impl Store {
     /// Takes a root the database has just been given into the catalog.
     pub(crate) fn rooted(&mut self, root: &Path) {
         self.catalog.add_folder(root);
+    }
+
+    /// Records whether the last scan of the root found it, and publishes if that is news.
+    pub(crate) fn set_absent(&mut self, root: &Path, absent: bool) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "UPDATE root SET absent = ?2 WHERE path = ?1 AND absent != ?2",
+            params![root.as_os_str().as_bytes(), absent],
+        )?;
+        if self.catalog.set_absent(root, absent) {
+            self.publish()?;
+        }
+        Ok(())
     }
 
     /// Takes a root out of the database and the catalog. Its rows stay. The caller publishes.
@@ -211,9 +223,18 @@ impl Store {
     }
 }
 
+/// The roots whose last scan did not find them.
+pub(crate) fn absent_folders(connection: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
+    paths(connection, "SELECT path FROM root WHERE absent ORDER BY id")
+}
+
 /// The roots the database holds, in the order they were added.
 pub(crate) fn folders(connection: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
-    let mut statement = connection.prepare("SELECT path FROM root ORDER BY id")?;
+    paths(connection, "SELECT path FROM root ORDER BY id")
+}
+
+fn paths(connection: &Connection, query: &str) -> rusqlite::Result<Vec<PathBuf>> {
+    let mut statement = connection.prepare(query)?;
     let rows = statement.query_map([], |row| {
         Ok(PathBuf::from(OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)))
     })?;

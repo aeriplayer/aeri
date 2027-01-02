@@ -1603,6 +1603,73 @@ mod tests {
     }
 
     #[test]
+    fn scan_without_a_directory_scans_every_folder_though_one_is_not_there() {
+        let world = World::new();
+        let music = world.music();
+        for folder in ["jazz", "rock", "soul"] {
+            fs_err::create_dir(music.join(folder)).expect("the folder is made");
+            world.put("no-tags.flac", &format!("{folder}/a.flac"));
+            world.stdout(&["scan", music.join(folder).to_str().expect("UTF-8")]);
+        }
+        let rock = music.join("rock");
+        fs_err::remove_dir_all(&rock).expect("the disk is gone");
+
+        let output = world.command(&["scan"]).output().expect("aeri runs");
+
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stdout);
+        let report = "0 added, 0 changed, 1 unchanged, 0 moved, 0 missing, 0 unreadable";
+        assert_eq!(
+            said,
+            format!("{0}/jazz: {report}\n{0}/soul: {report}\n", music.display())
+        );
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let why = format!("{} is not there", rock.display());
+        assert!(errors.contains(&why), "{errors}");
+        assert!(errors.contains("1 of 3 folders"), "{errors}");
+
+        let listed = world.command(&["folders"]).output().expect("aeri runs");
+
+        assert!(listed.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&listed.stdout),
+            format!("{0}/jazz\n{0}/rock\n{0}/soul\n", music.display())
+        );
+        // Opening also logs that a folder that is gone cannot be watched.
+        let notes = String::from_utf8_lossy(&listed.stderr);
+        assert!(notes.ends_with(&format!("{why}\n")), "{notes}");
+
+        fs_err::create_dir(&rock).expect("the disk is back");
+        world.put("no-tags.flac", "rock/a.flac");
+        world.stdout(&["scan"]);
+        let listed = world.command(&["folders"]).output().expect("aeri runs");
+        let notes = String::from_utf8_lossy(&listed.stderr);
+        assert!(!notes.contains("not there"), "{notes}");
+    }
+
+    #[test]
+    fn scan_without_a_directory_says_when_there_is_no_folder() {
+        let world = World::new();
+
+        let output = world.command(&["scan"]).output().expect("aeri runs");
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("no folders"), "{said}");
+    }
+
+    #[test]
+    fn help_describes_a_scan_of_every_folder_and_of_one_that_is_not_there() {
+        let output = aeri(&["scan", "--help"]);
+
+        assert!(output.status.success());
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains("every library folder"), "{help}");
+        assert!(help.contains("not there"), "{help}");
+    }
+
+    #[test]
     fn help_describes_how_a_folder_is_removed() {
         let output = aeri(&["folders", "remove", "--help"]);
 

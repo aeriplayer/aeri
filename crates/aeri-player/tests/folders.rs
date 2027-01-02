@@ -1,5 +1,6 @@
 //! The library folders never overlap: scanning inside one adds none, and scanning a parent
-//! replaces those in it. Removing one hides the tracks nothing holds.
+//! replaces those in it. Removing one hides the tracks nothing holds, and one whose disk is not
+//! there loses none.
 
 #[cfg(test)]
 mod tests {
@@ -91,6 +92,20 @@ mod tests {
             drop(player);
             let player = self::player(&directory.path().join("library.db"));
             Self { directory, player }
+        }
+
+        /// Fails to scan `below` because `folder` is not there.
+        async fn refused(&self, below: &str, folder: &str) {
+            let refusal = self.player.scan(self.at(below)).await;
+
+            let said = format!("{:?}", refusal.expect_err("it is not there"));
+            let wanted = format!("NotThere {{ path: {:?} }}", self.at(folder));
+            assert!(said.contains(&wanted), "{said} is not {wanted}");
+        }
+
+        fn absent(&self, below: &str) -> bool {
+            let folder = self.at(below);
+            self.player.library().borrow().is_absent(&folder)
         }
 
         async fn remove(&self, below: &str) {
@@ -571,5 +586,170 @@ mod tests {
         world.player.remove_folder(rock).await.expect("removed");
 
         assert_eq!(world.folders(), Vec::<PathBuf>::new());
+    }
+
+    #[tokio::test]
+    async fn a_scan_of_a_folder_that_is_empty_or_gone_fails_and_marks_nothing_missing() {
+        let world = World::new();
+        let (one, two) = (world.put("disk/one.flac"), world.put("disk/two.flac"));
+        world.scan("disk").await;
+
+        for gone in [false, true] {
+            fs_err::remove_dir_all(world.at("disk")).expect("the folder is emptied");
+            if !gone {
+                fs_err::create_dir(world.at("disk")).expect("the folder is left empty");
+            }
+
+            world.refused("disk", "disk").await;
+
+            world.until_tracks(&[&one, &two]).await;
+            assert!(world.absent("disk"), "gone: {gone}");
+            world.put("disk/one.flac");
+            world.put("disk/two.flac");
+        }
+
+        let report = world.scan("disk").await;
+
+        assert_eq!(report.missing, 0);
+        assert!(!world.absent("disk"));
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_one_file_left_marks_the_others_missing() {
+        let world = World::new();
+        let (one, two) = (world.put("disk/one.flac"), world.at("disk/two.mp3"));
+        // Of other audio than the one left, which it would else be taken to have moved to.
+        let other = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aeri-library/tests/fixtures/no-tags.mp3");
+        fs_err::copy(other, &two).expect("copied");
+        world.scan("disk").await;
+        fs_err::remove_file(&two).expect("removed");
+
+        let report = world.scan("disk").await;
+
+        assert_eq!(report.missing, 1, "{report:?}");
+        world.until_tracks(&[&one]).await;
+    }
+
+    #[tokio::test]
+    async fn a_new_empty_folder_is_added_and_files_put_in_it_are_found() {
+        let world = World::new();
+        fs_err::create_dir(world.at("new")).expect("made");
+
+        world.scan("new").await;
+
+        assert_eq!(world.folders(), [world.at("new")]);
+        assert!(!world.absent("new"));
+        let one = world.put("new/one.flac");
+        world.until_tracks(&[&one]).await;
+    }
+
+    #[tokio::test]
+    async fn a_folder_stays_not_there_when_aeri_is_opened_again() {
+        let world = World::new();
+        world.put("disk/one.flac");
+        world.scan("disk").await;
+        fs_err::remove_dir_all(world.at("disk")).expect("gone");
+        world.player.scan(world.at("disk")).await.expect_err("gone");
+
+        let world = world.reopened();
+
+        assert!(world.absent("disk"));
+    }
+
+    #[tokio::test]
+    async fn a_part_of_a_folder_that_is_not_there_names_the_folder() {
+        let world = World::new();
+        world.put("disk/album/one.flac");
+        world.scan("disk").await;
+        fs_err::remove_dir_all(world.at("disk")).expect("gone");
+
+        world.refused("disk/album", "disk").await;
+
+        assert!(world.absent("disk"));
+    }
+
+    #[tokio::test]
+    async fn a_directory_in_no_folder_that_is_empty_but_had_tracks_is_not_added() {
+        let world = World::new();
+        let one = world.put("disk/one.flac");
+        world.scan("disk").await;
+        world.playlist("keep", &[&one]).await;
+        world.remove("disk").await;
+        fs_err::remove_file(&one).expect("removed");
+
+        world.refused("disk", "disk").await;
+
+        assert_eq!(world.folders(), Vec::<PathBuf>::new());
+        world.until_tracks(&[&one]).await;
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_was_not_there_when_aeri_opened_is_followed_after_a_rescan() {
+        for empty_mount_point in [false, true] {
+            let world = World::new();
+            world.put("disk/one.flac");
+            world.scan("disk").await;
+            fs_err::remove_dir_all(world.at("disk")).expect("gone");
+            if empty_mount_point {
+                fs_err::create_dir(world.at("disk")).expect("left empty");
+            }
+            let world = world.reopened();
+            // The disk comes back as another directory than the one that was watched.
+            fs_err::remove_dir_all(world.at("disk")).ok();
+            let one = world.put("disk/one.flac");
+            world.scan("disk").await;
+
+            let two = world.put("disk/two.flac");
+
+            world.until_tracks(&[&one, &two]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_could_not_be_watched_is_tried_again_by_a_scan_of_a_part_of_it() {
+        let world = World::new();
+        world.put("disk/album/one.flac");
+        world.scan("disk").await;
+        fs_err::remove_dir_all(world.at("disk")).expect("gone");
+        let world = world.reopened();
+        let one = world.put("disk/album/one.flac");
+
+        world.scan("disk/album").await;
+
+        let two = world.put("disk/two.flac");
+        world.until_tracks(&[&one, &two]).await;
+    }
+
+    #[tokio::test]
+    async fn a_stopped_scan_says_nothing_about_whether_the_folder_is_there() {
+        let world = World::new();
+        world.put("disk/one.flac");
+        world.scan("disk").await;
+        fs_err::remove_dir_all(world.at("disk")).expect("gone");
+        world.player.scan(world.at("disk")).await.expect_err("gone");
+        // Nothing watches a folder that was gone when aeri opened, so no rescan races the scan.
+        let world = world.reopened();
+        for name in ["two", "three", "four"] {
+            world.put(&format!("disk/{name}.flac"));
+        }
+        let (at_second, release) = hold_reads(&world.at("disk"));
+        let player = world.player.clone();
+        let disk = world.at("disk");
+        let scan = tokio::spawn(async move { player.scan(disk).await });
+        tokio::task::yield_now().await;
+        at_second.recv_timeout(PATIENCE).expect("the scan reads");
+
+        let mut jobs = world.player.jobs();
+        let running = timeout(PATIENCE, jobs.wait_for(|jobs| !jobs.is_empty()))
+            .await
+            .expect("it is listed")
+            .expect("the player lives")
+            .clone();
+        running[0].stopper.as_ref().expect("a caller's").stop();
+        drop(release);
+
+        assert!(scan.await.expect("joins").expect("it answers").stopped);
+        assert!(world.absent("disk"));
     }
 }

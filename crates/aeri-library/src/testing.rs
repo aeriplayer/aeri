@@ -290,6 +290,12 @@ impl World {
         Self { directory, library }
     }
 
+    /// Puts a file that is no audio in the music directory, so that it is not empty once a
+    /// test takes the audio out: an empty one is taken for a disk that is not there.
+    pub(crate) fn keep_music_there(&self) {
+        fs_err::write(self.music().join("notes.txt"), "not audio").expect("written");
+    }
+
     /// The music directory as the library knows it: resolved.
     pub(crate) fn music(&self) -> PathBuf {
         fs_err::canonicalize(self.directory.path().join("music")).expect("the directory exists")
