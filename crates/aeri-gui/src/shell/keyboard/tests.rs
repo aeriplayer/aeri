@@ -432,3 +432,23 @@ fn a_move_that_changes_nothing_leaves_the_focus_on_the_pane(app: &TestAppContext
     press(&mut open, "shift-tab", 1);
     assert_eq!(focused(&mut open), "Done");
 }
+
+#[gpui_kit::test]
+fn the_stack_of_a_held_page_is_no_target_and_keeps_its_own_menu(app: &TestAppContext) {
+    let mut open = open(app, MIXED);
+    edit_mode(&mut open);
+    tab_to(&mut open, "Text pane, Words tab");
+    pick(&mut open, PAGE_MOVE);
+
+    let buttons = crate::testing::names(&tree(open.cx), "Button");
+    assert!(
+        buttons.contains(&"Tab stack, Words tab".to_owned()),
+        "{buttons:?}"
+    );
+    // The pointer still opens it, as it does while nothing is held.
+    crate::testing::click_id(open.cx, "stack root/2");
+    redraw(open.cx);
+    let items = crate::testing::names(&tree(open.cx), "MenuItem");
+    assert!(items.contains(&"Rename tab…".to_owned()), "{items:?}");
+    assert!(!items.contains(&"As a tab".to_owned()), "{items:?}");
+}
