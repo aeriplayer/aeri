@@ -109,17 +109,23 @@ fn adding_from_either_view_scans_the_folder_and_fills_the_tree(app: &TestAppCont
 }
 
 #[gpui_kit::test]
-fn the_offer_is_reached_and_pressed_by_keys(app: &TestAppContext) {
-    let aeri = Aeri::new(app);
-    let music = tagged_music();
-    let cx = aeri.open_views();
+fn each_offer_is_reached_and_pressed_by_keys(app: &TestAppContext) {
+    // The tree's button is the first thing to take the focus, and the playlist view's is the
+    // last but one, before its rows.
+    for keys in [&["tab"][..], &["shift-tab", "shift-tab"]] {
+        let aeri = Aeri::new(app);
+        let music = tagged_music();
+        let cx = aeri.open_views();
 
-    // The tree's button is the first thing in the window that takes the focus.
-    tap(cx, "tab");
-    tap(cx, "enter");
-    answer(cx, &[&music.root]);
+        for key in keys {
+            tap(cx, key);
+        }
+        tap(cx, "enter");
+        answer(cx, &[&music.root]);
 
-    aeri.until_folders(&[(&music.root, 1)]);
+        aeri.until_folders(&[(&music.root, 1)]);
+        cx.update(|window, _| window.remove_window());
+    }
 }
 
 #[gpui_kit::test]
