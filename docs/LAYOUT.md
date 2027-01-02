@@ -38,7 +38,7 @@ If the file has changed since aeri read it, aeri does not write over it. It read
 
 ### Edit mode
 
-`Edit layout`, in the Layout menu, puts a frame and a menu on each pane and tab stack, and clicks no longer reach the widgets. The menu splits a pane to the left, right, above or below with a widget you choose, replaces the widget, adds or renames a tab, or removes the pane or the stack. The last widget can be replaced but not removed. A widget you add starts with its default settings. A pane can also be dragged by its frame to an edge of another, or onto the tabs of a stack to become a page; moving panes by keyboard is [#75](https://github.com/aeriplayer/aeri/issues/75).
+`Edit layout`, in the Layout menu, puts a frame and a menu on each pane and tab stack, and clicks no longer reach the widgets. The menu splits a pane to the left, right, above or below with a widget you choose, replaces the widget, adds or renames a tab, or removes the pane or the stack. The last widget can be replaced but not removed. A widget you add starts with its default settings. `Settings…`, in a pane's menu, opens a form that changes every setting of its widget; `Save` saves them, and a mistake is shown beside its box and nothing is saved. It cannot be picked for a widget that has no settings. A pane can also be dragged by its frame to an edge of another, or onto the tabs of a stack to become a page; moving panes by keyboard is [#75](https://github.com/aeriplayer/aeri/issues/75).
 
 Each change is saved at once. `Undo` steps back through every change made since edit mode opened, switches of layout included, and `Done` leaves edit mode and forgets the steps, as does finding the file changed outside aeri.
 
